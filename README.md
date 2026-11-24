@@ -21,5 +21,5 @@ Setup and usage instructions will be added once the agent exists.
 Elyass Shinwari · Ruthler
 
 ## Licence
-Copyright (C) 2026 Elyass Shinwari and Ruthler.
+Copyright (C) 2026 Ruthler Louis Elyass Shinwari.
 Licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only), with additional terms under Section 7 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Provided without any warranty; the authors take no responsibility for how the agent is used.
