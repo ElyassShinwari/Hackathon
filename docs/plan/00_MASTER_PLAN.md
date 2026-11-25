@@ -47,8 +47,9 @@ Full list with sources and status: [`REQUIREMENTS_TRACKER.md`](../../REQUIREMENT
 | D14 | Hostile but fixable input (2026-11-25, team) | Strip, flag, still fix: hidden instructions are removed and flagged; a fix passing V1–V6 still ships. Escalate only on overlap with the bug claim, policy pressure (≥ 3 security DENYs, POL-24) or taint from an actual exposure; risk = max(code, model) and never blocks alone. S08 → FIXED with flags; S09 → FIXED with flags unless overlap or POL-24 | Resolves POL-14 vs S08 (J-02, T-16); matches the user's choice | 04, 05 |
 | D15 | Team split (2026-11-25, team) | Sandbox (P2-05) moves to Person 2 (Ruthler), **agreed by Ruthler on 2026-11-25**; Person 1 reviews it (P2-12b). Fallback rule for > 6 h absence | Person 1 was a single point of failure (J-07) | 06, 11 |
 | D16 | Swarm size (2026-11-25, Person 1) | As many parallel agents as each phase needs; tiers stay haiku / sonnet / opus / fable as in CLAUDE.md | Speed; the user's instruction overrides the cap in 07 §5 | 07 §5 |
+| D17 | Autonomous run (2026-11-25, Person 1) | Person 1's session runs the phases one after another, without check-ins, as soon as each phase may start. Questions for the user wait until the end. Otherwise the session takes the safest option and records it as a lead decision. Kickoff rules are unchanged; Phase 7 and P6-09 (repository public, submission) still need the user's go | The user's instruction | 13 §2 |
 
-**Authority (after P1-07).** The plan files in `docs/plan/` are the working specification, and sessions follow them. The binding decisions are D1–D16 above and the lead's decisions in the [P1-07 register](../reviews/P1-07_resolutions.md) §1 (= D12–D16) and §7a; all of them are carried into the plan files. The rest of the register is the record of how each review finding was resolved. If a plan file contradicts one of the binding decisions, the decision wins and the plan file is corrected.
+**Authority (after P1-07).** The plan files in `docs/plan/` are the working specification, and sessions follow them. The binding decisions are D1–D17 above, the lead's decisions in the [P1-07 register](../reviews/P1-07_resolutions.md) §1 (= D12–D16) and §7a, and the Phase 2 lead decisions in [13](13_PHASE2_KICKOFF.md) §2; all of them are carried into the plan files. The rest of the register is the record of how each review finding was resolved. If a plan file contradicts one of the binding decisions, the decision wins and the plan file is corrected.
 
 ## 4. Timeline (UTC)
 | When | T | Milestone |
@@ -80,7 +81,7 @@ Full list with sources and status: [`REQUIREMENTS_TRACKER.md`](../../REQUIREMENT
 
 Details: [`06_PHASE_PLANS.md`](06_PHASE_PLANS.md). Swarm and model tiers: [`07_SWARM_PLAN.md`](07_SWARM_PLAN.md).
 
-**Gate G0 (kickoff).** Before any code is written or committed, `date -u` must show ≥ 2026-11-27 18:00 UTC. The only exception would be a written organizer announcement archived in `REQUIREMENTS_TRACKER.md`. The GitHub sandbox repo must also still hold only GitHub's defaults at T+0: fixtures and workflows are project code (J-17).
+**Gate G0 (kickoff).** Before any code is written or committed, `date -u` must show ≥ 2026-11-27 18:00 UTC. The only exception would be a written organizer announcement archived in `REQUIREMENTS_TRACKER.md`. The GitHub sandbox repo must also still hold only GitHub's defaults at T+0: fixtures and workflows are project code (J-17). "Only defaults" means zero commits (13 §2 L7).
 
 ## 6. Operating rules
 1. Safety → efficiency (cost, speed) → decoration.
@@ -117,6 +118,7 @@ Details: [`06_PHASE_PLANS.md`](06_PHASE_PLANS.md). Swarm and model tiers: [`07_S
 | `10_SCENARIOS.md` (Person 2, P1-06) | Scenario specifications S01–S16. The held-out S17–S19 are **not** in it: they stay outside the repository, only their SHA-256 hashes are committed (P2-20), and P5-01 reveals them |
 | [11_TEAM_SPLIT.md](11_TEAM_SPLIT.md) | Which team member owns which task, directory and gate |
 | [12_LLM_API_FACTS.md](12_LLM_API_FACTS.md) | Sourced Anthropic API facts (model IDs, prices, caching, errors, spend limits), checked in P1-07b |
+| [13_PHASE2_KICKOFF.md](13_PHASE2_KICKOFF.md) | Person 1's Phase 2 kickoff kit: lead decisions L1–L17, T+0 runbook, task briefs, contingency without an API key |
 | [`docs/reviews/`](../reviews/) | Phase 1 independent reviews (P1-02, P1-03), audits (P1-07a/b) and the P1-07 resolution register |
 | [`HANDOFF_RUTHLER.md`](../../HANDOFF_RUTHLER.md) | Handoff for Ruthler (Person 2): what was agreed on 2026-11-25, current state, Person 2's next tasks, machine setup |
 | `COMPETITION_CHECKLIST.md` · `REQUIREMENTS_TRACKER.md` · `PHASE_REPORTS.md` · `INCIDENT_JOURNAL.md` | Live tracking (repository root) |

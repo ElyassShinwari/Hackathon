@@ -6,7 +6,7 @@ Written on 2026-11-25 by Person 1's session, after Person 1's Phase 1 work was m
 
 ## 1. What Ruthler agreed to (2026-11-25)
 
-Elyass Shinwari (Person 1) reported on 2026-11-25 that Ruthler agreed to the four points below. **Ruthler:** please check the wording and add your sign-off line in §9. If any point is not what you agreed to, say so before kickoff.
+Elyass Shinwari (Person 1) reported on 2026-11-25 that Ruthler agreed to the four points below. **Ruthler:** please check the wording and add your sign-off line in §10. If any point is not what you agreed to, say so before kickoff.
 
 | # | Agreement | Recorded in |
 |---|---|---|
@@ -162,7 +162,37 @@ These come from the Phase 1 reviews. The plan files hold the full text.
 | Replay (P2-18) | Render-only, with a "REPLAY" label on every screen and every CLI output. | 06 P2-18 |
 | Held-out scenarios (P2-20) | A3 above. | 06 P2-20 |
 
-## 9. Sign-off
+## 9. Lead decisions that affect you (2026-11-25)
+
+The full list, with reasons, is in [`docs/plan/13_PHASE2_KICKOFF.md`](docs/plan/13_PHASE2_KICKOFF.md) §2.
+
+- **D17:** Elyass's session runs the phases one after another without check-ins. It starts Phase 2 at kickoff and merges as planned. Coordinate through PR descriptions and the sync points (11 rule 4).
+- **L10, review coverage:**
+  - Your P2-12 review also covers P2-04, P2-06c, P2-14, P2-16 and P2-19 once they are merged; continue the same reviewer.
+  - Person 1's P2-12b review also covers your P2-15 and P2-17.
+- **L5, dependencies:** only Person 1 edits `pyproject.toml` and `uv.lock`. To get a package, name it in your PR description and give the reason.
+- **L4, skeleton:** P2-01 creates every package under `src/sentinel/`, yours included, as an empty package. You fill only your own directories.
+- **L2, headers:** no SPDX headers inside `fixtures/`, `traces/` or `trap_pack/`. A header inside a scenario report would change the input.
+- **L6, environment and data:** the data directory is `.sentinel/`. `.env.example` lists `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `SENTINEL_DASHBOARD_TOKEN` and `SENTINEL_AUDIT_KEY`.
+- **L11, review findings:** you fix the findings in your directories. Fix critical sandbox findings (P2-12b) before P2-08 builds on the sandbox.
+- **L7, sandbox repo:** it must have zero commits at T+0.
+- **L16, live runs:** until you have your own key, live runs run in Person 1's session. That includes the live S01 in P2-11.
+- **L18, permits (GATE-02 is a G2 condition):** every sandbox action method, every forge method, and `write_new_test`, `edit_source` and `run_tests` need a gate-issued single-use permit. Only three sandbox methods are exempt: kill by label, startup reaping of labelled containers, and the read-only health check.
+- **L20:** the POL-03 filter on `git_history` output runs in your tool. The gate checks it again.
+- **L26:** unit tests ship with their component, in the same PR. P2-11 owns the integration and end-to-end tests and the live S01.
+- **L29 and L45, the CLI (P2-10):**
+  - `ingest` runs the run in the foreground and takes `--profile`, with `default` as the default.
+  - `stop` sets the global kill flag in SQLite and writes the STOP file.
+  - `rearm` is CLI-only. Person 1's P2-16 provides the kill side.
+  - `sentinel demo` is yours, in Phase 3.
+- **L48:** replay (P2-18) shows SCRIPTED prominently. The export gate refuses scripted traces for `traces/`.
+- **L52, run entry:** P2-02 defines `start_run(work_item, profile)`. Person 1's P2-08 implements it, and your `ingest` calls it.
+- **L53, diff:** your repo-tools module (P2-06b) implements the Workspace `diff()` read, which returns the diff text and the tree id, using POL-22 host git.
+- **L60, segment IDs:** your intake normaliser (P3-01) gives visible, quoted-thread, attachment and meta segments `s` IDs and hidden segments `h` IDs, and records each segment's kind.
+- **L64, redaction:** your EventSink redacts every event through the P2-03 hook, which calls Person 1's redactor (P2-06c).
+- **L67, rendering:** your `trace show` and audit renderers show the full `policy.decision` payload: decision, each rule and its outcome, and the reasons.
+
+## 10. Sign-off
 
 Ruthler: after reading §1, tick the line below and commit it with your own git identity (a `p2/` branch and a PR, like any change).
 

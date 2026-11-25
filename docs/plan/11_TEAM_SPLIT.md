@@ -25,7 +25,7 @@ Two people, two Claude Code sessions, one `main`. This file assigns every task i
    - Phase 4: Person 1's P4-01, P4-02 and P4-05 run in parallel T+27 → T+30, before the T+32 sleep; P4-10 runs T+38 → T+40.5, before G4 at T+43.
    - Phase 5 (**open, decide at the next sync; also note that this plan keeps Person 1 awake from T+38 to T+72 (34 h), so add a rest window for Person 1 in Phase 6 if the work allows (P1-07V G-c)**): Person 2 sleeps T+44 → T+50 while owning P5-02, P5-03 and P5-05, so G5 would slip to ≈ T+57. Either Person 1 starts the P5-02 and P5-03 runs from Person 2's prepared commands and launches the fresh P5-05 judge in that window (G5 stays at T+53), or G5 moves into the contingency.
 6. **D15 fallback.** If either person is unavailable for more than 6 h, the other takes over merging and that person's next critical-path task. P2-05 (sandbox) is Person 2's: Ruthler agreed on 2026-11-25 ([handoff](../../HANDOFF_RUTHLER.md)). Person 1 launches the P2-12b sandbox review (different-reviewer rule); if Person 1 builds P2-05 under this fallback, Person 2 launches it instead.
-7. **Shared files:** `COMPETITION_CHECKLIST.md`, `PHASE_REPORTS.md` and `REQUIREMENTS_TRACKER.md` are edited only by the person closing the gate (see the tables below). Everyone else adds notes in their PR description.
+7. **Shared files:** `COMPETITION_CHECKLIST.md`, `PHASE_REPORTS.md` and `REQUIREMENTS_TRACKER.md` are edited only by the person closing the gate (see the tables below). Everyone else adds notes in their PR description. `pyproject.toml` and `uv.lock` are edited only by the lead (Person 1); anyone else requests a dependency in the PR description and gives the reason (13 §2 L5).
 
 ---
 
@@ -70,13 +70,14 @@ Walking skeleton of all four safety capabilities by G2 (D12): P2-14, P2-15, P2-1
 | P2-05 | Sandbox: **Docker only** (D13); worktree mounted read-only without `.git`, only size-capped tmpfs (`/tmp`, HOME) writable, `PYTHONDONTWRITEBYTECODE=1`, `-p no:cacheprovider`, limits, kill by container label. **Agreed by Ruthler (D15, 2026-11-25)**; Person 1 reviews (P2-12b) | **Person 2** | 2.0 |
 | P2-06a | ToolGate + policy engine v1 (incl. POL-23, minimal POL-09 import denylist on every model write) | Person 1 | 2.0 |
 | P2-06b | Repo tools (`repo_read`, `run_tests`, …) + host-git hardening (POL-22) | Person 2 | 1.0 |
+| P2-06c | Write-policy pack: minimal POL-06…10, POL-21 and the redactor (13 §2 L57) | Person 1 | 1.5 |
 | P2-07 | Fixture repo + S01 seeder + plain-text report | Person 2 | 1.0 |
 | P2-08 | Orchestrator: state machine, bounded loops, verification V1–V5 | Person 1 | 2.0 |
 | P2-09 | Local forge + commit/push/PR | Person 2 | 1.0 |
 | P2-10 | CLI v1 (`doctor`, `ingest`, `serve`, `status`, `stop`, `trace show`) | Person 2 | 0.5 |
 | P2-11 | Tests: unit, integration, live end-to-end S01 | Person 2 | 1.5 |
-| P2-12 | Independent review of orchestrator and ToolGate | **Person 2** (launches a fresh Opus reviewer) | 1.0 |
-| P2-12b | Independent review of the sandbox (different-reviewer rule) | **Person 1** (launches a fresh Opus reviewer); Person 2 instead if Person 1 built P2-05 (rule 6) | 0.5 |
+| P2-12 | Independent review of orchestrator and ToolGate, plus P2-04, P2-06c, P2-14, P2-16 and P2-19 (13 §2 L10) | **Person 2** (launches a fresh Opus reviewer) | 1.0 |
+| P2-12b | Independent review of the sandbox, plus P2-15 and P2-17 (different-reviewer rule; 13 §2 L10) | **Person 1** (launches a fresh Opus reviewer); Person 2 instead if Person 1 built P2-05 (rule 6) | 0.5 |
 | P2-13 | Fix findings, gate run, report, tag `phase-2-pass` | Person 1 | 1.0 |
 | P2-14 | Skeleton: policy decisions with rule IDs in the trace | Person 1 | 0.5 |
 | P2-15 | Skeleton: minimal live event page, with the T-03/T-18 protections from its first version (`textContent` only, strict CSP, no token in page JS, Host allowlist, cookie auth; HOST-01) | Person 2 | 1.5 |
@@ -165,8 +166,8 @@ Counts are tasks in Phases 2–6 in the tables above; joint tasks (P6-09, P6-10)
 
 | | Person 1 | Person 2 | Joint |
 |---|---|---|---|
-| Tasks in Phases 2–6 (62 in all) | 30 | 30 | 2 (P6-09, P6-10) |
-| Est. (h), sum — planning estimate | 51.0 | 55.0 | 1.0 |
+| Tasks in Phases 2–6 (63 in all) | 31 | 30 | 2 (P6-09, P6-10) |
+| Est. (h), sum — planning estimate | 52.5 | 55.0 | 1.0 |
 
 | | Person 1 | Person 2 |
 |---|---|---|
