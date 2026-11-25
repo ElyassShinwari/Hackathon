@@ -104,3 +104,28 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
 **NEXT ACTION**
 - Elyass: confirm H1 registration; create H2 (own workspace, workspace-scoped key in `.env` only, $150 monthly limit); run `gh auth login`; ask Ruthler to agree to D15 and approve the plan, to keep S17–S19 out of 10_SCENARIOS.md, and to leave the sandbox repo empty until T+0.
 - Lead (2026-11-26): P1-08 — re-read llms.txt and the published brief; reconcile the tracker and checklist; then close G1 if H1, H2, D15 and Person 2's tasks are done.
+
+### Phase 1 update — 2026-11-25, evening (Person 1)
+
+- **H1 done:** team registration confirmed (reported by Elyass Shinwari, 2026-11-25).
+- **Ruthler agreed** (reported by Elyass Shinwari, 2026-11-25):
+  - D15: the sandbox (P2-05) is Person 2's; Person 1 reviews it (P2-12b).
+  - The plan: D12–D16 and the P1-07 changes.
+  - S17–S19 stay outside the repository until P5-01 (hashes only, P2-20).
+  - The GitHub sandbox repo stays empty until T+0.
+- **Where it is recorded:** the agreements, Person 2's tasks, setup and specs are in `HANDOFF_RUTHLER.md`. Ruthler's own sign-off line (§9) is pending. J-07's open facts are closed (register §2).
+- **H2 in progress:** Person 1 reports having an Anthropic API key. It goes into `.env` only, never into chat or a commit (`git check-ignore -v .env` → `.git/info/exclude:9:.env`). The dedicated workspace, workspace-scoped key and $150 monthly limit are still to be confirmed in the Console.
+- **Still open for the next sync:**
+  - 11 rule 5: Phase 5 staffing during Person 2's sleep window, and Person 1's 34 h awake stretch.
+  - How Ruthler's name appears in copyright lines (C-23; source headers need it from the first commit after kickoff).
+
+**NEXT ACTION** (replaces the one above)
+- **Ruthler:** start at `HANDOFF_RUTHLER.md`.
+  - Add the sign-off line (§9).
+  - P1-04 and P1-06 by 2026-11-26; P1-01 together with P1-08 on 2026-11-26.
+  - H3 and H5 before kickoff.
+- **Elyass:**
+  - Finish H2: a workspace-scoped key in SENTINEL's own workspace, stored in `.env` only, with the $150 monthly limit.
+  - Run `gh auth login`.
+  - Make sure Ruthler has access to this repo and, once H2 exists, to the Console organization.
+- **Lead (2026-11-26):** run P1-08 with Person 2's draft. Close G1 and tag `phase-1-pass` once Person 2's P1-01, P1-04 and P1-06 are merged (H2 counts as scheduled until it is due on 2026-11-27).
