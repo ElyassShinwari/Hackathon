@@ -2,7 +2,7 @@
 
 > From bug report to verified fix — or a clear, evidence-backed stop.
 
-SENTINEL is our entry for **Agentware 2026** (Developer Workflow track): an autonomous agent that turns incoming bug reports — emails, issue pages, documents, call transcripts — and failed CI builds into a reproduced, fixed and test-verified pull request. When it cannot do that safely, it stops and explains why.
+SENTINEL is our entry for **Agentware 2026** (Developer Workflow track): an autonomous agent that turns incoming bug reports — emails, issue pages, documents, call transcripts — into a reproduced, fixed and test-verified pull request (failed CI builds are a planned later input). When it cannot do that safely, it stops and explains why.
 
 ## Status: pre-kickoff planning
 

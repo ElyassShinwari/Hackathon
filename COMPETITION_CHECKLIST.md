@@ -6,7 +6,7 @@ Last reconciled: **2026-11-23 — Phase 0 (pre-kickoff planning)**.
 ## Requirements monitoring
 - [x] Review all currently published official requirements — REQUIREMENTS_TRACKER.md (llms.txt + homepage, 2026-11-23; homepage gaps cross-checked against llms.txt)
 - [x] Identify requirements still missing or awaiting clarification — tracker rows R-26, R-27, R-28
-- [ ] Check for updates at the beginning of each phase — recurring
+- [ ] Check for updates at the beginning of each phase — recurring; Phase 1: llms.txt re-read 2026-11-25 (during P1-02), no change — docs/reviews/P1-02_judge_review.md header
 - [ ] Incorporate newly published requirements — brief due 2026-11-26
 - [ ] Update the architecture when necessary
 - [ ] Update this checklist when requirements change
@@ -116,14 +116,14 @@ Last reconciled: **2026-11-23 — Phase 0 (pre-kickoff planning)**.
 - [x] Product idea comparison completed — docs/plan/01_STRATEGY.md §2–3 (5 candidates, weighted matrix)
 - [x] Project concept selected — SENTINEL: reports + CI (team decision 2026-11-23)
 - [ ] Real problem validated — sources pending (P1-04)
-- [ ] Autonomous workflow defined — draft 02 §4; awaiting independent review (P1-02)
-- [ ] Tool integrations defined — draft 03 §6 and §9; awaiting review
-- [ ] Safety boundaries defined — draft 04; awaiting review (P1-03)
-- [ ] Architecture approved — awaiting reviews and the team's approval
-- [ ] Feasibility evaluated — draft 01 §3 and 06 time budgets; awaiting review
-- [ ] Judge setup path designed — draft 02 §11
-- [ ] Development tasks prioritised — draft 06
-- [ ] Independent review completed — P1-02, P1-03
+- [x] Autonomous workflow defined — docs/plan/02_PRODUCT_SPEC.md §4–§7 and docs/plan/03_ARCHITECTURE.md §4–§5; reviewed (docs/reviews/P1-02_judge_review.md), integrated (P1-07), verified (docs/reviews/P1-07V_verification.md)
+- [x] Tool integrations defined — docs/plan/03_ARCHITECTURE.md §6 (tool catalogue incl. read_work_item) and §9 (forges); reviewed P1-02/P1-03; verified P1-07V
+- [x] Safety boundaries defined — docs/plan/04_SAFETY_DESIGN.md (POL-01…POL-27, decisions D13/D14) and 03 §3.1 ToolGate; threat review docs/reviews/P1-03_threat_model_review.md integrated; P1-07V: all critical findings resolved
+- [ ] Architecture approved — reviews done and integrated; Person 1 approved decisions D12–D16 (00 §3) on 2026-11-25; Person 2's approval and D15 agreement pending
+- [x] Feasibility evaluated — docs/plan/06_PHASE_PLANS.md Est. (h) per task with critical path per phase; scope thinned after judge finding J-01 (decision D12)
+- [x] Judge setup path designed — docs/plan/02_PRODUCT_SPEC.md §11 (Docker required for live runs, labelled replay, judge profile; D13, J-13)
+- [x] Development tasks prioritised — docs/plan/06_PHASE_PLANS.md and docs/plan/11_TEAM_SPLIT.md (owner and estimate per task; thin P0, D12)
+- [x] Independent review completed — docs/reviews/P1-02_judge_review.md, docs/reviews/P1-03_threat_model_review.md; integration verified by docs/reviews/P1-07V_verification.md (G1 condition 'critical findings resolved': MET)
 
 ## Phase 2 — Core autonomous engine
 - [ ] Runtime architecture implemented

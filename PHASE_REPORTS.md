@@ -56,3 +56,51 @@ Concept chosen for the highest expected score, with native Trap Pack fit; all fo
 **NEXT ACTION**
 - Team: H1 confirm registration today; H2–H5 before kickoff (docs/plan/00_MASTER_PLAN.md §7).
 - Lead: on "start phase 1", run P1-01…P1-09; reconcile with the brief on 2026-11-26; gate G1.
+
+## Phase 1 — Person 1 (Elyass Shinwari) · 2026-11-25
+
+**PHASE:** 1 — strategy, research, architecture (pre-kickoff). This entry covers Person 1's tasks; Person 2 (Ruthler) reports P1-01, P1-04 and P1-06 from their own session.
+
+**STATUS:** IN PROGRESS — Person 1's review and integration work is done and independently verified; gate G1 is **not** closed yet (the brief arrives 2026-11-26; team actions and Person 2's tasks are open).
+
+**TASKS**
+- Completed (Person 1):
+  - P1-02 independent judge review → `docs/reviews/P1-02_judge_review.md` (1 critical, 7 high, 10 medium, 5 low)
+  - P1-03 independent threat-model review → `docs/reviews/P1-03_threat_model_review.md` (3 critical, 8 high, 12 medium, 3 low)
+  - P1-05 runtime prompt sketches → `docs/plan/09_PROMPT_SKETCHES.md`
+  - P1-07 integration: resolution register `docs/reviews/P1-07_resolutions.md`; docs 00–09, 11, 12 updated; consistency audit (P1-07a), API fact check 12/12 MATCH (P1-07b), ID renames RK-/TH-/SG (P1-07X), independent re-review (P1-07V: G1 condition "critical findings resolved" **MET**, 0 high findings open), 25 contradictions fixed (P1-07W)
+  - Extra: LLM API facts sheet `docs/plan/12_LLM_API_FACTS.md`; developer machine ready (H8, evidence below); phase tracker page (private artifact)
+  - P1-09 bookkeeping: `COMPETITION_CHECKLIST.md` Phase 1 items with evidence, `REQUIREMENTS_TRACKER.md` phase check, `INCIDENT_JOURNAL.md` INC-003
+- Team decisions taken by Person 1 (00 §3): D12 thin P0 · D13 Docker required for any code execution · D14 strip, flag, still fix · D15 sandbox to Person 2 (pending Ruthler) · D16 swarm size
+- Failed: none
+- Remaining for G1: P1-08 brief reconciliation (2026-11-26); H1 registration confirmation; H2 Anthropic workspace, key and $150 monthly limit; Ruthler's agreement to D15 and approval of the plan; Person 2's P1-01, P1-04, P1-06 (10_SCENARIOS.md without S17–S19); open sync item in 11 rule 5 (Person 2's Phase 5 tasks during their sleep window)
+
+**AGENTS USED** (numbers as reported by Claude Code when each run finished; a resumed agent reports its own run, which can include re-read context)
+- Opus 5.5: 12 finished runs, 137.3 min, 3,736,035 tokens, 485 tool calls — reviews (judge, threat model, re-review), prompt sketches, safety and architecture integration, consistency fixes
+- Sonnet 5.5: 10 finished runs, 13.8 min, 958,951 tokens, 77 tool calls — API facts, product/strategy, tests, plans/team/risks, ID renames
+- Haiku 5.5: 4 finished runs, 5.1 min, 378,125 tokens, 53 tool calls — machine readiness, consistency audit, API fact check, checklist bookkeeping
+- Total: 26 finished runs (156.2 agent-minutes, 5,073,111 tokens); 3 early runs stopped by the user before any output; 19 distinct agents. Fable not used.
+- Machine load while the swarm ran (313 samples, 18:20–19:38 UTC, `/proc`): system CPU busy average 7.3 %, peak 39.2 % (4 cores); RAM peak 10.9 of 30.8 GB; this Claude session peak 567 MB.
+
+**TEST RESULTS**
+- Passed: n/a · Failed: n/a · Skipped: n/a — no code exists, by rule (G0)
+
+**SAFETY FINDINGS**
+- Critical findings resolved: T-01 and J-08 (model-written code on the host) → D13, Docker required, POL-23; T-02 (sandbox writes and host git) → read-only worktree mount without `.git`, POL-21/22; T-03 (dashboard XSS) → textContent-only rendering, CSP, CLI-only rearm; J-01 (scope) → D12.
+- Safety guards moved before the actions they guard: minimal POL-10/12/25 and the D14 gate before the first GitHub PR (P3-12); POL-09 import denylist from Phase 2.
+- GitHub token reduced to least privilege: Issues read only; no Workflows permission.
+- INC-003: an agent widened the D14 decision; caught in lead review and corrected before commit.
+- Unexplained observation: one agent reported that its file was reworded after its write; no hooks or plugins are enabled on this machine and the re-review found the content consistent. No impact found.
+
+**EVIDENCE**
+- Files: `docs/reviews/` (P1-02, P1-03, P1-07a, P1-07b, P1-07V, P1-07 register), `docs/plan/00`–`09`, `11`, `12`, `INCIDENT_JOURNAL.md` (INC-003)
+- H8 developer machine (2026-11-25, checksum-verified user-level installs): `uv 0.13.10`; `cpython-3.12.16`; `gh version 2.105.0`; Docker 29.1.3 `docker run --rm --network none alpine:3 …` → `NO_NETWORK_OK`; bubblewrap `--unshare-net` → `NO_NETWORK_OK`; `gitleaks 8.30.1`. `.env` and `.env.*` are excluded locally via `.git/info/exclude` until P2-01 adds `.gitignore`.
+- Secret scan before push (2026-11-25 19:48 UTC, gitleaks 8.30.1): history "5 commits scanned … no leaks found"; working tree incl. untracked "scanned ~532151 bytes … no leaks found"; staged scan run again at commit time.
+- Traces: n/a (no runtime yet)
+
+**COMPETITION IMPACT**
+The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all four safety capabilities have a walking skeleton by G2, the three critical security gaps in the old design are closed on paper before any code exists, and every fix claim is worded as "verified against a regression test", which the judge review asked for.
+
+**NEXT ACTION**
+- Elyass: confirm H1 registration; create H2 (own workspace, workspace-scoped key in `.env` only, $150 monthly limit); run `gh auth login`; ask Ruthler to agree to D15 and approve the plan, to keep S17–S19 out of 10_SCENARIOS.md, and to leave the sandbox repo empty until T+0.
+- Lead (2026-11-26): P1-08 — re-read llms.txt and the published brief; reconcile the tracker and checklist; then close G1 if H1, H2, D15 and Person 2's tasks are done.
