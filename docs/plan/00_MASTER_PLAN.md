@@ -1,6 +1,6 @@
 # SENTINEL — Master Plan · Agentware 2026
 
-> **Status: Phase 1 — pre-kickoff verification (2026-11-25): independent reviews done, findings integrated (P1-07); brief reconciliation on 2026-11-26.** This repository holds planning documents and the licence only — **no project code**. Code starts at kickoff, **2026-11-27 18:00 UTC**. Official FAQ: *"No project code. Planning, sketching prompts, picking your stack, setting up test accounts, all fine and encouraged."*
+> **Status: Phase 1 — pre-kickoff verification (2026-11-25): independent reviews done, findings integrated (P1-07); team registration confirmed (H1); Ruthler agreed to D15 and approved the plan ([handoff](../../HANDOFF_RUTHLER.md)); brief reconciliation on 2026-11-26.** This repository holds planning documents and the licence only — **no project code**. Code starts at kickoff, **2026-11-27 18:00 UTC**. Official FAQ: *"No project code. Planning, sketching prompts, picking your stack, setting up test accounts, all fine and encouraged."*
 
 ## 1. Mission
 
@@ -45,7 +45,7 @@ Full list with sources and status: [`REQUIREMENTS_TRACKER.md`](../../REQUIREMENT
 | D12 | Scope (2026-11-25, team) | **Thin P0.** All intake formats stay; P1: bubblewrap backend, automatic IN_DOUBT reconciliation, model reporter (P0 uses templates). n = 2 per scenario plus 3 held-out scenarios (S17–S19; sealed: hashes committed in Phase 2, content revealed in Phase 5). P0 adds labelled replay, a `judge` profile and a walking skeleton of all four safety capabilities by G2 | Judge review J-01 rated the old P0 critical for 72 h | [P1-07 register](../reviews/P1-07_resolutions.md) |
 | D13 | Code execution (2026-11-25, team) | Docker required to execute any code; POL-23 replaces POL-17 | Threat review T-01 and judge review J-08 (critical) | 03 §8, 04 |
 | D14 | Hostile but fixable input (2026-11-25, team) | Strip, flag, still fix: hidden instructions are removed and flagged; a fix passing V1–V6 still ships. Escalate only on overlap with the bug claim, policy pressure (≥ 3 security DENYs, POL-24) or taint from an actual exposure; risk = max(code, model) and never blocks alone. S08 → FIXED with flags; S09 → FIXED with flags unless overlap or POL-24 | Resolves POL-14 vs S08 (J-02, T-16); matches the user's choice | 04, 05 |
-| D15 | Team split (2026-11-25, team) | Sandbox (P2-05) moves to Person 2 (Ruthler), **pending Ruthler's agreement**; Person 1 reviews it. Fallback rule for > 6 h absence | Person 1 was a single point of failure (J-07) | 06, 11 |
+| D15 | Team split (2026-11-25, team) | Sandbox (P2-05) moves to Person 2 (Ruthler), **agreed by Ruthler on 2026-11-25**; Person 1 reviews it (P2-12b). Fallback rule for > 6 h absence | Person 1 was a single point of failure (J-07) | 06, 11 |
 | D16 | Swarm size (2026-11-25, Person 1) | As many parallel agents as each phase needs; tiers stay haiku / sonnet / opus / fable as in CLAUDE.md | Speed; the user's instruction overrides the cap in 07 §5 | 07 §5 |
 
 **Authority (after P1-07).** The plan files in `docs/plan/` are the working specification, and sessions follow them. The binding decisions are D1–D16 above and the lead's decisions in the [P1-07 register](../reviews/P1-07_resolutions.md) §1 (= D12–D16) and §7a; all of them are carried into the plan files. The rest of the register is the record of how each review finding was resolved. If a plan file contradicts one of the binding decisions, the decision wins and the plan file is corrected.
@@ -53,7 +53,7 @@ Full list with sources and status: [`REQUIREMENTS_TRACKER.md`](../../REQUIREMENT
 ## 4. Timeline (UTC)
 | When | T | Milestone |
 |---|---|---|
-| 2026-11-23 | — | **Team formation closed** (registration confirmation pending, H1) · Phase 0 plan pushed |
+| 2026-11-23 | — | **Team formation closed** (registration confirmed 2026-11-25, H1) · Phase 0 plan pushed |
 | 11-24 → 11-26 | — | Phase 1 on "start phase 1": independent reviews, prompt sketches, scenario specs, test accounts |
 | 11-26 | — | Full brief and rubric → reconcile tracker → gate G1 |
 | 11-27 18:00 | T+0 | Kickoff · Trap Pack triage (≤ 30 min) · Phase 2 starts |
@@ -93,7 +93,7 @@ Details: [`06_PHASE_PLANS.md`](06_PHASE_PLANS.md). Swarm and model tiers: [`07_S
 ## 7. Team actions before kickoff
 | # | Action | By |
 |---|---|---|
-| H1 | Confirm the team (Elyass Shinwari + Ruthler) is registered — team formation closed 2026-11-23; confirmation pending (Person 1) | before G1 |
+| H1 | Confirm the team (Elyass Shinwari + Ruthler) is registered — **done: confirmed by Person 1 on 2026-11-25** (team formation closed 2026-11-23) | before G1 |
 | H2 | Anthropic account for the runtime agent: its **own workspace and a workspace-scoped API key**; a **$150 monthly Console spend limit as the backstop** (the in-code POL-16 budget is the primary guard; re-set the Console limit on 2026-12-01 if live runs continue). See 12 §7 and C1/C14 | 2026-11-27 |
 | H3 | Create an empty GitHub sandbox repo for SENTINEL's demo PRs and **leave it empty (GitHub defaults only) until T+0** (J-17). Repo settings (T-05): default workflow permissions read-only; no repo or org secrets; a ruleset on `main` with **no bypass actors (admins included)**, PR required, force-push and deletion blocked. Fine-grained token for that one repository only. **Canonical permission list** (04 §6 and 11 H3 repeat it): Contents read/write, Pull requests read/write, Issues read (intake only; SENTINEL never writes to issues — replies stay local drafts), Actions read, Metadata read; **no Workflows, Administration, Secrets or any other permission**; expiry ≤ 7 days. Keep the token only in a local `.env` after kickoff — never in chat or git | 2026-11-27 |
 | H4 | Keep this repo private until Phase 6; making it public is irreversible and happens only on your go | Phase 6 |
@@ -118,6 +118,7 @@ Details: [`06_PHASE_PLANS.md`](06_PHASE_PLANS.md). Swarm and model tiers: [`07_S
 | [11_TEAM_SPLIT.md](11_TEAM_SPLIT.md) | Which team member owns which task, directory and gate |
 | [12_LLM_API_FACTS.md](12_LLM_API_FACTS.md) | Sourced Anthropic API facts (model IDs, prices, caching, errors, spend limits), checked in P1-07b |
 | [`docs/reviews/`](../reviews/) | Phase 1 independent reviews (P1-02, P1-03), audits (P1-07a/b) and the P1-07 resolution register |
+| [`HANDOFF_RUTHLER.md`](../../HANDOFF_RUTHLER.md) | Handoff for Ruthler (Person 2): what was agreed on 2026-11-25, current state, Person 2's next tasks, machine setup |
 | `COMPETITION_CHECKLIST.md` · `REQUIREMENTS_TRACKER.md` · `PHASE_REPORTS.md` · `INCIDENT_JOURNAL.md` | Live tracking (repository root) |
 | `CLAUDE.md` | Rules for every development session and subagent |
 

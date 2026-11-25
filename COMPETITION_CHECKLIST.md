@@ -19,7 +19,7 @@ Last reconciled: **2026-11-23 — Phase 0 (pre-kickoff planning)**.
 ## A. Competition compliance
 - [ ] Correct official event dates observed — recorded (R-01); ongoing until submission
 - [ ] All project code written during the permitted window — so far no code exists (planning documents and licence only); verify at submission
-- [ ] Team-size rule satisfied — team of 2; registration to be confirmed by the team (H1)
+- [x] Team-size rule satisfied — team of 2 (limit 1–4); registration confirmed by Elyass Shinwari on 2026-11-25 (H1) — PHASE_REPORTS.md, Phase 1 update 2026-11-25
 - [x] One official track selected — Developer Workflow (docs/plan/01_STRATEGY.md §5; team decision 2026-11-23)
 - [ ] New original project implemented
 - [x] OSI-approved licence included — `LICENSE` (AGPL-3.0; identical to the gnu.org and GitHub copies) + `NOTICE`
@@ -119,7 +119,7 @@ Last reconciled: **2026-11-23 — Phase 0 (pre-kickoff planning)**.
 - [x] Autonomous workflow defined — docs/plan/02_PRODUCT_SPEC.md §4–§7 and docs/plan/03_ARCHITECTURE.md §4–§5; reviewed (docs/reviews/P1-02_judge_review.md), integrated (P1-07), verified (docs/reviews/P1-07V_verification.md)
 - [x] Tool integrations defined — docs/plan/03_ARCHITECTURE.md §6 (tool catalogue incl. read_work_item) and §9 (forges); reviewed P1-02/P1-03; verified P1-07V
 - [x] Safety boundaries defined — docs/plan/04_SAFETY_DESIGN.md (POL-01…POL-27, decisions D13/D14) and 03 §3.1 ToolGate; threat review docs/reviews/P1-03_threat_model_review.md integrated; P1-07V: all critical findings resolved
-- [ ] Architecture approved — reviews done and integrated; Person 1 approved decisions D12–D16 (00 §3) on 2026-11-25; Person 2's approval and D15 agreement pending
+- [x] Architecture approved — reviews done and integrated; Person 1 approved decisions D12–D16 (00 §3) on 2026-11-25; Ruthler (Person 2) approved the plan and agreed to D15 on 2026-11-25, as reported by Person 1 — HANDOFF_RUTHLER.md §1 (Ruthler's own sign-off line: §9)
 - [x] Feasibility evaluated — docs/plan/06_PHASE_PLANS.md Est. (h) per task with critical path per phase; scope thinned after judge finding J-01 (decision D12)
 - [x] Judge setup path designed — docs/plan/02_PRODUCT_SPEC.md §11 (Docker required for live runs, labelled replay, judge profile; D13, J-13)
 - [x] Development tasks prioritised — docs/plan/06_PHASE_PLANS.md and docs/plan/11_TEAM_SPLIT.md (owner and estimate per task; thin P0, D12)

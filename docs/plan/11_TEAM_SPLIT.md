@@ -5,7 +5,7 @@ Two people, two Claude Code sessions, one `main`. This file assigns every task i
 | | **Person 1** — "Engine & Safety" | **Person 2** — "Inputs, Outputs & Proof" |
 |---|---|---|
 | Owns | What the agent *thinks and is allowed to do*: contracts, orchestrator, LLM client, prompts, ToolGate/policy, kill switch | What goes *in* and comes *out*, and the proof it works: intake, sandbox (D15), fixtures/scenarios, forge (local + GitHub), CLI, dashboard, audit, Trap Pack, docs, video |
-| Directories | `src/sentinel/domain/` · `orchestrator/` · `llm/` · `tools/` (gate) · `policy/` · `killswitch/` · `prompts/` | `src/sentinel/intake/` · `forge/` · `sandbox/` (D15, pending Ruthler's agreement) · `tools/` (repo tools) · `storage` · `audit/` · `monitor/` · `report/` (P0 report templates, P3-06b) · `cli.py` · `fixtures/` · `trap_pack/` · `traces/` · README / AGENT.md / SAFETY.md |
+| Directories | `src/sentinel/domain/` · `orchestrator/` · `llm/` · `tools/` (gate) · `policy/` · `killswitch/` · `prompts/` | `src/sentinel/intake/` · `forge/` · `sandbox/` (D15, agreed 2026-11-25) · `tools/` (repo tools) · `storage` · `audit/` · `monitor/` · `report/` (P0 report templates, P3-06b) · `cli.py` · `fixtures/` · `trap_pack/` · `traces/` · README / AGENT.md / SAFETY.md |
 | Integrator role | **Merges to `main`** and runs the gate checks | Reviews Person 1's safety-critical code (with a fresh Opus agent); Person 1 reviews the sandbox |
 
 **Why this split:** the two halves meet at one interface (the contracts in `domain/`), so the two sessions rarely touch the same file. Safety-critical code sits on one side and gets reviewed by the other, which satisfies the "different reviewer" rule in `CLAUDE.md`.
@@ -24,7 +24,7 @@ Two people, two Claude Code sessions, one `main`. This file assigns every task i
    - Phase 3: Person 1 is awake T+12 → T+14 and T+20 → T+27. P3-05 and P3-06a therefore start at T+12 (P3-05 builds on the P2-02 contract, 06); P3-02 and P3-08 start at T+20, P3-12 follows P3-02, and P3-11 ends ≈ T+25.5, about 1.5 h before G3. Person 2 merges while Person 1 sleeps (rule 3) and closes G3 after waking at T+26; P3-10 runs T+26 → T+27.5 and is not a G3 condition.
    - Phase 4: Person 1's P4-01, P4-02 and P4-05 run in parallel T+27 → T+30, before the T+32 sleep; P4-10 runs T+38 → T+40.5, before G4 at T+43.
    - Phase 5 (**open, decide at the next sync; also note that this plan keeps Person 1 awake from T+38 to T+72 (34 h), so add a rest window for Person 1 in Phase 6 if the work allows (P1-07V G-c)**): Person 2 sleeps T+44 → T+50 while owning P5-02, P5-03 and P5-05, so G5 would slip to ≈ T+57. Either Person 1 starts the P5-02 and P5-03 runs from Person 2's prepared commands and launches the fresh P5-05 judge in that window (G5 stays at T+53), or G5 moves into the contingency.
-6. **D15 fallback.** If either person is unavailable for more than 6 h, the other takes over merging and that person's next critical-path task. P2-05 (sandbox) is **pending Ruthler's agreement** at the next sync; until agreed it stays with Person 1, and Person 2 then launches the P2-12b sandbox review (different-reviewer rule).
+6. **D15 fallback.** If either person is unavailable for more than 6 h, the other takes over merging and that person's next critical-path task. P2-05 (sandbox) is Person 2's: Ruthler agreed on 2026-11-25 ([handoff](../../HANDOFF_RUTHLER.md)). Person 1 launches the P2-12b sandbox review (different-reviewer rule); if Person 1 builds P2-05 under this fallback, Person 2 launches it instead.
 7. **Shared files:** `COMPETITION_CHECKLIST.md`, `PHASE_REPORTS.md` and `REQUIREMENTS_TRACKER.md` are edited only by the person closing the gate (see the tables below). Everyone else adds notes in their PR description.
 
 ---
@@ -35,7 +35,7 @@ Est. (h) for P1-xx tasks: planning estimate, same numbers as [06](06_PHASE_PLANS
 
 | ID | Task | Owner | Due | Est. (h) — planning estimate |
 |---|---|---|---|---|
-| H1 | Confirm team registration (team formation closed 2026-11-23; confirmation pending) | **Person 1** | before G1 | 0.2 |
+| H1 | Confirm team registration (team formation closed 2026-11-23) — **done 2026-11-25** | **Person 1** | before G1 | 0.2 |
 | H2 | Anthropic account for SENTINEL: **own workspace and a workspace-scoped API key** (C14); **$150 monthly Console spend limit as a backstop** (the monthly limit is not a per-run guard; the in-code POL-16 budget is the primary guard); re-set the Console limit on 2026-12-01 if live runs continue (C1) | **Person 1** | 11-27 | 0.5 |
 | H3 | GitHub sandbox repo, **left empty (GitHub defaults only) until T+0** (J-17; part of gate G0), + fine-grained token + branch protection. Repo settings (T-05): default workflow permissions read-only; workflows declare `permissions: contents: read`; no repo or org secrets; ruleset on `main` with no bypass actors (admins included), force-push and deletion blocked. Token (T-05; canonical list in 00 §7 H3): that one repository only; Contents read/write, Pull requests read/write, Issues read (intake only; SENTINEL never writes to issues — replies stay local drafts), Actions read, Metadata read; **no Workflows, Administration, Secrets or any other permission**; expiry ≤ 7 days; `doctor` prints permission names only | **Person 2** | 11-27 | 1.0 |
 | H4 | Keep this repo private until Phase 6; making it public is irreversible and happens only on a joint go (P6-09) | **both** (Person 1 holds the rule; both agree before any change) | standing rule until Phase 6 | 0 |
@@ -52,7 +52,7 @@ Est. (h) for P1-xx tasks: planning estimate, same numbers as [06](06_PHASE_PLANS
 | P1-07 | Integrate review findings into the docs | Person 1 | 11-26 | 2.0 |
 | P1-08 | Reconcile the full brief and rubric (published 11-26) | **both** — Person 2 reads and drafts, Person 1 approves | 11-26 | 1.0 |
 | P1-09 | Phase 1 report, checklist, push | Person 1 | 11-26 | 0.5 |
-| — | **Agree D15:** Ruthler confirms taking the sandbox (P2-05) | **both** | next sync, before 11-27 | 0.2 |
+| — | **Agree D15:** Ruthler confirms taking the sandbox (P2-05) — **done 2026-11-25** | **both** | next sync, before 11-27 | 0.2 |
 
 ---
 
@@ -67,7 +67,7 @@ Walking skeleton of all four safety capabilities by G2 (D12): P2-14, P2-15, P2-1
 | P2-02 | Contracts: domain models + interfaces | Person 1 | 1.0 |
 | P2-03 | Storage (SQLite) + event bus + audit writer | Person 2 | 1.5 |
 | P2-04 | LLM client (routing, retries, cost, caching, scripted model) | Person 1 | 2.0 |
-| P2-05 | Sandbox: **Docker only** (D13); worktree mounted read-only without `.git`, only size-capped tmpfs (`/tmp`, HOME) writable, `PYTHONDONTWRITEBYTECODE=1`, `-p no:cacheprovider`, limits, kill by container label. **Pending Ruthler's agreement (D15)**; Person 1 reviews (P2-12b) | **Person 2** | 2.0 |
+| P2-05 | Sandbox: **Docker only** (D13); worktree mounted read-only without `.git`, only size-capped tmpfs (`/tmp`, HOME) writable, `PYTHONDONTWRITEBYTECODE=1`, `-p no:cacheprovider`, limits, kill by container label. **Agreed by Ruthler (D15, 2026-11-25)**; Person 1 reviews (P2-12b) | **Person 2** | 2.0 |
 | P2-06a | ToolGate + policy engine v1 (incl. POL-23, minimal POL-09 import denylist on every model write) | Person 1 | 2.0 |
 | P2-06b | Repo tools (`repo_read`, `run_tests`, …) + host-git hardening (POL-22) | Person 2 | 1.0 |
 | P2-07 | Fixture repo + S01 seeder + plain-text report | Person 2 | 1.0 |

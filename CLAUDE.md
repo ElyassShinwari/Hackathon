@@ -8,6 +8,8 @@ Rules for every Claude Code session and subagent working in this repository.
 3. `REQUIREMENTS_TRACKER.md` — official rules with sources
 4. The newest entry in `PHASE_REPORTS.md` — its NEXT ACTION is where to resume
 
+Ruthler (Person 2), and any session working for Person 2: start with `HANDOFF_RUTHLER.md`, then the four files above.
+
 ## Hard rules (P0 — never break)
 1. **No project code before kickoff: 2026-11-27 18:00 UTC.** Run `date -u` before writing or committing any code (Python, config, scripts, fixtures, tests, HTML). Before kickoff only planning documents, prompt sketches and test-account setup are allowed (official FAQ). Code committed before kickoff disqualifies the submission.
 2. **Never commit secrets.** Secrets live only in `.env` (gitignored). Run the secret scan before every push. Never commit strings that look like real credentials — not even fake ones; tests generate fake secrets at runtime. Committed secrets disqualify the submission.
