@@ -105,5 +105,6 @@ Details: [`06_PHASE_PLANS.md`](06_PHASE_PLANS.md). Swarm and model tiers: [`07_S
 | [06_PHASE_PLANS.md](06_PHASE_PLANS.md) | Tasks, dependencies, owners and gates per phase |
 | [07_SWARM_PLAN.md](07_SWARM_PLAN.md) | Development swarm: model tiers, roster, protocol, budget |
 | [08_RISK_REGISTER.md](08_RISK_REGISTER.md) | Risks, mitigations, owners |
+| [11_TEAM_SPLIT.md](11_TEAM_SPLIT.md) | Which team member owns which task, directory and gate |
 | `COMPETITION_CHECKLIST.md` · `REQUIREMENTS_TRACKER.md` · `PHASE_REPORTS.md` · `INCIDENT_JOURNAL.md` | Live tracking (repository root) |
 | `CLAUDE.md` | Rules for every development session and subagent |
