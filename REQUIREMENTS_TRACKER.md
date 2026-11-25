@@ -1,6 +1,7 @@
 # Requirements Tracker
 
 Last full review: **2026-11-23** (Phase 0). Re-check at the start of every phase and on 2026-11-26 when the full brief is published.
+Phase 1 check: **2026-11-25** — https://agentwarehack.com/llms.txt re-read during P1-02 (Person 1 session): matches R-01…R-33, no change; R-26 (full brief) still unpublished. Evidence: docs/reviews/P1-02_judge_review.md (header, "Official rules").
 
 **Sources**
 | Key | Source | Retrieved |

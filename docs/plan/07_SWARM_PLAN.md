@@ -52,15 +52,15 @@ Both are disclosed separately in AGENT.md.
 7. **Verify** — the lead re-runs the acceptance commands; checklist items flip to `[x]` only with evidence.
 8. **Report** — `PHASE_REPORTS.md` entry, commit, push, tag.
 
-Tools: the Agent tool (`model`, `isolation: "worktree"`); SendMessage to continue an existing agent rather than starting a new one; the Workflow tool for deterministic fan-outs (e.g. Phase 5 measurement runs with per-result verification) within the ≤ 10-agent guideline; Bash for tests and git.
+Tools: the Agent tool (`model`, `isolation: "worktree"`); SendMessage to continue an existing agent rather than starting a new one; the Workflow tool for deterministic fan-outs (e.g. Phase 5 measurement runs with per-result verification); Bash for tests and git.
 
 ## 5. Concurrency and budget
-- At most 4 implementers in parallel plus 2 reviewers; at most 10 agent instances per phase.
+- ~~At most 4 implementers in parallel plus 2 reviewers; at most 10 agent instances per phase.~~ **Superseded by D16 (2026-11-25):** as many parallel agents as each phase needs, as long as each agent owns distinct files and the model tiers in §2 are kept. Actual counts still go into every phase report.
 - Follow-ups go to the existing agent (SendMessage) instead of a new one.
 - Opus reviews only safety-critical code; other reviews run at Sonnet.
 - Fable: at most 2 uses in the whole event.
 - Token use per task is taken from the Agent tool results and recorded in each phase report.
-- Runtime API spend (the product's own model calls) needs the team's approval: proposal $150 hard limit (03 §7).
+- Runtime API spend (the product's own model calls) needs the team's approval: a $150 monthly Console spend limit as the backstop, with the in-code POL-16 budget as the primary guard (03 §7, 12 §7, C1).
 
 ## 6. Planned agent instances per phase
 | Phase | Haiku 5.5 | Sonnet 5.5 | Opus 5.5 | Fable 5.2 | Notes |
@@ -81,3 +81,6 @@ Planned counts, not limits; actual counts go into the phase reports.
 3. Still failing → the lead takes it over or rescopes (P2 items are cut first).
 
 An agent's claim is never accepted as completion — only passing commands and evidence are.
+
+## Changes in P1-07 (2026-11-25)
+P1-07W consistency fixes: C-25 (§4: the superseded "≤ 10-agent guideline" phrase removed; D16 applies, §5).

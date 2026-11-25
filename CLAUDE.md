@@ -35,8 +35,8 @@ Rules for every Claude Code session and subagent working in this repository.
 - Python ≥ 3.11 (develop on 3.12), managed with `uv`; `ruff`; `pytest`; `src/sentinel/` layout.
 - Every source file starts with `SPDX-License-Identifier: AGPL-3.0-only` and `Copyright (C) 2026 Elyass Shinwari and Ruthler`.
 - Shared contracts (domain models, interfaces) are owned by the lead; a subagent edits only the files listed in its brief.
-- Every action of the runtime agent goes through the ToolGate (kill → budget → state allowlist → policy → audit). Never add a bypass.
-- Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Every action of the runtime agent goes through the ToolGate (log request → kill → budget → state allowlist → policy → log decision, failing closed → kill re-check → execute). Forge and sandbox calls need a gate-issued single-use permit. Never add a bypass.
+- Commits use the local git identity only (`git config user.name`/`user.email`). No Claude or AI co-author or attribution lines in commit messages or PR descriptions.
 
 ## If context is lost
 Read the four files above, run `git log --oneline -20`, and continue from the newest NEXT ACTION in `PHASE_REPORTS.md`.
