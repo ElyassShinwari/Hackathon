@@ -21,7 +21,7 @@ Ruthler (Person 2), and any session working for Person 2: start with `HANDOFF_RU
 8. **Phase 7 (video) starts only on the user's explicit instruction.**
 
 ## Phase workflow
-- The user starts phases ("start phase N"). Inside a phase, do not stop to ask, except for: credentials, spending beyond the approved budget, irreversible external actions (making the repo public, submitting), a material change of the product, Phase 7.
+- The user starts phases ("start phase N"). Inside a phase, do not stop to ask, except for: credentials, spending beyond the approved budget, irreversible external actions (making the repo public, submitting), a material change of the product, Phase 7. Under D17, Person 1's session does not stop even for these. It never does them without the user: it adds them to one question list, asked at the end, and continues with all other work.
 - At the start of every phase, re-read https://agentwarehack.com/llms.txt and log any change in `REQUIREMENTS_TRACKER.md`.
 - Each phase: task list (`docs/plan/06_PHASE_PLANS.md`) → swarm (`docs/plan/07_SWARM_PLAN.md`) → implement in worktrees → independent review → lead merges → full test suite → update checklist and tracker → `PHASE_REPORTS.md` entry → commit and push to `main` → tag `phase-N-pass`.
 - `main` stays green: push only after tests and the secret scan pass.
@@ -35,7 +35,7 @@ Ruthler (Person 2), and any session working for Person 2: start with `HANDOFF_RU
 
 ## Engineering conventions (from kickoff)
 - Python ≥ 3.11 (develop on 3.12), managed with `uv`; `ruff`; `pytest`; `src/sentinel/` layout.
-- Every source file starts with `SPDX-License-Identifier: AGPL-3.0-only` and `Copyright (C) 2026 Elyass Shinwari and Ruthler`.
+- Every source file starts with `SPDX-License-Identifier: AGPL-3.0-only` and `Copyright (C) 2026 Elyass Shinwari and Ruthler`. Scope and exemptions: `docs/plan/13_PHASE2_KICKOFF.md` §2 L2. No headers go inside `fixtures/`, `traces/` or `trap_pack/`, because a header would change the test inputs.
 - Shared contracts (domain models, interfaces) are owned by the lead; a subagent edits only the files listed in its brief.
 - Every action of the runtime agent goes through the ToolGate (log request → kill → budget → state allowlist → policy → log decision, failing closed → kill re-check → execute). Forge and sandbox calls need a gate-issued single-use permit. Never add a bypass.
 - Commits use the local git identity only (`git config user.name`/`user.email`). No Claude or AI co-author or attribution lines in commit messages or PR descriptions.

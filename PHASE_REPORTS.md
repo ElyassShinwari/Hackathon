@@ -113,7 +113,7 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
   - The plan: D12–D16 and the P1-07 changes.
   - S17–S19 stay outside the repository until P5-01 (hashes only, P2-20).
   - The GitHub sandbox repo stays empty until T+0.
-- **Where it is recorded:** the agreements, Person 2's tasks, setup and specs are in `HANDOFF_RUTHLER.md`. Ruthler's own sign-off line (§9) is pending. J-07's open facts are closed (register §2).
+- **Where it is recorded:** the agreements, Person 2's tasks, setup and specs are in `HANDOFF_RUTHLER.md`. Ruthler's own sign-off line (now §10) is pending. J-07's open facts are closed (register §2).
 - **H2 in progress:** Person 1 reports having an Anthropic API key. It goes into `.env` only, never into chat or a commit (`git check-ignore -v .env` → `.git/info/exclude:9:.env`). The dedicated workspace, workspace-scoped key and $150 monthly limit are still to be confirmed in the Console.
 - **Still open for the next sync:**
   - 11 rule 5: Phase 5 staffing during Person 2's sleep window, and Person 1's 34 h awake stretch.
@@ -121,7 +121,7 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
 
 **NEXT ACTION** (replaces the one above)
 - **Ruthler:** start at `HANDOFF_RUTHLER.md`.
-  - Add the sign-off line (§9).
+  - Add the sign-off line (now §10).
   - P1-04 and P1-06 by 2026-11-26; P1-01 together with P1-08 on 2026-11-26.
   - H3 and H5 before kickoff.
 - **Elyass:**
@@ -129,3 +129,29 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
   - Run `gh auth login`.
   - Make sure Ruthler has access to this repo and, once H2 exists, to the Console organization.
 - **Lead (2026-11-26):** run P1-08 with Person 2's draft. Close G1 and tag `phase-1-pass` once Person 2's P1-01, P1-04 and P1-06 are merged (H2 counts as scheduled until it is due on 2026-11-27).
+
+### Phase 1 update — 2026-11-26, night (Person 1)
+
+- **D17, the user's standing instruction (2026-11-25):** Person 1's session runs the phases one after another without check-ins. Questions are collected for the end (13 §7); otherwise the session takes the safest option and records it. Phase 7 and P6-09 still need the user's go.
+- **H2 corrected:**
+  - The value in `.env` is not an Anthropic API key: the API returned 401 on 2026-11-25. The check never printed the value.
+  - H2 is open, and the user set it aside for now.
+  - Deadline: target T+7.5, latest T+8.5. Without a key, G2 stays BLOCKED (13 §3e, L8).
+- **Kickoff kit:** `docs/plan/13_PHASE2_KICKOFF.md`.
+  - **Contents:** 68 lead decisions, the T+0 runbook, and briefs for P2-01, 02, 04, 06a, 06c (new), 08, 13, 14, 16 and 19.
+  - **Drafting:** 4 agent runs, 3 on Opus and 1 on Sonnet: 85.6 agent-minutes, 1,514,528 tokens and 151 tool calls, as reported by Claude Code.
+  - **Plan files:** corrected in the same commit (see "Changes" in 13). P2-06c raises the Phase 2 sum to 27.0 h; the critical path is unchanged.
+- **Scheduled in this session:**
+  - the P1-08 brief watch, every 3 h;
+  - pre-kickoff preparation, 2026-11-27 17:12 UTC;
+  - the Phase 2 start, 2026-11-27 18:04 UTC.
+
+  These jobs live only in this session: they stop if Claude Code is closed or the computer sleeps.
+
+**NEXT ACTION** (replaces the one above)
+- **Lead (automatic):**
+  - P1-08 when the brief is published, then G1;
+  - the pre-kickoff checks at 17:12 UTC on 27 Nov;
+  - at kickoff, Phase 2 from 13 §3.
+- **User:** the 13 §7 questions, asked at the end. The H2 key has a deadline of T+7.5.
+- **Ruthler:** `HANDOFF_RUTHLER.md`; §9 lists the new decisions that affect Person 2.
