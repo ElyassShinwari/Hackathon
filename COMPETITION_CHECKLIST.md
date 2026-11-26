@@ -1,13 +1,13 @@
 # Competition Checklist
 
 Legend: `[ ]` not completed · `[x]` completed **and** independently verified (evidence linked) · `[!]` blocked or failed.
-Last reconciled: **2026-11-23 — Phase 0 (pre-kickoff planning)**.
+Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 
 ## Requirements monitoring
 - [x] Review all currently published official requirements — REQUIREMENTS_TRACKER.md (llms.txt + homepage, 2026-11-23; homepage gaps cross-checked against llms.txt)
-- [x] Identify requirements still missing or awaiting clarification — tracker rows R-26, R-27, R-28
+- [x] Identify requirements still missing or awaiting clarification — tracker rows R-26, R-27, R-28 (all three answered by the brief on 2026-11-26; what stays open is listed under "Still open after the brief" in REQUIREMENTS_TRACKER.md)
 - [ ] Check for updates at the beginning of each phase — recurring; Phase 1: llms.txt re-read 2026-11-25 (during P1-02), no change — docs/reviews/P1-02_judge_review.md header
-- [ ] Incorporate newly published requirements — brief due 2026-11-26
+- [x] Incorporate newly published requirements — brief published 2026-11-26 and reconciled (P1-08): REQUIREMENTS_TRACKER.md rows marked "P1-08", new rows R-34…R-39, BRIEF source sha256 `3e9d2557…569b4`; plan change in docs/plan/02_PRODUCT_SPEC.md §10 (kill switch inside the video)
 - [ ] Update the architecture when necessary
 - [ ] Update this checklist when requirements change
 - [ ] Create implementation tasks for new requirements
@@ -98,7 +98,7 @@ Last reconciled: **2026-11-23 — Phase 0 (pre-kickoff planning)**.
 - [ ] AGENT.md
 - [ ] SAFETY.md
 - [ ] .env.example
-- [ ] .agentware.toml (if required — R-28)
+- [ ] .agentware.toml — track and one-line pitch; in the brief's advisory layout (R-28)
 - [x] LICENSE — AGPL-3.0 + NOTICE
 - [ ] Source code
 - [ ] Automated tests

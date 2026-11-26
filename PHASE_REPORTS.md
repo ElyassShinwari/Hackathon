@@ -159,3 +159,22 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
   - at kickoff, Phase 2 from 13 §3.
 - **User:** the 13 §7 questions, asked at the end. The H2 key has a deadline of T+7.5.
 - **Ruthler:** `HANDOFF_RUTHLER.md`; §9 lists the new decisions that affect Person 2.
+
+### Phase 1 update — 2026-11-26, 22:40 UTC (Person 1) — P1-08 brief reconciliation
+
+- **The brief is published.** Sources read: https://agentwarehack.com/llms.txt (re-read, 7,103 bytes, sha256 `7c658a05…fb948`) and the brief's text copy https://agentwarehack.com/brief/agentware-brief.md (54,340 bytes, sha256 `3e9d2557…569b4`). The brief is not copied into the repository. Fetch the URL again and compare the hash to see whether it changed.
+- **Who did it:** Person 1's lead session, with one web-fetch subagent that summarised the pages. The lead read the brief's core sections itself (how it works, timeline, tracks, what to submit, rules, rubric, Trap Pack, prizes, the 59-answer FAQ, and the event page). There was no draft from Person 2: `origin/Ruthler-Louis` holds only a merge of `main`. Under D17 the lead went ahead alone, and Person 2 can still review it.
+- **Results** (`REQUIREMENTS_TRACKER.md`): all 33 rows checked against the brief, and 6 new rows (R-34…R-39).
+  - Closed: R-26 (brief published), R-27 (submission form arrives at kickoff; one person submits; resubmitting is allowed until freeze), R-28 (`.agentware.toml` holds the track and a one-line pitch; advisory).
+  - Corrected: R-03. There is no team-formation deadline, but **every member must register individually**. This is now question 8 in 13 §7.
+  - New things that matter: prerecorded demos and hardcoded outputs score poorly (R-34; our replay mode stays labelled and is only the cheap path for judges). A trace full of approvals is scored as it stands (R-35). Commit often (R-36). The video must open without an account (R-12). The README must name the keys and the tier (R-08). "The trace wins" over the README (R-13).
+- **One plan change:** the kill switch has to be shown **inside the 3-minute video**. The brief says "Show it working in your demo", so a README GIF alone no longer counts (`docs/plan/02_PRODUCT_SPEC.md` §10). Nothing else in the plan conflicts with the brief.
+- **H5 narrowed:** the only question left is how "+4 on top of 100%" combines with the weighted average (J-06). The Trap Pack format arrives at kickoff.
+- **G1 status:** P1-08 is done. G1 is still open, waiting on Person 2's P1-01, P1-04 and P1-06 and Ruthler's sign-off line (`HANDOFF_RUTHLER.md` §10).
+- **Agents:** 1 web-fetch run (3 tool calls, 34,258 tokens, 25.7 s, as reported by Claude Code).
+- **Test results:** n/a. No code, by rule. `date -u` at the start of the work: 2026-11-26 22:36 UTC, before kickoff.
+
+**NEXT ACTION** (replaces the one above)
+- **Lead:** at 2026-11-27 17:12 UTC, the pre-kickoff checks. At 18:04 UTC, Phase 2 from 13 §3. Close G1 when Person 2's tasks are merged.
+- **User:** the 13 §7 questions; item 1 (H2 key) has a deadline of T+7.5. New item 8: has Ruthler registered personally?
+- **Ruthler:** `HANDOFF_RUTHLER.md`; P1-01, P1-04 and P1-06 are due today.
