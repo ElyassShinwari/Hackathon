@@ -8,7 +8,7 @@
   - Person 1's session (D17) uses all of it at kickoff.
   - Person 2 needs §2 and §3c. `HANDOFF_RUTHLER.md` §9 lists the decisions that affect Person 2's tasks.
 - **Order at T+0.** Run the G0 checks (§3a), then dispatch the briefs (§4) in the wave order of §3b. Merge one branch at a time (§3c).
-- **Authority.** The binding decisions come first: D1–D17 (00 §3), the P1-07 register §1 and §7a, and then the lead decisions in §2. The plan files come next. A brief that disagrees with any of these is corrected, not followed.
+- **Authority.** The binding decisions come first: D1–D18 (00 §3), the P1-07 register §1 and §7a, and then the lead decisions in §2. The plan files come next. A brief that disagrees with any of these is corrected, not followed.
 - **Source tags.**
   - 00–12 = `docs/plan/` files.
   - REG = `docs/reviews/P1-07_resolutions.md`.
@@ -728,14 +728,14 @@ None of these blocks the build. Item 1 has a deadline, so the pre-kickoff job as
 | # | Question | Why it waits for the user | Deadline or default |
 |---|---|---|---|
 | 1 | A working Anthropic API key (H2): a Console account, SENTINEL's own workspace, a $150 monthly limit, and the key stored only in `.env` | Credentials and spending are the user's (CL) | Target T+7.5 (Sat 28 Nov, 01:30 UTC); at the latest T+8.5, to keep G2 at T+12 (§3e). Without it, G2 stays BLOCKED (L8) |
-| 2 | Confirm the copyright line (L1), including how Ruthler's name appears | It is legal text in every file | Default: L1 as written |
+| 2 | Confirm the copyright line (L1), including how Ruthler's name appears | It is legal text in every file | **Answered 2026-11-27:** Ruthler agreed (reported by Elyass Shinwari); L1 as written |
 | 3 | Run `gh auth login` on Person 1's machine | It is an interactive login | Not blocking: git over SSH covers push and merge |
 | 4 | Give Ruthler access to the repository, and invite Ruthler to the Console once H2 exists (L16) | The invites go to a real person | Until then, live runs stay in Person 1's session |
-| 5 | Phase 5 staffing while Person 2 sleeps (11 rule 5): option (a) or (b) | It is team scheduling | Default: (a). Person 1's session runs Person 2's prepared commands, and G5 stays at T+53 |
+| 5 | Phase 5 staffing while Person 2 sleeps (11 rule 5): option (a) or (b) | It is team scheduling | **Answered 2026-11-27:** (a), Ruthler agreed (reported by Elyass Shinwari). Person 1's session runs Person 2's prepared commands, and G5 stays at T+53 |
 | 6 | Go-ahead for Phase 7 (video) | CL rule 8 | — |
 | 7 | P6-09: make the repository public and submit | It cannot be undone | — |
-| 8 | Confirm that Ruthler registered personally on the form (https://tally.so/r/zEjvlg). The brief (P1-08, R-03) says every member registers individually, Discord does not count, and prizes go only to registered builders | It is Ruthler's own registration | Before P6-09 (the submission lists every member) |
-| 9 | Ruthler's agreement to the licence change to Apache-2.0 (D10, 2026-11-26) | Ruthler is named in the copyright line | Before the first code commit at kickoff, so the headers start right; default: Apache-2.0 as instructed by the user |
+| 8 | Confirm that Ruthler registered personally on the form (https://tally.so/r/zEjvlg). The brief (P1-08, R-03) says every member registers individually, Discord does not count, and prizes go only to registered builders | It is Ruthler's own registration | Before P6-09 (the submission lists every member). 2026-11-27: the user reported Ruthler's agreement to the points raised; the registration itself is still to be confirmed |
+| 9 | Ruthler's agreement to the licence change to Apache-2.0 (D10, 2026-11-26) | Ruthler is named in the copyright line | **Answered 2026-11-27:** Ruthler agreed (reported by Elyass Shinwari) |
 
 ## 8. Independent review before dispatch (2026-11-25)
 

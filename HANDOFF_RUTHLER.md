@@ -1,5 +1,7 @@
 # Handoff for Ruthler (Person 2)
 
+> **Update 2026-11-26/27: read [`NOTE_FOR_RUTHLER.md`](NOTE_FOR_RUTHLER.md) first.** It is the live task board (D18). Several of your Phase 2 tasks moved to Person 1's session, P1-04 and P1-06 are done, and the licence is now Apache-2.0. Where this handoff and the board disagree on who does a task, the board wins.
+
 Written on 2026-11-25 by Person 1's session, after Person 1's Phase 1 work was merged to `main`. Start here. Each section links to the plan file that is the source of truth; if this file and a plan file disagree, the plan file wins (00 §3, "Authority").
 
 **If you are Ruthler's Claude Code session:** `CLAUDE.md` applies to you. Read this file, then [`docs/plan/11_TEAM_SPLIT.md`](docs/plan/11_TEAM_SPLIT.md) and [`docs/plan/06_PHASE_PLANS.md`](docs/plan/06_PHASE_PLANS.md). Your work starts at §4. If you lose context, follow "If context is lost" in `CLAUDE.md`.

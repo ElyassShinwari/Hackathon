@@ -8,7 +8,9 @@ Rules for every Claude Code session and subagent working in this repository.
 3. `REQUIREMENTS_TRACKER.md` — official rules with sources
 4. The newest entry in `PHASE_REPORTS.md` — its NEXT ACTION is where to resume
 
-Ruthler (Person 2), and any session working for Person 2: start with `HANDOFF_RUTHLER.md`, then the four files above.
+**Both sessions (Person 1 and Person 2):** before starting any task, run `git pull` and read `NOTE_FOR_RUTHLER.md`, the live task board (D18). Claim the task there and push before you start it. Never start a task the other session has claimed (a pushed `p1/…` or `p2/…` branch also counts as a claim).
+
+Ruthler (Person 2), and any session working for Person 2: start with `NOTE_FOR_RUTHLER.md`, then `HANDOFF_RUTHLER.md`, then the four files above.
 
 ## Hard rules (P0 — never break)
 1. **No project code before kickoff: 2026-11-27 18:00 UTC.** Run `date -u` before writing or committing any code (Python, config, scripts, fixtures, tests, HTML). Before kickoff only planning documents, prompt sketches and test-account setup are allowed (official FAQ). Code committed before kickoff disqualifies the submission.

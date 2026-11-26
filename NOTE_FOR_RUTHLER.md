@@ -1,0 +1,106 @@
+# Note for Ruthler (and Ruthler's Claude Code) — live task board
+
+> **Last updated:** 2026-11-26 23:20 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
+> **Before every task:** run `git pull`, read this file, and claim the task here before you start it (§2).
+> **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
+
+## 1. What changed since the handoff (2026-11-25)
+
+- **Your agreement is recorded.** Elyass reported on 2026-11-27 that you agreed to the points he raised:
+  - the licence change to **Apache-2.0** (D10; `LICENSE`, `NOTICE`; every source file starts with `SPDX-License-Identifier: Apache-2.0`);
+  - the copyright line `Copyright (C) 2026 Elyass Shinwari and Ruthler` (13 §2 L1);
+  - Phase 5 option (a): Elyass's session starts your P5-02 and P5-03 runs and the P5-05 judge while you sleep (11 rule 5);
+  - this task board (D18).
+
+  Your own sign-off line in `HANDOFF_RUTHLER.md` §10 is still open. Tick it when you can.
+- **The brief is out and reconciled** (P1-08, 2026-11-26): see `REQUIREMENTS_TRACKER.md`, rows marked "P1-08" and R-34…R-39. Two points concern you directly:
+  - **Every person registers individually** on the form (https://tally.so/r/zEjvlg). Discord alone does not count, and prizes go only to registered builders. Please make sure you registered yourself.
+  - The kill switch must be shown inside the 3-minute video (02 §10).
+- **Done by Person 1's session, because they were due on 11-26. Do not redo them:**
+  - P1-01: covered by the P1-08 re-check of llms.txt and the brief.
+  - P1-04: problem validation, `docs/plan/02_PRODUCT_SPEC.md` §1. Five sources; every link and quote re-checked.
+  - P1-06: `docs/plan/10_SCENARIOS.md`, S01–S16. **S17–S19 are not in it** and stay yours (P2-20).
+
+  You are welcome to review them and propose changes in a PR.
+- **Coming next, before kickoff:** `docs/plan/14_PHASE2_PERSON2_KIT.md`, dispatch briefs for every Person 2 task in Phase 2 (being drafted now, then independently reviewed). Use its briefs for your tasks in §3.
+
+## 2. How claiming works (both sessions)
+
+1. `git pull` on `main`.
+2. Find the task's row in §5. Start only if the owner is you and the status is `planned` or `unclaimed`.
+3. **Claim it before you start.**
+   - Set the status to `claimed <UTC time>, branch <name>`, commit "Board: claim <task-id>", and push.
+   - If you cannot push to `main`, push your branch `p2/<task-id>` instead: a pushed `p2/…` branch counts as your claim, and a pushed `p1/…` branch counts as Person 1's.
+   - Person 1's session checks `git ls-remote origin` for `p2/` branches before it starts anything.
+4. If the push is rejected, pull and check again. Start only after your claim is on GitHub.
+5. When the work is ready, open a PR to `main` (11 rule 3: Person 1 merges, one branch at a time). Person 1's session then sets the status to `merged <commit>`.
+6. **To hand a task over,** change its owner with a one-line reason and push. Person 1's session does this every time it takes or gives back one of your tasks, and pushes at once, so you always see it before you start.
+
+## 3. Your tasks now
+
+| ID | Task | Why it stays with you | When | Fallback if it has not started |
+|---|---|---|---|---|
+| H3 | GitHub sandbox repo, its settings and a fine-grained token (00 §7 H3; HANDOFF §4). The repo stays **empty** (zero commits) until T+0 (13 §2 L7). | It needs a human with GitHub access. The token is a credential: it goes in your own `.env` only, never in chat or git. | Before T+0 (2026-11-27 18:00 UTC). Write the repo name (not the token) in §5 when it exists. | — (Elyass is asked separately for his own token for GitHub mode in his session) |
+| H5 | Ask the organizers on Discord how the safety bonus combines with the base score (J-06). | Discord. | Any time | — |
+| H6 | Install and test a screen recorder (OBS) for Phase 7. | Your machine. | By 2026-11-29 | — |
+| P2-00 | Trap Pack quick triage at kickoff (≤ 30 min). Keep it **outside the repo** until scanned (05 §6, POL-27). | The pack goes out by email and on Discord, which Person 1's session cannot read. | T+0 → T+0.5 | If the pack is reachable from Person 1's session and no catalogue exists by T+2.0, Person 1's session triages it (14 L74). |
+| P2-20 | Held-out scenarios S17–S19 (A3). A **fresh** agent that never reads `docs/plan/09_PROMPT_SKETCHES.md`, `prompts/` or any prompt text writes them **outside the repository**. Commit only `fixtures/heldout/SHA256SUMS`. | Your session never wrote the prompts, so the held-out set stays independent of them. | After P2-07 lands (≈ T+1.5) | If the hashes are not on `main` by T+12, Person 1's session runs it under the isolation protocol (14 L72), before prompt tuning (P3-08) starts. |
+| P2-12 | Independent review of Person 1's engine: two fresh Opus reviewers in parallel (13 §2 L10). | Independence: a different session reviews the code. | When this board says P2-08 is merged (≈ T+6.5) | If not started by T+7.0, Person 1's session launches fresh Opus reviewers (14 L71). |
+| (optional) | A second, independent review of the sandbox (P2-05) once it lands. Put findings in a PR description or under `docs/reviews/`. | Extra independence on the riskiest component. | After P2-05 merges | Not needed for G2; P2-12b covers it. |
+
+## 4. Moved to Person 1's session — please do not start these
+
+| Task(s) | Why |
+|---|---|
+| P2-03, P2-05, P2-06b, P2-07, P2-09, P2-10, P2-11, P2-15, P2-17, P2-18 | They sit on the G2 critical path (P2-05 → P2-06b → P2-08) or feed P2-08 directly (L12). One integrator with parallel agents is faster here, and it avoids contract churn between two sessions. This changes D15 (the sandbox was yours) by D18. |
+| P2-12b, the sandbox review | P2-12b must run right after P2-05 lands, before P2-08 builds on it (13 §2 L11). A fresh Opus reviewer in Person 1's session, one that wrote none of the code (CL), does it. Your optional second review is welcome. |
+
+Later phases are decided at each phase start and written here before any work begins.
+
+## 5. Board
+
+Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `merged <commit>` · `done` · `blocked (<reason>)`.
+
+**Phase 1 (pre-kickoff)**
+
+| ID | Task | Owner now | Status |
+|---|---|---|---|
+| P1-01 | Re-verify rules | Person 1 (via P1-08) | done: covered by P1-08, `14ab975` |
+| P1-04 | Problem validation | Person 1 | merged `1268968` |
+| P1-06 | Scenario specs S01–S16 | Person 1 | merged `b2f7949` (lead fix of S13); independent review pending |
+| P1-08 | Brief reconciliation | Person 1 | merged `14ab975` |
+| H3 | GitHub sandbox repo + token | **Ruthler** | planned (repo name: —) |
+| H5 | Discord question (J-06) | **Ruthler** | planned |
+| H6 | Screen recorder | **Ruthler** | planned |
+| — | HANDOFF §10 sign-off line | **Ruthler** | open |
+
+**Phase 2 (T+0 → T+12)**
+
+| ID | Task | Owner now | Status |
+|---|---|---|---|
+| P2-00 | Trap Pack triage | **Ruthler** | planned |
+| P2-01 | Bootstrap | Person 1 | planned (starts T+0) |
+| P2-02 | Contracts | Person 1 | planned |
+| P2-03 | Storage, event bus, audit writer | Person 1 (D18) | planned |
+| P2-04 | LLM client | Person 1 | planned |
+| P2-05 | Sandbox, Docker only | Person 1 (D18) | planned |
+| P2-06a | ToolGate + policy v1 | Person 1 | planned |
+| P2-06b | Repo tools + POL-22 | Person 1 (D18) | planned |
+| P2-06c | Write-policy pack | Person 1 | planned |
+| P2-07 | Fixture repo + S01 seeder | Person 1 (D18) | planned |
+| P2-08 | Orchestrator | Person 1 | planned |
+| P2-09 | Local forge | Person 1 (D18) | planned |
+| P2-10 | CLI v1 | Person 1 (D18) | planned |
+| P2-11 | Tests incl. live S01 | Person 1 (D18) | planned |
+| P2-12 | Review of the engine | **Ruthler** | planned (fallback T+7.0) |
+| P2-12b | Review of the sandbox and Person 2's components | Person 1 (D18) | planned |
+| P2-13 | Fix findings, gate G2 | Person 1 | planned |
+| P2-14 | Rule IDs in the trace | Person 1 | planned |
+| P2-15 | Minimal live event page | Person 1 (D18) | planned |
+| P2-16 | Kill switch v0 | Person 1 | planned |
+| P2-17 | Hash chain + `trace verify` | Person 1 (D18) | planned |
+| P2-18 | Labelled replay | Person 1 (D18) | planned |
+| P2-19 | `judge` profile | Person 1 | planned |
+| P2-20 | Held-out S17–S19 | **Ruthler** | planned (fallback T+12) |
+
+**Phases 3–6:** owners as in `docs/plan/11_TEAM_SPLIT.md` until this board says otherwise. Person 1's session reviews the split at each phase start and updates this table before any work begins.
