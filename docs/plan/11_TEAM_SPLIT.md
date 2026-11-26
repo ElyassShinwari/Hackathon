@@ -68,16 +68,16 @@ Walking skeleton of all four safety capabilities by G2 (D12): P2-14, P2-15, P2-1
 | P2-03 | Storage (SQLite) + event bus + audit writer | Person 2 | 1.5 |
 | P2-04 | LLM client (routing, retries, cost, caching, scripted model) | Person 1 | 2.0 |
 | P2-05 | Sandbox: **Docker only** (D13); worktree mounted read-only without `.git`, only size-capped tmpfs (`/tmp`, HOME) writable, `PYTHONDONTWRITEBYTECODE=1`, `-p no:cacheprovider`, limits, kill by container label. **Agreed by Ruthler (D15, 2026-11-25)**; Person 1 reviews (P2-12b) | **Person 2** | 2.0 |
-| P2-06a | ToolGate + policy engine v1 (incl. POL-23, minimal POL-09 import denylist on every model write) | Person 1 | 2.0 |
+| P2-06a | ToolGate + policy engine v1 (incl. POL-23; the minimal POL-09 check moved to P2-06c, 13 §2 L57) | Person 1 | 2.0 |
 | P2-06b | Repo tools (`repo_read`, `run_tests`, …) + host-git hardening (POL-22) | Person 2 | 1.0 |
 | P2-06c | Write-policy pack: minimal POL-06…10, POL-21 and the redactor (13 §2 L57) | Person 1 | 1.5 |
 | P2-07 | Fixture repo + S01 seeder + plain-text report | Person 2 | 1.0 |
 | P2-08 | Orchestrator: state machine, bounded loops, verification V1–V5 | Person 1 | 2.0 |
 | P2-09 | Local forge + commit/push/PR | Person 2 | 1.0 |
-| P2-10 | CLI v1 (`doctor`, `ingest`, `serve`, `status`, `stop`, `trace show`) | Person 2 | 0.5 |
+| P2-10 | CLI v1 (`doctor`, `ingest --profile`, `serve`, `status`, `stop`, `rearm`, `trace show`; 13 §2 L29, L45, L46) | Person 2 | 0.5 |
 | P2-11 | Tests: unit, integration, live end-to-end S01 | Person 2 | 1.5 |
-| P2-12 | Independent review of orchestrator and ToolGate, plus P2-04, P2-06c, P2-14, P2-16 and P2-19 (13 §2 L10) | **Person 2** (launches a fresh Opus reviewer) | 1.0 |
-| P2-12b | Independent review of the sandbox, plus P2-15 and P2-17 (different-reviewer rule; 13 §2 L10) | **Person 1** (launches a fresh Opus reviewer); Person 2 instead if Person 1 built P2-05 (rule 6) | 0.5 |
+| P2-12 | Independent review of orchestrator and ToolGate, plus P2-04, P2-06c, P2-14, P2-16 and P2-19 (13 §2 L10) | **Person 2** (launches two fresh Opus reviewers in parallel) | 1.5 |
+| P2-12b | Independent review of the sandbox, then of P2-03, P2-06b, P2-09, P2-10, P2-15 and P2-17 (different-reviewer rule; 13 §2 L10) | **Person 1** (launches fresh Opus reviewers); Person 2 instead if Person 1 built P2-05 (rule 6) | 1.5 |
 | P2-13 | Fix findings, gate run, report, tag `phase-2-pass` | Person 1 | 1.0 |
 | P2-14 | Skeleton: policy decisions with rule IDs in the trace | Person 1 | 0.5 |
 | P2-15 | Skeleton: minimal live event page, with the T-03/T-18 protections from its first version (`textContent` only, strict CSP, no token in page JS, Host allowlist, cookie auth; HOST-01) | Person 2 | 1.5 |
@@ -167,7 +167,7 @@ Counts are tasks in Phases 2–6 in the tables above; joint tasks (P6-09, P6-10)
 | | Person 1 | Person 2 | Joint |
 |---|---|---|---|
 | Tasks in Phases 2–6 (63 in all) | 31 | 30 | 2 (P6-09, P6-10) |
-| Est. (h), sum — planning estimate | 52.5 | 55.0 | 1.0 |
+| Est. (h), sum — planning estimate | 53.5 | 55.5 | 1.0 |
 
 | | Person 1 | Person 2 |
 |---|---|---|

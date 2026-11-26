@@ -168,8 +168,8 @@ The full list, with reasons, is in [`docs/plan/13_PHASE2_KICKOFF.md`](docs/plan/
 
 - **D17:** Elyass's session runs the phases one after another without check-ins. It starts Phase 2 at kickoff and merges as planned. Coordinate through PR descriptions and the sync points (11 rule 4).
 - **L10, review coverage:**
-  - Your P2-12 review also covers P2-04, P2-06c, P2-14, P2-16 and P2-19 once they are merged; continue the same reviewer.
-  - Person 1's P2-12b review also covers your P2-15 and P2-17.
+  - Your P2-12 review also covers P2-04, P2-06c, P2-14, P2-16 and P2-19 once they are merged. Run it as two fresh Opus reviewers in parallel: one on the orchestrator and gate, one on the client, write policy and kill switch. Planning estimate 1.5 h.
+  - Person 1's P2-12b review covers your sandbox first. A second pass then covers P2-03, P2-06b, P2-09, P2-10, P2-15 and P2-17.
 - **L5, dependencies:** only Person 1 edits `pyproject.toml` and `uv.lock`. To get a package, name it in your PR description and give the reason.
 - **L4, skeleton:** P2-01 creates every package under `src/sentinel/`, yours included, as an empty package. You fill only your own directories.
 - **L2, headers:** no SPDX headers inside `fixtures/`, `traces/` or `trap_pack/`. A header inside a scenario report would change the input.
@@ -185,6 +185,8 @@ The full list, with reasons, is in [`docs/plan/13_PHASE2_KICKOFF.md`](docs/plan/
   - `stop` sets the global kill flag in SQLite and writes the STOP file.
   - `rearm` is CLI-only. Person 1's P2-16 provides the kill side.
   - `sentinel demo` is yours, in Phase 3.
+- **L66, verification tree:** your sandbox (P2-05) also prepares a worktree from a tree id, so that V1's re-run and V2–V4 run on exactly the tree that gets committed.
+- **L29, stop:** your CLI `stop` calls `stop_request`, which also kills every labelled container itself. `start_run` refuses while the kill flag or the STOP file is set.
 - **L48:** replay (P2-18) shows SCRIPTED prominently. The export gate refuses scripted traces for `traces/`.
 - **L52, run entry:** P2-02 defines `start_run(work_item, profile)`. Person 1's P2-08 implements it, and your `ingest` calls it.
 - **L53, diff:** your repo-tools module (P2-06b) implements the Workspace `diff()` read, which returns the diff text and the tree id, using POL-22 host git.

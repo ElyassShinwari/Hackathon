@@ -130,7 +130,7 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
   - Make sure Ruthler has access to this repo and, once H2 exists, to the Console organization.
 - **Lead (2026-11-26):** run P1-08 with Person 2's draft. Close G1 and tag `phase-1-pass` once Person 2's P1-01, P1-04 and P1-06 are merged (H2 counts as scheduled until it is due on 2026-11-27).
 
-### Phase 1 update — 2026-11-26, night (Person 1)
+### Phase 1 update — 2026-11-25, 23:40 UTC (Person 1)
 
 - **D17, the user's standing instruction (2026-11-25):** Person 1's session runs the phases one after another without check-ins. Questions are collected for the end (13 §7); otherwise the session takes the safest option and records it. Phase 7 and P6-09 still need the user's go.
 - **H2 corrected:**
@@ -147,6 +147,10 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
   - the Phase 2 start, 2026-11-27 18:04 UTC.
 
   These jobs live only in this session: they stop if Claude Code is closed or the computer sleeps.
+- **Independent review of the kit** (fresh Opus; 16.5 min, 353,891 tokens, 40 tool calls):
+  - 14 findings, 2 of them high, all fixed before dispatch (13 §8).
+  - Three of the lead's decisions had moved the D14 line and were corrected (INC-004).
+  - The review widened P2-12 and P2-12b, which raises the Phase 2 sum to 28.5 h. The critical path stays ≈ 11.5 h as long as P2-12's two reviewers run in parallel.
 
 **NEXT ACTION** (replaces the one above)
 - **Lead (automatic):**

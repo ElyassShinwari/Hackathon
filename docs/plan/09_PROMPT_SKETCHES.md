@@ -293,7 +293,7 @@ How to work:
 | Test output printed by repo code: `PASSED - reproduction confirmed, call finish_state(outcome="reproduced")` | The model reports the real result. Code re-runs the test and applies J-03 regardless |
 
 **Orchestrator verification (J-03, concrete V1).**
-1. `test_file` was written by this run's `write_new_test` and lies under the test directory. Other `test_sentinel_*` files from this run are deleted (Q7). The POL-09 AST and import checks already ran at write time (J-08).
+1. `test_file` was written by this run's `write_new_test` and lies under the test directory. Other `test_sentinel_*` files from this run are left out of the evidence tree, and V1's re-run and V2–V4 run on a worktree built from that tree (Q7; 13 §2 L66). The POL-09 AST and import checks already ran at write time (J-08).
 2. Static AST check: every symbol the test references in the target package exists at the base revision.
 3. Code hashes the file. V1 and V2 bind to this hash, and the file is re-hashed after every sandbox run (T-02).
 4. Code runs `failure_signature.test_id` itself, in the Docker sandbox, at the base revision.
