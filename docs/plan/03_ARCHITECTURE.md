@@ -1,6 +1,6 @@
 # 03 — Architecture
 
-> Planning document; no code. Revised in P1-07 (2026-11-25) from the resolution register [`docs/reviews/P1-07_resolutions.md`](../reviews/P1-07_resolutions.md). Authority follows 00 §3: the binding decisions (D1–D16, register §1 and §7a) win over plan text; the rest of the register is the historical record. IDs such as D13, J-03, T-02, Q4 and C2 are register rows. API facts and prices: [`12_LLM_API_FACTS.md`](12_LLM_API_FACTS.md). Prompts and schemas: [`09_PROMPT_SKETCHES.md`](09_PROMPT_SKETCHES.md).
+> Planning document; no code. Revised in P1-07 (2026-11-25) from the resolution register [`docs/reviews/P1-07_resolutions.md`](../reviews/P1-07_resolutions.md). Authority follows 00 §3: the binding decisions (D1–D18, register §1 and §7a) win over plan text; the rest of the register is the historical record. IDs such as D13, J-03, T-02, Q4 and C2 are register rows. API facts and prices: [`12_LLM_API_FACTS.md`](12_LLM_API_FACTS.md). Prompts and schemas: [`09_PROMPT_SKETCHES.md`](09_PROMPT_SKETCHES.md).
 
 ## 1. Principles
 1. **One choke point.** Every action, requested by the model or started by code, passes the **ToolGate** (§3.1): log request → kill → budget → state allowlist → policy → log decision (fail closed) → kill re-check → execute with a single-use permit → log result.
