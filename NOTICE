@@ -1,60 +1,13 @@
 SENTINEL
-Copyright (C) 2026 Elyass Shinwari and Ruthler
+Copyright 2026 Elyass Shinwari and Ruthler
 
-SPDX-License-Identifier: AGPL-3.0-only
+This product is licensed under the Apache License, Version 2.0
+(SPDX-License-Identifier: Apache-2.0). See the file LICENSE.
 
-This program is free software: you can redistribute it and/or modify it
-under the terms of the GNU Affero General Public License as published by
-the Free Software Foundation, version 3 of the License only.
+Under Section 4(d) of the license, any redistribution of this work or of a
+derivative work must include a readable copy of this NOTICE file.
 
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
-or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
-License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program in the file LICENSE. If not, see
-<https://www.gnu.org/licenses/>.
-
-
-ADDITIONAL TERMS UNDER SECTION 7 OF THE GNU AGPL VERSION 3
-
-The copyright holders add the following terms, as permitted by Section 7 of
-the GNU Affero General Public License version 3. They apply to this program
-and to every copy and modified version of it. As required by Section 5(b),
-a modified version must carry these terms.
-
-1. Attribution (Section 7(b)). Every copy and every modified version must
-   keep this NOTICE file, including the copyright notice
-   "Copyright (C) 2026 Elyass Shinwari and Ruthler", and must keep the
-   attribution "SENTINEL by Elyass Shinwari and Ruthler" in the Appropriate
-   Legal Notices that the program displays.
-
-2. Modified versions (Section 7(c)). A modified version must be marked in
-   reasonable ways as different from the original version (for example in
-   its name, its README and the notices it displays). Nobody may
-   misrepresent a modified version as the original program or as approved
-   by its authors.
-
-3. Names and trademarks (Sections 7(d) and 7(e)). This license grants no
-   permission to use the names of the authors (Elyass Shinwari, Ruthler)
-   for publicity purposes, and grants no rights under trademark law to the
-   name "SENTINEL" as used by the authors for this program.
-
-4. No responsibility for use (Section 7(a)). SENTINEL is an autonomous
-   software agent: depending on its configuration it can execute code,
-   change files and act on external services. Anyone who runs it does so
-   at their own risk and is solely responsible for its configuration, its
-   supervision and every action it takes on their behalf. To the maximum
-   extent permitted by applicable law, and in addition to Sections 15 and
-   16 of the license, the authors and copyright holders accept no
-   responsibility or liability for any damage, loss, cost or claim arising
-   from using, misusing or being unable to use this program.
-
-5. Indemnification (Section 7(f)). Anyone who conveys this program, or a
-   modified version of it, with contractual assumptions of liability to the
-   recipient must indemnify the authors and copyright holders for any
-   liability that those contractual assumptions directly impose on them.
-
-No other additional terms apply. Each term above stays within the category
-of Section 7 named next to it.
+SENTINEL is an autonomous software agent: depending on its configuration it
+can execute code, change files and act on external services. As Sections 7
+and 8 of the license state, it is provided "AS IS", without warranties or
+conditions of any kind, and the authors accept no liability for its use.

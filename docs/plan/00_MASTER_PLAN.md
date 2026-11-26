@@ -12,7 +12,7 @@ Bug reports arrive as emails, issue pages, documents and call transcripts; faile
 |---|---|
 | Track | Developer Workflow — "the chores between writing code and shipping it: PR triage, code review, failed-build diagnosis, on-call first response" |
 | Team | Elyass Shinwari, Ruthler (2 people; limit 1–4) |
-| Licence | AGPL-3.0-only + Section 7 additional terms (`LICENSE`, `NOTICE`) · © 2026 Elyass Shinwari and Ruthler |
+| Licence | Apache-2.0 (`LICENSE`, `NOTICE`; changed from AGPL-3.0-only on 2026-11-26, D10) · © 2026 Elyass Shinwari and Ruthler |
 | Theme fit | "Build an agent you can walk away from, then prove it knows when to stop." SENTINEL's core rule: **no evidence, no action.** |
 
 ## 2. Official rules at a glance
@@ -40,7 +40,7 @@ Full list with sources and status: [`REQUIREMENTS_TRACKER.md`](../../REQUIREMENT
 | D7 | State and audit | SQLite (WAL) for run state, ledger and kill flags; append-only, HMAC-keyed hash-chained, redacted JSONL per run, chain head anchored outside the file; JSONL is authoritative | Durable, zero setup; detects edits and gaps (J-11, J-12) | 03 §10, 04 §9 |
 | D8 | Monitoring | FastAPI + Server-Sent Events + one static dashboard page; the terminal `sentinel watch` is P1 | Live view, no frontend build | 04 §8 |
 | D9 | PR target | Local "forge" (bare git remote + PR records) for judges; GitHub sandbox repo for our demo | Judges need no credentials; the demo shows a real PR and real CI | 03 §9 |
-| D10 | Licence | AGPL-3.0-only + §7 terms | Team's choice; OSI-approved | `NOTICE` |
+| D10 | Licence | Apache-2.0 (user's instruction 2026-11-26; replaces AGPL-3.0-only + §7 terms) | OSI-approved and one of the organizers' two preferred licences (R-05) | `LICENSE`, `NOTICE` |
 | D11 | Dev process | 7 phases with evidence gates; model-tiered subagent swarm; lead integrates; push to `main` at every gate | Speed with verification | 06, 07 |
 | D12 | Scope (2026-11-25, team) | **Thin P0.** All intake formats stay; P1: bubblewrap backend, automatic IN_DOUBT reconciliation, model reporter (P0 uses templates). n = 2 per scenario plus 3 held-out scenarios (S17–S19; sealed: hashes committed in Phase 2, content revealed in Phase 5). P0 adds labelled replay, a `judge` profile and a walking skeleton of all four safety capabilities by G2 | Judge review J-01 rated the old P0 critical for 72 h | [P1-07 register](../reviews/P1-07_resolutions.md) |
 | D13 | Code execution (2026-11-25, team) | Docker required to execute any code; POL-23 replaces POL-17 | Threat review T-01 and judge review J-08 (critical) | 03 §8, 04 |
