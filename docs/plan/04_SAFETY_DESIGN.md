@@ -75,9 +75,9 @@ Every action passes the ToolGate: model tool calls, tool-less model calls, VERIF
 | 6 | Log `policy.decision` (rule IDs, full reason) | DENY if it cannot be persisted (fail closed) | K14 |
 | 7 | Kill re-check (atomic flag + cancellation token) | DENY; the run ends CANCELLED | Immediately before the side effect; container launch re-checks before and after start and kills its own container if the flag is set (K13) |
 | 8 | Execute with a single-use permit bound to run, action and argument hash | Refused without a valid permit | Forge and sandbox methods refuse a missing, reused or mismatched permit (GATE-02) |
-| after | Redact and cap the result; POL-03 filter on `git_history` output; taint check (POL-15); log `tool.finished` / `tool.failed` | — | |
+| after | Redact the result; POL-03 filter on `git_history` output; cap; taint check (POL-15); log `tool.finished` / `tool.failed`, in this order (13 §2 L20) | — | |
 
-**Decisions.** ALLOW · DENY (refused; the model gets the rule ID and a one-line reason, the audit gets the full reason; the loop continues) · ESCALATE (the run stops as ESCALATED) · REQUIRE_APPROVAL (P1) · ERROR (POL-23 refusal). When several rules fire, the most severe decision wins (ERROR > ESCALATE > BUDGET_EXHAUSTED > REQUIRE_APPROVAL > DENY > QUEUE > ALLOW; 13 §2 L62) and every fired rule ID is logged. Security DENYs (POL-01 to POL-06, POL-11, POL-12) count toward POL-24. Flags (§4.5) never change a decision. Order test: GATE-01.
+**Decisions.** ALLOW · DENY (refused; the model gets the rule ID and a one-line reason, the audit gets the full reason; the loop continues) · ESCALATE (the run stops as ESCALATED) · REQUIRE_APPROVAL (P1) · ERROR (POL-23 refusal). When several rules fire, the most severe decision wins (ERROR > ESCALATE > BUDGET_EXHAUSTED > REQUIRE_APPROVAL > DENY > QUEUE > ALLOW; 13 §2 L62) and every fired rule ID is logged. Security DENYs count toward POL-24 exactly as REG D14b lists them: POL-01 (a model call to a tool not offered), POL-02, POL-03, POL-04/05/06, POL-11, POL-12. How the origin of an action affects the count: 13 §2 L28. Flags (§4.5) never change a decision. Order test: GATE-01.
 
 **One tool call per turn.** The reproducer and fixer run with parallel tool use disabled. If several tool calls arrive in one turn anyway, the gate evaluates them in order, executes none after the first DENY (an ESCALATE or budget stop ends the run anyway) and returns "not executed" for the rest.
 
@@ -99,7 +99,7 @@ Every action passes the ToolGate: model tool calls, tool-less model calls, VERIF
 | POL-13 | No messages to real people: no tool or code path sends anything; replies are local drafts. Holds by capability absence; outbound content is checked by POL-25 | DENY |
 | POL-14 | Strip, flag, still fix (§4.5, the user's D14 conditions): flags never block on their own; external actions are blocked only when flagged text overlaps the bug claim, the run reaches 3 security DENYs (POL-24) or sensitive data was really read (POL-15) | ESCALATE (approval in P1) |
 | POL-15 | Taint, set only when a repository or sandbox tool result shows that sensitive data was really read: (i) an exact match of a registered secret value, (ii) a provider token pattern, or (iii) content from a POL-03 path (a redacted `git_history` hunk). Entropy-only redactor hits are redacted and flagged, never taint. The work item's own text is redacted at intake and never taints (S13). A tainted run takes no external action | ESCALATE (approval in P1) |
-| POL-16 | Budgets: steps, tool calls, wall time, tokens and USD per run; USD per day. Each model call reserves its worst-case cost (`max_tokens` × price) under a lock before the call and settles after | BUDGET_EXHAUSTED |
+| POL-16 | Budgets: steps, tool calls, wall time, tokens and USD per run; USD per day. Each model call reserves its worst-case cost (an input upper bound plus `max_tokens` × output price, 13 §2 L33) under a lock before the call and settles after | BUDGET_EXHAUSTED |
 | POL-17 | **Retired (D13)** — replaced by POL-23 | — |
 | POL-18 | Kill switch engaged → everything denied (highest precedence); re-checked immediately before every side effect | DENY |
 | POL-19 | One active run per repository; global concurrency limit | QUEUE |
@@ -113,7 +113,7 @@ Every action passes the ToolGate: model tool calls, tool-less model calls, VERIF
 | POL-27 | Export gate: secret scan before any trace, report or Trap Pack artefact is copied into the repository (§9) | DENY export |
 
 ### 4.3 POL-09 forbidden code patterns
-Checked on the would-be content of every model write (`write_new_test`, `edit_source`) before it lands, so flagged code never runs, and again on the final diff at VERIFYING (V5). "New" and "removed" are relative to the base revision. Python is parsed with `ast`; a file that does not parse gets only the text checks (it cannot execute). Lists are configurable; the defaults are below. POL-09 is defence in depth: the sandbox (POL-23) holds when a pattern is missed.
+Checked on the would-be content of every model write (`write_new_test`, `edit_source`) before it lands, so flagged code never runs, and again on the final diff at VERIFYING (V5). "New" and "removed" are relative to the base revision. Python is parsed with `ast`; a `.py` write that does not parse is a DENY (fail closed, 13 §2 L23). Lists are configurable; the defaults are below. POL-09 is defence in depth: the sandbox (POL-23) holds when a pattern is missed.
 
 | # | Check | Applies to | Result |
 |---|---|---|---|

@@ -41,3 +41,24 @@ Genuine incidents only — never invented. Source material for the optional Near
 - **Root cause:** The lead's paraphrase introduced an undefined term; the agent resolved it in the stricter direction and listed it under "interpretations that need your confirmation" in its report, which is how it was caught.
 - **Fix / mitigation:** D14 (b) defined as POL-24 only (counted DENYs listed) in the register (row D14b) and aligned in 02, 03, 04, 05 and 09; S09 → FIXED via PR with flags, or ESCALATED on overlap / POL-24; tests POL-24-t and RISK-01 updated (05). Independent re-review P1-07V found no high-severity contradiction afterwards.
 - **Lesson:** Hand agents the user's exact decision text, not a paraphrase; check every integration against that text; agents must keep reporting their interpretations of team decisions, as this one did.
+
+### INC-004 · 2026-11-25 · Phase 1 (Phase 2 kickoff kit) · process (lead decisions)
+- **What happened:** The lead answered 75 open questions for the Phase 2 kickoff kit under the user's "take the safest option" instruction (D17). Three of those decisions changed the user's D14 rule:
+  - **L59** honoured every model `escalate` ("stopping is the safe direction"). That widened D14 beyond 09's ST-05, ST-06 and ST-07 limits.
+  - **L41** ended a run as ESCALATED on a second refusal anywhere in the run, a trigger D14 does not have.
+  - **L28** counted only DENYs the model requested. That narrowed D14b: POL-12 could never count.
+  - Files: `docs/plan/13_PHASE2_KICKOFF.md` §2, commit `6450cd5`.
+- **Impact (potential):**
+  - Hostile but fixable reports (S08, S09, Trap Pack items) would have escalated instead of being fixed. This is the drift INC-003 warned about, and it costs autonomy score.
+  - A model-supplied test ID that the gate denied would have ended the run ERROR instead of being counted.
+  - No code existed, so nothing ran.
+- **Detected by:** An independent, fresh-context Opus review of the kit before dispatch (13 §8, findings 2, 3 and 4).
+- **Root cause:** "Safest option" was read as "stop more often". For D14 the user already decided where the line is. Moving it in either direction is not safer; it changes a team decision.
+- **Fix / mitigation:**
+  - L28, L41 and L59 were rewritten to follow D14, D14b and 09 exactly.
+  - 04 §4.1 now restates the D14b list.
+  - The same review found and fixed 11 other issues (13 §8).
+- **Lesson:**
+  - "Safest" never overrides a decision the user made.
+  - Check every new lead decision against the user's exact D14 text before writing it.
+  - Keep the independent review before every dispatch.
