@@ -202,12 +202,13 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
    - 00 §3 D3, §5 gate G0; 08 RK-01, RK-02; HO §6.2, §7.2.
 3. **Owns (only these; everything else is read-only, including docs, README, NOTICE, LICENSE).**
    - `pyproject.toml` (metadata, ruff and pytest settings), `uv.lock`, `.gitignore`, `.env.example`.
-   - `src/sentinel/` package skeleton: every 03 §14 package, empty except the header (L4); `tests/{unit,contract,integration,adversarial,e2e}/` with one smoke test; the `live` pytest marker, registered and deselected by default (L49).
+   - `src/sentinel/` package skeleton: every 03 §14 package, empty except the header (L4); `tests/{unit,contract,integration,adversarial,e2e}/` with one smoke test; the `live` pytest marker, registered and deselected by default (L49); also the `docker` marker (tests skip with a printed reason where no daemon is reachable, 05 §1a) and the `browser` marker, deselected by default (16 L-J12, L-J16).
    - The SPDX check as `tests/unit/test_spdx_headers.py` (L2); the CI workflow `.github/workflows/ci.yml` (L3).
 4. **Content requirements.**
    - Python >= 3.11, develop on 3.12, managed with `uv` (CL; 03 §13).
    - Only the Phase 2 dependencies of L5 (from 03 §13, plus `python-dotenv`); any other needs a written justification (07 §4 step 3; L5).
    - Every source file starts with `SPDX-License-Identifier: Apache-2.0` and the copyright line from CL, exact text, within the L2 scope (L1, L2).
+   - Our own checks never touch the fixtures (14 §2 L94): pytest `testpaths = ["tests"]`; ruff excludes `fixtures/`; the SPDX test skips `fixtures/`, `traces/` and `trap_pack/`.
 5. **`.gitignore` covers.**
    - `.env` and `.env.*`, but not `.env.example`; virtualenv and tool caches.
    - The data directory `.sentinel/` and its SQLite files (L6).
@@ -240,6 +241,7 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 - **Goal and why.** `src/sentinel/domain/` is the one interface between the two halves (11, "Why this split"). When it lands, Person 2 starts P2-05, then P2-06b, with P2-03, P2-09 and P2-10 in parallel (HO §5 step 3). Person 1's P2-04, P2-06a, P2-08 and P2-16 use it too, and P2-16 starts early against fakes of it (L30). Every later change costs both people a sync (11 rule 2), so this checklist aims to get it right the first time.
 - **Read.** 03 §3, §3.1, §3.2, §4, §6, §8, §9, §10, §13 (pydantic v2), §14 · 04 §4.1, §4.2, §4.4, §4.5, §7, §9 · 09 §2, §4–§6, §8 · 02 §5–§7 · REG §3 (ToolGate order), §7a (O1, O3, O4, D14a, D14b, P1, TA) · 05 §2, §5a (GATE-02, ID-01, REPLAY-01) · 13 §2 L18–L22, L27–L29, L35, L36, L41, L46, L48.
 - **Owns.** `src/sentinel/domain/` (the lead chooses the module split) and `tests/unit/domain/` (L26). Everything else is read-only.
+- **Additions from 14 §2 (2026-11-27).** Also define: the StateStore and LedgerReader interfaces (L78); the seam signatures `stop_request`, `create_app`, `Sandbox.health_check` and `ingest_text`, and what `start_run` returns (L80); the scripted marker as a field of `run.created` (L88); the repo-registry shape `[repos.<repo_id>]` (L92).
 
 **Models: the fields the plan requires**
 
