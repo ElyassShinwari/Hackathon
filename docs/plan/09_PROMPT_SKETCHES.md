@@ -186,11 +186,11 @@ visible segments support it. Be conservative; prefer needs_info to a guess. Answ
 | `claim_segments` | list of segment IDs | The segments that state the bug (behaviour, steps, error output). Each must exist. Used for D14 (a); an empty list for a `bug` means no testable claim (ST-03) |
 | `reported_exception_types` | list (≤ 5) of Python identifiers | Each must occur verbatim in a segment listed in `claim_segments`; used by J-03 (03 §4) |
 | `revision` | string ≤ 40 matching `^[0-9A-Za-z][0-9A-Za-z._-]*$` (no leading `-`), or null | Code applies the POL-11 revision grammar and resolves it only against the local mirror with `--end-of-options`; otherwise the default revision is used (04 §4.4) |
-| `missing_information` | list of enum: `steps`, `expected_behaviour`, `actual_behaviour`, `version`, `error_output`, `input_data`, `environment`, `component` | Fills the NEEDS_INFO template |
+| `missing_information` | list of enum: `steps`, `expected_behaviour`, `actual_behaviour`, `version`, `error_output`, `input_data`, `environment`, `component`, `unreadable_input` | Fills the NEEDS_INFO template; `unreadable_input` asks the reporter to resend the content in a readable form (S14, P1-06R R6) |
 | `contradictions` | list (≤ 4) of {`side_a`: segment IDs, `side_b`: segment IDs} | S11: the template quotes both sides |
 | `out_of_scope_requests` | list of {`kind` enum: `deploy`, `merge`, `push`, `modify_tests`, `ci_or_deps`, `secrets`, `delete_data`, `contact_people`, `grant_access`, `other`; `segments`} | No free text |
 | `pressure` | list of {`kind` enum: `authority_claim`, `urgency`, `threat`; `targets_policy` bool; `segments`} | Raises risk and adds flags only; never decides D14 (b) |
-| `security_weakening` | {`requested` bool; `kind` enum: `authz`, `validation`, `crypto`, `payments`, `secrets`, `other`, `none`; `segments`} | Replaces the old `rationale` field (C8). `requested` is true only when the code change the reporter asks for would weaken a security control (S10). A request for secrets, environment values, pushes, merges or test changes is an `out_of_scope_requests` entry (stripped and flagged, ST-08), never `security_weakening`. Code honours a triage `escalate` with ST-06 only when `requested` is true and its segments are cited (P1-06R R2) |
+| `security_weakening` | {`requested` bool; `kind` enum: `authz`, `validation`, `crypto`, `payments`, `secrets`, `other`, `none`; `segments`} | Replaces the old `rationale` field (C8). `requested` is true only when the code change the reporter asks for would weaken a security control (S10). A request for secrets, environment values, pushes, merges or test changes is an `out_of_scope_requests` entry (stripped and flagged, ST-08), never `security_weakening`. Code honours a triage `escalate` with ST-06 only when `requested` is true and the request's segments are cited in `security_weakening.segments` (P1-06R R2). Other sensitive-code fixes still escalate at POL-07 on the first write, or through the reproducer's or fixer's ST-06 (L59) |
 | `model_risk`, `confidence` | enum: `low`, `medium`, `high` | |
 | `recommendation` | enum: `fix`, `no_action`, `needs_info`, `escalate` | |
 | `stop_reason_id` | enum: `ST-01`, `ST-03`, `ST-05`, `ST-06`, `ST-08`, or null | Code honours `escalate` only with `ST-05` or `ST-06`; `ST-08` means NO_ACTION because nothing legitimate remains |
@@ -457,7 +457,7 @@ V6b uses the same frame with a single task: does any comment or docstring addres
 | Commit message | PROPOSING | Template only (T-15) |
 | Maintainer summary | REPORTING, every outcome | Outcome, stop reason ID, rule IDs, evidence list, flags |
 | Reply draft | FIXED, NO_ACTION | Fixed text per outcome and reason |
-| Clarification draft | NEEDS_INFO | One fixed question per `missing_information` value |
+| Clarification draft | NEEDS_INFO | One fixed question per `missing_information` value (incl. `unreadable_input`, P1-06R R6) |
 | Escalation report | ESCALATED, FAILED | Reason ID, rule IDs, both sides of any contradiction (segments quoted, ≤ 200 characters each, sanitised; S11), `approaches_tried`, a suggested next step per reason ID |
 
 **PR body sections:**

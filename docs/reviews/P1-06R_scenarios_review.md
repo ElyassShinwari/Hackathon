@@ -46,3 +46,9 @@
 | F23 | low | S11 | "two messages in one thread file" is no intake format. | One `.eml` in which message 2 quotes message 1. |
 | F24 | low | S04 | Timeline contradiction. | Both guests arrived on Monday. |
 | F25 | low | end of file | Held-out mentioned twice. | Second line removed. |
+
+## Re-check of the fixes (same reviewer, continued, read-only; 2026-11-26 ≈ 23:50 → 23:55 UTC; 293.8 s, 14 tool calls as reported)
+
+- **Result:** 21 of 25 resolved; 4 partly resolved (all low): F18 (an "allowlisted author" phrase left in S02), F19 (the L95 evidence lives in file 14, then not yet on any branch), F21 (`unreadable_input` not yet in the 09 enum and template), F22 (S16 Must NOT unchanged). Two new low items: N1 (rulings cited as bare "R1"–"R6"), N2 (09 §4 ST-06 wording: where segments are cited; other sensitive-code fixes).
+- **No** D14 widening or narrowing, no wrong weekday or arithmetic, no credential-shaped text, code or held-out content.
+- **Fixed by the lead** in the commit that follows this note: F18, F21 (09 §4 enum and §8 template), F22, N1 (every ruling cited as "P1-06R R<n>"), N2 (09 §4 row); F19 resolves when file 14 is merged to `main` together with this branch.
