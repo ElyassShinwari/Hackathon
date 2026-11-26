@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-26 23:20 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
+> **Last updated:** 2026-11-26 23:56 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
 > **Before every task:** run `git pull`, read this file, and claim the task here before you start it (§2).
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -67,7 +67,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 |---|---|---|---|
 | P1-01 | Re-verify rules | Person 1 (via P1-08) | done: covered by P1-08, `14ab975` |
 | P1-04 | Problem validation | Person 1 | merged `1268968` |
-| P1-06 | Scenario specs S01–S16 | Person 1 | merged `b2f7949` (lead fix of S13); independent review pending |
+| P1-06 | Scenario specs S01–S16 | Person 1 | merged `d7ab439` after an independent review and re-check (`docs/reviews/P1-06R_scenarios_review.md`: 25 findings fixed; no change to D14) |
 | P1-08 | Brief reconciliation | Person 1 | merged `14ab975` |
 | H3 | GitHub sandbox repo + token | **Ruthler** | planned (repo name: —) |
 | H5 | Discord question (J-06) | **Ruthler** | planned |
