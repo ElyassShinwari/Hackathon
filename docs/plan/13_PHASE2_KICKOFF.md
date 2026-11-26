@@ -202,7 +202,7 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
    - 00 §3 D3, §5 gate G0; 08 RK-01, RK-02; HO §6.2, §7.2.
 3. **Owns (only these; everything else is read-only, including docs, README, NOTICE, LICENSE).**
    - `pyproject.toml` (metadata, ruff and pytest settings), `uv.lock`, `.gitignore`, `.env.example`.
-   - `src/sentinel/` package skeleton: every 03 §14 package, empty except the header (L4); `tests/{unit,contract,integration,adversarial,e2e}/` with one smoke test; the `live` pytest marker, registered and deselected by default (L49).
+   - `src/sentinel/` package skeleton: every 03 §14 package, empty except the header (L4); `tests/{unit,contract,integration,adversarial,e2e}/` with one smoke test; the `live` pytest marker, registered and deselected by default (L49); also the `docker` marker (tests skip with a printed reason where no daemon is reachable, 05 §1a) and the `browser` marker, deselected by default (16 L-J12, L-J16).
    - The SPDX check as `tests/unit/test_spdx_headers.py` (L2); the CI workflow `.github/workflows/ci.yml` (L3).
 4. **Content requirements.**
    - Python >= 3.11, develop on 3.12, managed with `uv` (CL; 03 §13).
