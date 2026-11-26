@@ -22,7 +22,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [x] Team-size rule satisfied — team of 2 (limit 1–4); registration confirmed by Elyass Shinwari on 2026-11-25 (H1) — PHASE_REPORTS.md, Phase 1 update 2026-11-25
 - [x] One official track selected — Developer Workflow (docs/plan/01_STRATEGY.md §5; team decision 2026-11-23)
 - [ ] New original project implemented
-- [x] OSI-approved licence included — `LICENSE` (AGPL-3.0; identical to the gnu.org and GitHub copies) + `NOTICE`
+- [x] OSI-approved licence included — `LICENSE` (Apache-2.0, apache.org text, sha256 cfc7749b…3d30; changed from AGPL-3.0 on 2026-11-26) + `NOTICE`
 - [ ] Public repository available at submission — private until Phase 6 by choice
 - [ ] Actual tools used
 - [ ] No prohibited or harmful activity — ongoing
@@ -99,7 +99,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] SAFETY.md
 - [ ] .env.example
 - [ ] .agentware.toml — track and one-line pitch; in the brief's advisory layout (R-28)
-- [x] LICENSE — AGPL-3.0 + NOTICE
+- [x] LICENSE — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code
 - [ ] Automated tests
 - [ ] Real traces
@@ -192,7 +192,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] SAFETY.md complete
 - [ ] `.env.example` complete
 - [ ] `.agentware.toml` complete (if required)
-- [x] OSI-approved LICENSE present — AGPL-3.0 + NOTICE
+- [x] OSI-approved LICENSE present — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code complete
 - [ ] Tests included
 - [ ] Real execution traces included

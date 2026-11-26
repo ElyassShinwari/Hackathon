@@ -22,7 +22,7 @@ Scale: likelihood (L) and impact (I) 1 = low · 2 = medium · 3 = high; Score = 
 | RK-13 | Human bottleneck: sleep, approvals, video, submission | Delivery | 2 | 3 | 6 | Pre-authorise continuous phases 2–6; script the video early; submit at T+70 with buffer | Idle hours waiting for a go | Team | Open |
 | RK-14 | Context loss in the long lead session | Delivery | 2 | 2 | 4 | CLAUDE.md; checklists; phase reports with NEXT ACTION; frequent commits | Summaries missing decisions | Lead | Open |
 | RK-15 | GitHub outage during recording | Operational | 1 | 2 | 2 | Local-forge fallback recording; record early (T+53) | GitHub status page | Team | Open |
-| RK-16 | AGPL or the §7 terms misread as non-OSI | Compliance | 1 | 1 | 1 | README states "OSI-approved AGPL-3.0"; §7 terms stay within the permitted categories | A judge's question | Lead | Open |
+| RK-16 | AGPL or the §7 terms misread as non-OSI | Compliance | 1 | 1 | 1 | Licence changed to Apache-2.0 (D10, 2026-11-26) | A judge's question | Lead | Closed 2026-11-26 |
 | RK-17 | Judges confuse a replay with a live run → credibility loss | Product | 1 | 2 | 2 | Replay banner and labels; live mode is the default | — | Product | Open |
 | RK-18 | The judges' Trap Pack run finds an injection bypass | Security | 2 | 2 | 4 | Capability firewall keeps the impact low; red team; known gaps documented honestly | Red-team findings | Security | Open |
 | RK-19 | Model nondeterminism makes gate runs flaky | Delivery | 2 | 2 | 4 | Gates use the tuned scenario set with n = 2 per scenario; the held-out set (S17–S19) runs only in Phase 5 and has no pass threshold (02 §9); deterministic layers tested offline | Variance in Phase 3 runs | Test | Open |

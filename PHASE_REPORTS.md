@@ -178,3 +178,12 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
 - **Lead:** at 2026-11-27 17:12 UTC, the pre-kickoff checks. At 18:04 UTC, Phase 2 from 13 §3. Close G1 when Person 2's tasks are merged.
 - **User:** the 13 §7 questions; item 1 (H2 key) has a deadline of T+7.5. New item 8: has Ruthler registered personally?
 - **Ruthler:** `HANDOFF_RUTHLER.md`; P1-01, P1-04 and P1-06 are due today.
+
+### Phase 1 update — 2026-11-26, 22:45 UTC (Person 1) — licence changed to Apache-2.0
+
+- **User's instruction (2026-11-26):** use the Apache licence. D10 now reads Apache-2.0 instead of AGPL-3.0-only with Section 7 terms.
+- `LICENSE` is the official text from https://www.apache.org/licenses/LICENSE-2.0.txt (11,358 bytes, sha256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`, the well-known canonical hash). The SPDX list copy differs only in layout.
+- `NOTICE` is rewritten in the Apache Section 4(d) style. It holds the copyright line, a pointer to the licence, and a reminder of the as-is clauses (Sections 7 and 8). The AGPL Section 7 extra terms are gone; Apache-2.0 has no mechanism for them.
+- **Source headers from kickoff:** `SPDX-License-Identifier: Apache-2.0` (CLAUDE.md; 13 P2-01 brief). The copyright line is unchanged (L1).
+- **Also updated:** README licence line, 00 §1 and D10, 03 §13, 06 P6-01, 08 RK-16 (closed), tracker R-05, and the checklist. Dated records (Phase 0 report, INC-000, J-23 in the reviews) stay as they were written.
+- **Ruthler is a co-holder of the copyright line.** Their agreement to the change is question 9 in 13 §7. No code exists yet, so nothing was relicensed.

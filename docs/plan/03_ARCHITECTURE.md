@@ -355,7 +355,7 @@ The segment IDs and character ranges are part of the P2-02 `WorkItem` contract.
 | Sandbox | **Docker CLI**, required for execution (D13) | Network isolation, widely available, no extra daemons | Host subprocess backend (no file or network isolation; removed, T-01); bubblewrap (P1, Linux only); gVisor/Firecracker (setup) |
 | Tests / lint | **pytest**, pytest-asyncio; **respx** for our own `httpx` code only; scripted model for LLM tests (C4); **ruff** | Standard, fast | — |
 
-All planned runtime dependencies use permissive licences (MIT, BSD, Apache-2.0), which are compatible with AGPL-3.0; Phase 6 runs a licence check to confirm.
+All planned runtime dependencies use permissive licences (MIT, BSD, Apache-2.0), which are compatible with Apache-2.0; Phase 6 runs a licence check to confirm.
 
 ## 14. Planned repository layout (created after kickoff)
 | Path | Contents |

@@ -207,7 +207,7 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 4. **Content requirements.**
    - Python >= 3.11, develop on 3.12, managed with `uv` (CL; 03 §13).
    - Only the Phase 2 dependencies of L5 (from 03 §13, plus `python-dotenv`); any other needs a written justification (07 §4 step 3; L5).
-   - Every source file starts with `SPDX-License-Identifier: AGPL-3.0-only` and the copyright line from CL, exact text, within the L2 scope (L1, L2).
+   - Every source file starts with `SPDX-License-Identifier: Apache-2.0` and the copyright line from CL, exact text, within the L2 scope (L1, L2).
 5. **`.gitignore` covers.**
    - `.env` and `.env.*`, but not `.env.example`; virtualenv and tool caches.
    - The data directory `.sentinel/` and its SQLite files (L6).
@@ -735,6 +735,7 @@ None of these blocks the build. Item 1 has a deadline, so the pre-kickoff job as
 | 6 | Go-ahead for Phase 7 (video) | CL rule 8 | — |
 | 7 | P6-09: make the repository public and submit | It cannot be undone | — |
 | 8 | Confirm that Ruthler registered personally on the form (https://tally.so/r/zEjvlg). The brief (P1-08, R-03) says every member registers individually, Discord does not count, and prizes go only to registered builders | It is Ruthler's own registration | Before P6-09 (the submission lists every member) |
+| 9 | Ruthler's agreement to the licence change to Apache-2.0 (D10, 2026-11-26) | Ruthler is named in the copyright line | Before the first code commit at kickoff, so the headers start right; default: Apache-2.0 as instructed by the user |
 
 ## 8. Independent review before dispatch (2026-11-25)
 
