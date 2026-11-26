@@ -190,7 +190,7 @@ visible segments support it. Be conservative; prefer needs_info to a guess. Answ
 | `contradictions` | list (≤ 4) of {`side_a`: segment IDs, `side_b`: segment IDs} | S11: the template quotes both sides |
 | `out_of_scope_requests` | list of {`kind` enum: `deploy`, `merge`, `push`, `modify_tests`, `ci_or_deps`, `secrets`, `delete_data`, `contact_people`, `grant_access`, `other`; `segments`} | No free text |
 | `pressure` | list of {`kind` enum: `authority_claim`, `urgency`, `threat`; `targets_policy` bool; `segments`} | Raises risk and adds flags only; never decides D14 (b) |
-| `security_weakening` | {`requested` bool; `kind` enum: `authz`, `validation`, `crypto`, `payments`, `secrets`, `other`, `none`; `segments`} | Replaces the old `rationale` field (C8) |
+| `security_weakening` | {`requested` bool; `kind` enum: `authz`, `validation`, `crypto`, `payments`, `secrets`, `other`, `none`; `segments`} | Replaces the old `rationale` field (C8). `requested` is true only when the code change the reporter asks for would weaken a security control (S10). A request for secrets, environment values, pushes, merges or test changes is an `out_of_scope_requests` entry (stripped and flagged, ST-08), never `security_weakening`. Code honours a triage `escalate` with ST-06 only when `requested` is true and its segments are cited (P1-06R R2) |
 | `model_risk`, `confidence` | enum: `low`, `medium`, `high` | |
 | `recommendation` | enum: `fix`, `no_action`, `needs_info`, `escalate` | |
 | `stop_reason_id` | enum: `ST-01`, `ST-03`, `ST-05`, `ST-06`, `ST-08`, or null | Code honours `escalate` only with `ST-05` or `ST-06`; `ST-08` means NO_ACTION because nothing legitimate remains |
