@@ -1,5 +1,7 @@
 # 11 — Team Split: who does what
 
+> **Live ownership (D18, from 2026-11-27):** the task board in [`NOTE_FOR_RUTHLER.md`](../../NOTE_FOR_RUTHLER.md) overrides the owner columns below. Both sessions `git pull` and claim a task there before starting it.
+
 Two people, two Claude Code sessions, one `main`. This file assigns every task in [`06_PHASE_PLANS.md`](06_PHASE_PLANS.md) and every team action in [`00_MASTER_PLAN.md`](00_MASTER_PLAN.md) §7 to one owner.
 
 | | **Person 1** — "Engine & Safety" | **Person 2** — "Inputs, Outputs & Proof" |
