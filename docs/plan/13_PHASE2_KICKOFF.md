@@ -734,6 +734,7 @@ None of these blocks the build. Item 1 has a deadline, so the pre-kickoff job as
 | 5 | Phase 5 staffing while Person 2 sleeps (11 rule 5): option (a) or (b) | It is team scheduling | Default: (a). Person 1's session runs Person 2's prepared commands, and G5 stays at T+53 |
 | 6 | Go-ahead for Phase 7 (video) | CL rule 8 | — |
 | 7 | P6-09: make the repository public and submit | It cannot be undone | — |
+| 8 | Confirm that Ruthler registered personally on the form (https://tally.so/r/zEjvlg). The brief (P1-08, R-03) says every member registers individually, Discord does not count, and prizes go only to registered builders | It is Ruthler's own registration | Before P6-09 (the submission lists every member) |
 
 ## 8. Independent review before dispatch (2026-11-25)
 
