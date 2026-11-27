@@ -68,13 +68,15 @@ class KillEngaged(RuntimeError):
 class StopFileContent(ContractModel):
     """What `stop` writes into the STOP file, so a run's kill thread can attribute the request
     and measure from the `stop` call. A STOP file with other content (for example made with
-    `touch`) still stops everything; only its attribution falls back to the file's mtime."""
+    `touch`) still stops everything; only its attribution falls back to the file's mtime.
+
+    No free text: the operator's reason reaches the audit only through the EventSink, which
+    redacts it (13 §2 L64); the STOP file is never redacted."""
 
     v: Literal[1] = 1
     requested_at_ns: int = Field(ge=0)
     channel: KillChannel
     actor: Actor
-    reason: str = Field(max_length=500)
 
 
 # --- The STOP file ---------------------------------------------------------------------------------
@@ -238,7 +240,6 @@ def execute_stop(
                 requested_at_ns=requested_at_ns,
                 channel=request.channel,
                 actor=request.actor,
-                reason=request.reason,
             ),
         )
         file_written = True

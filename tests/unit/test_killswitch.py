@@ -546,6 +546,8 @@ def test_k07_every_channel_gives_the_same_invariants(h: Harness, channel: str) -
         outcome = h.switch.outcome
         assert outcome is not None and outcome.request.channel is KillChannel.CLI
         assert outcome.request.time_source.startswith("the STOP file's content")
+        # The operator's free text reaches only the sink (redacted, L64), never the report.
+        assert "operator stop" not in outcome.report_text
     elif channel == "stop_file":
         h.stop_file.write_text("")
         h.assert_invariants()
@@ -726,7 +728,8 @@ def test_stop_request_with_the_real_state_store_and_missing_parts(tmp_path: Path
     assert any("label kill not performed" in e for e in report.errors)
     content = read_stop_file(settings.stop_file)
     assert content is not None and content.channel is KillChannel.CLI
-    assert content.reason == "operator stop" and content.actor is Actor.OPERATOR
+    assert content.actor is Actor.OPERATOR
+    assert "operator stop" not in settings.stop_file.read_text()  # free text only via the sink
     assert stat.S_IMODE(settings.stop_file.stat().st_mode) == 0o600
     store = open_state_store(settings)  # another connection: what a run process would see
     record = store.read_kill_switch()
@@ -785,7 +788,7 @@ def test_stop_file_checks_fail_closed_and_never_block(tmp_path: Path) -> None:
     link = tmp_path / "link" / "STOP"
     link.parent.mkdir()
     target = tmp_path / "elsewhere.json"
-    target.write_text('{"v":1,"requested_at_ns":1,"channel":"cli","actor":"operator","reason":""}')
+    target.write_text('{"v":1,"requested_at_ns":1,"channel":"cli","actor":"operator"}')
     link.symlink_to(target)
     assert stop_file_present(link) and read_stop_file(link) is None
 

@@ -316,7 +316,7 @@ class KillSwitch:
             return KillRequest(
                 channel=content.channel,
                 actor=content.actor,
-                reason=content.reason or "STOP file present",
+                reason=f"stop requested via {content.channel.value} (STOP file)",
                 requested_at_ns=content.requested_at_ns,
                 time_source="the STOP file's content (the stop call)",
                 containers=ContainerScope.INSTANCE,

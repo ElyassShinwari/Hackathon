@@ -858,7 +858,7 @@ def render_report(outcome: KillOutcome) -> str:
         "outcome: CANCELLED (ST-12)",
         f"channel: {request.channel.value}; actor: {request.actor.value}; scope: "
         f"{request.scope.value}; containers: {request.containers.value}",
-        f"reason: {clean_text(request.reason, 200)}",
+        "reason: in kill.requested in the system trace (redacted by the event sink, L64)",
         f"requested at: {ns_to_datetime(request.requested_at_ns).isoformat()} "
         f"(from {request.time_source})",
         f"measured how: {measured_how(outcome)}",
