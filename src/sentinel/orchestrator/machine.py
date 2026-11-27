@@ -769,9 +769,12 @@ class Orchestrator:
         test_hash = sha256_hex(content.encode("utf-8"))
         assert worktree is not None
         ctx = self._ctx(run_id, RunState.REPRODUCING)
-        # A test that could write output or reach the runner could imitate pytest's report, so
-        # it is refused before code runs it (review R1-01).
-        problem = checks.runner_reach_problem(content)
+        # The test is code that code itself runs for V1, V2 and V3: a test outside the allowlist
+        # could forge those results (pytest.exit, the session, output), so it is refused before
+        # code runs it (review R1-01, R1-12). A guard rejection, never a counted DENY (L28).
+        problem = checks.regression_test_problem(
+            content, packages=entry.packages, test_dir=entry.test_dir
+        )
         if problem is not None:
             return _Guard(False, problem)
         # (2) Static AST check against the base revision.
@@ -927,13 +930,16 @@ class Orchestrator:
                 if is_target(module) and await source_of(module) is None:
                     if packages or await source_of(module.split(".", 1)[0]) is not None:
                         return f"module {module} does not exist at the base revision"
+                    return f"module {module} is not a module of this repository"
             for module, name in found.from_names:
                 if not is_target(module):
                     continue
                 if await source_of(module) is None:
                     if packages or await source_of(module.split(".", 1)[0]) is not None:
                         return f"module {module} does not exist at the base revision"
-                    continue  # not a module of this repository (third-party): out of scope
+                    # Not a module of this repository: the allowlist admits only pytest, the
+                    # repository's packages and listed standard-library names (review R1-12).
+                    return f"module {module} is not a module of this repository"
                 if not await defined(module, name):
                     return f"{module}.{name} does not exist at the base revision"
             for module, name in found.attributes:
@@ -1103,6 +1109,15 @@ class Orchestrator:
                 self._check_sandbox_result(result, label)
                 passed = (result.exit_code == 0 and not result.timed_out
                           and not result.cancelled and result.reaped)
+                # V2 and V3 also read pytest's own report, not the exit code alone (review
+                # R1-12): V2 is exactly one passed test, V3 no failure and no early exit.
+                report_problem = None
+                if passed and kind is not RunKind.LINT:
+                    report_problem = checks.pytest_pass_problem(
+                        result,
+                        expected_tests=1 if ev_kind is EvidenceKind.REPRO_PASSED else None,
+                    )
+                    passed = report_problem is None
                 text = checks.run_text(result)
                 self._record_evidence(run_id, state, Evidence(
                     run_id=run_id, kind=ev_kind,
@@ -1113,7 +1128,8 @@ class Orchestrator:
                     output_ref=self._blob(text), ts=utc_now()))
                 if not passed:
                     capped = cap_text(text, FEEDBACK_MAX_CHARS)[0]
-                    why = "timed out" if result.timed_out else f"exit {result.exit_code}"
+                    why = ("timed out" if result.timed_out else report_problem
+                           or f"exit {result.exit_code}")
                     nonce = self._table.run_nonce(run_id)
                     return (f"Verification failed at {label}: {why}. Captured output (capped):\n"
                             + untrusted_block(nonce, "tool.output", capped, tool=action.value))

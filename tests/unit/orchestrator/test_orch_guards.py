@@ -6,6 +6,7 @@ model escalations (L59), D14 (b) and (c), the ledger (D12). SCRIPTED: offline te
 
 from __future__ import annotations
 
+import orch_harness
 import pytest
 from orch_harness import (
     FIX_NEW,
@@ -191,9 +192,13 @@ def test_an_unreaped_verification_container_is_a_sandbox_error(tmp_path):
     assert h.outcome_event(run_id)["rule_ids"] == ["POL-23"]
 
 
-def test_v1_static_check_reads_are_bounded(tmp_path):
+def test_v1_static_check_reads_are_bounded(tmp_path, monkeypatch):
+    # 40 real modules of the repository: an import root outside it is refused at the first one
+    # since review R1-12, so the bound is reached with imports the allowlist admits.
+    for i in range(40):
+        monkeypatch.setitem(orch_harness.BASE_FILES, f"roombook/mod{i}.py", "X = 1\n")
     h = make_harness(tmp_path)
-    many = "".join(f"import vendorlib{i}\n" for i in range(40)) + TEST_CONTENT
+    many = "".join(f"from roombook.mod{i} import X\n" for i in range(40)) + TEST_CONTENT
     script = _write_and_finish(Script(), content=many)
     for _ in range(11):
         script.turn(("repo_read", {"path": SOURCE_PATH}))
