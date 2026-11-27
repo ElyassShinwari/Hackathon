@@ -71,6 +71,8 @@ class Exit(IntEnum):
     INTERNAL = 5
     NOT_BUILT = 6
     TRACE_DEFECT = 7
+    #: `trace verify`: no value in the trace checks out under this audit key (L185).
+    OTHER_KEY = 8
 
 
 # --- Seams --------------------------------------------------------------------------------------
@@ -890,6 +892,11 @@ def trace_show(
 def trace_verify(
     run: str | None = typer.Argument(None, help="A run ID."),
     system: bool = typer.Option(False, "--system", help="Verify the system trace."),
+    no_key: bool = typer.Option(
+        False,
+        "--no-key",
+        help="Structure-only checks without the audit key; every line says so (L185).",
+    ),
 ) -> None:
     """Verify a trace's HMAC chain: detects edits and gaps in this trace.
 
@@ -900,7 +907,7 @@ def trace_verify(
     if run is not None and not is_ulid(run):
         raise _fail(Exit.USAGE, "the run argument is not a run ID")
     settings = _settings()
-    code = _resolve("verify_trace")(settings, run, system=system)
+    code = _resolve("verify_trace")(settings, run, system=system, no_key=no_key)
     raise typer.Exit(int(code))
 
 

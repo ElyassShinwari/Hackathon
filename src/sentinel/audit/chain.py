@@ -18,6 +18,11 @@ The rule, in one place, so that P2-17's `trace verify` recomputes exactly what t
   run ID, or `system` for the system trace, so no two traces share a chain.
 - **Key fingerprint.** `HMAC-SHA-256(key, "sentinel/key-fingerprint/v1")`, first 16 hex characters
   (14 L185). It is public and reveals nothing about the key.
+- **Anchor seal** (14 L184; P2-12b C-01). The SQLite anchor row of a trace carries an
+  HMAC-SHA-256 under the audit key over the `ANCHOR_LABEL` constant, a zero byte and the
+  canonical JSON of the trace ID, `seq`, `hash`, `final` and `rebuilt`. A head, a `final` flag
+  or a `rebuilt` flag written without the key then no longer verifies. The event chain itself
+  is unchanged.
 
 There is no unchained mode: without a key of at least 32 bytes a `Chain` does not construct.
 """
@@ -38,6 +43,7 @@ SYSTEM_TRACE_ID: Final = "system"
 GENESIS_LABEL: Final = b"sentinel/trace-genesis/v1\x00"
 FINGERPRINT_LABEL: Final = b"sentinel/key-fingerprint/v1"
 FINGERPRINT_HEX_CHARS: Final = 16
+ANCHOR_LABEL: Final = b"sentinel/anchor/v1\x00"
 
 
 class ChainKeyError(ValueError):
@@ -86,6 +92,35 @@ class Chain:
         if not isinstance(prev_hash, str):
             raise TypeError("prev_hash must be a string")
         return self._mac(prev_hash.encode("ascii") + canonical_event_bytes(fields))
+
+    def anchor_mac(
+        self, trace_id: str, seq: int, head_hash: str | None, final: bool, rebuilt: bool
+    ) -> str:
+        """The keyed seal of a trace's SQLite anchor row (14 L184; see the module docstring)."""
+        body = canonical_json_bytes(
+            {
+                "trace_id": trace_id,
+                "seq": int(seq),
+                "hash": head_hash,
+                "final": bool(final),
+                "rebuilt": bool(rebuilt),
+            }
+        )
+        return self._mac(ANCHOR_LABEL + body)
+
+    def anchor_ok(
+        self,
+        trace_id: str,
+        seq: int,
+        head_hash: str | None,
+        final: bool,
+        rebuilt: bool,
+        mac: object,
+    ) -> bool:
+        """Whether an anchor row's seal recomputes under this key (constant-time compare)."""
+        return isinstance(mac, str) and hmac.compare_digest(
+            mac, self.anchor_mac(trace_id, seq, head_hash, final, rebuilt)
+        )
 
     def verify_fields(self, fields: Mapping[str, Any]) -> bool:
         """Whether the event's stored `hash` recomputes under this key."""

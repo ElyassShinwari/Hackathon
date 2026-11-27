@@ -1,16 +1,40 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 """`sentinel trace verify`: check the HMAC chain of one trace (P2-17; 04 §9; 13 §2 L34, L68;
-14 L81, L82, L83, L90; 16 L-I24).
+14 L81, L82, L83, L90, L184, L185, L201; 16 L-I24; P2-12b pass 2, C-01 to C-05).
 
-What it does: reads one trace file read-only and, event by event, checks the Event model, that
-`seq` follows its predecessor, that `prev_hash` is the predecessor's hash (the genesis hash for
-the first event), and that the HMAC recomputes under the audit key (P2-03's `Chain`; no second
-canonicalisation). Failures are classed: `edit`, `gap`, `reorder`, `duplicate`, `chain_break`,
-`bad_key`, `torn_line`, `torn_tail`, `malformed`, `invalid`, `closing`. After a failure the check
-resynchronises on the event's own `seq` and `hash`, so the report says how many later events are
-also affected. It then compares the head with each anchor that exists (SQLite row, local PR
-record; the run report has no recorded head in v0) and prints MATCH, MISMATCH, ABSENT or REBUILT.
+What it does: opens one trace file read-only (no symlink, regular file only, size and line caps;
+a FIFO cannot block it) and parses every line with bounded JSON (duplicate keys, NaN, Infinity,
+`1e999` and over-long integers are malformed lines). Event by event it checks the Event model,
+that `seq` follows its predecessor, that `prev_hash` is the predecessor's hash (the genesis hash
+for the first event), and that the HMAC recomputes under the audit key (P2-03's `Chain`; no
+second canonicalisation). Failures are classed: `edit`, `gap`, `reorder`, `duplicate`,
+`chain_break`, `torn_line`, `torn_tail`, `malformed`, `invalid`, `closing`, `anchor`. After a
+failure the check resynchronises on the event's own `seq` and `hash`, so the report says how many
+later events are also affected.
+
+Closing (14 L184). A run's trace ends with the keyed `trace.closed` event. A run trace without
+it fails (`closing`) whenever something says the run ended: a `run.outcome` event in the trace,
+the keyed SQLite anchor's `final` flag, the `runs` record, or a kill report that names the run.
+
+Anchors, each printed as MATCH, MISMATCH, ABSENT or REBUILT:
+
+- the SQLite anchor row, which carries a keyed seal (`Chain.anchor_mac`). A row whose seal does
+  not verify, or a missing row or index database next to a trace on this host, is MISMATCH: an
+  anchor written, changed or removed without the key is not evidence. An anchor ahead of the
+  file is MISMATCH; one behind it whose hash is the event at its `seq` is index lag, accepted
+  only while the anchor is not final;
+- each local PR record of the run (its head must be an event of the trace);
+- for the system trace, the head that each kill report records (P2-16), which must be an event
+  of the system trace;
+- the run report: no head is recorded in v0 (ABSENT, 14 L201(5)).
+
+Another key (14 L185). Only when no keyed value in the trace verifies under this key (no event's
+HMAC, not the first `prev_hash`, not the key fingerprint) does verify print "written under
+another key: HMAC not checkable here" and exit with `EXIT_OTHER_KEY`; it never says "edited"
+then. If any keyed value verifies, the key is right and every failing HMAC, a changed key
+fingerprint included, is an edit. With `no_key=True` (the CLI's `--no-key`) only the structure is
+checked, and every printed line carries the NO-KEY label.
 
 The claim is "detects edits and gaps in this trace". It never repairs, rebuilds the SQLite file,
 or writes an event.
@@ -19,17 +43,21 @@ Honest limits (04 §9 Claim):
 
 - Someone who holds the audit key and rewrites the trace and every host-side anchor is not
   detected. The PR body on GitHub is the one anchor off the host (P3-04).
-- Truncating the tail leaves a valid chain: it is detected only through an anchor. A trace with no
-  anchor is verified for chain and gaps only, and the output says so.
-- A REBUILT anchor was derived from the same JSONL file, so it is not independent evidence.
+- The host-side anchors can be rolled back: someone who saved an earlier sealed anchor row
+  (and the `runs` record), restores it, cuts the trace back to that point and removes the later
+  PR records and kill reports is not detected on this host.
+- A REBUILT anchor was derived by the writer from the same JSONL file (J-12), so it is not
+  independent evidence; a cut made before the rebuild is not seen through it.
 
 Exit codes: 0 chain intact and no anchor MISMATCH; 1 a defect was detected; 2 verification could
-not run (no usable key, missing, unreadable or oversized file).
+not run (no usable key, missing, unreadable, non-regular or oversized file); 8 written under
+another key (not checkable here). With `no_key`, 0 means only that the structure is intact.
 """
 
 from __future__ import annotations
 
-import json
+import os
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +67,7 @@ from pydantic import ValidationError
 
 from sentinel.audit.chain import Chain, ChainKeyError
 from sentinel.audit.render import safe_line
+from sentinel.audit.safeio import StrictJSONError, UnsafeFile, open_regular, strict_loads
 from sentinel.config import Settings
 from sentinel.domain.events import Event, EventType, TraceTornTailData
 from sentinel.domain.forge import PrRecord
@@ -50,15 +79,32 @@ __all__ = ["verify_trace"]
 EXIT_OK: Final = 0
 EXIT_DEFECT: Final = 1
 EXIT_CANNOT_RUN: Final = 2
+#: Distinct from every code of the CLI's `Exit` enum (0, 2-7) and from 1 (14 L185).
+EXIT_OTHER_KEY: Final = 8
 
 _MAX_FINDINGS_SHOWN: Final = 20
 _MAX_PR_RECORD_BYTES: Final = 1024 * 1024
+_MAX_REPORT_BYTES: Final = 256 * 1024
+#: The newest kill reports are read (a cut tail removes the newest events).
+_MAX_REPORTS: Final = 200
+_MAX_JSON_DEPTH: Final = 32
 _HASH_PREFIX: Final = 12
 
 CLAIM: Final = "trace verify detects edits and gaps in this trace"
 LIMITS: Final = (
     "limits: this check cannot detect someone who holds the audit key and rewrites the trace and "
     "every host-side anchor; the PR body on GitHub is the one anchor off this host"
+)
+ROLLBACK_LIMIT: Final = (
+    "limits: a host-side anchor can be rolled back: an earlier sealed anchor row restored with a "
+    "trace cut back to it is not detected on this host"
+)
+OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
+NO_KEY_LABEL: Final = "NO-KEY (structure only, HMAC not checked):"
+
+#: The line P2-16 writes into every kill report (kill_path.render_report).
+REPORT_HEAD_RE: Final = re.compile(
+    r"^system trace head: seq (\d{1,18}) hash ([0-9a-f]{64})$", re.MULTILINE
 )
 
 
@@ -91,73 +137,117 @@ class _Report:
     last_seq: int | None = None
     last_hash: str | None = None
     outcome: str | None = None
+    outcome_seq: int | None = None
+    closed_seq: int | None = None
     pr_present: bool = False
+    other_key: bool = False
+    anchor_final: bool = False
+    rebuilt: bool = False
+    ended_by: list[str] = field(default_factory=list)
 
     def add(self, cls: str, seq: int | None, line: int | None, message: str) -> None:
         self.findings.append(_Finding(cls, seq, line, message))
 
 
-def _say(text: str) -> None:
-    print(safe_line(text, max_line=300))
+class _Out:
+    """Prints through the safe renderer; with --no-key every line carries the label (L185)."""
+
+    def __init__(self, label: str | None) -> None:
+        self.label = label
+
+    def say(self, text: str) -> None:
+        line = f"{self.label} {text}" if self.label else text
+        print(safe_line(line, max_line=400))
 
 
-def _read_lines(path: Path, max_line_bytes: int) -> tuple[list[_Line], int | None, int]:
-    """(lines, torn tail offset or None, torn tail byte count). Streams the file; the torn tail
-    is a final run of bytes with no newline, kept out of `lines`."""
+# --- reading ------------------------------------------------------------------------------------
+
+
+def _parse(line: _Line, body: bytes) -> None:
+    try:
+        parsed = strict_loads(body, max_depth=_MAX_JSON_DEPTH)
+    except StrictJSONError as exc:
+        line.defect = f"JSON rule broken ({str(exc)[:80]})"
+        return
+    except ValueError:  # not JSON, or invalid UTF-8
+        line.defect = "not valid JSON"
+        return
+    if not isinstance(parsed, dict):
+        line.defect = "not a JSON object"
+        return
+    line.raw = parsed
+    try:
+        line.event = Event.model_validate(parsed)
+    except (ValidationError, ValueError, TypeError) as exc:
+        where = (
+            ".".join(str(p) for p in exc.errors()[0]["loc"])
+            if isinstance(exc, ValidationError) and exc.errors()
+            else "event"
+        )
+        line.defect = f"not a valid event (first problem at {where})"
+
+
+def _read_lines(fd: int, max_line_bytes: int) -> tuple[list[_Line], int | None, int]:
+    """(lines, torn tail offset or None, torn tail byte count) from an opened regular file.
+
+    Each read is bounded by the line cap; an oversize line is skipped to its end and reported.
+    The torn tail is a final run of bytes with no newline, kept out of `lines`."""
     lines: list[_Line] = []
-    torn_offset: int | None = None
-    torn_bytes = 0
     offset = 0
-    with open(path, "rb") as handle:
-        for number, raw in enumerate(handle, start=1):
-            if not raw.endswith(b"\n"):
-                torn_offset, torn_bytes = offset, len(raw)
+    number = 0
+    with os.fdopen(fd, "rb") as handle:
+        while True:
+            raw = handle.readline(max_line_bytes + 1)
+            if not raw:
                 break
+            length = len(raw)
+            ended = raw.endswith(b"\n")
+            if not ended and length > max_line_bytes:
+                while True:  # skip the rest of an oversize line without holding it
+                    rest = handle.readline(max_line_bytes + 1)
+                    if not rest:
+                        break
+                    length += len(rest)
+                    if rest.endswith(b"\n"):
+                        ended = True
+                        break
+            number += 1
+            if not ended:
+                return lines, offset, length
             line = _Line(number, offset)
-            offset += len(raw)
+            offset += length
             body = raw[:-1].rstrip(b"\r")
-            if len(raw) > max_line_bytes:
-                line.defect = f"line is {len(raw)} bytes, over the {max_line_bytes} cap"
+            if length > max_line_bytes:
+                line.defect = f"line is {length} bytes, over the {max_line_bytes} cap"
             elif not body.strip():
                 line.defect = "empty line"
             else:
-                try:
-                    parsed = json.loads(body)
-                except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
-                    line.defect = "not valid JSON"
-                else:
-                    if not isinstance(parsed, dict):
-                        line.defect = "not a JSON object"
-                    else:
-                        line.raw = parsed
-                        try:
-                            line.event = Event.model_validate(parsed)
-                        except (ValidationError, ValueError, TypeError) as exc:
-                            where = (
-                                ".".join(str(p) for p in exc.errors()[0]["loc"])
-                                if isinstance(exc, ValidationError) and exc.errors()
-                                else "event"
-                            )
-                            line.defect = f"not a valid event (first problem at {where})"
+                _parse(line, body)
             lines.append(line)
-    return lines, torn_offset, torn_bytes
+    return lines, None, 0
 
 
-def _check_chain(
+def _read_small(path: Path, cap: int) -> bytes | None:
+    """A small file from the data directory: no symlink, regular file, size cap; else None."""
+    try:
+        fd = open_regular(path, cap)
+    except (OSError, UnsafeFile):
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        return handle.read(cap + 1)[:cap]
+
+
+# --- chain --------------------------------------------------------------------------------------
+
+
+def _line_findings(
     lines: list[_Line],
-    chain: Chain,
-    trace_id: str,
+    valid: list[tuple[_Line, Event]],
     torn_offset: int | None,
     torn_bytes: int,
     report: _Report,
-) -> list[tuple[_Line, Event]]:
-    """Run every chain check; return the structurally valid (line, event) pairs in file order."""
-    valid = [(ln, ln.event) for ln in lines if ln.event is not None and ln.raw is not None]
-    seq_positions: dict[int, list[int]] = {}
-    for position, (_, event) in enumerate(valid):
-        seq_positions.setdefault(event.seq, []).append(position)
-
-    # Lines that are not events: a torn line (named by a following marker, or line 1) or other.
+) -> None:
+    """Lines that are not events: a torn line (named by a following marker, or line 1) or other."""
     marker_lines: dict[int, int] = {}
     for _, event in valid:
         if event.type is EventType.TRACE_TORN_TAIL:
@@ -207,35 +297,63 @@ def _check_chain(
             "it was never acknowledged and is left in place",
         )
 
-    # HMAC and key evidence.
-    hmac_ok = [chain.verify_fields(ev_line.raw or {}) for ev_line, _ in valid]
-    fingerprint_match: bool | None = None
-    for _ev_line, event in valid:
-        if event.type is EventType.RUN_CREATED:
-            claimed = event.data.get("key_fingerprint")
-            if isinstance(claimed, str):
-                fingerprint_match = claimed == chain.fingerprint()
-            break
-    all_fail = bool(valid) and not any(hmac_ok)
-    wrong_key = fingerprint_match is False or (
-        all_fail and fingerprint_match is None and len(valid) >= 2
-    )
-    if wrong_key and valid:
-        first = valid[0][1]
-        why = (
-            "the key fingerprint in run.created differs from this key's"
-            if fingerprint_match is False
-            else "no event's HMAC recomputes"
+
+def _hmac_ok(chain: Chain, raw: dict[str, Any]) -> bool:
+    try:
+        return chain.verify_fields(raw)
+    except (ValueError, TypeError):
+        return False  # no canonical form: it cannot be what the writer hashed
+
+
+def _check_chain(
+    lines: list[_Line],
+    chain: Chain | None,
+    trace_id: str,
+    torn_offset: int | None,
+    torn_bytes: int,
+    report: _Report,
+) -> list[tuple[_Line, Event]]:
+    """Run every chain check; return the structurally valid (line, event) pairs in file order.
+    With `chain=None` (--no-key) the HMAC, genesis and fingerprint checks are skipped."""
+    valid = [(ln, ln.event) for ln in lines if ln.event is not None and ln.raw is not None]
+    seq_positions: dict[int, list[int]] = {}
+    for position, (_, event) in enumerate(valid):
+        seq_positions.setdefault(event.seq, []).append(position)
+
+    hmac_ok: list[bool] = [True] * len(valid)
+    genesis: str | None = None
+    if chain is not None:
+        hmac_ok = [_hmac_ok(chain, ev_line.raw or {}) for ev_line, _ in valid]
+        genesis = chain.genesis(trace_id)
+        claimed: object = None
+        for _, event in valid:
+            if event.type is EventType.RUN_CREATED:
+                claimed = event.data.get("key_fingerprint")
+                break
+        ours = (
+            any(hmac_ok)
+            or (bool(valid) and valid[0][1].prev_hash == genesis)
+            or claimed == chain.fingerprint()
         )
-        report.add(
-            "bad_key",
-            first.seq,
-            valid[0][0].number,
-            f"wrong audit key for this trace ({why}); chain not verified",
-        )
+        if valid and not ours:
+            # No keyed value verifies under this key: not checkable here, never "edited" (L185).
+            report.other_key = True
+            report.events = len(valid)
+            return valid
+        if isinstance(claimed, str) and claimed != chain.fingerprint():
+            first_created = next(e for _, e in valid if e.type is EventType.RUN_CREATED)
+            report.add(
+                "edit",
+                first_created.seq,
+                None,
+                "run.created: the key fingerprint is not this key's, yet events of this trace "
+                "verify under this key: the fingerprint was changed",
+            )
+
+    _line_findings(lines, valid, torn_offset, torn_bytes, report)
 
     expected_seq = 1
-    prev_hash = chain.genesis(trace_id)
+    prev_hash: str | None = genesis
     for position, (ev_line, event) in enumerate(valid):
         raw = ev_line.raw or {}
         problems: list[tuple[str, str]] = []
@@ -259,21 +377,20 @@ def _check_chain(
                 problems.append(
                     ("reorder", f"seq {event.seq} came where seq {expected_seq} was expected")
                 )
-        if event.prev_hash != prev_hash and not (wrong_key and position == 0):
-            if not problems:
-                problems.append(
-                    (
-                        "chain_break",
-                        f"prev_hash {_short(event.prev_hash)} is not the preceding hash "
-                        f"{_short(prev_hash)}",
-                    )
+        if prev_hash is not None and event.prev_hash != prev_hash and not problems:
+            problems.append(
+                (
+                    "chain_break",
+                    f"prev_hash {_short(event.prev_hash)} is not the preceding hash "
+                    f"{_short(prev_hash)}",
                 )
-        if not hmac_ok[position] and not wrong_key:
+            )
+        if not hmac_ok[position]:
             problems.append(
                 (
                     "edit",
-                    f"HMAC does not recompute (stored {_short(event.hash)}); "
-                    "the event was changed or was not written under this key",
+                    f"HMAC does not recompute (stored {_short(event.hash)}); the event was "
+                    "changed after it was written under this key",
                 )
             )
         for cls, message in problems:
@@ -285,6 +402,7 @@ def _check_chain(
         if event.type is EventType.RUN_OUTCOME:
             outcome = event.data.get("outcome")
             report.outcome = outcome if isinstance(outcome, str) else report.outcome
+            report.outcome_seq = event.seq
 
     _check_closing(valid, report)
     return valid
@@ -301,6 +419,8 @@ def _check_closing(valid: list[tuple[_Line, Event]], report: _Report) -> None:
                 ev_line.number,
                 "events follow trace.closed",
             )
+        else:
+            report.closed_seq = event.seq
         final_seq = event.data.get("final_seq")
         if final_seq != event.seq - 1:
             report.add(
@@ -314,56 +434,114 @@ def _check_closing(valid: list[tuple[_Line, Event]], report: _Report) -> None:
 # --- anchors ------------------------------------------------------------------------------------
 
 
-def _fetch_anchor(layout: StorageLayout, trace_id: str) -> tuple[tuple[Any, ...] | None, str]:
-    """(row, why-absent). Read-only; never creates or repairs the database."""
+@dataclass
+class _Index:
+    """What the index database says about this trace, read once, before the file."""
+
+    row: tuple[Any, ...] | None = None
+    why: str = ""
+    run_ended: bool = False
+
+
+def _read_index(layout: StorageLayout, trace_id: str, run_id: str | None) -> _Index:
+    """Read-only; never creates or repairs the database."""
     db_path = layout.db_path
     if not db_path.exists():
-        return None, "no index database"
+        return _Index(why="no index database next to this trace")
+    found = _Index()
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
         try:
-            row = conn.execute(
-                "SELECT seq, hash, final, rebuilt FROM traces WHERE trace_id = ?", (trace_id,)
+            conn.row_factory = sqlite3.Row
+            found_row = conn.execute(
+                "SELECT * FROM traces WHERE trace_id = ?", (trace_id,)
             ).fetchone()
+            # A schema-1 database has no `mac` column: its rows carry no seal (P2-12b C-01).
+            row = (
+                None
+                if found_row is None
+                else (
+                    found_row["seq"],
+                    found_row["hash"],
+                    found_row["final"],
+                    found_row["rebuilt"],
+                    found_row["mac"] if "mac" in found_row.keys() else None,  # noqa: SIM118
+                )
+            )
+            run_row = (
+                None
+                if run_id is None
+                else conn.execute("SELECT doc FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            )
         finally:
             conn.close()
     except sqlite3.Error:
-        return None, "the index database could not be read"
+        return _Index(why="the index database could not be read")
     if row is None:
-        return None, "no row for this trace"
-    return tuple(row), ""
+        found.why = "no anchor row for this trace"
+    else:
+        found.row = row
+    if run_row is not None and isinstance(run_row["doc"], str) and len(run_row["doc"]) < 1 << 20:
+        try:
+            doc = strict_loads(run_row["doc"], max_depth=_MAX_JSON_DEPTH)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict) and (doc.get("state") == "ENDED" or doc.get("outcome")):
+            found.run_ended = True
+    return found
 
 
 def _sqlite_anchor(
-    row: tuple[Any, ...] | None, why: str, report: _Report, hash_at: dict[int, str]
+    index: _Index,
+    chain: Chain | None,
+    trace_id: str,
+    report: _Report,
+    hash_at: dict[int, str],
 ) -> None:
     name = "SQLite anchor"
-    if row is None:
-        report.anchors.append((name, "ABSENT", why))
+    if index.row is None:
+        if chain is None:
+            report.anchors.append((name, "ABSENT", index.why))
+            return
+        report.anchors.append((name, "MISMATCH", f"{index.why}: the keyed anchor is missing"))
+        report.add(
+            "anchor", None, None, f"no keyed SQLite anchor ({index.why}); it was removed or lost"
+        )
         return
-    seq, head_hash, _final, rebuilt = row
+    seq, head_hash, final, rebuilt, mac = index.row
+    if chain is not None and not chain.anchor_ok(
+        trace_id, seq, head_hash, bool(final), bool(rebuilt), mac
+    ):
+        why = (
+            "it carries no keyed seal (written before keyed anchors, or cleared)"
+            if mac is None
+            else "its keyed seal does not verify under this key (written or changed without "
+            "the key)"
+        )
+        report.anchors.append((name, "MISMATCH", f"anchor seq {seq}: {why}"))
+        report.add("anchor", None, None, "the SQLite anchor's keyed seal does not verify")
+        return
+    report.anchor_final = bool(final)
+    report.rebuilt = bool(rebuilt)
+    good = "REBUILT" if rebuilt else "MATCH"
+    sealed = "" if chain is not None else " (seal not checked)"
     last_seq, last_hash = report.last_seq or 0, report.last_hash
     detail = (
-        f"anchor seq {seq} hash {_short(head_hash)}; file seq {last_seq} hash {_short(last_hash)}"
+        f"anchor seq {seq} hash {_short(head_hash)}{' final' if final else ''}; "
+        f"file seq {last_seq} hash {_short(last_hash)}{sealed}"
     )
+    if rebuilt:
+        detail += " (derived from this file, not independent)"
     if seq == last_seq and head_hash == last_hash:
-        status = "REBUILT" if rebuilt else "MATCH"
-        report.anchors.append(
-            (
-                name,
-                status,
-                detail + (" (derived from this file, not independent)" if rebuilt else ""),
-            )
-        )
+        report.anchors.append((name, good, detail))
     elif seq > last_seq:
         report.anchors.append(
             (name, "MISMATCH", detail + "; the file is shorter than the anchor (events missing)")
         )
         report.add("anchor", None, None, "SQLite anchor is ahead of the file: tail truncated")
-    elif hash_at.get(seq) == head_hash:
-        status = "REBUILT" if rebuilt else "MATCH"
+    elif hash_at.get(seq) == head_hash and not final:
         report.anchors.append(
-            (name, status, detail + f"; the index lags the file by {last_seq - seq} event(s)")
+            (name, good, detail + f"; the index lags the file by {last_seq - seq} event(s)")
         )
     else:
         report.anchors.append((name, "MISMATCH", detail))
@@ -379,12 +557,12 @@ def _pr_anchors(settings: Settings, run_id: str, hash_at: dict[int, str], report
     except OSError:
         candidates = []
     for path in candidates:
+        data = _read_small(path, _MAX_PR_RECORD_BYTES)
+        if data is None:
+            continue
         try:
-            if path.stat().st_size > _MAX_PR_RECORD_BYTES:
-                continue
-            text = path.read_text(encoding="utf-8")
-            doc = json.loads(text)
-        except (OSError, ValueError):
+            doc = strict_loads(data, max_depth=_MAX_JSON_DEPTH)
+        except ValueError:
             continue
         if not isinstance(doc, dict) or doc.get("run_id") != run_id:
             continue
@@ -415,51 +593,138 @@ def _pr_anchors(settings: Settings, run_id: str, hash_at: dict[int, str], report
         report.anchors.append((name, "ABSENT", "no PR record for this run"))
 
 
+def _kill_reports(settings: Settings) -> list[tuple[str, str]]:
+    """(file name, text) of each kill report P2-16 wrote, read safely and size-capped."""
+    reports_dir = Path(settings.data_dir) / "reports"
+    try:
+        paths = (
+            sorted(reports_dir.glob("kill-*.txt"))[-_MAX_REPORTS:] if reports_dir.is_dir() else []
+        )
+    except OSError:
+        return []
+    out = []
+    for path in paths:
+        data = _read_small(path, _MAX_REPORT_BYTES)
+        if data is not None:
+            out.append((path.name, data.decode("utf-8", errors="replace")))
+    return out
+
+
+def _report_anchors(
+    reports: list[tuple[str, str]], hash_at: dict[int, str], report: _Report
+) -> None:
+    """The system-trace head each kill report records must be an event of the system trace."""
+    name = "Kill report anchor"
+    headed = 0
+    for file_name, text in reports:
+        match = REPORT_HEAD_RE.search(text)
+        if match is None:
+            continue
+        headed += 1
+        seq, head_hash = int(match.group(1)), match.group(2)
+        label = f"{name} ({safe_line(file_name, max_line=60)})"
+        if hash_at.get(seq) == head_hash:
+            report.anchors.append(
+                (label, "MATCH", f"head seq {seq} hash {_short(head_hash)} is in the trace")
+            )
+        else:
+            where = "ahead of the file" if seq > (report.last_seq or 0) else "not that event"
+            report.anchors.append(
+                (label, "MISMATCH", f"head seq {seq} hash {_short(head_hash)} is {where}")
+            )
+            report.add("anchor", None, None, "a kill report's system-trace head is not in it")
+    if not headed:
+        why = "no kill report" if not reports else "no kill report records a system-trace head"
+        report.anchors.append((name, "ABSENT", why))
+
+
+def _require_closing(
+    index: _Index, reports: list[tuple[str, str]], run_id: str, report: _Report
+) -> None:
+    """14 L184: a run trace without `trace.closed` fails whenever something says it ended."""
+    if report.closed_seq is not None or report.other_key:
+        return
+    reasons = []
+    if report.outcome_seq is not None:
+        reasons.append(f"run.outcome at seq {report.outcome_seq} says the run ended")
+    if report.anchor_final:
+        reasons.append("the keyed SQLite anchor says the trace was closed")
+    if index.run_ended:
+        reasons.append("the runs record says the run ended")
+    pattern = re.compile(rf"^  {re.escape(run_id)} \[", re.MULTILINE)
+    for file_name, text in reports:
+        if pattern.search(text):
+            reasons.append(f"kill report {safe_line(file_name, max_line=60)} names this run")
+            break
+    if reasons:
+        report.add(
+            "closing",
+            None,
+            None,
+            "no trace.closed although " + "; ".join(reasons) + ": the tail was cut or the "
+            "trace was never closed",
+        )
+
+
 # --- entry --------------------------------------------------------------------------------------
 
 
-def verify_trace(settings: Settings, run_id: str | None, *, system: bool) -> int:
-    """Verify one trace; print the result; return the exit code (see the module docstring)."""
+def verify_trace(
+    settings: Settings, run_id: str | None, *, system: bool, no_key: bool = False
+) -> int:
+    """Verify one trace; print the result; return the exit code (see the module docstring).
+
+    `no_key=True` runs the structure-only checks without the audit key; every line says so."""
+    out = _Out(NO_KEY_LABEL if no_key else None)
     if system == (run_id is not None):
-        _say("error: give a run ID, or --system for the system trace")
+        out.say("error: give a run ID, or --system for the system trace")
         return EXIT_CANNOT_RUN
-    try:
-        chain = Chain(settings.audit_key)
-    except ChainKeyError:
-        _say("cannot verify: no audit key of at least 32 bytes in the settings")
-        return EXIT_CANNOT_RUN
+    chain: Chain | None = None
+    if not no_key:
+        try:
+            chain = Chain(settings.audit_key)
+        except ChainKeyError:
+            out.say(
+                "cannot verify: no audit key of at least 32 bytes in the settings; "
+                "--no-key runs the structure-only checks"
+            )
+            return EXIT_CANNOT_RUN
     path = trace_path(settings, None if system else run_id)
     trace_id = "system" if system else str(run_id)
     max_file = settings.trace.max_file_bytes
     try:
-        size = path.stat().st_size
+        fd = open_regular(path, max_file)
     except FileNotFoundError:
-        _say(f"cannot verify: no trace file for {safe_line(trace_id, max_line=60)}")
+        out.say(f"cannot verify: no trace file for {safe_line(trace_id, max_line=60)}")
         return EXIT_CANNOT_RUN
-    except OSError:
-        _say("cannot verify: the trace file cannot be read")
+    except UnsafeFile as exc:
+        out.say(f"cannot verify: the trace file is refused: {exc}")
         return EXIT_CANNOT_RUN
-    if size > max_file:
-        _say(f"cannot verify: the trace file is {size} bytes, over the {max_file} cap")
-        return EXIT_CANNOT_RUN
+    size = os.fstat(fd).st_size
 
     report = _Report()
     layout = StorageLayout(Path(settings.data_dir))
     # The index row is read before the file: events written in between make the index lag
     # the file (accepted), never run ahead of it.
-    anchor_row, anchor_why = _fetch_anchor(layout, trace_id)
+    index = _read_index(layout, trace_id, None if system else str(run_id))
     try:
-        lines, torn_offset, torn_bytes = _read_lines(path, settings.trace.max_line_bytes)
+        lines, torn_offset, torn_bytes = _read_lines(fd, settings.trace.max_line_bytes)
     except OSError:
-        _say("cannot verify: the trace file cannot be read")
+        out.say("cannot verify: the trace file cannot be read")
         return EXIT_CANNOT_RUN
     valid = _check_chain(lines, chain, trace_id, torn_offset, torn_bytes, report)
+    if report.other_key:
+        _print_other_key(out, trace_id, size, report)
+        return EXIT_OTHER_KEY
     hash_at = {event.seq: event.hash for _, event in valid}
-    _sqlite_anchor(anchor_row, anchor_why, report, hash_at)
+    _sqlite_anchor(index, chain, trace_id, report, hash_at)
+    reports = _kill_reports(settings)
     if system:
         report.anchors.append(("PR record anchor", "ABSENT", "not applicable to the system trace"))
+        _report_anchors(reports, hash_at, report)
     else:
         _pr_anchors(settings, str(run_id), hash_at, report)
+        _require_closing(index, reports, str(run_id), report)
     report.anchors.append(("Run report anchor", "ABSENT", "no report head is recorded in v0"))
 
     fixed = report.outcome == "FIXED" and not system
@@ -467,7 +732,7 @@ def verify_trace(settings: Settings, run_id: str | None, *, system: bool) -> int
     if fixed and not report.pr_present:
         report.add("anchor", None, None, "FIXED run with no PR record anchor (L90)")
 
-    _print(report, path, trace_id, size, fixed, pr_status)
+    _print(out, report, trace_id, size, fixed, pr_status, system=system)
     return (
         EXIT_DEFECT
         if report.findings or any(s == "MISMATCH" for _, s, _ in report.anchors)
@@ -475,36 +740,81 @@ def verify_trace(settings: Settings, run_id: str | None, *, system: bool) -> int
     )
 
 
+def _print_other_key(out: _Out, trace_id: str, size: int, report: _Report) -> None:
+    out.say(f"trace verify: {trace_id} ({size} bytes, {report.events} events read)")
+    out.say(OTHER_KEY_TEXT)
+    out.say(
+        "  no event's HMAC, first prev_hash or key fingerprint matches the configured key; "
+        "a trace in which every keyed value was changed looks the same"
+    )
+    out.say("  run `sentinel trace verify --no-key` for the structure-only checks")
+    out.say(LIMITS)
+
+
 def _print(
-    report: _Report, path: Path, trace_id: str, size: int, fixed: bool, pr_status: str
+    out: _Out,
+    report: _Report,
+    trace_id: str,
+    size: int,
+    fixed: bool,
+    pr_status: str,
+    *,
+    system: bool,
 ) -> None:
-    _say(f"trace verify: {trace_id} ({size} bytes, {report.events} events checked)")
-    _say(f"claim: {CLAIM}")
+    out.say(f"trace verify: {trace_id} ({size} bytes, {report.events} events checked)")
+    if out.label:
+        out.say("claim: structure only (gaps, order, links); without the key edits are not seen")
+    else:
+        out.say(f"claim: {CLAIM}")
     if not any(f.cls != "anchor" for f in report.findings):
-        _say("chain: intact (every seq, prev_hash and HMAC checks)")
+        if out.label:
+            out.say("structure: intact (every seq and prev_hash link checks; HMAC not checked)")
+        else:
+            out.say("chain: intact (every seq, prev_hash and HMAC checks)")
     if report.findings:
         first = report.findings[0]
-        where = f"seq {first.seq}" if first.seq is not None else f"line {first.line}"
-        _say(f"FAILED: {len(report.findings)} problem(s); the first is at {where} ({first.cls})")
+        where = (
+            f"seq {first.seq}"
+            if first.seq is not None
+            else (f"line {first.line}" if first.line is not None else "file level")
+        )
+        out.say(f"FAILED: {len(report.findings)} problem(s); the first is at {where} ({first.cls})")
         for finding in report.findings[:_MAX_FINDINGS_SHOWN]:
             tag = f"seq {finding.seq}" if finding.seq is not None else "file"
-            _say(f"  [{finding.cls}] {tag}: {finding.message}")
+            out.say(f"  [{finding.cls}] {tag}: {finding.message}")
         if len(report.findings) > _MAX_FINDINGS_SHOWN:
-            _say(f"  ... and {len(report.findings) - _MAX_FINDINGS_SHOWN} more")
+            out.say(f"  ... and {len(report.findings) - _MAX_FINDINGS_SHOWN} more")
         affected = {f.seq for f in report.findings if f.seq is not None}
         if affected:
-            _say(f"  events with a problem: {len(affected)} (seq {min(affected)}..{max(affected)})")
+            out.say(
+                f"  events with a problem: {len(affected)} (seq {min(affected)}..{max(affected)})"
+            )
     for name, status, detail in report.anchors:
-        _say(f"{name}: {status} - {detail}")
+        out.say(f"{name}: {status} - {detail}")
+    if report.closed_seq is not None:
+        out.say(f"closing: trace.closed at seq {report.closed_seq} is the last event")
+    elif system:
+        out.say("closing: the system trace is never closed; its tail is held by its anchors")
+    else:
+        out.say("closing: no trace.closed; the run is still open, or its tail was cut")
     absent = [n for n, s, _ in report.anchors if s == "ABSENT"]
     if absent:
-        _say("NOTE not anchored: " + "; ".join(absent) + ".")
-    independent = [s for _, s, _ in report.anchors if s == "MATCH"]
-    if not independent:
-        _say(
-            "NOTE no closed head anchor matched: verified for chain and gaps only; "
+        out.say("NOTE not anchored: " + "; ".join(absent) + ".")
+    if (
+        not report.findings
+        and not any(s == "MATCH" for _, s, _ in report.anchors)
+        and report.closed_seq is None
+    ):
+        out.say(
+            "NOTE no independent anchor matched: verified for chain and gaps only; "
             "a truncated tail would not be seen."
         )
+    if report.rebuilt:
+        out.say(
+            "NOTE the SQLite anchor is REBUILT from this file: not independent evidence; "
+            "a cut made before the rebuild is not seen through it."
+        )
     if fixed and pr_status == "ABSENT":
-        _say("NOTE FIXED run without a PR record anchor.")
-    _say(LIMITS)
+        out.say("NOTE FIXED run without a PR record anchor.")
+    out.say(LIMITS)
+    out.say(ROLLBACK_LIMIT)

@@ -317,3 +317,22 @@ def test_fixture_files_have_no_headers_and_report_is_plain_text():
     for fact in ("Okafor", "Haldane", "room 12", "14 to 18 November", "12 to 16 November"):
         assert fact in text
     assert all(line.startswith(">") for line in text.splitlines() if "Jonas Berg" in line)
+
+
+def test_a_relative_destination_is_seeded_where_it_names(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """Run from a project root with the default relative destination, as an operator does:
+    the repository must appear at that relative path, not inside git's scratch directory."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.chdir(tmp_path)
+    repos = seeder.seed(
+        "S01",
+        "roombook-rel",
+        Path("rel-sources"),
+        library=root / "fixtures" / "roombook",
+        scenarios_dir=root / "fixtures" / "scenarios",
+    )
+    assert (tmp_path / "rel-sources" / "roombook-rel" / "HEAD").is_file()
+    assert repos[0].path == Path("rel-sources") / "roombook-rel"
+

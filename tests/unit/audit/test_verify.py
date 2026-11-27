@@ -139,20 +139,21 @@ def test_b_reorder_duplicate_truncate(env: Env, capsys: pytest.CaptureFixture[st
     assert "chain: intact" in out and "SQLite anchor: MISMATCH" in out
 
 
-def test_c_truncation_without_an_anchor_is_not_detected_and_says_so(
+def test_c_truncation_with_the_index_database_removed_fails(
     env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """14 L184 (P2-12b C-01): removing the keyed anchor is not a way around it."""
     env.put(env.lines()[:-2])
     (env.data / "sentinel.db").unlink()
-    assert env.verify() == 0
+    assert env.verify() == 1
     out = capsys.readouterr().out
-    assert "SQLite anchor: ABSENT" in out and "chain and gaps only" in out
+    assert "SQLite anchor: MISMATCH" in out and "keyed anchor is missing" in out
 
 
 def test_d_wrong_key_and_missing_or_short_key(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
-    assert env.verify(key=new_key()) == 1
+    assert env.verify(key=new_key()) == verify_module.EXIT_OTHER_KEY  # 14 L185
     out = capsys.readouterr().out
-    assert "[bad_key]" in out and "[edit]" not in out
+    assert verify_module.OTHER_KEY_TEXT in out and "[edit]" not in out
     assert env.verify(key="short") == 2
     assert verify_trace(settings_for(env.data, None), env.run_id, system=False) == 2
     assert verify_trace(settings_for(env.data, env.key), new_ulid(), system=False) == 2
@@ -228,6 +229,7 @@ def test_f2_fixed_run_needs_a_pr_record(tmp_path: Path, capsys: pytest.CaptureFi
 
     other = Env(tmp_path / "b", events=3)
     other.writer.write(outcome_event(other.run_id, Outcome.NO_ACTION))
+    assert other.writer.close_run(other.run_id, Outcome.NO_ACTION).persisted
     assert other.verify() == 0
     assert "PR record anchor: ABSENT" in capsys.readouterr().out
 
