@@ -1478,12 +1478,10 @@ class Orchestrator:
         issued = self._table.take_issued_flag_ids(run_id)
         flags: list[Flag] = []
         for call in turn.calls:
-            # The gate raises one flag per counted DENY, in call order (L27): a decision's
-            # deciding rule, or POL-01 for a call to a tool that does not exist (14 L208 (6)),
-            # which the gate counts without a PolicyDecision.
+            # The gate raises one flag per counted DENY, in call order (L27). A call to a tool
+            # that does not exist is now a logged, counted POL-01 PolicyDecision like any other
+            # (UnknownTool, R2-02), so it is covered by the line below; no special case (R1-14).
             refs = [sorted(d.deciding_rule_ids)[0] for d in call.decisions if d.counted]
-            if call.action == "unknown_tool" and call.status is CallStatus.DENIED:
-                refs.append("POL-01")
             for ref in refs:
                 if issued:
                     flags.append(Flag(

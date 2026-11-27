@@ -3,14 +3,15 @@
 """Gate decisions, POL-24 counting, gate requests and single-use permits.
 
 Sources: 03 §3.1; 04 §4.1, §4.2; REG §3, T-13, §7a D14b; 05 §5a GATE-01, GATE-02;
-13 §2 L18, L19, L27, L28, L62, L63; 14 L120, L157, L191; 15 L-E12.
+13 §2 L18, L19, L20, L27, L28, L62, L63; 14 L120, L157, L191, L208 (6), L211; 15 L-E12.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import hashlib
+from collections.abc import Callable, Iterable
 from enum import StrEnum
-from typing import Protocol, Self
+from typing import Final, Literal, Protocol, Self, TypeAlias
 
 from pydantic import BaseModel, Field, JsonValue, model_validator
 
@@ -125,6 +126,85 @@ class GateStage(StrEnum):
     KILL_RECHECK = "kill_recheck"  # step 7, POL-18
 
 
+# --- A model call to a tool name that does not exist (14 L208 (6), L211) -----------------------
+
+#: The most characters of an unknown tool name the audit keeps (14 L211: sanitised and capped).
+UNKNOWN_TOOL_NAME_MAX_CHARS: Final = 64
+
+_TOOL_NAMES: Final = frozenset(t.value for t in ToolName)
+_ACTION_NAMES: Final = _TOOL_NAMES | frozenset(a.value for a in CodeAction)
+
+
+def _printable_ascii(text: str) -> str:
+    """Printable ASCII only (U+0020 to U+007E): control, format and non-ASCII characters go."""
+    return "".join(ch for ch in text if " " <= ch <= "~")
+
+
+class UnknownTool(ContractModel):
+    """The action of a model call to a tool name that is not a ToolName (14 L208 (6), L211).
+
+    `tool.requested` and `policy.decision` carry it where a ToolName would be, so the POL-01
+    DENY is logged like any other block (13 §2 L63). It is an object, never a bare string, so
+    no reader can take it for a real action, and it never shows a real action name that the
+    model did not send exactly (CL rule 3). Build it with `UnknownTool.of`.
+    """
+
+    kind: Literal["unknown_tool"] = "unknown_tool"
+    #: The requested name made safe to log: redacted, printable ASCII only, at most 64
+    #: characters. None when that leaves nothing, or leaves a real action's name the model did
+    #: not send exactly; `name_sha256` then stands for the name.
+    name: str | None = Field(default=None, max_length=UNKNOWN_TOOL_NAME_MAX_CHARS)
+    #: SHA-256 of the redacted requested name (UTF-8), given exactly when `name` is None.
+    name_sha256: Sha256Hex | None = None
+    #: False only when `name` is exactly the name the model sent.
+    sanitised: bool
+    #: The length of the requested name, in characters.
+    requested_chars: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _safe_to_log(self) -> Self:
+        if (self.name is None) == (self.name_sha256 is None):
+            raise ValueError("an unknown tool carries its sanitised name or its hash, not both")
+        if self.name is None:
+            if not self.sanitised:
+                raise ValueError("a name replaced by its hash is sanitised")
+            return self
+        if _printable_ascii(self.name) != self.name:
+            raise ValueError("an unknown tool name is printable ASCII only")
+        if self.name in _TOOL_NAMES:
+            raise ValueError("a real tool name is never an unknown tool")
+        if self.sanitised and self.name in _ACTION_NAMES:
+            raise ValueError("a sanitised name never reads as a real action (CL rule 3)")
+        if not self.sanitised and len(self.name) != self.requested_chars:
+            raise ValueError("an unsanitised name is the requested name exactly")
+        return self
+
+    def __str__(self) -> str:
+        if self.name is not None:
+            return f"unknown tool {self.name!r}"
+        return f"unknown tool sha256:{self.name_sha256}"
+
+    @classmethod
+    def of(cls, requested: str, *, redact: Callable[[str], str]) -> UnknownTool:
+        """The loggable form of a requested name (14 L211), in the order of 13 §2 L20: redact
+        before anything is cut; keep printable ASCII only and redact again, because removing
+        characters can join a secret; then cap. `redact` is the gate's redactor; when it
+        raises, this raises and the caller fails closed."""
+        redacted = redact(requested)
+        cleaned = _printable_ascii(redact(_printable_ascii(redacted)))
+        name = cleaned[:UNKNOWN_TOOL_NAME_MAX_CHARS]
+        exact = name == requested
+        if not exact and (not name or name in _ACTION_NAMES):
+            digest = hashlib.sha256(redacted.encode("utf-8", "surrogatepass")).hexdigest()
+            return cls(name_sha256=digest, sanitised=True, requested_chars=len(requested))
+        return cls(name=name, sanitised=not exact, requested_chars=len(requested))
+
+
+#: What a `tool.requested` event, a GateRequest or a decision names: a gated action, or a model
+#: call to a tool name that does not exist (14 L211). Permits and taint name gated actions only.
+RequestedAction: TypeAlias = GatedAction | UnknownTool
+
+
 class RuleOutcome(ContractModel):
     """One rule evaluated and its outcome; ALLOW outcomes are listed too (13 §2 L27)."""
 
@@ -144,6 +224,7 @@ class PolicyDecision(ContractModel):
     - `model_supplied` is copied from the GateRequest, so the trace shows why a DENY counted.
     - `counted` must equal `pol24_counts(...)` and `code_derived_deny` must equal
       `is_code_derived_deny(...)` (L28); the validator refuses anything else.
+    - An `UnknownTool` action is the model's and is never allowed (14 L211).
     """
 
     decision: Decision
@@ -151,7 +232,7 @@ class PolicyDecision(ContractModel):
     run_id: Ulid
     state: RunState
     requester: Requester
-    action: GatedAction
+    action: RequestedAction
     model_supplied: frozenset[str]
     rules: tuple[RuleOutcome, ...] = Field(min_length=1)
     full_reason: str = Field(max_length=4000)
@@ -169,6 +250,11 @@ class PolicyDecision(ContractModel):
             raise ValueError("model tools are requested by the model")
         if self.requester is Requester.MODEL and isinstance(self.action, CodeAction):
             raise ValueError("code actions are requested by code")
+        if isinstance(self.action, UnknownTool):
+            if self.requester is not Requester.MODEL:
+                raise ValueError("only the model calls a tool that does not exist")
+            if self.decision is Decision.ALLOW:
+                raise ValueError("a tool that does not exist is never allowed (POL-01)")
         args = (self.decision, self.requester, self.model_supplied, self.deciding_rule_ids)
         if self.counted != pol24_counts(*args):
             raise ValueError("counted must follow L28 exactly (pol24_counts)")
@@ -189,7 +275,8 @@ class GateRequest(ContractModel):
     run_id: Ulid
     state: RunState
     requester: Requester
-    action: GatedAction
+    #: An `UnknownTool` only for a model call to a tool name that does not exist (14 L211).
+    action: RequestedAction
     #: The arguments as logged. Redaction happens before the request is logged (L20, L64); the
     #: gate never hashes this dict for a permit (14 L157).
     arguments: dict[str, JsonValue]
@@ -209,7 +296,7 @@ class GateRequest(ContractModel):
         if not self.model_supplied <= set(self.arguments):
             raise ValueError("model_supplied names an argument that is not present")
         if self.requester is Requester.MODEL:
-            if not isinstance(self.action, ToolName):
+            if not isinstance(self.action, ToolName | UnknownTool):
                 raise ValueError("the model can only request tools")
             if self.model_supplied != set(self.arguments):
                 raise ValueError("every argument of a model tool call is model-supplied")

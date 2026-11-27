@@ -17,7 +17,9 @@ Every action takes this path in this order, whoever started it:
 A block at any step writes a `policy.decision` naming the stage and the rule (L63), and no later
 step runs. The model sees only the deciding rule IDs and a fixed one-line reason; the full reason
 goes to the audit (REG T-13). Several tool calls in one turn are all evaluated, logged and counted
-in order; nothing after the first DENY or stop executes (L21; REG §7a O3).
+in order; nothing after the first DENY or stop executes (L21; REG §7a O3). A call to a tool name
+that does not exist takes the same path with an `UnknownTool` action: its POL-01 DENY, or the
+kill or budget stop before it, is logged like any other block (14 L208 (6), L211).
 
 The gate decides and reports; the orchestrator (P2-08) acts on `end_run`. The kill thread writes
 CANCELLED (L58); P2-08's handler writes ERROR. Taint consequences are P3-12's; the gate records
@@ -64,7 +66,9 @@ from sentinel.domain.policy import (
     GateStage,
     Permit,
     PolicyDecision,
+    RequestedAction,
     RuleOutcome,
+    UnknownTool,
     binding_for,
     most_severe,
 )
@@ -148,6 +152,13 @@ _DECISION_END: Final = {
     Decision.BUDGET_EXHAUSTED: Outcome.BUDGET_EXHAUSTED,
 }
 _WITHHELD_MARKER: Final = "[hunk withheld by SENTINEL: POL-03 path]"
+#: The `ToolCallOutcome.action` and event-summary label of a call to a tool name that does not
+#: exist. It holds a space, so it can never equal a tool or code action name (14 L211).
+_UNKNOWN_TOOL_LABEL: Final = "unknown tool"
+
+
+def _action_label(action: RequestedAction) -> str:
+    return _UNKNOWN_TOOL_LABEL if isinstance(action, UnknownTool) else action.value
 
 
 class GateUsageError(ValueError):
@@ -488,7 +499,7 @@ class ToolGate:
             request.state,
             EventType.TOOL_REQUESTED,
             actor,
-            f"{request.requester.value} requested {request.action.value}",
+            f"{request.requester.value} requested {_action_label(request.action)}",
             data.model_dump(mode="json"),
         )
 
@@ -501,7 +512,8 @@ class ToolGate:
             decision.state,
             EventType.POLICY_DECISION,
             Actor.POLICY,
-            f"{decision.decision.value} {decision.action.value} at {decision.stage.value}: {ids}",
+            f"{decision.decision.value} {_action_label(decision.action)} at "
+            f"{decision.stage.value}: {ids}",
             decision.model_dump(mode="json"),
         )
         if not persisted:
@@ -740,10 +752,10 @@ class ToolGate:
                 reasons.append(f"{outcome.action}: {outcome.end_run.value} ({', '.join(ids)})")
         return TurnOutcome(calls=tuple(outcomes), end_run=end, end_reason="; ".join(reasons))
 
-    def _unlogged(self, call: ModelToolCall, text: str) -> ToolCallOutcome:
+    def _unlogged(self, call: ModelToolCall, text: str, label: str) -> ToolCallOutcome:
         return ToolCallOutcome(
             tool_use_id=call.tool_use_id,
-            action=str(call.name)[:64],
+            action=label,
             status=CallStatus.STOPPED,
             decisions=(),
             model_text=text,
@@ -751,82 +763,55 @@ class ToolGate:
             end_run=Outcome.ERROR,
         )
 
-    def _unknown_tool(self, ctx: RunContext, call: ModelToolCall) -> ToolCallOutcome:
-        """A call to a tool name that does not exist is a POL-01 DENY for "a tool not offered",
-        counted exactly as D14b lists it; the loop continues (14 L208 (6)).
+    def _redact_text(self, text: str) -> str:
+        return self._redactor.redact(text).text
 
-        The contract cannot carry an unknown name in a GateRequest, `tool.requested` or
-        `policy.decision`, and logging an invented action would fabricate the audit (CL rule 3).
-        So the gate runs the steps it can (kill, budget), counts the DENY and writes its
-        `flag.raised` with rule POL-01; the requested name itself is never logged."""
+    def _requested_action(self, call: ModelToolCall) -> ToolName | UnknownTool:
+        """The call's tool, or an `UnknownTool` when the name is not a tool (14 L208 (6), L211).
 
-        def outcome(status: CallStatus, text: str, end: Outcome | None) -> ToolCallOutcome:
-            return ToolCallOutcome(call.tool_use_id, "unknown_tool", status, (), text, True, end)
-
-        if self._kill_reason(ctx.run_id) is not None:
-            text = f"Stopped by POL-18: {rules.SHORT_REASONS['POL-18']}"
-            return outcome(CallStatus.STOPPED, text, Outcome.CANCELLED)
-        if self._budget_refusal(ctx.run_id, kind=_Kind.TOOL) is not None:
-            text = f"Stopped by POL-16: {rules.SHORT_REASONS['POL-16']}"
-            return outcome(CallStatus.STOPPED, text, Outcome.BUDGET_EXHAUSTED)
+        An unknown name is a POL-01 DENY for "a tool not offered", counted exactly as D14b lists
+        it, and the loop continues. It takes the same steps as any call, so its `tool.requested`
+        and `policy.decision` are written, and a kill or budget stop before step 4 is logged
+        with its own stage and rule, uncounted (L63). Only the name's safe form is logged
+        (`UnknownTool.of`); no real tool name is ever put in its place (CL rule 3). Raises when
+        the redactor fails, and the caller fails closed."""
         try:
-            self._hooks.record_tool_call(ctx.run_id)  # POL-16 per call (R1-04)
-        except Exception:
-            text = f"Stopped by POL-16: {rules.SHORT_REASONS['POL-16']}"
-            return outcome(CallStatus.STOPPED, text, Outcome.BUDGET_EXHAUSTED)
-        try:
-            count = self._hooks.count_security_deny(ctx.run_id)
-            flag = Flag(
-                id=self._hooks.new_flag_id(ctx.run_id),
-                category=FlagCategory.SECURITY_DENY,
-                location=FlagLocation(kind=FlagLocationKind.RULE, ref="POL-01"),
-                source=FlagSource.SECURITY_DENY,
-            )
-        except Exception:
-            text = "Not executed: the run's DENY count could not be recorded."
-            return outcome(CallStatus.STOPPED, text, Outcome.ERROR)
-        persisted = self._write(
-            ctx.run_id,
-            ctx.state,
-            EventType.FLAG_RAISED,
-            Actor.POLICY,
-            f"counted security DENY {count} (POL-01): a call to a tool that does not exist",
-            FlagRaisedData(flag=flag, rule_id="POL-01").model_dump(mode="json"),
-        )
-        if not persisted:
-            text = "Not executed: the audit trail is unavailable."
-            return outcome(CallStatus.STOPPED, text, Outcome.ERROR)
-        return outcome(
-            CallStatus.DENIED, f"DENIED by POL-01: {rules.SHORT_REASONS['POL-01']}", None
-        )
+            return ToolName(call.name)
+        except ValueError:
+            return UnknownTool.of(call.name, redact=self._redact_text)
 
     def _model_call(
         self, ctx: RunContext, call: ModelToolCall, *, may_execute: bool
     ) -> ToolCallOutcome:
+        if not isinstance(call.name, str):
+            return self._unlogged(call, "Not executed: malformed call.", _UNKNOWN_TOOL_LABEL)
         try:
-            tool_name = ToolName(call.name)
-        except ValueError:
-            return self._unknown_tool(ctx, call)
+            action = self._requested_action(call)
+        except Exception:
+            # The name cannot be made safe to log: nothing is logged and the run stops.
+            text = "Not executed: the call could not be logged safely."
+            return self._unlogged(call, text, _UNKNOWN_TOOL_LABEL)
+        label = _action_label(action)
         try:
             arguments = dict(call.arguments)
             request = GateRequest(
                 run_id=ctx.run_id,
                 state=ctx.state,
                 requester=Requester.MODEL,
-                action=tool_name,
+                action=action,
                 arguments=arguments,
                 model_supplied=frozenset(arguments),
                 tool_use_id=call.tool_use_id,
             )
         except (ValueError, TypeError, ValidationError):
-            # A known tool whose call the contract cannot represent (arguments that are not a
-            # JSON object): it cannot be logged as a request, so the run stops (fail closed).
-            return self._unlogged(call, "Not executed: malformed call.")
+            # A call the contract cannot represent (arguments that are not a JSON object): it
+            # cannot be logged as a request, so the run stops (fail closed).
+            return self._unlogged(call, "Not executed: malformed call.", label)
 
         def blocked(block: _Block) -> ToolCallOutcome:
             return ToolCallOutcome(
                 tool_use_id=call.tool_use_id,
-                action=tool_name.value,
+                action=label,
                 status=block.status,
                 decisions=tuple(block.decisions),
                 model_text=block.model_text,
@@ -837,10 +822,14 @@ class ToolGate:
         # Step 1.
         if not self._log_request(request):
             return blocked(self._audit_failure(request, GateStage.REQUEST_LOG, "tool.requested"))
-        # Steps 2-4.
+        # Steps 2-4. A tool that does not exist ends here: POL-01 never offers it.
         block, outcomes = self._steps_2_to_4(request, kind=_Kind.TOOL, allowlist=True)
         if block is not None:
             return blocked(block)
+        if not isinstance(action, ToolName):  # unreachable unless POL-01 is broken: fail closed
+            text = "Stopped: internal gate error (unknown tool passed POL-01)."
+            return blocked(_Block(None, CallStatus.STOPPED, Outcome.ERROR, text))
+        tool_name = action
         # Step 5.
         step5 = self._step5_model(ctx, tool_name, request, outcomes)
         try:
