@@ -68,7 +68,7 @@ from sentinel.domain.run import (
     StateStore,
 )
 from sentinel.domain.sandbox import Sandbox, WorktreeHandle
-from sentinel.domain.tools import RunContext, Tool, ToolResult, Workspace
+from sentinel.domain.tools import PrepareRefused, RunContext, Tool, ToolResult, Workspace
 from sentinel.domain.triage import TriageResult
 from sentinel.domain.workitem import Flag, Segment, WorkItem
 
@@ -121,6 +121,7 @@ __all__ = [
     "StateStore",
     "Tool",
     "ToolResult",
+    "PrepareRefused",
     "TraceReader",
     "TriageResult",
     "V6Result",
