@@ -180,3 +180,38 @@ def test_a_read_that_cannot_complete_raises_it_never_returns_none(layout: Storag
         conn.execute("UPDATE kill_switch SET doc = 'not json' WHERE id = 1")
     with pytest.raises(ValueError):
         store.read_kill_switch()
+
+
+@pytest.mark.parametrize("attempt", range(3))
+def test_racing_first_openers_of_a_fresh_database_lose_no_write(tmp_path: Path, attempt: int) -> None:
+    """L207: several connections opening a brand-new database at the same moment (separate
+    Database objects, as separate processes would have) all succeed; no add is lost. Before the
+    fix one opener could fail with "database is locked" during setup and drop its whole batch."""
+    fresh = StorageLayout(tmp_path / f"fresh{attempt}")
+    fresh.ensure_dirs()
+    openers = 8
+    barrier = threading.Barrier(openers)
+    errors: list[BaseException] = []
+    day = date(2026, 11, 27)
+
+    def worker() -> None:
+        try:
+            db = Database(fresh.db_path, 5.0)
+            store = SqliteStateStore(db)
+            barrier.wait()
+            for _ in range(10):
+                store.add_day_spend(day, Decimal("0.01"))
+            db.close()
+        except BaseException as exc:  # noqa: BLE001 - collected and asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(openers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    db, store = Database(fresh.db_path, 5.0), None
+    store = SqliteStateStore(db)
+    assert store.read_day_spend(day).usd == Decimal("0.80")
+    db.close()

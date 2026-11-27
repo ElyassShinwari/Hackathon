@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import contextlib
 import os
+import random
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
@@ -122,18 +124,38 @@ class Database:
         return (st.st_dev, st.st_ino)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(
-            self.path,
-            timeout=self.busy_timeout_s,
-            isolation_level=None,  # autocommit; transactions are explicit
-            check_same_thread=False,
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout = {int(self.busy_timeout_s * 1000)}")
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA synchronous = FULL")
-        self._ensure_schema(conn)
+        # Several connections (threads or processes, e.g. `stop` while a run starts) can open a
+        # fresh database at the same moment. Switching to WAL and creating the schema can then
+        # fail with "database is locked" without waiting for the busy handler. Setup is retried
+        # until the busy timeout ends, so a racing opener never loses its work (L207).
+        deadline = time.monotonic() + self.busy_timeout_s
+        delay = 0.005
+        while True:
+            conn = sqlite3.connect(
+                self.path,
+                timeout=self.busy_timeout_s,
+                isolation_level=None,  # autocommit; transactions are explicit
+                check_same_thread=False,
+            )
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute(f"PRAGMA busy_timeout = {int(self.busy_timeout_s * 1000)}")
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("PRAGMA synchronous = FULL")
+                self._ensure_schema(conn)
+            except sqlite3.OperationalError as exc:
+                conn.close()
+                text = str(exc).lower()
+                if ("locked" not in text and "busy" not in text) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(delay + random.uniform(0, delay))
+                delay = min(delay * 2, 0.1)
+                continue
+            except BaseException:
+                conn.close()
+                raise
+            break
         with contextlib.suppress(OSError):
             os.chmod(self.path, 0o600)
         return conn
@@ -145,6 +167,10 @@ class Database:
             raise SchemaVersionError(f"database schema {version} is newer than {SCHEMA_VERSION}")
         if version < SCHEMA_VERSION:
             conn.execute("BEGIN IMMEDIATE")
+            # Re-read under the write lock: another opener may have created the schema meanwhile.
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+                conn.execute("COMMIT")
+                return
             try:
                 for statement in _SCHEMA.split(";"):
                     if statement.strip():
