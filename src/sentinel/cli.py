@@ -80,11 +80,11 @@ class Exit(IntEnum):
 #: The lead checks every one of these against the real modules at merge (see the PR description).
 _CLI_SEAMS: dict[str, str] = {
     # (settings) -> StateStore: the P2-03 implementation of the L78 interface.
-    "open_state_store": "sentinel.storage:open_state_store",
+    "open_state_store": "sentinel.wiring:open_state_store",
     # (settings) -> TraceReader: P2-03 readers for other processes (list runs, read a run).
-    "open_trace_reader": "sentinel.storage:open_trace_reader",
+    "open_trace_reader": "sentinel.wiring:open_trace_reader",
     # (settings, run_id | None) -> Path: the JSONL trace file; None is the system trace.
-    "trace_path": "sentinel.audit.writer:trace_path",
+    "trace_path": "sentinel.wiring:trace_path",
     # (settings) -> Sandbox: only `health_check()` is called here (permit-exempt, L18).
     "make_sandbox": "sentinel.sandbox:make_sandbox",
     # (settings) -> Decimal: the host-wide lifetime total from P2-04's record (L194).
