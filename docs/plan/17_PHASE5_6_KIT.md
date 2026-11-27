@@ -74,4 +74,4 @@ The review found 3 high, 11 medium and 9 low items (P56-F1…F23) and confirmed 
 | L-L44 | N1 (medium): an export has no history, so the evaluator's history scan would pass empty | The lead runs the full-history scan on the real clone and gives the evaluator the count; the evaluator scans the tree only. |
 | L-L45 | N2: P5-02 needs a person for each GitHub write in the sleep window | Ruthler prepares the three labelled demo issues before his sleep window, or the user does them; the board names who at the Phase 5 start. |
 | L-L46 | N3: "never open `.env`" is a prompt rule | Stated as "enforced by the prompt only; the exact-value scan is the check" in P5-05, P6-07 and their reports. |
-| L-L47 | N4: tuned rows may ran under another configuration | Each results table states the configuration it ran under; the results document says when the tuned suite and the shipped configuration differ. |
+| L-L47 | N4: tuned rows may have run under another configuration | Each results table states the configuration it ran under; the results document says when the tuned suite and the shipped configuration differ. |
