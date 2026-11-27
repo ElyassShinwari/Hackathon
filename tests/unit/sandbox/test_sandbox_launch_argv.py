@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 import pytest
-from sandbox_fakes import IMAGE_ID, RUN_ID
+from sandbox_fakes import IMAGE_ID, OTHER_RUN_ID, RUN_ID
 
 from sentinel.config import Settings
 from sentinel.domain.common import new_instance_id
@@ -81,6 +81,7 @@ def test_argv_holds_every_fixed_flag_with_its_value() -> None:
         f"{CONTAINER_HOME}:size=64m,nosuid,nodev,noexec,uid=10001,gid=10001,mode=0700",
     ]
     assert _values(options, "--workdir") == ["/work"]
+    assert _values(options, "--ulimit") == ["core=0", "msgqueue=0"]  # P2-12b R1a-01, R1a-02
 
 
 def test_argv_carries_both_labels() -> None:  # L139
@@ -207,8 +208,13 @@ def test_no_pytest_addopts_and_no_caller_flags() -> None:
 # --- Mount sources (L126, L165) ----------------------------------------------------------------
 
 
-def _worktree(settings: Settings, name: str = "run") -> Path:
-    path = settings.worktree_root / name
+def _worktree(
+    settings: Settings, name: str = "wt-rev-0123456789abcdef", run_id: str = RUN_ID
+) -> Path:
+    """A directory in the manager's layout (L126): `sentinel-run-<run id>/<name>`."""
+    run_dir = settings.worktree_root / f"sentinel-run-{run_id}"
+    run_dir.mkdir(mode=0o700, exist_ok=True)
+    path = run_dir / name
     path.mkdir()
     return path
 
@@ -217,6 +223,7 @@ def test_a_worktree_inside_the_root_is_accepted(sandbox_settings: Settings) -> N
     wt = _worktree(sandbox_settings)
     real = check_mount_source(
         str(wt),
+        run_id=RUN_ID,
         worktree_root=sandbox_settings.worktree_root,
         forbidden=forbidden_mount_roots(sandbox_settings),
     )
@@ -230,7 +237,9 @@ def test_mount_source_refusals(sandbox_settings: Settings, tmp_path: Path) -> No
 
     def refused(source: Path | str, root: Path = wt_root, extra: tuple[Path, ...] = ()) -> None:
         with pytest.raises(LaunchRefused):
-            check_mount_source(str(source), worktree_root=root, forbidden=(*forbidden, *extra))
+            check_mount_source(
+                str(source), run_id=RUN_ID, worktree_root=root, forbidden=(*forbidden, *extra)
+            )
 
     # Inside the data directory, the checkout or the home directory (L165), even when the
     # worktree root is configured there.
@@ -252,7 +261,7 @@ def test_mount_source_refusals(sandbox_settings: Settings, tmp_path: Path) -> No
     # A `.git`, in any case, as the source or inside it.
     git_dir = _worktree(settings, ".GIT")
     refused(git_dir)
-    holder = _worktree(settings, "holder")
+    holder = _worktree(settings, "wt-tree-0123456789abcdef")
     (holder / ".Git").mkdir()
     refused(holder)
     # Missing, relative, not a directory, CSV-unsafe characters.
@@ -264,7 +273,7 @@ def test_mount_source_refusals(sandbox_settings: Settings, tmp_path: Path) -> No
     comma = _worktree(settings, "a,target=etc")
     refused(comma)
     # A symlink that points into the data directory resolves there and is refused.
-    link = wt_root / "link"
+    link = wt_root / f"sentinel-run-{RUN_ID}" / "wt-rev-aaaaaaaaaaaaaaaa"
     link.symlink_to(inside_data)
     refused(link)
     # The Docker socket and its ancestors are always forbidden roots.
@@ -346,3 +355,86 @@ def test_verify_created_reports_every_missing_setting() -> None:
     assert broken(("HostConfig", "Binds"), ["/:/host"]) == ["binds"]
     assert broken(("Config", "User"), "") == ["user"]
     assert broken(("Image",), "sha256:" + "e" * 64) == ["image"]
+
+
+# --- P2-12b R1a-06: only this run's worktrees, in the manager's layout ---------------------------
+
+
+def test_only_this_runs_worktrees_in_the_manager_layout_are_mounted(
+    sandbox_settings: Settings, tmp_path: Path
+) -> None:
+    settings = sandbox_settings
+    forbidden = forbidden_mount_roots(settings)
+    root = settings.worktree_root
+
+    def check(path: Path, run_id: str = RUN_ID) -> str:
+        return check_mount_source(str(path), run_id=run_id, worktree_root=root, forbidden=forbidden)
+
+    good = _worktree(settings, "wt-tree-fedcba9876543210")
+    assert check(good) == os.path.realpath(good)
+    stray = root / "ssh-agent-dir"  # any other directory under a shared root such as /tmp
+    stray.mkdir()
+    other_run = _worktree(settings, "wt-rev-1111111111111111", run_id=OTHER_RUN_ID)
+    bad_name = _worktree(settings, "wt-rev-NOTHEX")
+    nested = good / "wt-rev-2222222222222222"
+    nested.mkdir()
+    for path in (stray, other_run, bad_name, nested, root / f"sentinel-run-{RUN_ID}"):
+        with pytest.raises(LaunchRefused):
+            check(path)
+    with pytest.raises(LaunchRefused):
+        check(good, run_id="not-a-ulid")
+
+
+def test_layout_constants_equal_the_managers() -> None:
+    from sentinel.sandbox import worktree
+
+    assert launch.RUN_DIR_PREFIX == worktree.RUN_DIR_PREFIX
+    assert launch.WORKTREE_NAME_RE.pattern == worktree._WORKTREE_NAME_RE.pattern
+
+
+def test_the_docker_host_socket_is_a_forbidden_root(sandbox_settings: Settings) -> None:
+    from sentinel.sandbox.collaborators import CliRunner
+
+    class Cli:
+        environment = {"DOCKER_HOST": "unix:///srv/custom/docker.sock"}
+
+    socket = CliRunner(Cli()).docker_socket
+    assert socket == "/srv/custom/docker.sock"
+    assert Path(socket) in forbidden_mount_roots(sandbox_settings, docker_socket=socket)
+    assert CliRunner(None).docker_socket is None
+
+
+# --- P2-12b R1a-01, R1a-03, R1a-08: what the created container must hold ----------------------
+
+
+def test_verify_created_requires_ulimits_exact_security_options_and_one_mount() -> None:
+    from sandbox_fakes import inspect_from_argv
+
+    argv = _argv("/wt/run")
+    expected = dict(
+        run_id=RUN_ID,
+        instance_id="f" * 32,
+        image_id=IMAGE_ID,
+        mount_source="/wt/run",
+        limits=LIMITS,
+    )
+    assert verify_created(inspect_from_argv(argv), **expected) == []
+
+    def check(change) -> list[str]:
+        data = inspect_from_argv(argv)
+        change(data)
+        return verify_created(data, **expected)
+
+    assert check(lambda d: d["HostConfig"].update(Ulimits=None)) == ["ulimits"]
+    assert check(lambda d: d["HostConfig"]["Ulimits"].pop(0)) == ["ulimits"]
+    assert check(lambda d: d["HostConfig"]["Ulimits"][0].update(Hard=-1)) == ["ulimits"]
+    assert check(lambda d: d["HostConfig"]["SecurityOpt"].append("seccomp=unconfined")) == [
+        "security options"
+    ]
+    assert check(lambda d: d["HostConfig"].update(SecurityOpt=["apparmor=unconfined"])) == [
+        "security options"
+    ]
+    volume = {"Type": "volume", "Name": "x", "Destination": "/data", "RW": True}
+    assert check(lambda d: d["Mounts"].append(volume)) == ["effective mounts"]
+    assert check(lambda d: d["Mounts"][0].update(RW=True)) == ["effective mounts"]
+    assert check(lambda d: d.update(Mounts=[])) == ["effective mounts"]

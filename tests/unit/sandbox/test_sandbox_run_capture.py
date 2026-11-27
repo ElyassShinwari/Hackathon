@@ -115,4 +115,4 @@ def test_a_command_ending_while_a_stop_is_requested_is_cancelled() -> None:
         kill=lambda: None,
         exit_grace_s=5,
     )
-    assert outcome.cancelled and not outcome.killed and outcome.exit_code == 137
+    assert outcome.cancelled and outcome.killed and outcome.exit_code is None

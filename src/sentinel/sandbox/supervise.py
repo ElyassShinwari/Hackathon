@@ -33,8 +33,9 @@ _POLL_SECONDS = 0.05
 class SupervisionOutcome:
     """Facts about one attached run. `exit_code` is the CLI's exit code, which is the
     container's when the command ended on its own; None when this supervisor killed it.
-    `killed` means this supervisor killed it (timeout or stop); a kill by label from outside
-    shows as the container's exit code 137, and as `cancelled` when a stop was requested."""
+    `killed` means the command did not end on its own: this supervisor killed it (timeout or
+    stop), or a signal ended it (exit code 128 or more, or negative: a kill by label from
+    outside, the OOM killer). Its exit code is then never reported (P2-12b R1b-05)."""
 
     exit_code: int | None
     timed_out: bool
@@ -107,12 +108,16 @@ def supervise(
         returncode = process.poll()
 
     killed = returncode is None
-    if not killed and should_stop():
+    if not killed and (returncode < 0 or returncode >= 128):
+        # Ended by a signal: killed by label from outside, by the OOM killer or by the CLI's
+        # backstop. Never a result of the command (P2-12b R1b-05).
+        killed = True
+    if returncode is not None and should_stop():
         # The command ended while a stop was requested, for example because the kill thread or
         # `sentinel stop` killed it by label first: a cancelled command, whatever its exit code.
         cancelled = True
     cli_exited = True
-    if killed:
+    if returncode is None:
         try:
             kill()
         except Exception:  # reaping is confirmed by the caller
@@ -127,7 +132,7 @@ def supervise(
     if close is not None:
         close()  # reap the CLI process and close its pipes
     return SupervisionOutcome(
-        exit_code=None if killed else returncode,
+        exit_code=None if killed else returncode,  # a killed command has no result
         timed_out=timed_out,
         cancelled=cancelled,
         killed=killed,

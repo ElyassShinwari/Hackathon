@@ -405,7 +405,7 @@ def test_exempt_only_sandbox_never_builds_the_manager_and_refuses_actions(
     permit = issuer.issue_for(CodeAction.RELEASE, request)
     with pytest.raises(PermitRefused):
         sandbox.release(request, permit=permit, cancel=CancellationToken())
-    assert {call[0] for call in docker.calls} <= {"version", "image", "ps", "rm"}
+    assert {call[0] for call in docker.calls} <= {"version", "info", "image", "ps", "rm"}
 
 
 # --- L205: release on failure, the default branch ----------------------------------------------
@@ -430,3 +430,65 @@ def test_prepare_from_revision_without_a_revision_means_the_default_branch(rig: 
     permit = rig.registry.issue_for(CodeAction.PREPARE_FROM_REVISION, request)
     rig.sandbox.prepare_from_revision(request, permit=permit, cancel=rig.cancel)
     assert rig.worktrees.prepared[-1].revision is None  # resolved by the manager (L205)
+
+
+# --- P2-12b R1b-05, R1b-09: one command per run at a time, known process-wide -------------------
+
+
+def _start_hanging_run(rig: Rig):
+    rig.docker.behaviour = Behaviour(hang=True)
+    request = run_request(rig.worktrees.handle())
+    results = []
+    worker = threading.Thread(target=lambda: results.append(rig.run(request)), daemon=True)
+    worker.start()
+    for _ in range(200):
+        if rig.docker.started:
+            return worker, results
+        time.sleep(0.02)
+    raise AssertionError("the first command never started")
+
+
+def test_a_second_command_of_the_same_run_is_refused_not_killed(rig: Rig) -> None:
+    worker, results = _start_hanging_run(rig)
+    try:
+        second = run_request(rig.worktrees.handle(), SandboxAction.V2)
+        with pytest.raises(LaunchRefused):
+            rig.run(second)
+        assert len(rig.docker.commands("create")) == 1  # nothing was created for it
+        assert rig.docker.names()  # and the first command's container was not removed
+    finally:
+        rig.cancel.cancel("test over")
+        worker.join(timeout=10)
+    assert results and results[0].cancelled and results[0].reaped
+    # Once the first command has returned, the run ID is admitted again (step 3 then sees the
+    # cancelled token and creates nothing).
+    again = rig.run(run_request(rig.worktrees.handle(), SandboxAction.V2))
+    assert again.cancelled and again.exit_code is None
+
+
+def test_another_sandbox_object_answers_alive_while_a_run_is_in_flight(
+    settings: Settings, rig: Rig
+) -> None:
+    worker, _ = _start_hanging_run(rig)
+    try:
+        empty_daemon = FakeDocker()  # its listing shows no container at all
+        other = DockerSandbox(
+            settings,
+            permits=RefuseAllPermitRegistry(),
+            kill_flag=KillFlag(),
+            runner=empty_daemon,
+            worktrees=FakeWorktrees(settings),
+        )
+        assert other.health_check(RUN_ID).run_container_alive is True
+    finally:
+        rig.cancel.cancel("test over")
+        worker.join(timeout=10)
+    assert other.health_check(RUN_ID).run_container_alive is False
+
+
+@pytest.mark.parametrize("code", [137, 143, -9])
+def test_a_command_ended_by_a_signal_is_killed_never_a_result(rig: Rig, code: int) -> None:
+    rig.docker.behaviour = Behaviour(stdout=b"partial\n", exit_code=code)
+    result = rig.run(run_request(rig.worktrees.handle()))
+    assert result.killed and result.exit_code is None
+    assert not result.cancelled and result.reaped

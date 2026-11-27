@@ -10,13 +10,21 @@ container that a test creates itself and removes by its own ID. Nothing unlabell
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
+import sys
 import threading
 import time
 
 import pytest
 
 from sentinel.domain.common import new_instance_id, new_ulid
-from sentinel.domain.sandbox import ContainerScope
+from sentinel.domain.sandbox import (
+    ContainerScope,
+    RunKind,
+    SandboxAction,
+    SandboxRunRequest,
+)
 
 pytestmark = pytest.mark.docker
 
@@ -86,9 +94,10 @@ def test_kill_by_run_label_stops_a_long_command(docker_rig) -> None:
     worker.join(timeout=60)
     assert set(names) <= set(report.killed) and report.remaining == ()
     assert report.duration_seconds > 0
-    # Killed from outside (as `sentinel stop` does from another process): the command ends
-    # with SIGKILL's 137 and the run still returns only after reaping is confirmed.
-    assert results and results[0].exit_code == 137 and results[0].reaped
+    # Killed from outside (as `sentinel stop` does from another process): a command ended by
+    # a signal is reported killed, never as a result, and only after reaping (P2-12b R1b-05).
+    assert results and results[0].killed and results[0].exit_code is None
+    assert results[0].reaped
     assert docker_rig.session_containers() == []
 
 
@@ -211,3 +220,95 @@ def test_k12_startup_reaping_after_kill_minus_9(docker_rig) -> None:
         assert alive.stdout.decode().strip()
     finally:
         docker_rig.docker("rm", "--force", other)
+
+
+#: The launcher the K12 test kills with SIGKILL: SENTINEL's own DockerSandbox, run by this
+#: test's child process, with a test-only registry that accepts exactly one binding.
+LAUNCHER = """
+import sys
+from pathlib import Path
+
+from sentinel.config import load_settings
+from sentinel.domain.actions import ToolName
+from sentinel.domain.policy import PermitRefused, binding_for
+from sentinel.domain.run import CancellationToken, KillFlag
+from sentinel.domain.sandbox import SandboxRunRequest
+from sentinel.sandbox.docker_sandbox import DockerSandbox
+
+
+class OneBinding:
+    def __init__(self, binding):
+        self.binding, self.used = binding, False
+
+    def verify(self, permit, binding):
+        if binding != self.binding:
+            raise PermitRefused("other binding")
+
+    def consume(self, permit, binding):
+        if self.used or binding != self.binding:
+            raise PermitRefused("used or other binding")
+        self.used = True
+
+
+project = Path(sys.argv[1])
+settings = load_settings(project, environ={"HOME": str(project.parent / "home")})
+request = SandboxRunRequest.model_validate_json(sys.argv[2])
+registry = OneBinding(binding_for(ToolName.RUN_TESTS, request))
+sandbox = DockerSandbox(settings, permits=registry, kill_flag=KillFlag())
+sandbox.run(request, permit=None, cancel=CancellationToken())
+"""
+
+
+def test_k12_reaping_after_the_launcher_is_killed_with_sigkill(
+    docker_rig, docker_session, tmp_path
+) -> None:
+    """A process supervising `DockerSandbox.run` dies by SIGKILL; its container survives with
+    both labels; the next process's `reap_startup()` removes it and leaves another instance's
+    container alone (K12; 03 §3.2; 04 §7 Startup; P2-12b R1b-08)."""
+    from conftest import make_rig
+
+    settings = docker_session.settings
+    handle = docker_rig.worktree(SLEEPER)
+    request = SandboxRunRequest(
+        run_id=handle.run_id,
+        action=SandboxAction.RUN_TESTS,
+        kind=RunKind.TARGETED_TESTS,
+        worktree=handle,
+        node_ids=("tests/test_sleep.py",),
+    )
+    script = tmp_path / "launcher.py"
+    script.write_text(LAUNCHER)
+    child = subprocess.Popen(
+        [sys.executable, "-I", str(script), str(settings.project_root), request.model_dump_json()],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    other = ""
+    try:
+        names = _wait_running(docker_rig, handle.run_id)
+        os.kill(child.pid, signal.SIGKILL)  # only the process this test started
+        child.wait(timeout=30)
+        assert child.returncode == -signal.SIGKILL
+        survivors = docker_rig.docker(
+            "ps",
+            "--filter",
+            f"label=sentinel.run={handle.run_id}",
+            "--filter",
+            f"label=sentinel.instance={docker_session.instance_id}",
+            "--format",
+            "{{.Names}}",
+        )
+        assert survivors.stdout.decode().split() == names  # left behind, with both labels
+        other = _foreign(docker_rig, state="foreign")
+        report = make_rig(docker_session).sandbox.reap_startup()  # a fresh object
+        assert set(names) <= set(report.killed) and report.remaining == ()
+        assert docker_rig.session_containers() == []
+        alive = docker_rig.docker("ps", "--filter", f"id={other}", "--format", "{{.ID}}")
+        assert alive.stdout.decode().strip(), "another instance's container was touched"
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=30)
+        if other:
+            docker_rig.docker("rm", "--force", other)

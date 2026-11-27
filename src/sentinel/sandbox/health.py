@@ -9,9 +9,10 @@ ST-14; 13 §2 L18, L68; 14 L80, L119, L136, L154, L155; brief A shared section (
   image by the ID recorded in `.sentinel/sandbox/image_id` (read with P2-05b's
   `image_id.read_image_id`, the one format of writer and reader), and lists containers by
   label.
-- Its duration is bounded: at most three Docker calls, each with the call timeout.
-- Level `docker` only when the daemon answers and the image exists under exactly the recorded
-  ID; otherwise "not ready" with a reason, for `doctor` to print.
+- Its duration is bounded: at most four Docker calls, each with the call timeout.
+- Level `docker` only when the daemon answers, reports a seccomp profile in force (P2-12b
+  R1a-03) and the image exists under exactly the recorded ID; otherwise "not ready" with a
+  reason, for `doctor` to print.
 - The run query answers "alive" while the run has a live or unreaped container, while a
   `run` call for it is still in flight in this process, and whenever the state cannot be
   established: fail closed (L119). It answers "none" only once a listing confirms it.
@@ -19,6 +20,7 @@ ST-14; 13 §2 L18, L68; 14 L80, L119, L136, L154, L155; brief A shared section (
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Final
 
@@ -33,6 +35,8 @@ __all__ = [
     "DOCKER_SKIP_REASON",
     "REASON_DAEMON_UNREACHABLE",
     "REASON_IMAGE_MISSING",
+    "REASON_SECCOMP",
+    "seccomp_in_force",
     "HealthChecker",
     "docker_skip_reason",
 ]
@@ -40,6 +44,8 @@ __all__ = [
 #: Reason texts. Tests and the skip hook compare the prefix before any ": detail".
 REASON_DAEMON_UNREACHABLE: Final = "Docker daemon not reachable"
 REASON_IMAGE_MISSING: Final = "sandbox image missing"
+#: The daemon reports no seccomp filter, or the unconfined profile (P2-12b R1a-03).
+REASON_SECCOMP: Final = "Docker seccomp profile not in force"
 #: The one printed reason for a skipped `docker` test (05 §1a; 14 L136, L154).
 DOCKER_SKIP_REASON: Final = "Docker daemon not available"
 
@@ -52,6 +58,25 @@ def docker_skip_reason(report: HealthReport) -> str | None:
     if report.reason.split(":", 1)[0] == REASON_DAEMON_UNREACHABLE:
         return DOCKER_SKIP_REASON
     return None
+
+
+def seccomp_in_force(security_options: object) -> bool:
+    """Whether `docker info`'s SecurityOptions show a seccomp profile other than `unconfined`
+    (entries such as `name=seccomp,profile=builtin`). Anything unreadable answers False.
+
+    AppArmor is not required here: hosts without it (SELinux hosts, Docker Desktop's VM) run
+    no AppArmor at all. Where the daemon has it, every container gets its default profile,
+    because the launch passes no security option but `no-new-privileges` and the created
+    container is checked for exactly that (`launch.verify_created`)."""
+    if not isinstance(security_options, list):
+        return False
+    for entry in security_options:
+        if not isinstance(entry, str):
+            continue
+        fields = dict(part.split("=", 1) for part in entry.split(",") if "=" in part)
+        if fields.get("name") == "seccomp":
+            return fields.get("profile", "default") != "unconfined"
+    return False
 
 
 class HealthChecker:
@@ -76,6 +101,18 @@ class HealthChecker:
         )
         return result.ok and bool(result.stdout.strip())
 
+    def _seccomp_in_force(self) -> bool:
+        result = self._runner.call(
+            ["info", "--format", "{{json .SecurityOptions}}"], timeout=self._timeout
+        )
+        if not result.ok:
+            return False
+        try:
+            options = json.loads(result.stdout)
+        except ValueError:
+            return False
+        return seccomp_in_force(options)
+
     def _image_present(self, image_id: str) -> bool:
         result = self._runner.call(
             ["image", "inspect", "--format", "{{.Id}}", image_id], timeout=self._timeout
@@ -96,6 +133,8 @@ class HealthChecker:
         reason: str | None = None
         if not daemon:
             reason = REASON_DAEMON_UNREACHABLE
+        elif not self._seccomp_in_force():
+            reason = REASON_SECCOMP
         else:
             recorded = read_image_id(self._image_id_file)
             if recorded is None:
