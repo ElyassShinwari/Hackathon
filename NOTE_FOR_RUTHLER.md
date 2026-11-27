@@ -117,7 +117,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-16 | Kill switch v0 | Person 1 | claimed 19:19 UTC, branch `p1/P2-16` |
 | P2-17 | Hash chain + `trace verify` | Person 1 (D18) | merged `c855a36` (CI run 46058526799 green; review in P2-12b pass 2) |
 | P2-18 | Labelled replay | Person 1 (D18) | merged `2925786` (CI run 46059497451 green; added to P2-12b pass 2, L203) |
-| P2-19 | `judge` profile | Person 1 | planned |
+| P2-19 | `judge` profile | Person 1 | claimed 20:02 UTC, branch `p1/P2-19` (the P2-04 agent, continued) |
 | P2-20 | Held-out S17–S19 | **Ruthler** | planned (fallback T+12) |
 
 **Phases 3–6:** owners as in `docs/plan/11_TEAM_SPLIT.md` until this board says otherwise. Person 1's session reviews the split at each phase start and updates this table before any work begins.
