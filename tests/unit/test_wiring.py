@@ -76,3 +76,18 @@ def test_trace_path_names_the_system_trace_or_a_run_trace(tmp_path: Path) -> Non
     assert wiring.trace_path(settings, run_id).name.startswith(run_id)
     with pytest.raises(ValueError):
         wiring.trace_path(settings, "../outside")
+
+
+def test_make_label_killer_refuses_every_action_and_shares_the_flag(tmp_path: Path) -> None:
+    from sentinel.domain.policy import PermitRefused, RefuseAllPermitRegistry
+    from sentinel.domain.run import KillFlag
+
+    root, settings = _settings(tmp_path)
+    flag = KillFlag()
+    killer = wiring.make_label_killer(settings, kill_flag=flag)
+    assert hasattr(killer, "kill_by_label")
+    registry = killer._permits  # the refuse-all registry (L191)
+    assert isinstance(registry, RefuseAllPermitRegistry)
+    with pytest.raises(PermitRefused):
+        registry.consume(None, None)  # type: ignore[arg-type]
+

@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 20:02 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-27 20:21 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -95,9 +95,9 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-02 | Contracts | Person 1 | merged `26f8283` after a fresh Opus review and fixes (L197) |
 | P2-03 | Storage, event bus, audit writer | Person 1 (D18) | merged `70e4773` (CI run 46057518552 green) |
 | P2-04 | LLM client | Person 1 | merged `9d040e2` (CI run 46059679634 green after a re-run of a P2-03 flake; review in P2-12; LIVE-01 next) |
-| P2-05a | Sandbox: launch, supervision, label kill, health check, ESC tests (14 L151) | Person 1 (D18) | claimed 19:19 UTC, branch `p1/P2-05a` |
+| P2-05a | Sandbox: launch, supervision, label kill, health check, ESC tests (14 L151) | Person 1 (D18) | merged `aee1221` (CI run 46061423551 green incl. the docker job; review in P2-12b pass 1) |
 | P2-05b | Sandbox: worktrees, mirror, materialisation, image builder (14 L151) | Person 1 (D18) | merged `ee494a2` (CI run 46059432608 green; review in P2-12b pass 1) |
-| P2-06a | ToolGate + policy v1 | Person 1 | claimed 19:19 UTC, branch `p1/P2-06a` |
+| P2-06a | ToolGate + policy v1 | Person 1 | merged `714d26b` (CI run 46061302292 green; review in P2-12) |
 | P2-06b-1 | Host-git runner `sentinel/hostgit.py` (14 L124, L152), T+0.5 | Person 1 (D18) | merged `c593aae` (review in P2-12b pass 1) |
 | P2-CFG | Lead config layer: `config.py`, `sentinel.toml`, `wiring.py` (L25, L34, L198) | Person 1 | merged `5729b2c` |
 | P2-06b | Repo tools (part 2) | Person 1 (D18) | claimed 19:19 UTC, branch `p1/P2-06b` |
@@ -114,10 +114,10 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-13 | Fix findings, gate G2 | Person 1 | planned |
 | P2-14 | Rule IDs in the trace | Person 1 | planned |
 | P2-15 | Minimal live event page | Person 1 (D18) | merged `ee43b3e` (CI run 46058895145 green; review in P2-12b pass 2) |
-| P2-16 | Kill switch v0 | Person 1 | claimed 19:19 UTC, branch `p1/P2-16` |
+| P2-16 | Kill switch v0 | Person 1 | merged `7ebcc5d` (CI run 46060375802 green; integration with P2-08 next; review in P2-12) |
 | P2-17 | Hash chain + `trace verify` | Person 1 (D18) | merged `c855a36` (CI run 46058526799 green; review in P2-12b pass 2) |
 | P2-18 | Labelled replay | Person 1 (D18) | merged `2925786` (CI run 46059497451 green; added to P2-12b pass 2, L203) |
-| P2-19 | `judge` profile | Person 1 | claimed 20:02 UTC, branch `p1/P2-19` (the P2-04 agent, continued) |
+| P2-19 | `judge` profile | Person 1 | merged `49ea575` (CI run 46061479422 green) |
 | P2-20 | Held-out S17–S19 | **Ruthler** | planned (fallback T+12) |
 
 **Phases 3–6:** owners as in `docs/plan/11_TEAM_SPLIT.md` until this board says otherwise. Person 1's session reviews the split at each phase start and updates this table before any work begins.

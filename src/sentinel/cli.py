@@ -86,7 +86,7 @@ _CLI_SEAMS: dict[str, str] = {
     # (settings, run_id | None) -> Path: the JSONL trace file; None is the system trace.
     "trace_path": "sentinel.wiring:trace_path",
     # (settings) -> Sandbox: only `health_check()` is called here (permit-exempt, L18).
-    "make_sandbox": "sentinel.sandbox:make_sandbox",
+    "make_sandbox": "sentinel.sandbox.docker_sandbox:make_exempt_sandbox",
     # (settings) -> Decimal: the host-wide lifetime total from P2-04's record (L194).
     "read_lifetime_total": "sentinel.llm.budget:read_lifetime_total",
     # (settings, text) -> str: P2-06c's redactor, for tracebacks (03 §9; T-10).

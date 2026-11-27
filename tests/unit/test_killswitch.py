@@ -717,15 +717,15 @@ def real_settings(tmp_path: Path) -> Settings:
 
 
 def test_stop_request_with_the_real_state_store_and_missing_parts(tmp_path: Path) -> None:
-    """With P2-03's real StateStore the flag is persisted in SQLite; the parts not on `main`
-    yet (the event sink needs P2-06c, the label kill P2-05a) are reported (14 L80): `stop`
-    never succeeds silently, and the STOP file is still written."""
+    """With P2-03's real StateStore the flag is persisted in SQLite. Parts that cannot start in
+    this bare data directory are reported (14 L80): the event sink has no audit key, and the
+    real label kill (P2-05a, wired by the lead) has no readable instance ID, so it refuses
+    instead of sweeping. `stop` never succeeds silently, and the STOP file is still written."""
     settings = real_settings(tmp_path)
     report = stop_request("operator stop", Actor.OPERATOR, settings=settings)
     assert report.stop_file_written and report.flag_persisted
     assert any("make_event_sink" in e for e in report.errors)
-    assert any("make_label_killer" in e for e in report.errors)
-    assert any("label kill not performed" in e for e in report.errors)
+    assert any("label kill failed: InstanceIdUnavailable" in e for e in report.errors)
     content = read_stop_file(settings.stop_file)
     assert content is not None and content.channel is KillChannel.CLI
     assert content.actor is Actor.OPERATOR
@@ -834,7 +834,7 @@ def test_stop_file_checks_fail_closed_and_never_block(tmp_path: Path) -> None:
 def test_arm_refuses_without_the_production_parts(tmp_path: Path) -> None:
     before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
     settings = real_settings(tmp_path)
-    with pytest.raises(KillSwitchUnavailable, match="make_label_killer"):
+    with pytest.raises(KillSwitchUnavailable, match="make_event_sink"):  # no audit key here
         arm(settings=settings)
     with pytest.raises(KillSwitchUnavailable):
         current()

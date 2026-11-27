@@ -16,7 +16,10 @@ from pathlib import Path
 from sentinel.audit.chain import SYSTEM_TRACE_ID
 from sentinel.audit.writer import EventWriter
 from sentinel.config import Settings
+from sentinel.domain.policy import RefuseAllPermitRegistry
+from sentinel.domain.run import KillFlag
 from sentinel.policy.redactor import Redactor
+from sentinel.sandbox.docker_sandbox import DockerSandbox
 from sentinel.storage.db import Database
 from sentinel.storage.index import SqliteIndex
 from sentinel.storage.layout import StorageLayout
@@ -25,6 +28,7 @@ from sentinel.storage.state import SqliteStateStore
 __all__ = [
     "NotBuiltError",
     "make_event_sink",
+    "make_label_killer",
     "open_state_store",
     "open_trace_reader",
     "trace_path",
@@ -76,3 +80,13 @@ def open_trace_reader(settings: Settings) -> SqliteIndex:
 def trace_path(settings: Settings, run_id: str | None) -> Path:
     """The JSONL trace file of a run, or the system trace when `run_id` is None."""
     return StorageLayout(settings.data_dir).trace_path(run_id or SYSTEM_TRACE_ID)
+
+
+# --- The kill switch's container killer (P2-16 request; 14 L189 N7, L191, L207) ------------------
+
+
+def make_label_killer(settings: Settings, *, kill_flag: KillFlag) -> DockerSandbox:
+    """P2-05a's DockerSandbox with the real, empty refuse-all permit registry: the kill path may
+    call only the permit-exempt `kill_by_label` (and the health check); every action method
+    refuses (L18, L157). `kill_flag` is the kill switch's own process flag."""
+    return DockerSandbox(settings, permits=RefuseAllPermitRegistry(), kill_flag=kill_flag)
