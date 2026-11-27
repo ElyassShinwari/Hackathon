@@ -408,6 +408,7 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
         "new_content": "x = 1\n",
         "new_content_sha256": SHA,
         "pre_image_sha256": SHA,
+        "pre_image": "x = 0\n",
     },
     tools.WorkspaceDiff: {
         "delta_paths": ["src/booking.py"],
