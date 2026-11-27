@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+
+# Secrets live only in .env and are never committed (CLAUDE.md rule 2; 08 RK-02).
+# .env.example holds variable names with empty values and stays tracked.
+.env
+.env.*
+!.env.example
+
+# SENTINEL's data directory: SQLite index and its -wal/-shm/-journal files, JSONL traces,
+# blobs and the STOP file (03 §10; 13 §2 L6). Never committed, never mounted into a sandbox.
+.sentinel/
+
+# Virtual environments, build output and tool caches.
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+/build/
+/dist/
+
+# Local Claude Code state (development only; never a runtime dependency).
+.claude/worktrees/
+.claude/settings.local.json
+
+# Operating system files.
+.DS_Store

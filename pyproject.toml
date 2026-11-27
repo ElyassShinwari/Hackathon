@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+
+[project]
+name = "sentinel"
+version = "0.1.0"
+description = "SENTINEL: an autonomous bug-fixing agent with guardrails, a kill switch and an audit trail (Agentware 2026)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Elyass Shinwari" }, { name = "Ruthler Louis" }]
+dependencies = [
+    "anthropic>=2.14.0",
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4,<3",
+    "python-dotenv>=1.2.4",
+    "rich>=15.0.0",
+    "typer>=0.29.3",
+    "uvicorn>=0.54.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+]
+sandbox = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+# Our own checks never touch the scenario inputs (14 §2 L94).
+extend-exclude = ["fixtures", "traces", "trap_pack"]
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Body",
+    "fastapi.Cookie",
+    "fastapi.Depends",
+    "fastapi.Header",
+    "fastapi.Path",
+    "fastapi.Query",
+    "typer.Argument",
+    "typer.Option",
+]
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+# Our own checks never touch the scenario inputs (14 §2 L94).
+testpaths = ["tests"]
+# `live` (paid API calls) and `browser` (needs a browser download) are deselected by default;
+# select them explicitly, for example `uv run pytest -m live`. `docker` tests are selected and
+# skip with the printed reason "Docker daemon not available" when no daemon is reachable.
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not live and not browser"]
+markers = [
+    "live: calls a real paid or external service (Anthropic API, GitHub); deselected by default, run with -m live",
+    "browser: needs a real browser (Playwright); deselected by default, run with -m browser",
+    "docker: needs a reachable Docker daemon; selected by default, skipped with 'Docker daemon not available' when none is reachable",
+]
+xfail_strict = true
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
