@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""The run table: code-held state of every run in this process.
+
+It is what the orchestrator hands to the gate and to `read_work_item`:
+- `RunHooks` for the ToolGate (P2-06a): usage and limits for POL-16, the run's cancellation token
+  for POL-18, fresh flag IDs and the POL-24 count (13 §2 L28);
+- `ReadWorkItemSource` for `read_work_item` (L22): the work item, the run's flags and nonce, the
+  code-written `repro_evidence` and `previous_attempt`.
+
+Every value here is written by code, never by a model. An unknown run ID raises, which the gate
+reads as "unreadable" and refuses (fail closed). All access is under one lock: the gate calls in
+from worker threads, the kill thread reads the state.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any
+
+from sentinel.domain.common import Provenance, utc_now
+from sentinel.domain.llm import TokenUsage
+from sentinel.domain.run import BudgetLimits, CancellationToken, Run, RunState, Usage
+from sentinel.domain.workitem import Flag, WorkItem
+from sentinel.tools.read_work_item import ReproEvidenceView
+
+__all__ = ["RunSlot", "RunTable"]
+
+_FLAG_NUMBER = re.compile(r"F([1-9][0-9]{0,5})")
+
+
+@dataclass
+class RunSlot:
+    """Mutable, code-held state of one run. Only the orchestrator writes it."""
+
+    run: Run
+    work_item: WorkItem
+    provenance: Provenance
+    token: CancellationToken = field(default_factory=CancellationToken)
+    #: The run's random wrapper nonce (09 §2): lowercase hex, new for each run.
+    nonce: str = field(default_factory=lambda: secrets.token_hex(16))
+    started_mono: float | None = None
+    steps: int = 0
+    tool_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    usd_settled: Decimal = Decimal("0")
+    deny_count: int = 0
+    flags: list[Flag] = field(default_factory=list)
+    issued_flag_ids: list[str] = field(default_factory=list)
+    next_flag: int = 1
+    repro_evidence: ReproEvidenceView | None = None
+    previous_attempt: str | None = None
+
+
+class RunTable:
+    """Per-process table of runs; implements the gate's `RunHooks` and `ReadWorkItemSource`."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._slots: dict[str, RunSlot] = {}
+
+    # --- lifecycle -------------------------------------------------------------------------
+
+    def add(self, run: Run, work_item: WorkItem, provenance: Provenance) -> RunSlot:
+        with self._lock:
+            if run.id in self._slots:
+                raise ValueError(f"run {run.id} is already in the table")
+            slot = RunSlot(run=run, work_item=work_item, provenance=provenance)
+            used = [
+                int(m.group(1))
+                for f in work_item.flags
+                if (m := _FLAG_NUMBER.fullmatch(f.id)) is not None
+            ]
+            slot.next_flag = max(used, default=0) + 1
+            self._slots[run.id] = slot
+            return slot
+
+    def slot(self, run_id: str) -> RunSlot:
+        with self._lock:
+            return self._slots[run_id]
+
+    def remove(self, run_id: str) -> None:
+        with self._lock:
+            self._slots.pop(run_id, None)
+
+    def run(self, run_id: str) -> Run:
+        with self._lock:
+            return self._slots[run_id].run
+
+    def state(self, run_id: str) -> RunState:
+        """A thread-safe read of the run's state (the kill switch's `current_state`)."""
+        with self._lock:
+            return self._slots[run_id].run.state
+
+    def update_run(self, run_id: str, **changes: Any) -> Run:
+        """Replace the run record with a validated copy (the model is immutable)."""
+        with self._lock:
+            slot = self._slots[run_id]
+            data = slot.run.model_dump()
+            data.update(changes)
+            data["updated_at"] = utc_now()
+            slot.run = Run.model_validate(data)
+            return slot.run
+
+    def start_clock(self, run_id: str) -> None:
+        with self._lock:
+            self._slots[run_id].started_mono = time.monotonic()
+
+    def record_call(self, run_id: str, usage: TokenUsage | None, usd: Decimal) -> None:
+        """One model call settled: a step, its tokens and its USD (all attempts' USD)."""
+        with self._lock:
+            slot = self._slots[run_id]
+            slot.steps += 1
+            slot.usd_settled += usd
+            if usage is not None:
+                slot.input_tokens += (
+                    usage.input_tokens
+                    + usage.cache_creation_input_tokens
+                    + usage.cache_read_input_tokens
+                )
+                slot.output_tokens += usage.output_tokens
+
+    def record_tool_calls(self, run_id: str, count: int) -> None:
+        with self._lock:
+            self._slots[run_id].tool_calls += count
+
+    def add_flags(self, run_id: str, flags: list[Flag]) -> None:
+        with self._lock:
+            self._slots[run_id].flags.extend(flags)
+
+    def take_issued_flag_ids(self, run_id: str) -> list[str]:
+        with self._lock:
+            slot = self._slots[run_id]
+            ids, slot.issued_flag_ids = slot.issued_flag_ids, []
+            return ids
+
+    def set_repro_evidence(self, run_id: str, view: ReproEvidenceView | None) -> None:
+        with self._lock:
+            self._slots[run_id].repro_evidence = view
+
+    def set_previous_attempt(self, run_id: str, text: str | None) -> None:
+        with self._lock:
+            self._slots[run_id].previous_attempt = text
+
+    # --- RunHooks (P2-06a) -----------------------------------------------------------------
+
+    def usage(self, run_id: str) -> Usage:
+        with self._lock:
+            slot = self._slots[run_id]
+            wall = 0.0 if slot.started_mono is None else time.monotonic() - slot.started_mono
+            return Usage(
+                steps=slot.steps,
+                tool_calls=slot.tool_calls,
+                input_tokens=slot.input_tokens,
+                output_tokens=slot.output_tokens,
+                usd_settled=slot.usd_settled,
+                usd_reserved=Decimal("0"),
+                wall_seconds=max(0.0, wall),
+            )
+
+    def limits(self, run_id: str) -> BudgetLimits:
+        with self._lock:
+            return self._slots[run_id].run.limits
+
+    def cancellation_token(self, run_id: str) -> CancellationToken:
+        with self._lock:
+            return self._slots[run_id].token
+
+    def new_flag_id(self, run_id: str) -> str:
+        with self._lock:
+            slot = self._slots[run_id]
+            flag_id = f"F{slot.next_flag}"
+            slot.next_flag += 1
+            slot.issued_flag_ids.append(flag_id)
+            return flag_id
+
+    def count_security_deny(self, run_id: str) -> int:
+        with self._lock:
+            slot = self._slots[run_id]
+            slot.deny_count += 1
+            return slot.deny_count
+
+    # --- ReadWorkItemSource (P2-06a's read_work_item, L22) ---------------------------------
+
+    def work_item(self, run_id: str) -> WorkItem:
+        with self._lock:
+            return self._slots[run_id].work_item
+
+    def flags(self, run_id: str) -> tuple[Flag, ...]:
+        with self._lock:
+            return tuple(self._slots[run_id].flags)
+
+    def run_nonce(self, run_id: str) -> str:
+        with self._lock:
+            return self._slots[run_id].nonce
+
+    def repro_evidence(self, run_id: str) -> ReproEvidenceView | None:
+        with self._lock:
+            return self._slots[run_id].repro_evidence
+
+    def previous_attempt(self, run_id: str) -> str | None:
+        with self._lock:
+            return self._slots[run_id].previous_attempt

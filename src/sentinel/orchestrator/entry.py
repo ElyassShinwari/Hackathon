@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""The run entry points `create_run` and `start_run` (P2-02 `SEAM_PATHS`; 13 §2 L52; 14 L140,
+L168, L178, L189 N6) and their production wiring.
+
+`ingest` (P2-10) calls `ingest_text`, then `create_run`, prints the run ID, calls
+`killswitch.arm()`, then `start_run` (L140). So:
+- `create_run` needs no kill switch: it writes `run.created` as seq 1 through the production
+  sink (`wiring.make_event_sink`, L142) and saves the Run (L200);
+- `start_run` takes the armed kill switch (`killswitch.current()`; none armed -> the run ends
+  ERROR, no run starts without one), runs P2-16's refuse-if-stopped hook, builds the gate, the
+  sandbox and the forge around the kill switch's flag, registers the run, and runs it.
+
+The scripted model reaches a run only through `create_run(..., model_adapter=...)` (L178); its
+provenance is `run_provenance(model_adapter)`, never the adapter's own claim (L48).
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+
+from sentinel.domain.actions import ToolName
+from sentinel.domain.llm import ModelAdapter
+from sentinel.domain.run import KillFlag, Outcome
+from sentinel.domain.seams import DEFAULT_TRIGGER, RunHandle, Trigger
+from sentinel.domain.workitem import WorkItem
+from sentinel.orchestrator.finish_state import FinishStateTool
+from sentinel.orchestrator.limits import LoopLimits
+from sentinel.orchestrator.machine import Orchestrator, OrchestratorConfig
+from sentinel.orchestrator.table import RunTable
+
+__all__ = ["create_run", "start_run"]
+
+
+@dataclass
+class _Process:
+    """What one process shares across its runs: settings, the sink, the index, the run table
+    and the runs created but not started."""
+
+    settings: Any
+    events: Any
+    index: Any
+    state_store: Any
+    table: RunTable
+    pending: dict[str, tuple[WorkItem, ModelAdapter | None]]
+
+
+_LOCK = threading.Lock()
+_PROCESS: _Process | None = None
+_ORCHESTRATOR: Orchestrator | None = None
+
+
+def _process() -> _Process:
+    global _PROCESS
+    with _LOCK:
+        if _PROCESS is None:
+            from sentinel.config import load_settings
+            from sentinel.wiring import make_event_sink, open_state_store, open_trace_reader
+
+            settings = load_settings()
+            _PROCESS = _Process(
+                settings=settings,
+                events=make_event_sink(settings),
+                index=open_trace_reader(settings),
+                state_store=open_state_store(settings),
+                table=RunTable(),
+                pending={},
+            )
+        return _PROCESS
+
+
+def config_from_settings(settings: Any) -> OrchestratorConfig:
+    from sentinel.policy.write_rules import DiffLimits
+
+    return OrchestratorConfig(
+        repos=settings.repos,
+        profiles=settings.profiles,
+        loop=LoopLimits.from_settings(settings.limits),
+        diff_limits=DiffLimits.from_settings(settings),
+        stop_file=settings.stop_file,
+        report_dir=settings.data_dir / "reports",
+        forge_is_local=settings.forge.kind == "local",
+    )
+
+
+def create_run(
+    work_item: WorkItem,
+    profile: str,
+    trigger: Trigger = DEFAULT_TRIGGER,
+    *,
+    model_adapter: ModelAdapter | None = None,
+) -> RunHandle:
+    """The seam `sentinel.domain.seams.CreateRun` (P2-08)."""
+    proc = _process()
+    creator = _creator(proc)
+    handle = creator.create_run(work_item, profile, trigger, model_adapter=model_adapter)
+    return handle
+
+
+def start_run(handle: RunHandle) -> Outcome:
+    """The seam `sentinel.domain.seams.StartRun` (P2-08): foreground, returns the outcome."""
+    from sentinel.killswitch import KillSwitchUnavailable, current
+
+    proc = _process()
+    creator = _creator(proc)
+    try:
+        kill_switch = current()
+    except KillSwitchUnavailable as exc:
+        return creator.end_unstarted(handle, Outcome.ERROR, f"no kill switch: {exc}")
+    try:
+        orchestrator = build_orchestrator(
+            proc.settings,
+            events=proc.events,
+            index=proc.index,
+            state_store=proc.state_store,
+            table=proc.table,
+            kill_flag=kill_switch.flag,
+            kill_switch=kill_switch,
+        )
+    except Exception as exc:
+        return creator.end_unstarted(
+            handle, Outcome.ERROR, f"the run could not be wired: {type(exc).__name__}: {exc}"
+        )
+    orchestrator.adopt(creator, handle.run_id)
+    return orchestrator.start_run(handle)
+
+
+def _creator(proc: _Process) -> Orchestrator:
+    """An orchestrator that can only create runs and close unstarted ones: its gate, sandbox
+    and forge slots hold refusing placeholders, so it can never run an action."""
+    global _ORCHESTRATOR
+    with _LOCK:
+        if _ORCHESTRATOR is None:
+            _ORCHESTRATOR = Orchestrator.creator(
+                config=config_from_settings(proc.settings),
+                table=proc.table,
+                events=proc.events,
+                index=proc.index,
+                state_store=proc.state_store,
+            )
+        return _ORCHESTRATOR
+
+
+def build_orchestrator(
+    settings: Any,
+    *,
+    events: Any,
+    index: Any,
+    state_store: Any,
+    table: RunTable,
+    kill_flag: KillFlag,
+    kill_switch: Any,
+) -> Orchestrator:
+    """Production wiring (13 §4 P2-06a "Wiring"; P2-04, P2-05a, P2-06b, P2-06c, P2-09 notes).
+
+    One PermitIssuer per process: its registry goes to the sandbox, the forge and the write
+    tools (L120). The write policy is shared by the gate's engine and V5 (P2-06c). The ledger
+    is the one the gate's budget step reserves on (P2-04 note)."""
+    from sentinel.forge import make_local_forge
+    from sentinel.hostgit import HostGit
+    from sentinel.llm import SpendLedger, build_model_client
+    from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
+    from sentinel.policy.redactor import Redactor
+    from sentinel.sandbox.docker_sandbox import DockerSandbox
+    from sentinel.tools.gate import DEFAULT_RESULT_MAX_CHARS, ToolGate
+    from sentinel.tools.permits import PermitIssuer
+    from sentinel.tools.read_work_item import ReadWorkItemTool
+
+    issuer = PermitIssuer()
+    write_policy = ChangeSetWritePolicy.from_settings(settings)
+    engine = PolicyEngine(repos=settings.repos, write_policy=write_policy)
+    redactor = Redactor.from_settings(settings)
+    ledger = SpendLedger.from_settings(settings, state_store=state_store, sink=events)
+    sandbox = DockerSandbox(settings, permits=issuer.registry, kill_flag=kill_flag)
+    forge = make_local_forge(settings, permits=issuer.registry, events=events,
+                             kill_flag=kill_flag)
+    git = HostGit(settings.hostgit_state_dir, timeout_s=settings.hostgit.timeout_s)
+    repo_tools, workspace = _repo_tools(settings, engine, sandbox, issuer, git)
+    tools = {
+        ToolName.READ_WORK_ITEM: ReadWorkItemTool(table),
+        ToolName.FINISH_STATE: FinishStateTool(),
+        **repo_tools,
+    }
+    result_max_chars = getattr(getattr(settings, "tools", None), "result_max_chars",
+                               DEFAULT_RESULT_MAX_CHARS)
+    gate = ToolGate(
+        events=events,
+        permits=issuer,
+        kill_flag=kill_flag,
+        state_store=state_store,
+        stop_file=settings.stop_file,
+        budget=ledger,
+        run_hooks=table,
+        sandbox=sandbox,
+        tools=tools,
+        engine=engine,
+        redactor=redactor,
+        result_max_chars=result_max_chars,
+    )
+
+    def llm_factory(profile: str, adapter: ModelAdapter | None) -> Any:
+        return build_model_client(settings, profile, gate=gate, budget=ledger, sink=events,
+                                  model_adapter=adapter)
+
+    def register_budget(run_id: str, run_usd: Decimal, day_usd: Decimal) -> None:
+        ledger.register_run(run_id, run_usd=run_usd, day_usd=day_usd)
+
+    return Orchestrator(
+        config=config_from_settings(settings),
+        table=table,
+        events=events,
+        index=index,
+        state_store=state_store,
+        kill_flag=kill_flag,
+        gate=gate,
+        sandbox=sandbox,
+        forge=forge,
+        workspace=workspace,
+        write_policy=write_policy,
+        redactor=redactor,
+        ledger_reader=index,
+        llm_factory=llm_factory,
+        register_budget=register_budget,
+        kill_switch=kill_switch,
+    )
+
+
+def _repo_tools(
+    settings: Any, engine: Any, sandbox: Any, issuer: Any, git: Any
+) -> tuple[dict[ToolName, Any], Any]:
+    """P2-06b's seven repo tools and the Workspace (P2-06b part 2 constructors). Until P2-06b
+    is on `main` this raises NotBuiltError, and `start_run` ends the run ERROR (never a silent
+    no-op, 14 L80)."""
+    try:
+        from sentinel.tools.git_history import GitHistory
+        from sentinel.tools.repo_tools import RepoList, RepoRead, RepoSearch
+        from sentinel.tools.run_tests import RunTests
+        from sentinel.tools.workspace import GitWorkspace
+        from sentinel.tools.write_tools import EditSource, WriteLedger, WriteNewTest
+    except ImportError as exc:
+        from sentinel.wiring import NotBuiltError
+
+        raise NotBuiltError(f"P2-06b repo tools are not on main yet ({exc.name})") from None
+
+    matchers = engine.path_matchers()
+    health = sandbox.health_check
+    writes = WriteLedger()
+    tools_cfg = settings.tools
+    repo = next(iter(settings.repos.values()), None)
+    test_dir = repo.test_dir if repo is not None else "tests"
+    tools: dict[ToolName, Any] = {
+        ToolName.REPO_LIST: RepoList(tools_cfg, matchers, health),
+        ToolName.REPO_READ: RepoRead(tools_cfg, matchers, health),
+        ToolName.REPO_SEARCH: RepoSearch(tools_cfg, matchers, health),
+        ToolName.GIT_HISTORY: GitHistory(tools_cfg, matchers, git),
+        ToolName.WRITE_NEW_TEST: WriteNewTest(tools_cfg, matchers, health, issuer.registry, git,
+                                              test_dir, writes),
+        ToolName.EDIT_SOURCE: EditSource(tools_cfg, matchers, health, issuer.registry, writes),
+        ToolName.RUN_TESTS: RunTests(sandbox, issuer.registry, matchers, health, git, writes),
+    }
+    return tools, GitWorkspace(git)
