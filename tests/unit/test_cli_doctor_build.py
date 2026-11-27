@@ -40,7 +40,7 @@ def test_fake_builder_called_once_and_image_id_printed(project: Path, monkeypatc
     assert len(calls) == 1
     assert "sandbox image: sha256:" + "ab" * 32 in result.output
     assert "sandbox level: docker" in result.output
-    assert result.exit_code == 0
+    assert result.exit_code == 0, result.output
 
 
 def test_failing_builder_gives_level_none_with_reason(project: Path, monkeypatch) -> None:

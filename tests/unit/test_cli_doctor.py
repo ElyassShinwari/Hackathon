@@ -330,3 +330,36 @@ def test_environment_is_not_modified(project: Path, monkeypatch) -> None:
     runner.invoke(cli.app, ["doctor"])
     assert dict(os.environ) == before
     assert FakeState and environ_for  # keep imports used
+
+
+def test_cli_never_runs_git_itself() -> None:
+    """POL-22: host git is called only through `sentinel.hostgit` (no subprocess in cli.py)."""
+    import ast
+
+    tree = ast.parse(Path(cli.__file__).read_text())
+    imported = {
+        alias.name.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    } | {
+        node.module.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+    assert "subprocess" not in imported
+    assert "shutil" not in imported
+
+
+def test_unavailable_git_blocks_and_writes_no_secrets(project: Path, monkeypatch) -> None:
+    _wire_ok(monkeypatch)
+    _fresh_env(project)
+    before = (project / ".env").read_text()
+
+    def broken(settings: object) -> object:
+        raise cli.HostGitError("no git")
+
+    monkeypatch.setattr(cli, "_host_git", broken)
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 3
+    assert (project / ".env").read_text() == before
