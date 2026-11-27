@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 20:35 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-27 21:08 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -110,7 +110,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-16b | Kill-registration hook for parse children (15 L-G27) | Person 1 | planned |
 | P2-11 | Tests incl. live S01 | Person 1 (D18) | planned |
 | P2-12 | Review of the engine | **Ruthler** | planned (fallback T+7.0) |
-| P2-12b | Review of the sandbox and Person 2's components | Person 1 (D18) | claimed 20:21 UTC, branch `p1/P2-12b` (pass 1: two fresh Opus reviewers) |
+| P2-12b | Review of the sandbox and Person 2's components | Person 1 (D18) | in progress (21:08 UTC). Pass 1 (sandbox, host git; reviewers A and B): 0 critical; 1 HIGH (R1b-01, a bare-git-shaped directory in a hostile tree) fixed and re-checked MERGE (`d7839c0`); host-git layer tests (`ea5b30f`), CLI git routed through the runner (`eea25a9`), sandbox hardening (core and msgqueue ulimits, seccomp check, mount checks) awaiting re-check. Pass 2 (C: audit, replay, event page; D: tools, forge, CLI): 3 HIGH (C-01, C-02 trace anchors; D-01 `stop` without settings), fixes in progress; D-03 and D-04 fixed (`580fd98`, `e77b3e6`). Findings files are kept in the lead's scratchpad; their summary goes into `docs/reviews/` at P2-13 |
 | P2-13 | Fix findings, gate G2 | Person 1 | planned |
 | P2-14 | Rule IDs in the trace | Person 1 | merged `f021baf` (CI run 46064102465 green; L208 corrections included; review in P2-12) |
 | P2-15 | Minimal live event page | Person 1 (D18) | merged `ee43b3e` (CI run 46058895145 green; review in P2-12b pass 2) |

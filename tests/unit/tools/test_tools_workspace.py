@@ -177,7 +177,7 @@ def test_a_symlink_in_the_worktree_is_never_followed(env) -> None:
     outside.write_text("OUTSIDE CONTENT")
     (env.worktree / "link.txt").symlink_to(outside)
     result = ws(env).diff(env.ctx, (), cancel=CancellationToken())
-    assert "OUTSIDE" not in result.diff_text and "link.txt" not in result.delta_paths
+    assert "OUTSIDE" not in result.diff_text and "link.txt" in result.delta_paths  # flagged, never followed
 
 
 def test_read_file_at_tree_returns_exact_bytes_and_writes_nothing(env) -> None:
@@ -234,3 +234,56 @@ def test_adv02b_host_side_nothing_runs_from_repository_files(env, tmp_path, monk
         )
     assert not marker.exists()
     assert os.path.exists(env.worktree / ".git")  # the plant was in place the whole time
+
+
+# --- D-04: the snapshot never skips an irregular entry silently ---------------------------------
+
+
+def _plant_symlink(env) -> str:
+    (env.worktree / "extra_symlink.py").symlink_to(env.tmp / "outside.txt")
+    return "extra_symlink.py"
+
+
+def _plant_fifo(env) -> str:
+    os.mkfifo(env.worktree / "extra_fifo")
+    return "extra_fifo"
+
+
+def _plant_hardlink(env) -> str:
+    os.link(env.worktree / "keep.txt", env.worktree / "extra_hardlinked.py")
+    return "extra_hardlinked.py"
+
+
+def _plant_control_name(env) -> str:
+    name = "extra_\x1bname.py"
+    (env.worktree / name).write_text("x = 1\n")
+    return name
+
+
+PLANTS = [_plant_symlink, _plant_fifo, _plant_hardlink, _plant_control_name]
+
+
+@pytest.mark.parametrize("plant", PLANTS, ids=["symlink", "fifo", "hardlink", "control-name"])
+def test_an_irregular_entry_is_in_the_delta_and_pol21_refuses_it(env, plant) -> None:
+    from sentinel.domain.policy import Decision
+    from sentinel.policy.integrity import check_worktree_integrity
+
+    planted = plant(env)
+    result = ws(env).diff(env.ctx, (), cancel=CancellationToken())
+    assert planted in result.delta_paths
+    observed = {p: "0" * 64 for p in result.delta_paths}
+    assert check_worktree_integrity(observed, {}).outcome is Decision.ESCALATE
+
+
+def test_a_clean_tree_has_an_empty_delta_and_a_hardlink_flags_both_names(env) -> None:
+    assert ws(env).diff(env.ctx, (), cancel=CancellationToken()).delta_paths == ()
+    _plant_hardlink(env)
+    delta = ws(env).diff(env.ctx, (), cancel=CancellationToken()).delta_paths
+    assert "extra_hardlinked.py" in delta and "keep.txt" in delta
+
+
+def test_scan_irregular_does_not_follow_a_linked_directory(env) -> None:
+    from sentinel.tools.workspace import scan_irregular
+
+    (env.worktree / "linkdir").symlink_to(env.tmp)
+    assert scan_irregular(env.worktree) == ["linkdir"]
