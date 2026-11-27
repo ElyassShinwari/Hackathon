@@ -257,3 +257,14 @@ def test_irregular_entries_are_rehash_mismatches_not_skipped(env, kind: str) -> 
     result = Kit(env).run(ARGS)
     mismatches = [f for f in result.facts if f.kind is FactKind.REHASH_MISMATCH]
     assert len(mismatches) >= 1
+
+
+@pytest.mark.parametrize("exit_code", [125, 126, 127])
+def test_docker_cli_exit_codes_are_a_pol23_permanent_error_not_a_result(env, exit_code) -> None:
+    kit = Kit(env)
+    request = kit.tool.permit_request(env.ctx, ARGS, None)
+    kit.sandbox.result = run_result(request, exit_code=exit_code, stdout="docker: error\n")
+    result = kit.run(ARGS)
+    assert result.result_class is ResultClass.PERMANENT_ERROR
+    assert "POL-23" in result.content and not result.facts
+    assert "docker: error" not in result.content

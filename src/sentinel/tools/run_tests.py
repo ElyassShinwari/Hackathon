@@ -47,6 +47,9 @@ from sentinel.tools.workspace import WorkspaceError, blob_oid, scan_irregular, w
 
 #: pytest exit codes whose output is a result for the model (0 passed, 1 some failed).
 _RESULT_EXIT_CODES = frozenset({0, 1})
+#: Exit codes the Docker CLI itself returns (daemon error, not executable, not found): never a
+#: pytest result, never shown to the model as one (L208; POL-23).
+_DOCKER_CLI_EXIT_CODES = frozenset({125, 126, 127})
 _MAX_REHASH_FACTS = 20
 
 
@@ -141,6 +144,8 @@ class RunTests(BaseTool):
         if not run.reaped:
             # The container is not confirmed gone (L119): nothing more is safe to do.
             return permanent("the test container could not be confirmed stopped")
+        if run.exit_code in _DOCKER_CLI_EXIT_CODES:
+            return permanent("the sandbox could not run the tests (POL-23)")
         facts, rehash_error = self._rehash(ctx)
         if rehash_error is not None:
             return permanent(rehash_error)
