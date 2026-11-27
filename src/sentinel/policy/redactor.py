@@ -55,6 +55,7 @@ __all__ = [
     "RedactionFacts",
     "Redactor",
     "marker",
+    "redact_text",
 ]
 
 #: Registered values shorter than this are not registered. 8 characters: below that a value is
@@ -494,3 +495,10 @@ def _assemble(
     if truncated:
         pieces.append(MARKER_OVER_CAP)
     return "".join(pieces)
+
+
+def redact_text(settings: Any, text: str) -> str:
+    """The registered redactor for free text such as a traceback (03 §9; REG T-10): every
+    registered `.env` value and provider token pattern is masked. The CLI's exception hooks
+    call it through the `redact_text` seam (P2-10)."""
+    return Redactor.from_settings(settings).redact(text).text

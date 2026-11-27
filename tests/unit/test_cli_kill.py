@@ -79,7 +79,7 @@ def test_stop_reason_is_capped_and_stripped(project, monkeypatch) -> None:
 def test_failing_stop_request_is_nonzero(project, monkeypatch) -> None:
     fake(monkeypatch, "stop_request", StopSpy(fail=True))
     result = runner.invoke(cli.app, ["stop"])
-    assert result.exit_code == 5 and "Traceback" not in result.output
+    assert result.exit_code == 5 and "internal error" in result.output
 
 
 def test_incomplete_stop_is_nonzero(project, monkeypatch) -> None:

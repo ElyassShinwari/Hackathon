@@ -141,6 +141,7 @@ def make_settings(
     max_tree_bytes: int | None = None,
     worktree_root: Path | None = None,
     repo_id: str = REPO_ID,
+    default_branch: str = "main",
 ) -> Settings:
     project = tmp_path / "project"
     project.mkdir(parents=True, exist_ok=True)
@@ -150,7 +151,7 @@ def make_settings(
         "",
         f"[repos.{repo_id}]",
         f'source = "{source}"' if source is not None else "",
-        'default_branch = "main"',
+        f'default_branch = "{default_branch}"',
         'test_command = "pytest"',
         'lint_command = "ruff check --no-cache ."',
         "",

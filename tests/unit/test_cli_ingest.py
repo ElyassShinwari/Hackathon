@@ -133,7 +133,7 @@ def test_seam_order_and_failing_create_run(project, tmp_path, monkeypatch) -> No
     result = _ingest(tmp_path)
     assert result.exit_code == 5
     assert rec.calls == ["create_run"]  # arm and start_run never run
-    assert "Traceback" not in result.output
+    assert "internal error" in result.output  # a redacted traceback is shown (D-05)
 
 
 @pytest.mark.parametrize(

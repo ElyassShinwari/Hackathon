@@ -6,6 +6,7 @@ session's own instance label; the session sweep removes only those (L193)."""
 
 from __future__ import annotations
 
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -56,7 +57,10 @@ class Rig:
             settings, permits=self.issuer.registry, kill_flag=KillFlag(), runner=self.runner
         )
         run_id = new_ulid()
-        worktree = settings.worktree_root / f"run-{run_id.lower()}"
+        # The worktree manager's layout (L126), the only one a launch mounts (P2-12b R1a-06).
+        run_dir = settings.worktree_root / f"sentinel-run-{run_id}"
+        run_dir.mkdir(mode=0o700)
+        worktree = run_dir / f"wt-rev-{secrets.token_hex(8)}"
         self.env = make_env(
             tmp_path,
             [{**s01_files(), **(extra or {})}],

@@ -35,6 +35,7 @@ from sentinel.domain.events import KillStepTiming
 from sentinel.domain.run import KillChannel, KillFlag, StateStore
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
 from sentinel.domain.seams import StopReport
+from sentinel.killswitch import kill_path
 from sentinel.killswitch.kill_path import (
     KILL_RECORD_WAIT_S,
     LABEL_KILL_ATTEMPTS,
@@ -355,17 +356,28 @@ def _sweep(deps: Dependencies, scope: ContainerScope, errors: list[str]) -> Labe
     if deps.label_killer is None:
         errors.append("label kill not performed: no Sandbox for the permit-exempt label kill")
         return None
+    # The same bounded retry as the kill path's step 4 (L210): at least LABEL_KILL_ATTEMPTS
+    # sweeps, then more with a backoff until nothing remains or the deadline passes. A container
+    # that another sweep is already removing can still be listed for a moment under load.
     report: LabelKillReport | None = None
     last_error = ""
-    for _ in range(LABEL_KILL_ATTEMPTS):
+    deadline = time.monotonic() + kill_path.LABEL_KILL_DEADLINE_S
+    sweeps = 0
+    delay = 0.05
+    while True:
+        sweeps += 1
         try:
             report = deps.label_killer.kill_by_label(scope)
         except Exception as exc:
             last_error = f"label kill failed: {type(exc).__name__}"
-            continue
-        last_error = ""
-        if not report.remaining:
-            return report
+        else:
+            last_error = ""
+            if not report.remaining:
+                return report
+        if sweeps >= LABEL_KILL_ATTEMPTS and time.monotonic() >= deadline:
+            break
+        time.sleep(delay)
+        delay = min(delay * 2, 0.5)
     if last_error:
         errors.append(last_error)
     if report is not None and report.remaining:

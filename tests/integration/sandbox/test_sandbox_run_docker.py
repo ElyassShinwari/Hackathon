@@ -100,10 +100,15 @@ def test_logs_are_off_and_a_gibibyte_of_output_stays_bounded(docker_rig) -> None
     assert len(result.stdout.tail.encode()) <= cap.capture_tail_bytes
 
 
-def test_container_environment_is_the_allowlist(docker_rig, monkeypatch) -> None:
+def test_container_environment_is_the_allowlist(docker_session, sandbox_image, monkeypatch) -> None:
+    from conftest import make_rig
+
     name = f"SENTINEL_FAKE_SECRET_{secrets.token_hex(4).upper()}"
     value = secrets.token_hex(24)  # generated at runtime (05 §1 rules 5 and 7)
+    # Set before the runner is built: the runner copies its environment at construction, so
+    # this is the order in which a real secret meets it (P2-12b R1a-07).
     monkeypatch.setenv(name, value)
+    docker_rig = make_rig(docker_session)
     handle = docker_rig.worktree(
         {
             "tests/__init__.py": "",
