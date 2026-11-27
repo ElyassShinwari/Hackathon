@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 19:46 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-27 19:52 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -22,7 +22,7 @@
   - P1-06: `docs/plan/10_SCENARIOS.md`, S01–S16. **S17–S19 are not in it** and stay yours (P2-20).
 
   You are welcome to review them and propose changes in a PR.
-- **Kits are on `main` (2026-11-27, each independently reviewed and patched):** `docs/plan/14_PHASE2_PERSON2_KIT.md` (Phase 2 tasks of Person 2; decisions L69–L201), `15_PHASE3_KIT.md`, `16_PHASE4_KIT.md`, `17_PHASE5_6_KIT.md`. Briefs are under `docs/plan/kits/`. **Your Phase 2 briefs:** P2-00 and P2-12 in `kits/P2_person2_briefs_C.md`, P2-20 in `kits/P2_person2_briefs_D.md`. Each index wins over its briefs where they differ.
+- **Kits are on `main` (2026-11-27, each independently reviewed and patched):** `docs/plan/14_PHASE2_PERSON2_KIT.md` (Phase 2 tasks of Person 2; decisions L69–L203), `15_PHASE3_KIT.md`, `16_PHASE4_KIT.md`, `17_PHASE5_6_KIT.md`. Briefs are under `docs/plan/kits/`. **Your Phase 2 briefs:** P2-00 and P2-12 in `kits/P2_person2_briefs_C.md`, P2-20 in `kits/P2_person2_briefs_D.md`. Each index wins over its briefs where they differ.
 - **Latest decisions (2026-11-27, before kickoff):** L189–L190 re-check fixes; L191 the refuse-all permit registry is a `domain/` contract (P2-02, lead); L192 what a model may read from the Trap Pack catalogue; L193 never touch Docker objects or processes that are not SENTINEL's (a shared rule in 13 §4). No owner changed.
 - **At kickoff (18:04 UTC):** L195: you had no activity on GitHub since 2026-11-25, so your remaining Phase 2 tasks keep their written fallbacks (P2-00 at T+2.0 = 20:00 UTC, P2-12 at T+7.0 = 01:00 UTC, P2-20 at T+12 = 06:00 UTC); nothing is taken early. L196: the lead's own Phase 2 code is typed by Opus agents the lead dispatches and reviews line by line. **If you are starting now:** sync first (§2 step 1), then claim P2-00 on this board.
 - **API spend cap (D19, the user's decision, 2026-11-27):** SENTINEL's API spend stays at or below €150 in total including tax, so $120. The code gets a lifetime cap of $120 that configuration can lower but never raise (14 L194); phase envelopes: Phase 2 $8, Phase 3 $35, Phase 4 $15, Phase 5 $50, reserve $12. If your key belongs to Elyass's Console organization, its spend counts toward the same $120 workspace limit; the in-code cap applies on your machine too. Elyass's key is verified (HTTP 200, 2026-11-27 09:33 UTC).
@@ -116,7 +116,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-15 | Minimal live event page | Person 1 (D18) | merged `ee43b3e` (CI run 46058895145 green; review in P2-12b pass 2) |
 | P2-16 | Kill switch v0 | Person 1 | claimed 19:19 UTC, branch `p1/P2-16` |
 | P2-17 | Hash chain + `trace verify` | Person 1 (D18) | merged `c855a36` (CI run 46058526799 green; review in P2-12b pass 2) |
-| P2-18 | Labelled replay | Person 1 (D18) | claimed 19:46 UTC, branch `p1/P2-18` |
+| P2-18 | Labelled replay | Person 1 (D18) | merged `2925786` (CI run 46059497451 green; added to P2-12b pass 2, L203) |
 | P2-19 | `judge` profile | Person 1 | planned |
 | P2-20 | Held-out S17–S19 | **Ruthler** | planned (fallback T+12) |
 
