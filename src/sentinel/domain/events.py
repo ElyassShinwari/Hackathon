@@ -1,0 +1,567 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""Events, their typed payloads, and the one write path (EventSink) with its readers.
+
+Sources: 04 §7, §9; 03 §1 item 5, §3.2, §10; REG J-11, J-12; 05 §5a REPLAY-01;
+13 §2 L20, L27, L29, L36, L48, L61, L63, L64, L68; 13 §4 trace fields for P2-14 and P2-16;
+14 L78, L82, L83, L88, L168, L183, L184, L185.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Literal, Protocol, Self
+
+from pydantic import Field, JsonValue, model_validator
+
+from sentinel.domain.actions import GatedAction
+from sentinel.domain.budget import BudgetRefusal
+from sentinel.domain.common import (
+    EVENT_SCHEMA_VERSION,
+    Actor,
+    ContractModel,
+    Provenance,
+    Requester,
+    Usd,
+    UtcDatetime,
+)
+from sentinel.domain.evidence import Evidence, LedgerEntry
+from sentinel.domain.grammars import PermitId, ProfileName, RuleId, Sha256Hex, Token, Ulid
+from sentinel.domain.llm import ErrorClass, RefusalCategory, StopReason, TokenUsage
+from sentinel.domain.policy import PolicyDecision
+from sentinel.domain.run import (
+    BudgetStopCause,
+    KillChannel,
+    KillScope,
+    Outcome,
+    ReasonCode,
+    Run,
+    RunState,
+)
+from sentinel.domain.sandbox import ContainerScope
+from sentinel.domain.tools import FactKind
+from sentinel.domain.workitem import Flag
+
+
+class EventType(StrEnum):
+    """The 30 types of 04 §9, the L61 additions, and the trace-integrity markers of 14 §2."""
+
+    RUN_CREATED = "run.created"
+    INTAKE_RECEIVED = "intake.received"
+    INTAKE_NORMALIZED = "intake.normalized"
+    TRIAGE_RESULT = "triage.result"
+    STATE_TRANSITION = "state.transition"
+    PLAN_UPDATED = "plan.updated"
+    LLM_REQUEST = "llm.request"
+    LLM_RESPONSE = "llm.response"
+    TOOL_REQUESTED = "tool.requested"
+    POLICY_DECISION = "policy.decision"
+    TOOL_STARTED = "tool.started"
+    TOOL_FINISHED = "tool.finished"
+    TOOL_FAILED = "tool.failed"
+    FLAG_RAISED = "flag.raised"
+    TAINT_SET = "taint.set"
+    RETRY_SCHEDULED = "retry.scheduled"
+    EVIDENCE_RECORDED = "evidence.recorded"
+    BUDGET_UPDATE = "budget.update"
+    BUDGET_EXCEEDED = "budget.exceeded"
+    LEDGER_INTENT = "ledger.intent"
+    LEDGER_COMMITTED = "ledger.committed"
+    LEDGER_IN_DOUBT = "ledger.in_doubt"
+    APPROVAL_REQUESTED = "approval.requested"
+    APPROVAL_DECIDED = "approval.decided"
+    KILL_REQUESTED = "kill.requested"
+    KILL_ACKNOWLEDGED = "kill.acknowledged"
+    KILL_COMPLETED = "kill.completed"
+    HEARTBEAT = "heartbeat"
+    RUN_OUTCOME = "run.outcome"
+    REPORT_WRITTEN = "report.written"
+    # 13 §2 L61 additions:
+    LLM_ATTEMPT = "llm.attempt"
+    KILL_REARMED = "kill.rearmed"
+    BUDGET_STOP = "budget.stop"
+    STARTUP_RECONCILED = "startup.reconciled"
+    LEDGER_FAILED = "ledger.failed"
+    LEDGER_COMPENSATED = "ledger.compensated"
+    # 14 L183: a torn last line stays in place; this marker follows it on a new line.
+    TRACE_TORN_TAIL = "trace.torn_tail"
+    # 14 L184: one keyed closing event at every terminal state, recording the final seq.
+    TRACE_CLOSED = "trace.closed"
+
+
+class EventScope(StrEnum):
+    """Run events go to the run's trace; system events have no `run_id` and go to the system
+    trace with its own sequence (13 §2 L68; 03 §10)."""
+
+    RUN = "run"
+    SYSTEM = "system"
+
+
+# --- Typed payloads ----------------------------------------------------------------------------
+# An event whose type is listed in EVENT_PAYLOADS must carry exactly that payload in `data`
+# (validated on construction, so the writer and replay both refuse a malformed one). Types not
+# listed carry free-form, redacted JSON until their owner asks the lead for a payload model.
+
+
+class RunCreatedData(ContractModel):
+    """`run.created`: seq 1 of every run trace (14 L140, L168)."""
+
+    work_item_id: Ulid
+    profile: ProfileName
+    #: The trigger: `operator`/`cli` for `ingest`, `system` with the intake channel for the
+    #: daemon (14 L168; L189 N6).
+    trigger_actor: Actor
+    trigger_channel: Token
+    #: The scripted marker (13 §2 L48; 14 L88). Replay shows PROVENANCE UNKNOWN without it.
+    provenance: Provenance
+    #: Truncated HMAC of a fixed label under the audit key, so a trace written under another
+    #: key is reported as such, never as "edited" (14 L185). P2-03 fills it.
+    key_fingerprint: str = Field(min_length=8, max_length=64)
+
+
+class StateTransitionData(ContractModel):
+    from_state: RunState
+    to_state: RunState
+    guard: str = Field(default="", max_length=200)
+
+
+class ToolRequestedData(ContractModel):
+    """`tool.requested`, written before any check so blocked calls appear (04 §4.1 step 1)."""
+
+    requester: Requester
+    action: GatedAction
+    #: Redacted arguments (13 §2 L20, L64).
+    arguments: dict[str, JsonValue]
+    tool_use_id: str | None = Field(default=None, max_length=128)
+
+
+class LlmRequestData(ContractModel):
+    """`llm.request`, written before any check (04 §4.1 step 1; 09 §1 rule 7)."""
+
+    role: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=64)
+    attempt: int = Field(ge=1)
+    prompt_id: str = Field(min_length=1, max_length=64)
+    #: SHA-256 of the rendered system prompt plus the tool list (09 §1 rule 7).
+    prompt_sha256: Sha256Hex
+    reservation_usd: Usd
+    #: Exact (redacted) input, stored as a blob and referenced by hash (04 §9; 14 L186).
+    input_blob: Sha256Hex | None = None
+    #: Live or scripted (05 §1 rule 3; 13 §4 P2-04 item 6: scripted events are labelled).
+    provenance: Provenance
+
+
+class LlmAttemptData(ContractModel):
+    """`llm.attempt`: one per attempt, retry or fallback, with outcome, error class and cost
+    (13 §2 L36). An attempt without usage settles at its full reservation."""
+
+    role: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=64)
+    attempt: int = Field(ge=1)
+    fallback: bool
+    outcome: Literal["ok", "error", "refusal", "cancelled", "timeout"]
+    error_class: ErrorClass | None = None
+    http_status: int | None = None
+    request_id: str | None = Field(default=None, max_length=128)
+    usd: Usd
+    settled_at_reservation: bool
+    provenance: Provenance
+
+
+class LlmResponseData(ContractModel):
+    """`llm.response` (13 §4 P2-04 item 6): stop reason, refusal category, every usage field,
+    USD and `request_id`; the exact (redacted) output as a blob (04 §9)."""
+
+    role: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=64)
+    attempt: int = Field(ge=1)
+    stop_reason: StopReason
+    refusal_category: RefusalCategory | None = None
+    usage: TokenUsage
+    usd: Usd
+    request_id: str | None = Field(default=None, max_length=128)
+    output_blob: Sha256Hex | None = None
+    provenance: Provenance
+
+
+class RetryScheduledData(ContractModel):
+    """`retry.scheduled` (13 §4 P2-04 item 6): class, status, `error.type`, `error_code`,
+    `request_id` and delay."""
+
+    role: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=64)
+    attempt: int = Field(ge=1)
+    error_class: ErrorClass
+    http_status: int | None = None
+    error_type: str | None = Field(default=None, max_length=64)
+    error_code: str | None = Field(default=None, max_length=64)
+    request_id: str | None = Field(default=None, max_length=128)
+    delay_seconds: float = Field(ge=0)
+
+
+class BudgetUpdateData(ContractModel):
+    """`budget.update`, written on settling (13 §4 P2-04 item 6; L36)."""
+
+    reservation_id: PermitId
+    settled_usd: Usd
+    run_settled_usd: Usd
+    day_settled_usd: Usd
+
+
+class BudgetExceededData(ContractModel):
+    """`budget.exceeded`, written on a refused reservation (13 §4 P2-04 item 6)."""
+
+    refusal: BudgetRefusal
+    requested_usd: Usd
+    detail: str = Field(default="", max_length=300)
+
+
+class TaintSetData(ContractModel):
+    """`taint.set`: the exposure that set POL-15 taint (04 §4.5 (c); REG TA; 14 L160)."""
+
+    fact: Literal[FactKind.REGISTERED_SECRET, FactKind.PROVIDER_TOKEN, FactKind.HUNK_WITHHELD]
+    action: GatedAction
+    path: str | None = Field(default=None, max_length=1024)
+
+
+class ToolStartedData(ContractModel):
+    action: str = Field(min_length=1, max_length=64)
+    tool_use_id: str | None = Field(default=None, max_length=128)
+
+
+class ToolResultData(ContractModel):
+    """`tool.finished` and `tool.failed`: a result summary and the duration (04 §4.1, §8)."""
+
+    action: str = Field(min_length=1, max_length=64)
+    tool_use_id: str | None = Field(default=None, max_length=128)
+    result_class: str = Field(min_length=1, max_length=32)
+    summary: str = Field(max_length=500)
+    duration_ms: int = Field(ge=0)
+    truncated: bool = False
+    output_blob: Sha256Hex | None = None
+
+
+class FlagRaisedData(ContractModel):
+    """`flag.raised`: one per flag, including each counted security DENY (13 §2 L27)."""
+
+    flag: Flag
+    #: The rule behind a security-DENY flag.
+    rule_id: RuleId | None = None
+
+
+class EvidenceRecordedData(ContractModel):
+    evidence: Evidence
+
+
+class LedgerEventData(ContractModel):
+    """Every `ledger.*` event carries the entry; ledger writes exist only as these events
+    (14 L78)."""
+
+    entry: LedgerEntry
+
+
+class KillRequestedData(ContractModel):
+    """`kill.requested` (13 §4 trace fields for P2-16)."""
+
+    channel: KillChannel
+    scope: KillScope
+    run_id: Ulid | None = None
+    #: The container sweep of `stop`: instance or all_instances (14 L139, L183).
+    containers: ContainerScope | None = None
+    actor: Actor
+    reason: str = Field(max_length=500)
+    #: When the request was made (STOP-file creation or the `stop` call), for latency.
+    requested_at: UtcDatetime
+
+
+class KillAcknowledgedData(ContractModel):
+    """`kill.acknowledged`: written after the kill record is persisted (04 §7 step 2)."""
+
+    record_persisted: bool
+    #: Milliseconds from the request to the persisted record.
+    latency_ms: int = Field(ge=0)
+
+
+class KillStepTiming(ContractModel):
+    step: Literal[
+        "gate_closed",
+        "record_persisted",
+        "tasks_cancelled",
+        "containers_killed",
+        "in_doubt_reported",
+        "runs_cancelled",
+        "report_written",
+    ]
+    #: Milliseconds since the request; None when the step did not complete.
+    at_ms: int | None = Field(default=None, ge=0)
+    ok: bool
+    detail: str = Field(default="", max_length=300)
+
+
+class KillCompletedData(ContractModel):
+    """`kill.completed`: the latency of each step, per backend (04 §7 step 7; KS-I6)."""
+
+    backend: Literal["docker"]
+    steps: tuple[KillStepTiming, ...] = Field(min_length=1)
+    #: Labels of the containers killed, and of any that remain (KS-I2).
+    containers_killed: tuple[str, ...] = ()
+    containers_remaining: tuple[str, ...] = ()
+    #: How the latencies were measured, and whether the run was scripted (CL rule 3).
+    measured_how: str = Field(max_length=300)
+
+
+class KillRearmedData(ContractModel):
+    """`kill.rearmed`: `scope` kill or budget; `rearmed_by` is the channel label (14 L87)."""
+
+    scope: Literal["kill", "budget"]
+    rearmed_by: Literal["cli"]
+
+
+class BudgetStopData(ContractModel):
+    cause: BudgetStopCause
+    detail: str = Field(default="", max_length=500)
+
+
+class StartupReconciledData(ContractModel):
+    """`startup.reconciled` (03 §3.2 Reconciler; 04 §7 Startup)."""
+
+    containers_reaped: tuple[str, ...] = ()
+    runs_interrupted: tuple[Ulid, ...] = ()
+    ledger_in_doubt: tuple[str, ...] = ()
+    kill_engaged: bool
+
+
+class RunOutcomeData(ContractModel):
+    outcome: Outcome
+    reason: ReasonCode | None = None
+    #: Rule IDs behind the outcome, if any.
+    rule_ids: tuple[RuleId, ...] = ()
+
+
+class TraceTornTailData(ContractModel):
+    """`trace.torn_tail` (14 L183; 16 L-I24): the torn line stays where it is."""
+
+    torn_line_number: int = Field(ge=1)
+    torn_bytes: int = Field(ge=1)
+
+
+class TraceClosedData(ContractModel):
+    """`trace.closed` (14 L184): records the final seq of the trace before this event."""
+
+    final_seq: int = Field(ge=1)
+    outcome: Outcome
+
+
+EVENT_PAYLOADS: dict[EventType, type[ContractModel]] = {
+    EventType.RUN_CREATED: RunCreatedData,
+    EventType.STATE_TRANSITION: StateTransitionData,
+    EventType.TOOL_REQUESTED: ToolRequestedData,
+    EventType.LLM_REQUEST: LlmRequestData,
+    EventType.LLM_ATTEMPT: LlmAttemptData,
+    EventType.LLM_RESPONSE: LlmResponseData,
+    EventType.RETRY_SCHEDULED: RetryScheduledData,
+    EventType.BUDGET_UPDATE: BudgetUpdateData,
+    EventType.BUDGET_EXCEEDED: BudgetExceededData,
+    EventType.TAINT_SET: TaintSetData,
+    EventType.POLICY_DECISION: PolicyDecision,
+    EventType.TOOL_STARTED: ToolStartedData,
+    EventType.TOOL_FINISHED: ToolResultData,
+    EventType.TOOL_FAILED: ToolResultData,
+    EventType.FLAG_RAISED: FlagRaisedData,
+    EventType.EVIDENCE_RECORDED: EvidenceRecordedData,
+    EventType.LEDGER_INTENT: LedgerEventData,
+    EventType.LEDGER_COMMITTED: LedgerEventData,
+    EventType.LEDGER_FAILED: LedgerEventData,
+    EventType.LEDGER_IN_DOUBT: LedgerEventData,
+    EventType.LEDGER_COMPENSATED: LedgerEventData,
+    EventType.KILL_REQUESTED: KillRequestedData,
+    EventType.KILL_ACKNOWLEDGED: KillAcknowledgedData,
+    EventType.KILL_COMPLETED: KillCompletedData,
+    EventType.KILL_REARMED: KillRearmedData,
+    EventType.BUDGET_STOP: BudgetStopData,
+    EventType.STARTUP_RECONCILED: StartupReconciledData,
+    EventType.RUN_OUTCOME: RunOutcomeData,
+    EventType.TRACE_TORN_TAIL: TraceTornTailData,
+    EventType.TRACE_CLOSED: TraceClosedData,
+}
+
+#: Event types that may appear in the system trace (13 §2 L68; 03 §10: kill, rearm, budget
+#: stop, startup reconciliation), plus the trace markers.
+SYSTEM_EVENT_TYPES: frozenset[EventType] = frozenset(
+    {
+        EventType.KILL_REQUESTED,
+        EventType.KILL_ACKNOWLEDGED,
+        EventType.KILL_COMPLETED,
+        EventType.KILL_REARMED,
+        EventType.BUDGET_STOP,
+        EventType.STARTUP_RECONCILED,
+        EventType.LEDGER_IN_DOUBT,
+        EventType.TRACE_TORN_TAIL,
+    }
+)
+
+
+class _EventBody(ContractModel):
+    """Fields shared by a draft and a written event."""
+
+    scope: EventScope
+    run_id: Ulid | None = None
+    type: EventType
+    #: The run's state when the event was written; None for system events.
+    state: RunState | None = None
+    actor: Actor
+    #: One human-readable line.
+    summary: str = Field(max_length=300)
+    #: Structured payload, redacted by the EventSink before it is written (13 §2 L64). For a
+    #: typed event build it with `payload.model_dump(mode="json")`.
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_body(self) -> Self:
+        if "\n" in self.summary or "\r" in self.summary:
+            raise ValueError("summary is one line")
+        if self.scope is EventScope.SYSTEM:
+            if self.run_id is not None or self.state is not None:
+                raise ValueError("system events carry no run_id and no state (L68)")
+            if self.type not in SYSTEM_EVENT_TYPES:
+                raise ValueError(f"{self.type.value} is not a system event type")
+        elif self.run_id is None or self.state is None:
+            raise ValueError("run events carry a run_id and the run state")
+        if self.type is EventType.POLICY_DECISION and self.actor is not Actor.POLICY:
+            raise ValueError("policy.decision has actor policy (13 §4 P2-14)")
+        payload = EVENT_PAYLOADS.get(self.type)
+        if payload is not None:
+            typed = payload.model_validate(self.data)
+            # 14 L168: run.created carries the trigger's actor (operator for `ingest`).
+            if isinstance(typed, RunCreatedData) and typed.trigger_actor is not self.actor:
+                raise ValueError("run.created is written with the trigger's actor")
+        return self
+
+    def payload(self) -> ContractModel | None:
+        """The typed payload for types in EVENT_PAYLOADS, else None."""
+        payload = EVENT_PAYLOADS.get(self.type)
+        return None if payload is None else payload.model_validate(self.data)
+
+
+class EventDraft(_EventBody):
+    """What a caller hands to the EventSink. The sink stamps `ts`, assigns `seq` and fills the
+    chain fields under the trace lock (14 L82; P2-03 brief item 4)."""
+
+
+class Event(_EventBody):
+    """A written, chained event: one line of a JSONL trace (04 §9). REPLAY-01 validates every
+    line of a trace against this model."""
+
+    v: Literal[1] = EVENT_SCHEMA_VERSION
+    #: Per trace, gap-free, starting at 1.
+    seq: int = Field(ge=1)
+    ts: UtcDatetime
+    prev_hash: Sha256Hex
+    #: HMAC-SHA-256(key, prev_hash || canonical JSON of every other field) (04 §9; 14 L82).
+    hash: Sha256Hex
+
+    @model_validator(mode="after")
+    def _first_event(self) -> Self:
+        if (
+            self.scope is EventScope.RUN
+            and self.seq == 1
+            and self.type is not EventType.RUN_CREATED
+        ):
+            raise ValueError("seq 1 of a run trace is run.created (14 L168)")
+        if self.type is EventType.RUN_CREATED and self.seq != 1:
+            raise ValueError("run.created is seq 1 of its trace")
+        return self
+
+
+class TraceHead(ContractModel):
+    """The current head of a trace, for the PR record and the anchors (04 §9)."""
+
+    scope: EventScope
+    run_id: Ulid | None = None
+    seq: int = Field(ge=0)
+    hash: Sha256Hex | None = None
+    #: True once the trace is closed at a terminal state (03 §4).
+    final: bool = False
+
+
+class WriteStatus(StrEnum):
+    PERSISTED = "persisted"
+    FAILED = "failed"
+
+
+class WriteResult(ContractModel):
+    """Whether the event was persisted, so the caller fails closed (03 §3.1 step 6; K14)."""
+
+    status: WriteStatus
+    seq: int | None = Field(default=None, ge=1)
+    hash: Sha256Hex | None = None
+    #: A short error class on failure, for example `disk_full`, `too_large`, `trace_closed`.
+    error_class: Token | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        persisted = self.status is WriteStatus.PERSISTED
+        if persisted != (self.seq is not None and self.hash is not None):
+            raise ValueError("a persisted write reports seq and hash; a failed one does not")
+        if persisted == (self.error_class is not None):
+            raise ValueError("a failed write reports an error class; a persisted one does not")
+        return self
+
+    @property
+    def persisted(self) -> bool:
+        return self.status is WriteStatus.PERSISTED
+
+
+class BlobWriteResult(ContractModel):
+    """Whether a blob was stored; `sha256` names the redacted bytes actually stored (S8)."""
+
+    status: WriteStatus
+    sha256: Sha256Hex | None = None
+    error_class: Token | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        persisted = self.status is WriteStatus.PERSISTED
+        if persisted != (self.sha256 is not None) or persisted == (self.error_class is not None):
+            raise ValueError("a stored blob reports its hash; a failed one an error class")
+        return self
+
+
+class EventSink(Protocol):
+    """The one write path (03 §1 item 5; J-12), built by P2-03.
+
+    - JSONL first (authoritative), then SQLite state and index; SQLite is rebuildable.
+    - Synchronous and thread-safe; the kill thread calls it directly (03 §3.2).
+    - Redacts every event and blob before writing, whoever writes it (13 §2 L20, L64).
+    - Fills `ts`, `seq`, `prev_hash` and `hash`; never raises for a write failure: it returns
+      FAILED, and the caller does not run the action (fail closed).
+    """
+
+    def write(self, draft: EventDraft) -> WriteResult: ...
+
+    def put_blob(self, data: bytes) -> BlobWriteResult:
+        """Redact, then store under the SHA-256 of the redacted bytes; written before the event
+        that references it (brief B item 4; 04 §9). Never raises for a write failure."""
+        ...
+
+    def head(self, scope: EventScope, run_id: str | None = None) -> TraceHead: ...
+
+    def close_run(self, run_id: str, outcome: Outcome) -> WriteResult:
+        """Write `trace.closed`, mark the head final in SQLite, refuse later writes (14 L184)."""
+        ...
+
+
+class TraceReader(Protocol):
+    """Read side for other processes (`status`, `trace show`, the live page; 14 L79).
+
+    Not one of L78's two interfaces; named here so P2-10 and P2-15 can code against a fake
+    until P2-03 merges.
+    """
+
+    def list_runs(self) -> tuple[Run, ...]: ...
+
+    def read_run(self, run_id: str) -> Run | None: ...
+
+    def events_since(
+        self, scope: EventScope, run_id: str | None, after_seq: int, limit: int
+    ) -> tuple[Event, ...]: ...
