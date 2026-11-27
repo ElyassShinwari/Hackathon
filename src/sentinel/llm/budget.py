@@ -4,7 +4,7 @@
 backstop, REG C1).
 
 Sources: 03 §3.1 step 3, §7; 04 POL-16; REG T-19; 05 §5a BUD-01; 13 §2 L33, L35, L36, L46;
-14 L181, L194; `domain/budget.py` (the BudgetGuard contract).
+14 L181, L194, L206 (4); `domain/budget.py` (the BudgetGuard contract); P2-12 reviewer 2 R2-01.
 
 `SpendLedger` implements `BudgetGuard`. One reservation checks, in this order of reporting:
 1. the persisted global budget stop (L46): engaged, or unreadable, refuses;
@@ -12,14 +12,18 @@ Sources: 03 §3.1 step 3, §7; 04 POL-16; REG T-19; 05 §5a BUD-01; 13 §2 L33, 
    cap ($120 from `domain/`, lowerable by configuration): a call that would cross it refuses
    and sets the persisted budget stop; an unreadable record refuses;
 3. the host-wide UTC-day total (L181) against the highest daily cap of the profiles;
-4. this data directory's UTC-day total (L35: settled spend in the StateStore plus this process's
-   open reservations) against the run's profile day cap;
+4. this data directory's UTC-day total (L35) against the run's profile day cap: settled spend
+   (the higher of the data-directory day record and SQLite plus this process's unsynced writes)
+   plus every open reservation in the data-directory day record, which every process on the
+   directory reserves into, so a second process's and a crashed process's reservations count
+   (R2-01; L206 (4): an over-count, never an under-count);
 5. the run's total against the profile's run cap.
 
 All of this happens under one lock: the ledger's own lock, then the lifetime record's file lock,
-then the host-day record's file lock, always in that order. Each call settles at actual usage;
-a call without usage settles at its full reservation (L36). The step, tool-call and wall-time
-counters of POL-16 (`BudgetRefusal.RUN_COUNTERS`) are the gate's check (P2-06a, RunCounters).
+then the host-day record's file lock, then the data-directory day record's file lock, always in
+that order. Each call settles at actual usage; a call without usage settles at its full
+reservation (L36). The step, tool-call and wall-time counters of POL-16
+(`BudgetRefusal.RUN_COUNTERS`) are the gate's check (P2-06a, RunCounters).
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from __future__ import annotations
 import secrets
 import threading
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -44,7 +48,13 @@ from sentinel.domain.events import (
     EventType,
 )
 from sentinel.domain.run import BudgetStop, BudgetStopCause, StateStore
-from sentinel.llm.records import HostDayRecord, HostRecordError, LifetimeRecord, SpendState
+from sentinel.llm.records import (
+    DataDirDayRecord,
+    HostDayRecord,
+    HostRecordError,
+    LifetimeRecord,
+    SpendState,
+)
 
 ZERO: Final = Decimal("0")
 
@@ -79,8 +89,9 @@ class _Open:
 
 
 class SpendLedger:
-    """The process's reservation ledger (one per process; every run of the process shares it,
-    so the day and host totals see each other's open reservations)."""
+    """The process's reservation ledger (one per process; every run of the process shares it).
+    Other processes' open reservations are seen through the file-locked records: the lifetime
+    and host-day records host-wide, the data-directory day record per data directory."""
 
     def __init__(
         self,
@@ -90,6 +101,7 @@ class SpendLedger:
         host_day_cap_usd: Decimal,
         host_state_dir: Path,
         host_cache_dir: Path,
+        data_dir: Path,
         sink: EventSink | None = None,
         clock: Callable[[], datetime] = utc_now,
         lock_timeout_s: float = 5.0,
@@ -104,6 +116,8 @@ class SpendLedger:
         self._host_day_cap = host_day_cap_usd
         self._lifetime = LifetimeRecord(host_state_dir, lock_timeout_s=lock_timeout_s)
         self._host_day = HostDayRecord(host_cache_dir, lock_timeout_s=lock_timeout_s)
+        # This data directory's day record (R2-01): shared by every process on the directory.
+        self._data_day = DataDirDayRecord(data_dir, lock_timeout_s=lock_timeout_s)
         self._sink = sink
         self._clock = clock
         self._lock = threading.Lock()
@@ -128,6 +142,7 @@ class SpendLedger:
             host_day_cap_usd=settings.host_day_usd,
             host_state_dir=settings.host_state_dir,
             host_cache_dir=settings.host_cache_dir,
+            data_dir=settings.data_dir,
             sink=sink,
         )
 
@@ -196,6 +211,7 @@ class SpendLedger:
             for record, refusal in (
                 (self._lifetime.record, BudgetRefusal.LIFETIME),
                 (self._host_day.record, BudgetRefusal.HOST_DAY),
+                (self._data_day.record, BudgetRefusal.DAY),
             ):
                 try:
                     locks.enter_context(record.locked())
@@ -243,10 +259,23 @@ class SpendLedger:
             day_spend = self._store.read_day_spend(today)
         except Exception:
             return self._refuse(run_id, attempt, amount, BudgetRefusal.DAY, "day total unreadable")
-        self._day_settled[today] = Decimal(day_spend.usd)
-        day_total = (
-            Decimal(day_spend.usd) + self._day_unsynced.get(today, ZERO) + self._day_open(today)
-        )
+        try:
+            data_days = self._data_day.load()
+        except HostRecordError:
+            return self._refuse(run_id, attempt, amount, BudgetRefusal.DAY, "day record unreadable")
+        sql_settled = Decimal(day_spend.usd)
+        self._day_settled[today] = sql_settled
+        data_today = data_days.get(today)
+        if data_today is None:
+            # The day's first reservation in the record starts from what SQLite already holds
+            # (spend settled before the record existed); every later settle adds to both.
+            data_today = data_days[today] = SpendState(settled=sql_settled)
+        # Settled: the higher of the record and SQLite plus this process's unsynced writes, since
+        # either write can fail. Open: every reservation in the record (every process's, a
+        # crashed one's included, L206 (4)) plus this process's own, should the record lose one.
+        settled = max(data_today.settled, sql_settled + self._day_unsynced.get(today, ZERO))
+        open_today = {**self._own_open(today), **data_today.reservations}
+        day_total = settled + sum(open_today.values(), ZERO)
         if day_total + amount > run.day_cap:
             detail = f"UTC-day total would exceed ${run.day_cap}"
             return self._refuse(run_id, attempt, amount, BudgetRefusal.DAY, detail)
@@ -276,13 +305,19 @@ class SpendLedger:
             self._host_day.store(host_days, today)
         except HostRecordError:
             # Undo the lifetime entry; if that fails too it stays counted (never under-counts).
-            del lifetime.reservations[rid]
-            try:
-                self._lifetime.store(lifetime)
-            except HostRecordError:
-                pass
+            self._undo(self._lifetime.store, lifetime, lifetime, rid)
             return self._refuse(
                 run_id, attempt, amount, BudgetRefusal.HOST_DAY, "host-day record not writable"
+            )
+        data_today.reservations[rid] = amount
+        try:
+            self._data_day.store(data_days, today)
+        except HostRecordError:
+            # Undo both host entries; an undo that fails stays counted (never under-counts).
+            self._undo(lambda days: self._host_day.store(days, today), host_days, host_today, rid)
+            self._undo(self._lifetime.store, lifetime, lifetime, rid)
+            return self._refuse(
+                run_id, attempt, amount, BudgetRefusal.DAY, "day record not writable"
             )
         run.open[rid] = amount
         self._open[rid] = _Open(reservation=reservation, utc_day=today)
@@ -332,15 +367,20 @@ class SpendLedger:
             return f"budget stop engaged ({stop.cause.value})"
         return None
 
-    def _day_open(self, utc_day: date) -> Decimal:
-        return sum(
-            (
-                held.reservation.worst_case_usd
-                for held in self._open.values()
-                if held.utc_day == utc_day
-            ),
-            ZERO,
-        )
+    def _own_open(self, utc_day: date) -> dict[str, Decimal]:
+        """This process's open reservations of the UTC day, by reservation ID."""
+        return {
+            rid: held.reservation.worst_case_usd
+            for rid, held in self._open.items()
+            if held.utc_day == utc_day
+        }
+
+    @staticmethod
+    def _undo(store: Callable[[Any], None], document: Any, state: SpendState, rid: str) -> None:
+        """Drop a just-written reservation again after a later write failed (best effort)."""
+        state.reservations.pop(rid, None)
+        with suppress(HostRecordError):
+            store(document)
 
     def _refuse(
         self, run_id: str, attempt: int, amount: Decimal, refusal: BudgetRefusal, detail: str
@@ -380,7 +420,8 @@ class SpendLedger:
         if amount is not None:
             self._day_unsynced[held.utc_day] = self._day_unsynced.get(held.utc_day, ZERO) + amount
             self._sync_day(held.utc_day)
-        # Host records: on failure the reservation stays recorded (over-counts, never under).
+        # Records: on failure the reservation stays recorded (over-counts, never under). Locks
+        # are taken in `reserve`'s order (lifetime, host day; then the data-directory day).
         try:
             with self._lifetime.record.locked(), self._host_day.record.locked():
                 lifetime = self._lifetime.load()
@@ -394,6 +435,17 @@ class SpendLedger:
                 if amount is not None:
                     state.settled += amount
                 self._host_day.store(days, self._clock().date())
+        except HostRecordError:
+            pass
+        try:
+            with self._data_day.record.locked():
+                data_days = self._data_day.load()
+                data_state = data_days.setdefault(held.utc_day, SpendState())
+                data_state.reservations.pop(rid, None)
+                if amount is not None:
+                    # Durable across a restart even when the SQLite write failed (R2-01).
+                    data_state.settled += amount
+                self._data_day.store(data_days, self._clock().date())
         except HostRecordError:
             pass
 
