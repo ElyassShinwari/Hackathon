@@ -25,15 +25,34 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from sentinel.config import Settings, load_settings
-from sentinel.domain.common import new_instance_id, utc_now
-from sentinel.domain.policy import Permit, PermitBinding, PermitRefused, binding_for
+from sentinel.domain.actions import CodeAction, ToolName
+from sentinel.domain.common import new_instance_id, new_ulid, utc_now
+from sentinel.domain.policy import (
+    Permit,
+    PermitBinding,
+    PermitRefused,
+    RefuseAllPermitRegistry,
+    binding_for,
+)
+from sentinel.domain.run import CancellationToken, KillFlag
+from sentinel.domain.sandbox import (
+    ContainerScope,
+    LabelKillReport,
+    RunKind,
+    SandboxAction,
+    SandboxRunRequest,
+    SandboxRunResult,
+    WorktreeHandle,
+)
+from sentinel.sandbox.collaborators import DockerCallResult, DockerRunner
+from sentinel.sandbox.docker_sandbox import DockerSandbox
 
 DOCKER_SKIP_REASON = "Docker daemon not available"
 
@@ -242,12 +261,31 @@ class DockerSession:
     instance_id: str
 
 
+def make_real_runner(settings: Settings) -> DockerRunner:
+    """P2-05b's Docker CLI runner, built exactly as the Sandbox class builds it."""
+    from sentinel.sandbox import docker_sandbox
+
+    return docker_sandbox._p2_05b_runner(settings)
+
+
+def _session_sweep(session: DockerSession) -> LabelKillReport:
+    """Remove every container of this session's instance; never another instance's (L164)."""
+    sandbox = DockerSandbox(
+        session.settings,
+        permits=RefuseAllPermitRegistry(),
+        kill_flag=KillFlag(),
+        runner=make_real_runner(session.settings),
+    )
+    return sandbox.kill_by_label(ContainerScope.INSTANCE)
+
+
 @pytest.fixture(scope="session")
 def docker_session(
     tmp_path_factory: pytest.TempPathFactory, pytestconfig: pytest.Config
 ) -> Iterator[DockerSession]:
     """Hold the host-wide lock for the whole session, then build this session's settings
-    with a fresh instance ID; print the ID so the post-suite check can filter on it."""
+    with a fresh instance ID; print the ID so the post-suite check can filter on it. At the
+    end, sweep this instance's containers and report anything left."""
     lock = HostLock(user_cache_dir() / DOCKER_LOCK_NAME)
     reporter = pytestconfig.pluginmanager.get_plugin("terminalreporter")
     if not lock.acquire(timeout=0):
@@ -258,14 +296,147 @@ def docker_session(
         base = tmp_path_factory.mktemp("sentinel-docker")
         settings = make_sandbox_settings(
             base,
-            targeted_timeout_s=60.0,
-            suite_timeout_s=60.0,
-            lint_timeout_s=60.0,
+            pids_limit=128,
+            memory_mib=512,
+            tmp_tmpfs_mib=64,
+            home_tmpfs_mib=16,
+            targeted_timeout_s=90.0,
+            suite_timeout_s=90.0,
+            lint_timeout_s=90.0,
             docker_call_timeout_s=15.0,
         )
-        instance_id = write_instance_id(settings)
+        session = DockerSession(settings=settings, instance_id=write_instance_id(settings))
         if reporter is not None:
-            reporter.write_line(f"docker test session instance ID: {instance_id}")
-        yield DockerSession(settings=settings, instance_id=instance_id)
+            reporter.write_line(f"docker test session instance ID: {session.instance_id}")
+        yield session
+        report = _session_sweep(session)
+        if reporter is not None:
+            reporter.write_line(
+                f"docker test session sweep: removed {len(report.killed)}, "
+                f"remaining {len(report.remaining)}"
+            )
     finally:
         lock.release()
+
+
+@pytest.fixture(scope="session")
+def sandbox_image(docker_session: DockerSession, pytestconfig: pytest.Config) -> str:
+    """Build the sandbox image through `build_image(settings)` (14 L154, L155); a failure
+    fails the test, it never skips it."""
+    from sentinel.sandbox.builder import build_image  # P2-05b
+
+    image_id = build_image(docker_session.settings)
+    reporter = pytestconfig.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line(f"sandbox image ID: {image_id}")
+    return image_id
+
+
+class RecordingRunner:
+    """Wraps the real runner and records each call's verb, so a test can show that no
+    container was created or started (K13). Behaviour is unchanged."""
+
+    def __init__(self, inner: DockerRunner) -> None:
+        self.inner = inner
+        self.verbs: list[str] = []
+        self.after_start: Callable[[], None] | None = None
+
+    def call(self, args, *, timeout):  # noqa: ANN001 - the runner seam's signature
+        self.verbs.append(args[0])
+        return self.inner.call(args, timeout=timeout)
+
+    def start(self, args):  # noqa: ANN001
+        self.verbs.append(args[0])
+        process = self.inner.start(args)
+        if self.after_start is not None:
+            self.after_start()
+        return process
+
+
+@dataclass
+class DockerRig:
+    session: DockerSession
+    runner: RecordingRunner
+    registry: FakePermitRegistry
+    flag: KillFlag
+    cancel: CancellationToken
+    sandbox: DockerSandbox
+
+    def worktree(
+        self, files: dict[str, str], *, run_id: str | None = None, open_dirs: bool = False
+    ) -> WorktreeHandle:
+        """A worktree written by the test under the session's worktree root. With
+        `open_dirs`, directories are world-writable, so only the read-only mount can stop a
+        write inside the container (ESC-03 isolates that layer)."""
+        run_id = run_id or new_ulid()
+        root = self.session.settings.worktree_root / f"run-{run_id.lower()}"
+        root.mkdir(mode=0o755)
+        for rel, text in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            path.chmod(0o644)
+        for directory in [root, *(p for p in root.rglob("*") if p.is_dir())]:
+            directory.chmod(0o777 if open_dirs else 0o755)
+        return WorktreeHandle(
+            run_id=run_id,
+            repo_id=DEMO_REPO,
+            path=str(root),
+            git_dir=str(self.session.settings.data_dir / "runs" / run_id / "git"),
+            base_commit="b" * 40,
+            base_tree="c" * 40,
+            checked_out_tree="c" * 40,
+        )
+
+    def run(
+        self,
+        handle: WorktreeHandle,
+        node_ids: tuple[str, ...] = (),
+        *,
+        action: SandboxAction = SandboxAction.RUN_TESTS,
+        sandbox: DockerSandbox | None = None,
+    ) -> SandboxRunResult:
+        kind = {
+            SandboxAction.V3_SUITE: RunKind.FULL_SUITE,
+            SandboxAction.V4_LINT: RunKind.LINT,
+        }.get(action, RunKind.TARGETED_TESTS)
+        request = SandboxRunRequest(
+            run_id=handle.run_id, action=action, kind=kind, worktree=handle, node_ids=node_ids
+        )
+        gated = ToolName.RUN_TESTS if action is SandboxAction.RUN_TESTS else CodeAction(action)
+        permit = self.registry.issue_for(gated, request)
+        return (sandbox or self.sandbox).run(request, permit=permit, cancel=self.cancel)
+
+    def docker(self, *args: str, timeout: float = 60.0) -> DockerCallResult:
+        """A test's own Docker call, through the real runner."""
+        return self.runner.inner.call(list(args), timeout=timeout)
+
+    def session_containers(self) -> list[str]:
+        result = self.docker(
+            "ps",
+            "--all",
+            "--filter",
+            f"label=sentinel.instance={self.session.instance_id}",
+            "--format",
+            "{{.Names}}",
+        )
+        assert result.ok, result.stderr
+        return result.stdout.decode().split()
+
+
+def make_rig(session: DockerSession, **sandbox_settings: object) -> DockerRig:
+    settings = session.settings
+    if sandbox_settings:
+        settings = settings.model_copy(
+            update={"sandbox": settings.sandbox.model_copy(update=sandbox_settings)}
+        )
+    runner = RecordingRunner(make_real_runner(settings))
+    registry = FakePermitRegistry()
+    flag = KillFlag()
+    sandbox = DockerSandbox(settings, permits=registry, kill_flag=flag, runner=runner)
+    return DockerRig(session, runner, registry, flag, CancellationToken(), sandbox)
+
+
+@pytest.fixture
+def docker_rig(docker_session: DockerSession, sandbox_image: str) -> DockerRig:
+    return make_rig(docker_session)

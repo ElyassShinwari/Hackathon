@@ -3,7 +3,8 @@
 #
 # SENTINEL CI (13 §2 L3; 05 §9): ruff, unit tests (SPDX check included) and a secret scan.
 # No step needs a secret; the token is read-only. Owners add the contract, integration and
-# Docker jobs when their tests exist. Third-party actions are pinned to full commit SHAs.
+# Docker jobs when their tests exist (the Docker job is P2-05a's). Third-party actions are
+# pinned to full commit SHAs.
 
 name: ci
 
@@ -61,6 +62,39 @@ jobs:
       # `live` and `browser` tests are deselected by default (pyproject.toml addopts);
       # -ra prints every skip reason, so a skip is never mistaken for a pass.
       - run: uv run pytest -q tests/unit
+
+  docker:
+    # Docker-marked tests (05 §1a, §9; 13 §2 L3; 14 L154, L155), owned by P2-05a: build the
+    # sandbox image through build_image(settings), print its ID, then run the sandbox
+    # integration tests. On a runner without Docker they skip with the printed reason
+    # "Docker daemon not available". No secret is used; the token stays read-only.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_SHA256 }}
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Docker daemon
+        run: docker version --format 'Docker server {{.Server.Version}}' || echo "Docker daemon not available on this runner"
+      - name: Build the sandbox image through build_image(settings)
+        run: |
+          set -euo pipefail
+          if ! docker version >/dev/null 2>&1; then
+            echo "Docker daemon not available: no image built"
+          elif ! uv run python -c "import sentinel.sandbox.builder" 2>/dev/null; then
+            # Removed when P2-05a merges P2-05b (brief A shared section).
+            echo "P2-05b's builder is not merged into this branch yet: no image built"
+          else
+            uv run python -c "from sentinel.config import load_settings; from sentinel.sandbox.builder import build_image; print('sandbox image ID:', build_image(load_settings()))"
+          fi
+      - name: Sandbox integration tests (-rs prints every skip reason)
+        run: uv run pytest -q -rs tests/integration/sandbox
 
   secret-scan:
     runs-on: ubuntu-24.04
