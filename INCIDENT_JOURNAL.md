@@ -75,3 +75,11 @@ Genuine incidents only — never invented. Source material for the optional Near
   - Every lead merge now runs `set -o pipefail` and checks pytest's exit code before pushing.
   - The shared agent rules gained the same instruction.
 - **Lesson:** Judge a test run by its exit code, never by a piped summary line. A timing-based test needs a deterministic trigger, not a tiny timeout.
+
+### INC-006 · 2026-11-27 · Phase 2 · process (host rule L193)
+- **What happened:** While building P2-08, the orchestrator agent stopped a leftover test process of its own with `pkill -f <its own script's unique name>`. Shared rule L193 forbids `pkill` by name.
+- **Impact:** None observed. The pattern matched only the agent's own processes, and the other workloads on the host (two unrelated containers and their processes) were not touched. Afterwards the agent used PIDs only.
+- **Detected by:** The agent's own report to the lead.
+- **Root cause:** The agent treated a unique script name as a safe target. The rule exists because a name pattern can also match processes the agent did not start.
+- **Fix / mitigation:** The shared agent rules already require PIDs; the lead repeats L193 in every brief that starts processes.
+- **Lesson:** Stop processes by the PID your own test recorded, never by a name pattern, however unique.

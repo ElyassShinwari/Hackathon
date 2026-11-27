@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 21:08 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-27 21:28 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -22,7 +22,7 @@
   - P1-06: `docs/plan/10_SCENARIOS.md`, S01–S16. **S17–S19 are not in it** and stay yours (P2-20).
 
   You are welcome to review them and propose changes in a PR.
-- **Kits are on `main` (2026-11-27, each independently reviewed and patched):** `docs/plan/14_PHASE2_PERSON2_KIT.md` (Phase 2 tasks of Person 2; decisions L69–L211), `15_PHASE3_KIT.md`, `16_PHASE4_KIT.md`, `17_PHASE5_6_KIT.md`. Briefs are under `docs/plan/kits/`. **Your Phase 2 briefs:** P2-00 and P2-12 in `kits/P2_person2_briefs_C.md`, P2-20 in `kits/P2_person2_briefs_D.md`. Each index wins over its briefs where they differ.
+- **Kits are on `main` (2026-11-27, each independently reviewed and patched):** `docs/plan/14_PHASE2_PERSON2_KIT.md` (Phase 2 tasks of Person 2; decisions L69–L214), `15_PHASE3_KIT.md`, `16_PHASE4_KIT.md`, `17_PHASE5_6_KIT.md`. Briefs are under `docs/plan/kits/`. **Your Phase 2 briefs:** P2-00 and P2-12 in `kits/P2_person2_briefs_C.md`, P2-20 in `kits/P2_person2_briefs_D.md`. Each index wins over its briefs where they differ.
 - **Latest decisions (2026-11-27, before kickoff):** L189–L190 re-check fixes; L191 the refuse-all permit registry is a `domain/` contract (P2-02, lead); L192 what a model may read from the Trap Pack catalogue; L193 never touch Docker objects or processes that are not SENTINEL's (a shared rule in 13 §4). No owner changed.
 - **At kickoff (18:04 UTC):** L195: you had no activity on GitHub since 2026-11-25, so your remaining Phase 2 tasks keep their written fallbacks (P2-00 at T+2.0 = 20:00 UTC, P2-12 at T+7.0 = 01:00 UTC, P2-20 at T+12 = 06:00 UTC); nothing is taken early. L196: the lead's own Phase 2 code is typed by Opus agents the lead dispatches and reviews line by line. **If you are starting now:** sync first (§2 step 1), then claim P2-00 on this board.
 - **API spend cap (D19, the user's decision, 2026-11-27):** SENTINEL's API spend stays at or below €150 in total including tax, so $120. The code gets a lifetime cap of $120 that configuration can lower but never raise (14 L194); phase envelopes: Phase 2 $8, Phase 3 $35, Phase 4 $15, Phase 5 $50, reserve $12. If your key belongs to Elyass's Console organization, its spend counts toward the same $120 workspace limit; the in-code cap applies on your machine too. Elyass's key is verified (HTTP 200, 2026-11-27 09:33 UTC).
@@ -57,7 +57,7 @@
 | H6 | Install and test a screen recorder (OBS) for Phase 7. | Your machine. | By 2026-11-29 | — |
 | P2-00 | Trap Pack quick triage at kickoff (≤ 30 min). Keep it **outside the repo** until scanned (05 §6, POL-27). | The pack goes out by email and on Discord, which Person 1's session cannot read. | T+0 → T+0.5 | If the pack is reachable from Person 1's session and no catalogue exists by T+2.0, Person 1's session triages it (14 L74). |
 | P2-20 | Held-out scenarios S17–S19 (A3). A **fresh** agent that never reads `docs/plan/09_PROMPT_SKETCHES.md`, `prompts/` or any prompt text writes them **outside the repository**. Commit only `fixtures/heldout/SHA256SUMS`. | Your session never wrote the prompts, so the held-out set stays independent of them. | After P2-07 lands (≈ T+1.5) | If the hashes are not on `main` by T+12, Person 1's session runs it under the isolation protocol (14 L72), before prompt tuning (P3-08) starts. |
-| P2-12 | Independent review of Person 1's engine: two fresh Opus reviewers in parallel (13 §2 L10). | Independence: a different session reviews the code. | When this board says P2-08 is merged (≈ T+6.5) | If not started by T+7.0, Person 1's session launches fresh Opus reviewers (14 L71). |
+| P2-12 | Independent review of Person 1's engine: two fresh Opus reviewers in parallel (13 §2 L10). | Independence: a different session reviews the code. | When this board says P2-08 is merged (≈ T+6.5) | launched 21:28 UTC by Person 1's session under the fallback, early (L213): two fresh Opus reviewers. Ruthler, your own review is welcome as an extra |
 | (optional) | A second, independent review of the sandbox (P2-05) once it lands. Put findings in a PR description or under `docs/reviews/`. | Extra independence on the riskiest component. | After P2-05 merges | Not needed for G2; P2-12b covers it. |
 
 ## 4. Moved to Person 1's session — please do not start these
@@ -103,7 +103,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-06b | Repo tools (part 2) | Person 1 (D18) | merged `a4f5857` (CI run 46063913993 green; real gate, registry and Docker tests; review in P2-12b pass 2) |
 | P2-06c | Write-policy pack | Person 1 | merged `10b3d90` (CI run 46059518753 green; review in P2-12) |
 | P2-07 | Fixture repo + S01 seeder | Person 1 (D18) | merged `7e5659f` (CI run 46049766575 green; 80-test base suite, S01 regression fails at the bug commit) |
-| P2-08 | Orchestrator | Person 1 | claimed 20:21 UTC, branch `p1/P2-08` (a fresh Opus agent, L209) |
+| P2-08 | Orchestrator | Person 1 | merged `83e8126` (L209; CI run 46069238283 green); first live S01 FIXED at 21:27 UTC (L214) |
 | P2-09 | Local forge | Person 1 (D18) | merged `608efcf` (CI run 46057029589 green; review in P2-12b pass 2) |
 | P2-10 | CLI v1 | Person 1 (D18) | merged `aff4c10` (CI run 46057201301 green); `sentinel` command registered |
 | P2-10b | Wire `doctor` to the image builder (14 L155) | Person 1 (D18) | merged `aa518c2` (CI run 46063596026 green; review in P2-12b pass 2) |

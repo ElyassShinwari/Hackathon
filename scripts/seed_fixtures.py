@@ -163,7 +163,13 @@ def seed_one(
         raise SeedError(f"no bug patch for scenario {scenario}: {patch}")
     if not library.is_dir():
         raise SeedError(f"library not found: {library}")
-    dest = Path(dest)
+    given = Path(dest)
+    # git runs with its own scratch working directory, so a relative destination must be made
+    # absolute here; otherwise git would create the repository inside the scratch directory.
+    dest = given.absolute()
+    library = Path(library).absolute()
+    scenarios_dir = Path(scenarios_dir).absolute()
+    patch = patch.absolute()
     _prepare_destination(dest, recreate)
 
     created = False
@@ -202,7 +208,7 @@ def seed_one(
         if created and dest.exists() and _is_our_repo(dest):
             shutil.rmtree(dest, ignore_errors=True)
         raise
-    return SeededRepo(repo_id=repo_id, path=dest, base_commit=base, tip_commit=tip)
+    return SeededRepo(repo_id=repo_id, path=given, base_commit=base, tip_commit=tip)
 
 
 def repo_ids(base_id: str, copies: int) -> list[str]:
