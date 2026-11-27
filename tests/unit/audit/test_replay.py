@@ -339,3 +339,39 @@ def test_replay_creates_nothing_beside_the_data_dir(env: Env, tmp_path: Path) ->
     before = {p.name for p in tmp_path.iterdir()}
     assert env.replay() == 0
     assert {p.name for p in tmp_path.iterdir()} == before
+
+
+# --- P2-12b pass 2, reviewer C ------------------------------------------------------------------
+
+
+def test_c06_the_banner_repeats_every_20_events(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The lead's reading of "a REPLAY label on every screen" (03 §12): every 20 events."""
+    env = Env(tmp_path, events=45)
+    assert env.replay() == 0
+    out = capsys.readouterr().out.splitlines()
+    assert replay_module.SECTION_EVENTS == 20
+    assert out.count(BANNER) == 4  # top, after 20 and 40 events, bottom
+    since_banner = 0
+    for line in out:
+        if line == BANNER:
+            since_banner = 0
+        elif re.match(r"#\d+ ", line):
+            since_banner += 1
+            assert since_banner <= 20
+
+
+@pytest.mark.parametrize("number", [b"1e999", b"-1e999", b"NaN", b"Infinity", b"9" * 5000])
+def test_c04_hostile_numbers_reject_the_trace_and_never_raise(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], number: bytes
+) -> None:
+    env = Env(tmp_path)
+    lines = env.path.read_bytes().split(b"\n")[:-1]
+    assert b'"data":{}' in lines[2]
+    lines[2] = lines[2].replace(b'"data":{}', b'"data":{"n":' + number + b"}")
+    env.path.write_bytes(b"\n".join(lines) + b"\n")
+    assert env.replay() == 2
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == BANNER and out[-1] == BANNER
+    assert any("REJECTED" in line and "line 3: JSON rule broken" in line for line in out)

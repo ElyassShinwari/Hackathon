@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from sentinel.audit.chain import Chain
 from sentinel.audit.writer import EventWriter
 from sentinel.domain.common import new_ulid, utc_now
 from sentinel.domain.events import EventScope
@@ -123,8 +124,11 @@ def test_c_a_lagging_index_is_replayed_not_rebuilt(tmp_path: Path, key: str) -> 
         last = conn.execute(
             "SELECT seq, hash FROM events WHERE trace_id = ? AND seq = 6", (run_id,)
         ).fetchone()
+        # A real lag keeps the keyed seal of the older head (the failed SQLite step never
+        # moved the row), so the simulated row carries that seal too (14 L184).
         conn.execute(
-            "UPDATE traces SET seq = ?, hash = ? WHERE trace_id = ?", (6, last["hash"], run_id)
+            "UPDATE traces SET seq = ?, hash = ?, mac = ? WHERE trace_id = ?",
+            (6, last["hash"], Chain(key).anchor_mac(run_id, 6, last["hash"], False, False), run_id),
         )
     report = w.catch_up()
     result = next(t for t in report.traces if t.trace_id == run_id)

@@ -9,8 +9,9 @@ event, not a file, not a SQLite row. It reads one local JSONL file (no symlink, 
 size and line caps) and validates it completely before it renders anything; a bad trace is
 rejected whole, with the line and the rule.
 
-Every output starts and ends with the REPLAY banner, and the banner repeats at each section of a
-long timeline, so a pipe or a paged view never loses it. The header and the footer both show
+Every output starts and ends with the REPLAY banner, and the banner repeats every
+`SECTION_EVENTS` (20) events, the lead's reading of "a REPLAY label on every screen" (03 §12), so
+a pipe or a paged view never loses it. The header and the footer both show
 the provenance (SCRIPTED, LIVE, or `PROVENANCE UNKNOWN`) and the chain status (VERIFIED, FAILED,
 or `CHAIN NOT CHECKED` when no audit key is configured).
 
@@ -22,7 +23,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -31,6 +31,7 @@ from pydantic import ValidationError
 
 from sentinel.audit.chain import Chain, ChainKeyError
 from sentinel.audit.render import render_event, safe_line
+from sentinel.audit.safeio import UnsafeFile, open_regular, strict_loads
 from sentinel.domain.events import Event, EventScope, EventType
 
 if TYPE_CHECKING:
@@ -51,7 +52,8 @@ NOT_CHECKED: Final = "CHAIN NOT CHECKED"
 #: Output limits. Config keys `replay.max_events` and `replay.max_event_lines` are requested.
 MAX_EVENTS: Final = 2000
 MAX_LINES_PER_EVENT: Final = 60
-SECTION_EVENTS: Final = 50
+#: A banner every 20 events: the lead's reading of "every screen" (03 §12; P2-12b C-06).
+SECTION_EVENTS: Final = 20
 MAX_JSON_DEPTH: Final = 32
 _LINE_WIDTH: Final = 300
 
@@ -76,60 +78,13 @@ def _reject(path_name: str, reason: str) -> int:
 
 
 def _open_trace(path: Path, max_file_bytes: int) -> int:
+    """No symlink, regular file only, size cap; a FIFO cannot block the open (`safeio`)."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        return open_regular(path, max_file_bytes)
     except FileNotFoundError:
         raise _Rejected("no such file") from None
-    except OSError as exc:
-        # ELOOP is a symlink: refused, never followed.
-        raise _Rejected(f"the file cannot be opened ({exc.strerror})") from None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise _Rejected("not a regular file")
-        if info.st_size > max_file_bytes:
-            raise _Rejected(f"file is {info.st_size} bytes, over the {max_file_bytes} cap")
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
-def _depth_ok(text: str) -> bool:
-    """Bracket depth outside strings stays within MAX_JSON_DEPTH (no recursion needed)."""
-    depth = 0
-    in_string = False
-    escaped = False
-    for ch in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-        elif ch in "[{":
-            depth += 1
-            if depth > MAX_JSON_DEPTH:
-                return False
-        elif ch in "]}":
-            depth -= 1
-    return True
-
-
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError("duplicate key")
-        out[key] = value
-    return out
-
-
-def _refuse_constant(_name: str) -> Any:
-    raise ValueError("non-finite number")
+    except UnsafeFile as exc:
+        raise _Rejected(str(exc)) from None
 
 
 @dataclass
@@ -146,16 +101,14 @@ def _parse_line(number: int, raw: bytes) -> tuple[Event, dict[str, Any]]:
     text = text.rstrip("\r\n")
     if not text.strip():
         raise _Rejected(f"line {number}: empty line")
-    if not _depth_ok(text):
-        raise _Rejected(f"line {number}: JSON nested deeper than {MAX_JSON_DEPTH}")
     try:
-        doc = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_refuse_constant)
-    except RecursionError:
-        raise _Rejected(f"line {number}: JSON nested too deeply") from None
+        # Bounded: duplicate keys, NaN, Infinity, 1e999, over-long integers and deep nesting
+        # are refused here, so nothing later can crash on them (C-04).
+        doc = strict_loads(text, max_depth=MAX_JSON_DEPTH)
     except json.JSONDecodeError as exc:
         raise _Rejected(f"line {number}: not valid JSON ({exc.msg})") from None
     except ValueError as exc:
-        raise _Rejected(f"line {number}: JSON rule broken ({exc})") from None
+        raise _Rejected(f"line {number}: JSON rule broken ({str(exc)[:120]})") from None
     if not isinstance(doc, dict):
         raise _Rejected(f"line {number}: not a JSON object")
     try:
@@ -229,7 +182,11 @@ def _chain_status(settings: Settings, trace: _Trace) -> str:
     for event, raw in zip(trace.events, trace.raws, strict=True):
         if event.prev_hash != prev:
             return f"FAILED (prev_hash does not follow at seq {event.seq})"
-        if not chain.verify_fields(raw):
+        try:
+            ok = chain.verify_fields(raw)
+        except (ValueError, TypeError):
+            raise _Rejected(f"line {event.seq}: a value has no canonical JSON form") from None
+        if not ok:
             return f"FAILED (HMAC does not recompute at seq {event.seq})"
         prev = event.hash
     return f"VERIFIED ({len(trace.events)} events)"
@@ -250,7 +207,10 @@ def replay_trace(path: Path, settings: Settings) -> int:
         return _reject(name, "the file cannot be read")
 
     provenance = _provenance(trace.events[0])
-    chain = _chain_status(settings, trace)
+    try:
+        chain = _chain_status(settings, trace)
+    except _Rejected as exc:
+        return _reject(name, str(exc))
     failed = chain.startswith("FAILED")
     total = len(trace.events)
     shown = trace.events[:MAX_EVENTS]
