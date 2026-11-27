@@ -44,9 +44,12 @@ def test_scripted_run_ends_fixed_with_v1_to_v5_evidence_and_v6_not_built(tmp_pat
     for kind in ("repro_passed", "suite_passed", "lint_passed", "review_passed"):
         assert by_check[kind]["diff_hash"] == diff_hash
     assert by_check["repro_failed"]["test_file_hash"] == by_check["repro_passed"]["test_file_hash"]
-    # V5 lists every rule it checked (L57).
-    assert by_check["policy_passed"]["rules_checked"] == [
-        "POL-04", "POL-05", "POL-06", "POL-07", "POL-08", "POL-09", "POL-10", "POL-21"]
+    # V5 lists every rule it checked (L57), and only those (review R1-03): the rule IDs of
+    # the outcomes it recorded in its detail blob.
+    v5 = by_check["policy_passed"]
+    assert v5["rules_checked"] == ["POL-06", "POL-07", "POL-08", "POL-09", "POL-10", "POL-21"]
+    detail = h.writer.layout.blob_path(v5["output_ref"]).read_text()
+    assert [line.split(" ", 1)[0] for line in detail.splitlines()] == v5["rules_checked"]
     # The committed tree is the verified tree (L66): the evidence paths are the test + the fix.
     assert h.repo.trees[diff_hash][TEST_PATH] == h.repo.files[TEST_PATH]
     assert h.repo.trees[diff_hash][SOURCE_PATH] == h.repo.files[SOURCE_PATH]

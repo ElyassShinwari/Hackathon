@@ -42,6 +42,8 @@ from sentinel.prompts import (
 RUN = new_ulid()
 TEST = "tests/test_sentinel_x.py"
 TID = f"{TEST}::test_x"
+#: The test source: line 4 is the assert statement the location lines name.
+SOURCE = "from m import f\n\ndef test_x():\n    assert f() == 1\n"
 
 
 def _result(exit_code: int | None, out: str, **kw) -> SandboxRunResult:
@@ -54,8 +56,16 @@ def _result(exit_code: int | None, out: str, **kw) -> SandboxRunResult:
     return SandboxRunResult(**values)
 
 
-def _v1(result: SandboxRunResult, exc: str = "AssertionError", msg: str | None = None):
-    return checks.verdict_v1(result, test_file=TEST, exception_type=exc, message_substring=msg)
+def _v1(result: SandboxRunResult, exc: str = "AssertionError", msg: str | None = None,
+        source: str = SOURCE):
+    return checks.verdict_v1(result, test_file=TEST, exception_type=exc, message_substring=msg,
+                             test_id=TID, test_source=source)
+
+
+def _report(body: str, **kw) -> str:
+    from orch_harness import pytest_report
+
+    return pytest_report(TID, body, **kw)
 
 
 # --- V1 verdict (03 §4 check 5) ------------------------------------------------------------------
@@ -86,19 +96,136 @@ def _v1(result: SandboxRunResult, exc: str = "AssertionError", msg: str | None =
     ],
 )
 def test_v1_rej_verdict_table(exit_code, out, exc, msg, ok, why):
-    """05 §5a V1-rej, every row (J-03; 03 §4 check 5), plus the accepted cases."""
-    verdict = _v1(_result(exit_code, out), exc, msg)
-    assert verdict.reproduced is ok
+    """05 §5a V1-rej, every row (J-03; 03 §4 check 5), plus the accepted cases. Exit-1 outputs
+    are pytest's real report structure around the row's traceback body (review R1-01)."""
+    text = _report(out) if exit_code == 1 else out
+    verdict = _v1(_result(exit_code, text), exc, msg)
+    assert verdict.reproduced is ok, verdict.reason
     assert why in verdict.reason
 
 
 def test_v1_verdict_accepts_a_type_the_report_names_and_refuses_timeouts():
-    result = _result(1, "roombook/core.py:9: ValueError\n")
+    result = _result(1, _report("roombook/core.py:9: ValueError\n"))
     verdict = checks.verdict_v1(result, test_file=TEST, exception_type="ValueError",
-                                message_substring=None, reported_exception_types=("ValueError",))
+                                message_substring=None, reported_exception_types=("ValueError",),
+                                test_id=TID, test_source=SOURCE)
     assert verdict.reproduced
     assert not _v1(_result(None, "", timed_out=True)).reproduced
-    assert not _v1(_result(1, f"{TEST}:4: AssertionError\n", reaped=False)).reproduced
+    assert not _v1(_result(1, _report(f"{TEST}:4: AssertionError\n"), reaped=False)).reproduced
+
+
+# --- R1-01: the verdict cannot be spoofed by output the test writes ---------------------------
+
+#: The reviewer's experiment E1: real pytest 9 output of a test that prints a fake location line
+#: and fails with a TypeError on call (`r1work/v1spoof_out.txt`).
+SPOOF_OUTPUT = """============================= test session starts ==============================
+collected 1 item
+
+tests/test_sentinel_spoof.py F                                           [100%]
+
+=================================== FAILURES ===================================
+___________________________________ test_add ___________________________________
+
+    def test_add():
+        print("pkg/__init__.py:2: AssertionError")
+>       add(1)  # TypeError on call: an excluded failure class (03 section 4)
+        ^^^^^^
+E       TypeError: add() missing 1 required positional argument: 'b'
+
+tests/test_sentinel_spoof.py:6: TypeError
+----------------------------- Captured stdout call -----------------------------
+pkg/__init__.py:2: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_spoof.py::test_add - TypeError: add() missing 1 re...
+============================== 1 failed in 0.03s ===============================
+"""
+SPOOF_SOURCE = (
+    "from pkg import add\n\n\ndef test_add():\n"
+    "    print(\"pkg/__init__.py:2: AssertionError\")\n"
+    "    add(1)  # TypeError on call: an excluded failure class (03 section 4)\n"
+)
+
+
+def test_r1_01_the_reviewers_spoof_does_not_reproduce():
+    verdict = checks.verdict_v1(
+        _result(1, SPOOF_OUTPUT), test_file="tests/test_sentinel_spoof.py",
+        exception_type="AssertionError", message_substring=None,
+        test_id="tests/test_sentinel_spoof.py::test_add", test_source=SPOOF_SOURCE)
+    assert verdict.reproduced is False
+    assert "wrote output" in verdict.reason
+    # Before code runs it, the guard refuses the test itself: it can write output.
+    assert "print" in checks.runner_reach_problem(SPOOF_SOURCE)
+
+
+@pytest.mark.parametrize("kind", ["stdout call", "stderr call", "log call", "stdout setup"])
+def test_r1_01_any_captured_output_is_refused(kind):
+    body = f"{TEST}:4: AssertionError\n"
+    fake = f"{TEST}:4: AssertionError\n___ test_x ___\n=== FAILURES ===\n"
+    verdict = _v1(_result(1, _report(body, captured={kind: fake})))
+    # Refused either because pytest shows a Captured section or because the printed fake header
+    # makes a second FAILURES section: both fail closed.
+    assert verdict.reproduced is False
+    assert "wrote output" in verdict.reason or "no single FAILURES" in verdict.reason
+    plain = _v1(_result(1, _report(body, captured={kind: "anything\n"})))
+    assert plain.reproduced is False and "wrote output" in plain.reason
+
+
+def test_r1_01_an_assertion_error_must_come_from_an_assert_statement():
+    raising = "class Boom(Exception): ...\n\ndef test_x():\n    raise AssertionError('x')\n"
+    verdict = _v1(_result(1, _report(f"{TEST}:4: AssertionError\n")), source=raising)
+    assert verdict.reproduced is False and "assert statement" in verdict.reason
+
+
+def test_r1_01_the_block_must_be_the_declared_tests_and_the_only_one():
+    two = _report(f"{TEST}:4: AssertionError\n").replace(
+        "=========================== short test summary info",
+        "____________________ test_y ____________________\n\n"
+        f"{TEST}:9: AssertionError\n=========================== short test summary info")
+    assert "exactly one failure block" in _v1(_result(1, two)).reason
+    other = _report(f"{TEST}:4: AssertionError\n").replace("__ test_x __", "__ test_y __")
+    assert "not the declared test" in _v1(_result(1, other)).reason
+    assert "one failed test" in _v1(_result(1, _report(
+        f"{TEST}:4: AssertionError\n", final="1 failed, 1 passed in 0.02s"))).reason
+    truncated = _result(1, _report(f"{TEST}:4: AssertionError\n"))
+    truncated = truncated.model_copy(update={"stdout": truncated.stdout.model_copy(
+        update={"truncated": True})})
+    assert "truncated" in _v1(truncated).reason
+
+
+def test_r1_01_message_substring_is_matched_on_e_lines_only():
+    body = f"E       AssertionError: real\n\n{TEST}:4: AssertionError\n"
+    assert _v1(_result(1, _report(body)), msg="real").reproduced
+    sneaky = _report(body).replace("collected 1 item", "collected 1 item\nfake message")
+    assert not _v1(_result(1, sneaky), msg="fake message").reproduced
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        ("import sys\n", "sys"),
+        ("import os.path\n", "os.path"),
+        ("from _pytest import fixtures\n", "_pytest"),
+        ("import atexit\n", "atexit"),
+        ("import logging\n", "logging"),
+        ("from pytest import _x\n", "pytest internals"),
+        ("import pytest.mark\n", "pytest.mark"),
+        ("def test_x():\n    print(1)\n", "print"),
+        ("def test_x(tmp_path):\n    (tmp_path / '/proc/self/fd/1').write_text('x')\n", "/proc"),
+        ("class AssertionError(Exception):\n    pass\n", "builtin exception"),
+        ("class X:\n    def __del__(self):\n        pass\n", "__del__"),
+        ("def test_x():\n    assert f.__globals__\n", "__globals__"),
+    ],
+)
+def test_r1_01_tests_that_reach_output_or_the_runner_are_refused(source, why):
+    assert why in (checks.runner_reach_problem(source) or "")
+
+
+def test_r1_01_an_ordinary_regression_test_passes_the_static_rules():
+    source = ("from datetime import date\n\nimport pytest\n\n"
+              "from roombook.reservations import BookingConflictError, Calendar\n\n\n"
+              "def test_x():\n    calendar = Calendar()\n    assert calendar.is_free(1) is False\n"
+              "    with pytest.raises(BookingConflictError):\n        calendar.book(1)\n")
+    assert checks.runner_reach_problem(source) is None
 
 
 @pytest.mark.parametrize(

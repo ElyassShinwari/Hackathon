@@ -242,6 +242,67 @@ def test_every_public_action_method_takes_a_permit() -> None:
             assert "permit" in inspect.signature(getattr(cls, name)).parameters, (cls, name)
 
 
+# --- Every class that defines an action-method name (review R1-06) -----------------------------
+
+FORGE_ACTION_METHODS = frozenset(
+    {"commit", "push_branch", "open_pr", "find_pr", "delete_branch", "close_pr"}
+)
+#: Classes whose action-method names take no permit, each reviewed (P2-12 R1-06): exactly these.
+#: - the worktree manager: an internal collaborator reached only through DockerSandbox, after its
+#:   permit preamble (14 L187, L189 N8; the import walk asserts only the Sandbox class module
+#:   imports it);
+#: - `_Capture.run`: `threading.Thread.run` of a pipe drainer, not a sandbox action.
+PERMITLESS_INTERNAL = frozenset(
+    {"sentinel.sandbox.worktree.WorktreeManager", "sentinel.sandbox.dockercli._Capture"}
+)
+
+
+def _classes_defining(package: str, names: frozenset[str]) -> list[type]:
+    """Every class defined in `package` that has any of `names`; Protocols (no behaviour) are
+    left out."""
+    root = importlib.import_module(package)
+    found = []
+    for info in pkgutil.walk_packages(root.__path__, prefix=f"{package}."):
+        module = importlib.import_module(info.name)  # an unimportable module fails the walk
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            if cls.__module__ != module.__name__ or getattr(cls, "_is_protocol", False):
+                continue
+            if names & set(dir(cls)):
+                found.append(cls)
+    return found
+
+
+def _permit_gaps(classes: list[type], names: frozenset[str]) -> set[str]:
+    """Classes with an action-method name whose signature has no `permit` parameter."""
+    gaps = set()
+    for cls in classes:
+        for name in names & set(dir(cls)):
+            member = getattr(cls, name)
+            if callable(member) and "permit" not in inspect.signature(member).parameters:
+                gaps.add(f"{cls.__module__}.{cls.__qualname__}")
+    return gaps
+
+
+def test_every_class_with_an_action_method_takes_a_permit_or_is_reviewed() -> None:
+    sandbox_classes = _classes_defining("sentinel.sandbox", sandbox_contract.SANDBOX_ACTION_METHODS)
+    forge_classes = _classes_defining("sentinel.forge", FORGE_ACTION_METHODS)
+    assert sandbox_classes and forge_classes
+    gaps = _permit_gaps(sandbox_classes, sandbox_contract.SANDBOX_ACTION_METHODS)
+    gaps |= _permit_gaps(forge_classes, FORGE_ACTION_METHODS)
+    assert gaps == PERMITLESS_INTERNAL
+
+
+def test_the_walk_catches_a_partial_class_with_an_unpermitted_action_method() -> None:
+    class PartialSandbox:
+        def run(self, request: object) -> None: ...
+
+    class PermittedPartial:
+        def release(self, request: object, *, permit: object, cancel: object) -> None: ...
+
+    gaps = _permit_gaps([PartialSandbox, PermittedPartial], sandbox_contract.SANDBOX_ACTION_METHODS)
+    assert gaps == {f"{__name__}.{PartialSandbox.__qualname__}"}
+
+
 # --- The real local forge with the real registry (GATE-02 end to end, P2-09 merged) ---------------
 
 

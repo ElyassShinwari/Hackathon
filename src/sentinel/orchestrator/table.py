@@ -126,9 +126,10 @@ class RunTable:
                 )
                 slot.output_tokens += usage.output_tokens
 
-    def record_tool_calls(self, run_id: str, count: int) -> None:
+    def record_tool_call(self, run_id: str) -> None:
+        """RunHooks: one model tool call admitted by the gate's budget step (POL-16; R1-04)."""
         with self._lock:
-            self._slots[run_id].tool_calls += count
+            self._slots[run_id].tool_calls += 1
 
     def add_flags(self, run_id: str, flags: list[Flag]) -> None:
         with self._lock:
