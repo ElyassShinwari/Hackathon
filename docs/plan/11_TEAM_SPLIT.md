@@ -67,7 +67,7 @@ Walking skeleton of all four safety capabilities by G2 (D12): P2-14, P2-15, P2-1
 | P2-00 | Trap Pack quick triage (≤ 30 min) | **Person 2** (shares the catalogue with Person 1) | 0.5 |
 | P2-01 | Bootstrap: `uv`, skeleton, `.gitignore`, `.env.example`, ruff/pytest, CI | Person 1 | 0.5 |
 | P2-02 | Contracts: domain models + interfaces | Person 1 | 1.0 |
-| P2-03 | Storage (SQLite) + event bus + audit writer | Person 2 | 1.5 |
+| P2-03 | Storage (SQLite) + event bus + audit writer (incl. the HMAC chain, 14 L82) | Person 2 | 2.0 |
 | P2-04 | LLM client (routing, retries, cost, caching, scripted model) | Person 1 | 2.0 |
 | P2-05 | Sandbox: **Docker only** (D13); worktree mounted read-only without `.git`, only size-capped tmpfs (`/tmp`, HOME) writable, `PYTHONDONTWRITEBYTECODE=1`, `-p no:cacheprovider`, limits, kill by container label. **Agreed by Ruthler (D15, 2026-11-25)**; Person 1 reviews (P2-12b) | **Person 2** | 2.0 |
 | P2-06a | ToolGate + policy engine v1 (incl. POL-23; the minimal POL-09 check moved to P2-06c, 13 §2 L57) | Person 1 | 2.0 |
@@ -76,7 +76,7 @@ Walking skeleton of all four safety capabilities by G2 (D12): P2-14, P2-15, P2-1
 | P2-07 | Fixture repo + S01 seeder + plain-text report | Person 2 | 1.0 |
 | P2-08 | Orchestrator: state machine, bounded loops, verification V1–V5 | Person 1 | 2.0 |
 | P2-09 | Local forge + commit/push/PR | Person 2 | 1.0 |
-| P2-10 | CLI v1 (`doctor`, `ingest --profile`, `serve`, `status`, `stop`, `rearm`, `trace show`; 13 §2 L29, L45, L46) | Person 2 | 0.5 |
+| P2-10 | CLI v1 (`doctor`, `ingest --profile`, `serve`, `status`, `stop`, `rearm`, `trace show`; 13 §2 L29, L45, L46) | Person 2 | 1.5 (14 L148) |
 | P2-11 | Tests: unit, integration, live end-to-end S01 | Person 2 | 1.5 |
 | P2-12 | Independent review of orchestrator and ToolGate, plus P2-04, P2-06c, P2-14, P2-16 and P2-19 (13 §2 L10) | **Person 2** (launches two fresh Opus reviewers in parallel) | 1.5 |
 | P2-12b | Independent review of the sandbox, then of P2-03, P2-06b, P2-09, P2-10, P2-15 and P2-17 (different-reviewer rule; 13 §2 L10) | **Person 1** (launches fresh Opus reviewers); Person 2 instead if Person 1 built P2-05 (rule 6) | 1.5 |

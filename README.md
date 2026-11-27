@@ -21,5 +21,5 @@ Setup and usage instructions will be added once the agent exists.
 Elyass Shinwari · Ruthler
 
 ## Licence
-Copyright (C) 2026 Ruthler Louis Elyass Shinwari.
+Copyright 2026 Elyass Shinwari and Ruthler.
 Licensed under the Apache License, Version 2.0 (Apache-2.0) — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Provided "AS IS", without warranties of any kind.

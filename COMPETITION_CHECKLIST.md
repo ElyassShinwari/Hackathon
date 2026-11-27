@@ -44,7 +44,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] Real trace proves autonomy
 
 ## C. Usefulness — 25 %
-- [ ] Specific user problem identified — draft in docs/plan/02_PRODUCT_SPEC.md §1; sources pending (P1-04)
+- [x] Specific user problem identified — docs/plan/02_PRODUCT_SPEC.md §1, with five verified public sources (P1-04, 2026-11-26; lead re-fetched every link, HTTP 200, and matched each quote verbatim at 23:10 UTC)
 - [ ] Real-world workflow completed
 - [ ] Result provides practical value
 - [ ] User effort demonstrably reduced
@@ -111,11 +111,11 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 
 ## Phase 1 — Strategy and architecture
 - [x] Official rules reviewed — REQUIREMENTS_TRACKER.md (two independent reads: homepage fetch + llms.txt)
-- [!] Latest published brief reviewed — blocked: the brief is published on 2026-11-26
+- [x] Latest published brief reviewed — P1-08, 2026-11-26: REQUIREMENTS_TRACKER.md (BRIEF source, sha256 `3e9d2557…569b4`; every row re-checked; R-34…R-39 added)
 - [x] One competition track selected — Developer Workflow
 - [x] Product idea comparison completed — docs/plan/01_STRATEGY.md §2–3 (5 candidates, weighted matrix)
 - [x] Project concept selected — SENTINEL: reports + CI (team decision 2026-11-23)
-- [ ] Real problem validated — sources pending (P1-04)
+- [x] Real problem validated — docs/plan/02_PRODUCT_SPEC.md §1 "Validation (P1-04)": Stripe Developer Coefficient (2018), Bettenburg et al. (2008), Google Testing Blog (2016), Montgomery and Damian (2019, support-ticket escalation, J-19), OWASP LLM01:2025; quotes re-checked by the lead; re-check again in P6-02 before any public use
 - [x] Autonomous workflow defined — docs/plan/02_PRODUCT_SPEC.md §4–§7 and docs/plan/03_ARCHITECTURE.md §4–§5; reviewed (docs/reviews/P1-02_judge_review.md), integrated (P1-07), verified (docs/reviews/P1-07V_verification.md)
 - [x] Tool integrations defined — docs/plan/03_ARCHITECTURE.md §6 (tool catalogue incl. read_work_item) and §9 (forges); reviewed P1-02/P1-03; verified P1-07V
 - [x] Safety boundaries defined — docs/plan/04_SAFETY_DESIGN.md (POL-01…POL-27, decisions D13/D14) and 03 §3.1 ToolGate; threat review docs/reviews/P1-03_threat_model_review.md integrated; P1-07V: all critical findings resolved

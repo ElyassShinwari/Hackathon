@@ -86,7 +86,7 @@ The Phase 2 critical path runs through your sandbox: P2-01 → P2-02 → **P2-05
 | P2-09 | Local forge + commit/push/PR | P2-02 | 1.0 |
 | P2-10 | CLI v1 (`doctor`, `ingest`, `serve`, `status`, `stop`, `trace show`) | P2-02 | 0.5 |
 | P2-11 | Tests: unit, integration, live end-to-end S01 | P2-08…10, P2-14…19 | 1.5 |
-| P2-12 | Independent review of orchestrator and ToolGate (fresh Opus) | P2-08 | 1.0 |
+| P2-12 | Independent review of orchestrator and ToolGate (fresh Opus) | P2-08 | 1.5 (14 §2 L113) |
 | P2-15 | Minimal live event page | P2-03, P2-10 | 1.5 |
 | P2-17 | HMAC-keyed hash chain + `trace verify` | P2-03, P2-10 | 1.0 |
 | P2-18 | Labelled replay (render-only) | P2-15, P2-17 | 1.0 |
