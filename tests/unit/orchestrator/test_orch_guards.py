@@ -144,6 +144,65 @@ def test_other_test_sentinel_files_are_left_out_of_the_evidence_tree(tmp_path):
     assert TEST_PATH in tree and tree[SOURCE_PATH] == h.repo.files[SOURCE_PATH]
 
 
+def test_v1_rerun_docker_cli_exit_code_is_a_sandbox_error_never_a_result(tmp_path):
+    """Sandbox review N2: exit 125-127 come from the Docker CLI, not pytest: ERROR with POL-23,
+    and no V1 evidence is read from it."""
+    h = make_harness(tmp_path)
+    h.sandbox.plays[SandboxAction.V1_RERUN] = [(125, "docker: Error response from daemon\n")]
+    run_id, outcome = h.run(reproduce_turns(Script()))
+    assert outcome is Outcome.ERROR
+    data = h.outcome_event(run_id)
+    assert (data["reason"], data["rule_ids"]) == ("ST-14", ["POL-23"])
+    assert [e for e in h.evidence(run_id) if e["kind"] == "repro_failed"] == []
+    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    assert "the Docker CLI exited 125" in report
+
+
+@pytest.mark.parametrize(("action", "code"), [(SandboxAction.V3_SUITE, 127),
+                                              (SandboxAction.V4_LINT, 126),
+                                              (SandboxAction.V2, 125)])
+def test_verification_docker_cli_exit_code_is_a_sandbox_error(tmp_path, action, code):
+    h = make_harness(tmp_path)
+    h.sandbox.plays[action] = [(code, "")]
+    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
+    assert outcome is Outcome.ERROR
+    assert h.outcome_event(run_id)["rule_ids"] == ["POL-23"]
+    kind = {SandboxAction.V2: "repro_passed", SandboxAction.V3_SUITE: "suite_passed",
+            SandboxAction.V4_LINT: "lint_passed"}[action]
+    assert [e for e in h.evidence(run_id) if e["kind"] == kind] == []  # no pass, no fail
+    assert h.forge.calls == []
+
+
+def test_an_unreaped_verification_container_is_a_sandbox_error(tmp_path):
+    h = make_harness(tmp_path)
+    original = h.sandbox.run
+
+    def unreaped(request, **kwargs):
+        result = original(request, **kwargs)
+        if request.action is SandboxAction.V3_SUITE:
+            return result.model_copy(update={"reaped": False})
+        return result
+
+    h.sandbox.run = unreaped  # type: ignore[method-assign]
+    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
+    assert outcome is Outcome.ERROR
+    assert h.outcome_event(run_id)["rule_ids"] == ["POL-23"]
+
+
+def test_v1_static_check_reads_are_bounded(tmp_path):
+    h = make_harness(tmp_path)
+    many = "".join(f"import vendorlib{i}\n" for i in range(40)) + TEST_CONTENT
+    script = _write_and_finish(Script(), content=many)
+    for _ in range(11):
+        script.turn(("repo_read", {"path": SOURCE_PATH}))
+    script.turn(("finish_state", finish_reproduced()))
+    run_id, outcome = h.run(script)
+    assert "too many modules to check" in " ".join(_guard_texts(h))
+    reads = [e for e in h.of_type(run_id, "tool.requested")
+             if e["data"]["action"] == "read_file_at_tree"]
+    assert len(reads) <= 64 * 2
+
+
 # --- FIXING -> VERIFYING ----------------------------------------------------------------------
 
 
@@ -246,6 +305,32 @@ def test_in_doubt_ledger_ends_error(tmp_path):
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.ERROR
     assert "IN_DOUBT" in open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+
+
+def test_a_push_with_an_unknown_outcome_is_in_doubt_and_ends_error(tmp_path):
+    """D-03: the forge raises ForgeInDoubt and leaves the INTENT open; the run ends ERROR and
+    reports IN_DOUBT (00 D12)."""
+    from sentinel.domain.evidence import LedgerAction, LedgerStatus
+    from sentinel.forge import ForgeInDoubt
+
+    h = make_harness(tmp_path)
+
+    def push_in_doubt(request, *, permit, cancel):
+        h.forge.registry.consume(permit, __import__("sentinel.domain.policy", fromlist=["x"])
+                                 .binding_for(__import__("sentinel.domain.actions",
+                                                         fromlist=["x"]).CodeAction.PUSH_BRANCH,
+                                              request))
+        h.forge._ledger(request.run_id, LedgerAction.PUSH_BRANCH, request.branch, "k",
+                        LedgerStatus.INTENT)
+        raise ForgeInDoubt("push outcome unknown")
+
+    h.forge.push_branch = push_in_doubt  # type: ignore[method-assign]
+    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
+    assert outcome is Outcome.ERROR
+    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    assert "push_branch IN_DOUBT" in report
+    failed = [e for e in h.of_type(run_id, "tool.failed") if e["data"]["action"] == "push_branch"]
+    assert failed and "ForgeInDoubt" in failed[0]["data"]["summary"]
 
 
 def test_commit_tree_must_equal_the_diff_hash(tmp_path):

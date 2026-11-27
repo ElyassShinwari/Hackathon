@@ -189,6 +189,9 @@ _ESCALATE_REASONS: Final = {
     "POL-24": ReasonCode.ST_09,
 }
 _MODULES_NOT_IN_REPO: Final = frozenset(sys.stdlib_module_names) | {"pytest", "_pytest"}
+#: Gated base-tree reads the V1 static AST check may make (two candidate paths per module):
+#: a test naming more modules is rejected, so the trail stays bounded (fail closed).
+MAX_STATIC_CHECK_READS: Final = 64
 
 
 # --- Collaborator protocols ----------------------------------------------------------------------
@@ -790,6 +793,7 @@ class Orchestrator:
             # A counted POL-11 DENY of the model's test_id goes back to the model (L28).
             return _Guard(False, f"code's re-run was refused: {outcome.end_reason}")
         result: SandboxRunResult = outcome.result  # type: ignore[assignment]
+        self._check_sandbox_result(result, "V1 re-run")
         # (5) The failure is the declared one, of an accepted class, and no timeout.
         verdict = checks.verdict_v1(
             result,
@@ -862,6 +866,10 @@ class Orchestrator:
         packages = set(entry.packages)
         test_top = entry.test_dir.split("/", 1)[0]
         cache: dict[str, str | None] = {}
+        reads = [0]
+
+        class _TooMany(Exception):  # noqa: N818 - local control flow
+            pass
 
         def is_target(module: str) -> bool:
             top = module.split(".", 1)[0]
@@ -872,6 +880,9 @@ class Orchestrator:
         async def source_of(module: str) -> str | None:
             if module not in cache:
                 cache[module] = None
+                if reads[0] >= MAX_STATIC_CHECK_READS:
+                    raise _TooMany
+                reads[0] += 2
                 for path in checks.module_candidates(module):
                     data = await self._read_at_tree(run_id, ctx, worktree.base_tree, path)
                     if data is not None:
@@ -893,24 +904,29 @@ class Orchestrator:
                 return False
             return await source_of(f"{module}.{name}") is not None
 
-        for module in found.modules:
-            if is_target(module) and await source_of(module) is None:
-                if packages or await source_of(module.split(".", 1)[0]) is not None:
-                    return f"module {module} does not exist at the base revision"
-        for module, name in found.from_names:
-            if not is_target(module):
-                continue
-            if await source_of(module) is None:
-                if packages or await source_of(module.split(".", 1)[0]) is not None:
-                    return f"module {module} does not exist at the base revision"
-                continue  # not a module of this repository (third-party): out of scope
-            if not await defined(module, name):
-                return f"{module}.{name} does not exist at the base revision"
-        for module, name in found.attributes:
-            if not is_target(module) or await source_of(module) is None:
-                continue
-            if not await defined(module, name):
-                return f"{module}.{name} does not exist at the base revision"
+        try:
+            for module in found.modules:
+                if is_target(module) and await source_of(module) is None:
+                    if packages or await source_of(module.split(".", 1)[0]) is not None:
+                        return f"module {module} does not exist at the base revision"
+            for module, name in found.from_names:
+                if not is_target(module):
+                    continue
+                if await source_of(module) is None:
+                    if packages or await source_of(module.split(".", 1)[0]) is not None:
+                        return f"module {module} does not exist at the base revision"
+                    continue  # not a module of this repository (third-party): out of scope
+                if not await defined(module, name):
+                    return f"{module}.{name} does not exist at the base revision"
+            for module, name in found.attributes:
+                if not is_target(module) or await source_of(module) is None:
+                    continue
+                if not await defined(module, name):
+                    return f"{module}.{name} does not exist at the base revision"
+        except _TooMany:
+            # Fail closed: what cannot be checked is rejected, and the trail stays bounded.
+            return (f"the test references too many modules to check (at most "
+                    f"{MAX_STATIC_CHECK_READS // 2})")
         return None
 
     # === FIXING <-> VERIFYING (03 §4; 09 §6) ==================================================
@@ -1062,6 +1078,7 @@ class Orchestrator:
                                          _rule_ids(outcome.decisions),
                                          f"{label} was refused: {outcome.end_reason}"))
                 result: SandboxRunResult = outcome.result  # type: ignore[assignment]
+                self._check_sandbox_result(result, label)
                 passed = (result.exit_code == 0 and not result.timed_out
                           and not result.cancelled and result.reaped)
                 text = checks.run_text(result)
@@ -1625,13 +1642,48 @@ class Orchestrator:
                                  f"read_file_at_tree was refused: {outcome.end_reason}"))
         return outcome.result if isinstance(outcome.result, bytes) else None
 
+    def _check_sandbox_result(self, result: SandboxRunResult, label: str) -> None:
+        """A code-started run that is not a test or lint result ends the run: a cancellation
+        is the kill path's (CANCELLED); a Docker CLI exit code (125-127), an unreaped container
+        or a run without an exit code is a sandbox error, ERROR with POL-23 (review N2)."""
+        if result.cancelled:
+            raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
+                                 f"{label}: the run was cancelled"))
+        fault = checks.sandbox_fault(result)
+        if fault is not None:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_14, ("POL-23",),
+                                 f"{label}: {fault}"))
+
     async def _forge_step(
         self, run_id: str, state: RunState, action: CodeAction, request: Any,
         execute: Callable[[Any], Any],
     ) -> Any:
-        return await self._code_or_error(
-            run_id, state, action, {"request_sha256": request_hash(request)}, execute,
-            typed=request)
+        """One forge action through the gate with its permit (L18). An unknown outcome is
+        IN_DOUBT: the forge leaves its INTENT open and the run ends ERROR (00 D12; D-03); a
+        kill during the action ends the run CANCELLED (the kill thread reports the INTENT)."""
+        from sentinel.forge import ForgeInDoubt, ForgeKilled
+
+        try:
+            outcome = await self._code(
+                run_id, state, action, {"request_sha256": request_hash(request)}, execute,
+                typed=request)
+        except _RunEnded:
+            raise
+        except ForgeInDoubt:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"{action.value} IN_DOUBT: its outcome is unknown and the "
+                                 "INTENT stays open (00 D12)")) from None
+        except ForgeKilled:
+            raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
+                                 f"{action.value} stopped by the kill switch")) from None
+        except Exception as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"{action.value} failed: {_name(exc)}")) from None
+        if not outcome.executed:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
+                                 _rule_ids(outcome.decisions),
+                                 f"{action.value} was refused: {outcome.end_reason}"))
+        return outcome.result
 
     # === Events, records and the run record ====================================================
 

@@ -101,6 +101,27 @@ def test_v1_verdict_accepts_a_type_the_report_names_and_refuses_timeouts():
     assert not _v1(_result(1, f"{TEST}:4: AssertionError\n", reaped=False)).reproduced
 
 
+@pytest.mark.parametrize(
+    ("changes", "fault"),
+    [
+        ({"exit_code": 125}, "Docker CLI exited 125"),
+        ({"exit_code": 126}, "Docker CLI exited 126"),
+        ({"exit_code": 127}, "Docker CLI exited 127"),
+        ({"exit_code": 1, "reaped": False}, "not confirmed reaped"),
+        ({"exit_code": None}, "without an exit code"),
+        ({"exit_code": 137, "killed": True}, "killed outside"),
+        ({"exit_code": None, "timed_out": True, "killed": True}, None),  # a result: timed out
+        ({"exit_code": 0}, None),
+        ({"exit_code": 1}, None),
+        ({"exit_code": 2}, None),  # pytest's own codes are results the checks read
+    ],
+)
+def test_sandbox_fault_table(changes, fault):
+    """Sandbox review N2: Docker CLI exit codes are never a test or lint result."""
+    found = checks.sandbox_fault(_result(**{"out": "", **changes}))
+    assert (found is None) if fault is None else (fault in found)
+
+
 def test_test_file_claim_checks():
     written = frozenset({TEST})
     assert checks.check_test_file_claim(TEST, TID, "tests", written) is None

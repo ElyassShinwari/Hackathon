@@ -22,6 +22,7 @@ from sentinel.policy import rules
 from sentinel.policy.write_rules import protected_class, sensitive_token
 
 __all__ = [
+    "DOCKER_CLI_EXIT_CODES",
     "EXCLUDED_EXCEPTIONS",
     "ImportedSymbols",
     "ProposalRefused",
@@ -33,6 +34,7 @@ __all__ = [
     "module_candidates",
     "proposal_evidence",
     "run_text",
+    "sandbox_fault",
     "symbol_defined",
     "v6_not_built",
     "verdict_v1",
@@ -69,6 +71,30 @@ def run_text(result: SandboxRunResult) -> str:
     if result.stderr.tail:
         parts.append(result.stderr.tail)
     return "\n".join(parts)
+
+
+#: Exit codes of the Docker CLI itself: daemon error, command not executable, command not found
+#: (sandbox review N2). They are never a pytest or ruff result.
+DOCKER_CLI_EXIT_CODES: Final = frozenset({125, 126, 127})
+
+
+def sandbox_fault(result: SandboxRunResult) -> str | None:
+    """Why a code-started sandbox run is a sandbox error rather than a test or lint result, or
+    None (sandbox review N2; 14 L119). The caller ends the run ERROR with POL-23 (ST-14): no V1
+    "reproduced" and no V2, V3 or V4 pass or fail is read from such a run. A timeout is a result
+    (the check failed); a cancellation is the kill path's."""
+    if result.exit_code in DOCKER_CLI_EXIT_CODES:
+        return (f"the Docker CLI exited {result.exit_code}: a sandbox error, not a test or "
+                "lint result")
+    if not result.reaped:
+        return "the container was not confirmed reaped (L119)"
+    if result.cancelled or result.timed_out:
+        return None
+    if result.exit_code is None:
+        return "the run ended without an exit code"
+    if result.killed:
+        return "the container was killed outside a timeout or a cancellation"
+    return None
 
 
 def accepted_exception_types(reported: Iterable[str]) -> frozenset[str]:
