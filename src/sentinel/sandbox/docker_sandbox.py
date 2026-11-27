@@ -236,7 +236,7 @@ class DockerSandbox:
                 repo = self._settings.repo(request.worktree.repo_id)
             except ConfigError:
                 raise LaunchRefused("the repository is not registered") from None
-            command = command_argv(request.kind, request.node_ids, repo)
+            command = command_argv(request.kind, request.node_ids, repo, request.exclude_paths)
             run_filters = label_filters(
                 ContainerScope.RUN, run_id=request.run_id, instance_id=instance_id
             )

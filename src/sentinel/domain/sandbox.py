@@ -4,18 +4,20 @@
 permit-exempt methods.
 
 Sources: 03 §3.2, §8; 04 §4.6, §7; 05 §5a GATE-02; 06 P2-05; REG T-12, T-23; 13 §2 L18, L66,
-L68; 14 L118, L119, L121, L128, L130, L139, L157, L158, L183, L187; brief A (P2-05a/b).
+L68; 14 L118, L119, L121, L128, L130, L139, L157, L158, L183, L187; brief A (P2-05a/b);
+review R1-15 (`exclude_paths`).
 """
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
-from typing import Protocol, Self
+from typing import Annotated, Final, Protocol, Self
 
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from sentinel.domain.common import ContractModel
-from sentinel.domain.grammars import GitObjectId, NodeId, RepoId, TriageRevision, Ulid
+from sentinel.domain.grammars import GitObjectId, NodeId, RepoId, TriageRevision, Ulid, matches
 from sentinel.domain.policy import Permit
 from sentinel.domain.run import CancellationToken, SandboxLevel
 
@@ -49,6 +51,24 @@ RUN_ACTION_KIND: dict[SandboxAction, RunKind] = {
     SandboxAction.V3_SUITE: RunKind.FULL_SUITE,
     SandboxAction.V4_LINT: RunKind.LINT,
 }
+
+
+#: A test file the full suite leaves out (review R1-15): the run's own regression test,
+#: `<test dir>/test_sentinel_<name>.py`. Relative, ASCII, no `.` or `..` component and no option
+#: form; the sandbox also checks that it lies directly in the repository's test directory.
+EXCLUDED_TEST_PATH_RE: Final = re.compile(
+    r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)+test_sentinel_[A-Za-z0-9_]+\.py", re.ASCII
+)
+
+
+def _excluded_test_path(value: str) -> str:
+    if not matches(EXCLUDED_TEST_PATH_RE, value):
+        raise ValueError("an excluded path is <test dir>/test_sentinel_<name>.py")
+    return value
+
+
+#: See `EXCLUDED_TEST_PATH_RE`.
+ExcludedTestPath = Annotated[str, AfterValidator(_excluded_test_path)]
 
 
 class WorktreeHandle(ContractModel):
@@ -104,6 +124,12 @@ class SandboxRunRequest(ContractModel):
     worktree: WorktreeHandle
     #: Node IDs for targeted tests only; re-checked by the sandbox as defence in depth.
     node_ids: tuple[NodeId, ...] = ()
+    #: The full suite only (V3; review R1-15): the run's validated regression test, which code
+    #: takes from the accepted `finish_state` and never from a model string. V2 runs that test
+    #: alone; V3 runs the repository's suite without it, so code the test runs cannot change
+    #: the state the suite sees. The sandbox builds the fixed `--ignore=` argument itself
+    #: (14 L121); the permit hash covers this field like every other (L157).
+    exclude_paths: tuple[ExcludedTestPath, ...] = Field(default=(), max_length=1)
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -111,6 +137,8 @@ class SandboxRunRequest(ContractModel):
             raise ValueError("action and kind do not match")
         if (self.kind is RunKind.TARGETED_TESTS) != bool(self.node_ids):
             raise ValueError("node IDs are given exactly for targeted tests")
+        if self.exclude_paths and self.kind is not RunKind.FULL_SUITE:
+            raise ValueError("excluded paths are given only for the full suite")
         if self.worktree.run_id != self.run_id:
             raise ValueError("the worktree belongs to another run")
         return self

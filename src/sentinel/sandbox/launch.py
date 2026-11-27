@@ -5,7 +5,7 @@
 
 Sources: 03 §1 item 7, §8 (Container, Mounts, Fixed test configuration); 04 §4.4, §4.6, §6
 "Never handed on"; TH-07, TH-09, TH-18; REG §7a M1, T-02, T-08; 13 §2 L6; 14 L121, L126, L135,
-L139, L150, L161, L165, L172, L187, L188.
+L139, L150, L161, L165, L172, L187, L188; review R1-15 (the full suite's `--ignore`).
 
 Everything here is pure except `read_instance_id`, `check_mount_source` (which only read the
 file system) and nothing starts a process. The flags are fixed in code and not configurable
@@ -27,7 +27,7 @@ from typing import Any, Final
 from sentinel.config import SandboxSettings, Settings
 from sentinel.domain.grammars import INSTANCE_ID_RE, NODE_ID_RE, ULID_RE, matches
 from sentinel.domain.registry import RepoEntry
-from sentinel.domain.sandbox import RunKind
+from sentinel.domain.sandbox import EXCLUDED_TEST_PATH_RE, RunKind
 from sentinel.sandbox.layout import (
     CONTAINER_GID,
     CONTAINER_HOME,
@@ -304,10 +304,37 @@ def _insert_before_separator(argv: list[str], extra: Sequence[str]) -> list[str]
     return [*argv, *extra]
 
 
-def command_argv(kind: RunKind, node_ids: Sequence[str], repo: RepoEntry) -> list[str]:
+def _ignore_args(exclude_paths: Sequence[str], repo: RepoEntry) -> list[str]:
+    """The full suite's fixed `--ignore=` arguments (review R1-15): each path is re-checked as
+    defence in depth, so the exclusion can name only a `test_sentinel_<name>.py` file directly
+    in the repository's configured test directory, never another test, a directory or an
+    option. The path is absolute below the mount point, so it does not depend on the working
+    directory, and pytest never imports the file."""
+    test_dir = "/".join(part for part in repo.test_dir.split("/") if part not in ("", "."))
+    args: list[str] = []
+    for path in exclude_paths:
+        if not isinstance(path, str) or not matches(EXCLUDED_TEST_PATH_RE, path):
+            raise LaunchRefused("an excluded path is not <test dir>/test_sentinel_<name>.py")
+        if not test_dir or path.rpartition("/")[0] != test_dir:
+            raise LaunchRefused("an excluded path is not in the repository's test directory")
+        args.append(f"--ignore={WORKTREE_MOUNT}/{path}")
+    if len(set(args)) != len(args):
+        raise LaunchRefused("an excluded path is given twice")
+    return args
+
+
+def command_argv(
+    kind: RunKind,
+    node_ids: Sequence[str],
+    repo: RepoEntry,
+    exclude_paths: Sequence[str] = (),
+) -> list[str]:
     """Build the command from the configured commands and the fixed flags (L121), so no caller
     can drop a fixed flag. Node IDs are re-checked against the 04 §4.4 grammar from `domain/`
-    (full match, ASCII; L135) as defence in depth; POL-11 at the gate stays the decision."""
+    (full match, ASCII; L135) as defence in depth; POL-11 at the gate stays the decision. The
+    full suite's excluded paths become fixed `--ignore=` arguments (review R1-15)."""
+    if exclude_paths and kind is not RunKind.FULL_SUITE:
+        raise LaunchRefused("only the full suite leaves paths out")
     if kind is RunKind.LINT:
         if node_ids:
             raise LaunchRefused("lint takes no node IDs")
@@ -322,7 +349,7 @@ def command_argv(kind: RunKind, node_ids: Sequence[str], repo: RepoEntry) -> lis
     if kind is RunKind.FULL_SUITE:
         if node_ids:
             raise LaunchRefused("the full suite takes no node IDs")
-        return argv
+        return [*argv, *_ignore_args(exclude_paths, repo)]
     if not node_ids:
         raise LaunchRefused("targeted tests need node IDs")
     for node_id in node_ids:
