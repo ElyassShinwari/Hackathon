@@ -193,7 +193,7 @@ def test_temp_file_is_exclusive_private_and_removed_on_failure(project: Path, mo
     monkeypatch.setattr(os, "replace", boom)
     result = runner.invoke(cli.app, ["doctor"])
     assert result.exit_code == 5, result.output
-    assert "Traceback" not in result.output
+    assert "internal error" in result.output  # a redacted traceback is shown (D-05)
     assert re.fullmatch(r"\.env\.tmp\.[0-9a-f]{16}", seen[0][0])
     assert seen[0][1] == 0o600
     assert sorted(p.name for p in project.iterdir() if p.name.startswith(".env.tmp")) == []

@@ -32,6 +32,7 @@ import re
 import secrets
 import stat
 import sys
+import threading
 import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -44,7 +45,7 @@ import click
 import typer
 
 from sentinel.audit.render import parse_trace_lines, render_timeline, safe_line, safe_text
-from sentinel.config import ConfigError, Settings, load_settings
+from sentinel.config import ConfigError, Settings, load_settings, load_stop_settings
 from sentinel.domain.common import (
     Actor,
     is_ulid,
@@ -177,20 +178,47 @@ def _settings() -> Settings:
     return settings
 
 
-def _internal_error(exc: BaseException) -> None:
-    """Print an unexpected exception without any secret (03 §9; REG T-10): the traceback goes
-    through the registered redactor, or only the class is shown."""
+def _redacted_report(exc: BaseException) -> str:
+    """The text to print for an unexpected exception (03 §9; REG T-10): the traceback through
+    the registered redactor, or, when the settings cannot load or the redactor fails, only the
+    exception class and "details withheld"."""
     name = type(exc).__name__
     settings = _CURRENT["settings"]
+    if settings is None:
+        try:
+            settings = load_settings()
+        except Exception:
+            settings = None
     redact = _try_resolve("redact_text")
     if redact is not None and settings is not None:
         try:
             text = redact(settings, "".join(traceback.format_exception(exc)))
-            _err(f"internal error: {name}\n{text}")
-            return
+            return safe_text(f"internal error: {name}\n{text}")
         except Exception:
             pass
-    _err(f"internal error: {name}: details withheld")
+    return f"internal error: {name}: details withheld"
+
+
+def _internal_error(exc: BaseException) -> None:
+    typer.echo(_redacted_report(exc), err=True)
+
+
+def _excepthook(
+    exc_type: type[BaseException], exc: BaseException, tb: Any
+) -> None:  # pragma: no cover - thin
+    typer.echo(_redacted_report(exc), err=True)
+
+
+def _thread_excepthook(args: Any) -> None:
+    if args.exc_value is not None:
+        typer.echo(_redacted_report(args.exc_value), err=True)
+
+
+def install_exception_hooks() -> None:
+    """Process-wide hooks (D-05): nothing outside a command body, and no other thread, can
+    print an unredacted traceback."""
+    sys.excepthook = _excepthook
+    threading.excepthook = _thread_excepthook
 
 
 def guarded(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -234,6 +262,12 @@ trace_app = typer.Typer(
     rich_markup_mode=None,
 )
 app.add_typer(trace_app, name="trace")
+
+
+@app.callback()
+def _entry() -> None:
+    """SENTINEL operator commands."""
+    install_exception_hooks()
 
 
 # --- doctor -------------------------------------------------------------------------------------
@@ -282,6 +316,14 @@ def _key_line(name: str) -> re.Pattern[str]:
     return re.compile(rf"^\s*(?:export\s+)?{re.escape(name)}\s*=")
 
 
+def _line_value(line: str) -> str:
+    """The value part of a `NAME=value` line, without quotes or an inline comment."""
+    value = line.partition("=")[2].strip()
+    if value[:1] in ("'", '"'):
+        return value[1:].split(value[0], 1)[0].strip()
+    return value.split(" #", 1)[0].strip()
+
+
 def _atomic_write_private(path: Path, text: str) -> None:
     """Write `.env.tmp.<random>` next to `path` (O_CREAT|O_EXCL, mode 0600, synced), rename it
     over `path`, and remove it on every failure path."""
@@ -315,14 +357,24 @@ def ensure_env_secrets(settings: Settings) -> dict[str, str]:
         "SENTINEL_DASHBOARD_TOKEN": settings.dashboard_token,
     }
     result: dict[str, str] = {}
+    path = settings.env_file
+    lines = _read_text_nofollow(path).splitlines()
+    # D-02: decide from the file's own lines, not from the parsed settings (dotenv keeps the
+    # last duplicate). A name that has a non-empty line anywhere, together with any other line
+    # for the same name, is never touched: refuse, change nothing.
+    for name in _SECRET_NAMES:
+        found = [line for line in lines if _key_line(name).match(line)]
+        if len(found) > 1 and any(_line_value(line) for line in found):
+            raise ValueError(
+                f"{name} appears more than once in {path.name}, one entry with a value; "
+                "fix the file by hand (nothing was changed)"
+            )
     missing = [name for name, value in present.items() if value is None]
+    patterns = [_key_line(name) for name in missing]
     for name in _SECRET_NAMES:
         result[name] = "generated" if name in missing else "already present"
     if not missing:
         return result
-    path = settings.env_file
-    lines = _read_text_nofollow(path).splitlines()
-    patterns = [_key_line(name) for name in missing]
     kept = [line for line in lines if not any(p.match(line) for p in patterns)]
     for name in missing:
         # >= 32 random bytes from the OS CSPRNG, as URL-safe text (never `random`, never derived).
@@ -400,7 +452,12 @@ def doctor() -> None:
 
     # Secrets: created only when .env is safe to write.
     if env_problem is None:
-        status = ensure_env_secrets(settings)
+        try:
+            status = ensure_env_secrets(settings)
+        except ValueError as exc:
+            status = {}
+            _say(f"secrets: refused: {safe_line(exc, max_line=200)}")
+            blockers.append(".env has duplicate secret entries (fix by hand)")
         for name, state in status.items():
             _say(f"{name}: {state}")
         audit = settings.audit_key
@@ -647,7 +704,21 @@ def stop(
     """Stop everything: set the kill flag, write the STOP file, kill the containers."""
     if run is not None:
         raise _fail(Exit.USAGE, "stop is global in v0; per-run stop arrives in P4-02")
-    settings = _settings()
+    # D-01: a stop must not depend on `.env` or a valid `sentinel.toml`. When the full settings
+    # are refused, fall back to the minimal stop-only view and still attempt every step.
+    try:
+        settings = load_settings()
+        _CURRENT["settings"] = settings
+    except ConfigError as exc:
+        _err(
+            f"configuration refused ({safe_line(exc, max_line=160)}); stopping with minimal settings"
+        )
+        try:
+            settings = load_stop_settings()
+        except Exception as inner:
+            raise _fail(
+                Exit.REFUSED, f"stop could not resolve the data directory ({type(inner).__name__})"
+            ) from None
     stop_request = _resolve("stop_request")
     scope = ContainerScope.ALL_INSTANCES if all_instances else ContainerScope.INSTANCE
     # Capped and stripped here; the event sink redacts the text before it is written (L64).
@@ -848,8 +919,9 @@ def replay(
 
 
 def main() -> None:  # pragma: no cover
+    install_exception_hooks()
     app()
 
 
 if __name__ == "__main__":  # pragma: no cover
-    app()
+    main()

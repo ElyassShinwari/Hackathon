@@ -12,6 +12,8 @@ from __future__ import annotations
 import secrets
 import shutil
 import subprocess
+import sys
+import threading
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -89,6 +91,9 @@ def load(root: Path, tmp_path: Path) -> Settings:
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A temporary project root; `cli` loads settings from it, and no seam is faked yet."""
     root = make_project(tmp_path)
+    # `cli` installs process-wide exception hooks at entry; restore them after each test.
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     monkeypatch.setattr(cli, "load_settings", lambda: load(root, tmp_path))
     monkeypatch.setattr(cli, "_OVERRIDES", {})
     return root

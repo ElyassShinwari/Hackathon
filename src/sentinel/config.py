@@ -63,6 +63,7 @@ from sentinel.domain.grammars import PROFILE_RE, REPO_ID_RE, matches
 from sentinel.domain.registry import RepoEntry, default_source
 
 __all__ = [
+    "load_stop_settings",
     "CONFIG_FILE_NAME",
     "ENV_FILE_NAME",
     "ENV_FILE_VARIABLE",
@@ -811,4 +812,61 @@ def load_settings(
         trace=parsed.trace,
         intake=parsed.intake,
         monitor=parsed.monitor,
+    )
+
+
+def load_stop_settings(
+    project_root: Path | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> Settings:
+    """A minimal, fail-safe view for `sentinel stop` when `load_settings` refuses (D-01).
+
+    It resolves only the project root and the data directory (`sentinel.toml`'s `data_dir`
+    when that file parses and the value is valid, else `.sentinel/`). Everything else is a
+    default; there are no secrets and `.env` is never read, so none of its strict checks apply.
+    Never use it for anything but stopping: it has no repositories, no key and no token.
+    """
+    env = os.environ if environ is None else environ
+    root = _default_project_root() if project_root is None else Path(project_root).absolute()
+    root = Path(os.path.normpath(root))
+    config_path = Path(os.path.normpath(root / CONFIG_FILE_NAME))
+    value = DEFAULT_DATA_DIR
+    try:
+        with open(config_path, "rb") as handle:
+            raw = tomllib.load(handle)
+        candidate = raw.get("data_dir")
+        if isinstance(candidate, str) and candidate:
+            value = candidate
+    except (OSError, tomllib.TOMLDecodeError):
+        pass
+    try:
+        data_dir = _data_dir(root, value, config_path)
+    except ConfigError:
+        data_dir = _data_dir(root, DEFAULT_DATA_DIR, config_path)
+    defaults = _ConfigFile.model_validate({})
+    return Settings(
+        project_root=root,
+        config_file=config_path,
+        env_file=root / ENV_FILE_NAME,
+        env_file_found=False,
+        data_dir=data_dir,
+        worktree_root=Path(os.path.normpath(tempfile.gettempdir())),
+        host_state_dir=_xdg_dir(env, "XDG_STATE_HOME", ".local/state"),
+        host_cache_dir=_xdg_dir(env, "XDG_CACHE_HOME", ".cache"),
+        **_secrets({}),
+        repos={},
+        profiles=_builtin_profiles(),
+        budget=defaults.budget,
+        llm=defaults.llm,
+        limits=defaults.limits,
+        policy=defaults.policy,
+        sandbox=defaults.sandbox,
+        tools=defaults.tools,
+        hostgit=defaults.hostgit,
+        forge=defaults.forge,
+        storage=defaults.storage,
+        trace=defaults.trace,
+        intake=defaults.intake,
+        monitor=defaults.monitor,
     )
