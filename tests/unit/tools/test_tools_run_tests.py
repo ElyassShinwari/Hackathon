@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import os
+import secrets
+import string
 from pathlib import Path
 
 import pytest
@@ -22,8 +24,9 @@ from tools_testkit import (
 from sentinel.domain.actions import ToolName
 from sentinel.domain.policy import binding_for
 from sentinel.domain.run import CancellationToken
-from sentinel.domain.sandbox import RunKind, SandboxAction, SandboxRunRequest
+from sentinel.domain.sandbox import CapturedStream, RunKind, SandboxAction, SandboxRunRequest
 from sentinel.domain.tools import FactKind, ResultClass, RunTestsInput
+from sentinel.policy.redactor import Redactor
 from sentinel.tools.base import WriteLedger
 from sentinel.tools.run_tests import RunTests
 
@@ -268,3 +271,48 @@ def test_docker_cli_exit_codes_are_a_pol23_permanent_error_not_a_result(env, exi
     assert result.result_class is ResultClass.PERMANENT_ERROR
     assert "POL-23" in result.content and not result.facts
     assert "docker: error" not in result.content
+
+
+# --- R2-09: the head and the tail are separate cuts; each is closed before they are joined ----
+
+
+def test_r2_09_head_and_tail_cut_inside_keys_show_no_key_text(env) -> None:
+    alphabet = string.ascii_letters + string.digits + "+/"
+    label = "RSA PRIVATE" + " KEY"
+    body = ["".join(secrets.choice(alphabet) for _ in range(64)) for _ in range(12)]
+    begin, end = f"-----BEGIN {label}-----", f"-----END {label}-----"
+    head = "collected 4 items\n" + "\n".join([begin, *body[:5]]) + "\n"  # ends inside a key
+    tail = "\n".join([*body[7:], end]) + "\n1 failed, 3 passed\n"  # starts inside a key
+    kit = Kit(env)
+    base = run_result(kit.tool.permit_request(env.ctx, ARGS, None))
+    stream = CapturedStream(head=head, tail=tail, total_bytes=50_000, truncated=True)
+    kit.sandbox.result = base.model_copy(update={"stdout": stream})
+    result = kit.run(ARGS)
+    assert result.result_class is ResultClass.OK and result.truncated
+
+    def key_text(text: str) -> bool:
+        return any(line[k : k + 12] in text for line in body for k in range(0, 53, 6))
+
+    assert not key_text(result.content)
+    assert "collected 4 items" in result.content and "1 failed, 3 passed" in result.content
+    seen = Redactor([]).redact(result.content)
+    # Two closed blocks: the gate's redactor masks each, the taint fact is reported, and the
+    # text between and after them (the omission note, the summary line) stays readable.
+    assert seen.facts.facts == {FactKind.PROVIDER_TOKEN}
+    assert not key_text(seen.text) and "PRIVATE KEY" not in seen.text
+    assert "bytes omitted" in seen.text and seen.text.endswith("1 failed, 3 passed\n")
+    # An untruncated stream that holds a whole key, and one without a key.
+    whole = "\n".join(["start", begin, *body, end, "done"]) + "\n"
+    kit = Kit(env)
+    kit.sandbox.result = base.model_copy(
+        update={"stdout": CapturedStream(head=whole, tail="", total_bytes=len(whole), truncated=False)}
+    )
+    content = kit.run(ARGS).content
+    assert not key_text(content) and content.endswith("done\n")
+    assert Redactor([]).redact(content).facts.facts == {FactKind.PROVIDER_TOKEN}
+    plain = CapturedStream(head="a\n", tail="b\n", total_bytes=9_000, truncated=True)
+    kit = Kit(env)
+    kit.sandbox.result = base.model_copy(update={"stdout": plain})
+    out = kit.run(ARGS).content
+    assert "a\n\n[... " in out and out.endswith("b\n")
+    assert Redactor([]).redact(out).facts.facts == frozenset()

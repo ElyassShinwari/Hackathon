@@ -19,8 +19,9 @@ What it returns: the redacted text plus the facts taint needs (REG TA): a regist
 Bounded time (T-07; L20; L29: the EventSink hook runs inside the kill thread's 200 ms write):
 - every pattern is a literal prefix followed by single character classes, with no nested or
   ambiguous quantifier, so a scan is linear in the input;
-- private-key blocks are found procedurally (BEGIN line, then the next END line, or the end
-  of the input when there is none), so a missing END cannot cause a rescan;
+- private-key blocks are found procedurally on their armour lines (BEGIN to the next END; a
+  BEGIN with no END to the end of the input; an END with no BEGIN from the start), so a
+  missing line cannot cause a rescan. Base64 without private-key armour is never a key (N-01);
 - registered values are found with `str.find` (linear in CPython 3.10+), one pass per value;
 - the input is capped at `MAX_INPUT_CHARS`. Over the cap, only the head is processed and
   emitted, cut so that no partial secret survives at the cut, and the rest is replaced by the
@@ -51,10 +52,13 @@ __all__ = [
     "MAX_VALUES",
     "MAX_VALUE_CHARS",
     "MIN_VALUE_CHARS",
+    "PRIVATE_KEY_STANDIN",
     "Redacted",
     "RedactionFacts",
     "Redactor",
+    "close_private_key_blocks",
     "marker",
+    "private_key_spans",
     "redact_text",
 ]
 
@@ -79,6 +83,8 @@ MAX_INPUT_CHARS: Final = 1_048_576
 #: escaped forms) over 1 Mi characters took about 100 ms, inside the kill path's 200 ms.
 MAX_VALUES: Final = 64
 MAX_VALUE_CHARS: Final = 16_384
+#: At most this many needles (values, their lines and their escaped forms).
+MAX_NEEDLES: Final = 512
 
 #: Characters dropped before the cut when the input is over the cap (at least this, and at
 #: least the longest registered needle), so a secret that crosses the cut is masked whole.
@@ -142,11 +148,28 @@ _PROVIDER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
     )
 )
 
-# Private keys (PEM, OpenSSH, PGP): from the BEGIN line to the matching END line, or to the end
-# of the input when the END line is missing (fail closed). Found procedurally (`_pem_spans`).
+# Private keys (PEM, OpenSSH, PGP). Found procedurally (`private_key_spans`), on the armour lines
+# only (R2-09):
+# - BEGIN line to the next END line;
+# - BEGIN line with no END after it: to the end of the input;
+# - END line with no BEGIN before it: from the start of the input (or the end of the previous
+#   block) to that END line.
+# Each is the `private_key` provider kind, so the taint fact is reported (REG TA; 04 §4.5).
+#
+# There is no armour-free body heuristic (N-01; D14 (c): taint only from an actual exposure).
+# A line of base64 is not a private key: public certificates, public keys, certificate requests
+# and base64 assets look the same, so such a rule masked them and ended runs ESCALATED without
+# any exposure. Only `... PRIVATE KEY` armour counts. A cut can therefore not be allowed to
+# remove both armour lines of a key: every cutter works on text whose key blocks were closed
+# first with `close_private_key_blocks` (`repo_read` pages, `run_tests` head and tail), so the
+# model-facing redaction always sees whole stand-in blocks. Known limit until P4-01's entropy
+# detector: text that has no private-key armour at its source (a key body pasted alone).
 _PEM_BEGIN: Final = re.compile(r"-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----", re.ASCII)
 _PEM_END: Final = re.compile(r"-----END[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----", re.ASCII)
 _PRIVATE_KEY_KIND: Final = "private_key"
+#: What `close_private_key_blocks` writes for each line of a private-key block: empty armour, no
+#: key material. Any redactor masks it as one `private_key` hit and reports the taint fact.
+PRIVATE_KEY_STANDIN: Final = "-----BEGIN PRIVATE KEY----- -----END PRIVATE KEY-----"
 
 
 # --- Results ------------------------------------------------------------------------------------
@@ -194,8 +217,10 @@ class Redacted:
     facts: RedactionFacts
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class _Needle:
+    """A registered form. No repr: a traceback or debugger dump must never print it (R2-17)."""
+
     text: str
     #: Smallest period of `text` (equal to its length when it does not overlap itself).
     period: int
@@ -215,10 +240,21 @@ def _smallest_period(value: str) -> int:
 
 
 def _variants(value: str) -> set[str]:
-    """The value and the forms it takes inside serialised JSON or a URL."""
-    forms = {value, quote(value, safe="")}
-    for ensure_ascii in (True, False):
-        forms.add(json.dumps(value, ensure_ascii=ensure_ascii)[1:-1])
+    """The value and the forms it takes inside serialised JSON or a URL. A multi-line value also
+    registers each of its lines of at least MIN_VALUE_CHARS, so a page or a head or tail cut at
+    a line break cannot show part of it (R2-09: "any other multi-line secret form")."""
+    parts = {value}
+    if "\n" in value:
+        parts |= {
+            line.rstrip("\r")
+            for line in value.split("\n")
+            if len(line.rstrip("\r")) >= MIN_VALUE_CHARS
+        }
+    forms: set[str] = set()
+    for part in parts:
+        forms |= {part, quote(part, safe="")}
+        for ensure_ascii in (True, False):
+            forms.add(json.dumps(part, ensure_ascii=ensure_ascii)[1:-1])
     return forms
 
 
@@ -263,6 +299,9 @@ class Redactor:
         forms: set[str] = set()
         for value in distinct:
             forms |= _variants(value)
+        if len(forms) > MAX_NEEDLES:
+            # The lines of multi-line values add forms; keep the per-call time bounded.
+            raise ValueError("more than MAX_NEEDLES registered forms")
         self._needles: tuple[_Needle, ...] = tuple(
             _Needle(text, _smallest_period(text))
             for text in sorted(forms, key=lambda t: (-len(t), t))
@@ -398,7 +437,7 @@ class Redactor:
             for match in pattern.finditer(window):
                 spans.append((match.start(), match.end(), kind, False))
                 provider_kinds.add(kind)
-        for start, end in _pem_spans(window):
+        for start, end in private_key_spans(window):
             spans.append((start, end, _PRIVATE_KEY_KIND, False))
             provider_kinds.add(_PRIVATE_KEY_KIND)
 
@@ -421,47 +460,104 @@ class _JsonBudget:
         self.remaining -= amount
 
 
+def _extend_periodic(text: str, value: str, period: int, end: int) -> int:
+    """Extend a copy of `value` that ends at `end` through further copies on its smallest
+    period, with doubling chunks (O(log run) Python steps, linear character work)."""
+    if period >= len(value):
+        return end
+    unit = value[len(value) - period :]
+    chunk = unit
+    while True:
+        if text.startswith(chunk, end):
+            end += len(chunk)
+            if len(chunk) <= 65_536:
+                chunk += chunk
+        elif len(chunk) > len(unit):
+            chunk = chunk[: len(chunk) // 2]
+        else:
+            return end
+
+
 def _find_all(text: str, needle: _Needle) -> Iterable[tuple[int, int]]:
-    """Non-overlapping occurrences, left to right, each extended through any run of further
-    copies that overlap it on its period (so "abababab" inside "ababababab...ab" is masked
-    whole). Linear: `str.find` is linear in CPython 3.10+, and a periodic run is consumed with
-    doubling chunks, so each character is compared a bounded number of times."""
+    """Every occurrence, overlapping ones included, as merged spans (R2-13).
+
+    A copy is extended through further copies on its smallest period; then a copy that starts
+    inside the span and ends past it (an overlap on a longer period) extends it again. Linear:
+    `str.find` is linear in CPython 3.10+; by the Fine-Wilf theorem an off-period overlap moves
+    the end by more than half the value's length, so each search pays for itself."""
     value = needle.text
     size = len(value)
-    pos = 0
-    while True:
-        start = text.find(value, pos)
-        if start < 0:
-            return
+    start = text.find(value)
+    while start >= 0:
         end = start + size
-        if needle.period < size:
-            unit = value[size - needle.period :]
-            chunk = unit
-            while True:
-                if text.startswith(chunk, end):
-                    end += len(chunk)
-                    if len(chunk) <= 65_536:
-                        chunk += chunk
-                elif len(chunk) > len(unit):
-                    chunk = chunk[: len(chunk) // 2]
-                else:
-                    break
+        while True:
+            end = _extend_periodic(text, value, needle.period, end)
+            following = text.find(value, end - size + 1)
+            if 0 <= following < end:
+                end = following + size
+                continue
+            break
         yield start, end
-        pos = end
+        start = following
 
 
-def _pem_spans(text: str) -> Iterable[tuple[int, int]]:
-    """Private-key blocks: BEGIN line to END line; a missing END masks to the end (fail closed).
-    Each character is scanned at most twice, so a flood of BEGIN lines stays linear."""
+def private_key_spans(text: str) -> Iterable[tuple[int, int]]:
+    """Private-key spans, fail closed wherever the text was cut (R2-09; see `_PEM_BEGIN`):
+    BEGIN to END; BEGIN to the end of the input; the start of the input (or the end of the
+    previous block) to an END that has no BEGIN before it. The next BEGIN and END matches are
+    kept and searched again only once `pos` passes them, so each scans the input once."""
     pos = 0
-    while True:
-        begin = _PEM_BEGIN.search(text, pos)
-        if begin is None:
-            return
-        end_match = _PEM_END.search(text, begin.end())
-        end = len(text) if end_match is None else end_match.end()
-        yield begin.start(), end
+    begin = _PEM_BEGIN.search(text)
+    end = _PEM_END.search(text)
+    while begin is not None or end is not None:
+        if begin is not None and (end is None or begin.start() < end.start()):
+            closing = end if end is not None and end.start() >= begin.end() else None
+            if closing is None:
+                closing = _PEM_END.search(text, begin.end())
+            stop = len(text) if closing is None else closing.end()
+            yield begin.start(), stop
+        else:
+            assert end is not None
+            stop = end.end()
+            yield pos, stop
+        pos = stop
+        # Search again 5 characters back: a BEGIN or END may share the closing dashes of the
+        # previous armour line ("...KEY-----BEGIN ..."). Every match is longer than 5
+        # characters, so each step still moves `pos` forward.
+        if begin is not None and begin.start() < pos:
+            begin = _PEM_BEGIN.search(text, max(pos - 5, 0))
+        if end is not None and end.start() < pos:
+            end = _PEM_END.search(text, max(pos - 5, 0))
+
+
+def close_private_key_blocks(text: str) -> str:
+    """Replace every private-key block by stand-in armour, line for line, before the text is
+    cut into pages or into a head and a tail (R2-09: redact before cutting; L20).
+
+    The first line of a block, and every later line of it at least as long as the stand-in
+    (every key body line is: 64 characters or more), becomes `PRIVATE_KEY_STANDIN`; a shorter
+    line of the block becomes empty. The text before the block on its first line and after it
+    on its last line is kept, and so is the number of lines. So no line of the result holds key
+    material, each stand-in is a complete BEGIN ... END block, and whichever lines a cut keeps,
+    the redactor that runs afterwards masks them and reports the `private_key` fact when the
+    cut text overlaps key lines. The result is at most one stand-in longer per block than the
+    input. Text without private-key armour is returned unchanged. Linear in the input."""
+    pieces: list[str] = []
+    pos = 0
+    for start, end in private_key_spans(text):
+        pieces.append(text[pos:start])
+        lines = text[start:end].split("\n")
+        pieces.append(
+            "\n".join(
+                PRIVATE_KEY_STANDIN if i == 0 or len(line) >= len(PRIVATE_KEY_STANDIN) else ""
+                for i, line in enumerate(lines)
+            )
+        )
         pos = end
+    if not pieces:
+        return text
+    pieces.append(text[pos:])
+    return "".join(pieces)
 
 
 def _assemble(
