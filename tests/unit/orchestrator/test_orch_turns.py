@@ -170,6 +170,23 @@ def test_max_tokens_turn_fails_its_tool_call_never_runs_and_the_loop_continues(t
     assert h.requests()[0]["messages"] == h.requests()[1]["messages"]
 
 
+def test_an_empty_end_turn_after_tool_results_is_one_bounded_reprompt(tmp_path):
+    """09 §3: an empty `end_turn` right after tool results gets one bounded re-prompt. No text
+    may follow `tool_result` blocks (L43), so the same conversation is re-sent unchanged."""
+    h = make_harness(tmp_path)
+    script = Script()
+    script.turn(("read_work_item", {"part": "excerpt"}))
+    script.raw(ScriptedTurn(content=(), stop_reason="end_turn"))
+    script.turn(("repo_read", {"path": SOURCE_PATH}))
+    script.turn(("write_new_test", {"path": "tests/test_sentinel_touching.py",
+                                    "content": __import__("orch_harness").TEST_CONTENT}))
+    script.turn(("finish_state", __import__("orch_harness").finish_reproduced()))
+    fix_turns(script)
+    run_id, outcome = h.run(script)
+    assert outcome is Outcome.FIXED
+    assert h.requests()[1]["messages"] == h.requests()[2]["messages"]
+
+
 def test_context_overflow_on_the_last_attempt_ends_budget_exhausted(tmp_path):
     h = make_harness(tmp_path)
     script = Script()

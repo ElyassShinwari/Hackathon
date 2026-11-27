@@ -625,7 +625,8 @@ def make_settings(tmp: Path) -> Any:
 
 def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float = 2.0,
                  loop: Any = None, run_usd: Decimal | None = None,
-                 forge_is_local: bool = True) -> Harness:
+                 forge_is_local: bool = True, sandbox_class: Any = None,
+                 repo_tools_factory: Any = None) -> Harness:
     settings = make_settings(tmp)
     secret = "registered-" + secrets.token_hex(16)
     writer = make_writer(settings.data_dir, key=new_key(), redactor=SinkRedactor(secret))
@@ -633,7 +634,7 @@ def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float
     issuer = PermitIssuer()
     repo = Repo()
     workspace = FakeWorkspace(repo)
-    sandbox = FakeSandbox(repo, issuer)
+    sandbox = (sandbox_class or FakeSandbox)(repo, issuer)
     forge = FakeForge(issuer, writer, tmp)
     table = RunTable()
     write_policy = ChangeSetWritePolicy.from_settings(settings)
@@ -659,6 +660,11 @@ def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float
         ToolName.EDIT_SOURCE: WriteTool(ToolName.EDIT_SOURCE, proxy),
         ToolName.RUN_TESTS: RunTestsTool(ToolName.RUN_TESTS, proxy),
     }
+    workspace_used: Any = workspace
+    if repo_tools_factory is not None:
+        real_tools, workspace_used = repo_tools_factory(settings=settings, engine=engine,
+                                                        sandbox=sandbox, issuer=issuer, tmp=tmp)
+        tools.update(real_tools)
     gate = ToolGate(events=writer, permits=issuer, kill_flag=flag, state_store=store,
                     stop_file=settings.stop_file, budget=ledger, run_hooks=table,
                     sandbox=sandbox, tools=tools, engine=engine, redactor=redactor)
@@ -687,7 +693,7 @@ def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float
                                           sandbox=sandbox, flag=flag, tmp=tmp)
     orch = Orchestrator(
         config=config, table=table, events=writer, index=writer.index, state_store=store,
-        kill_flag=flag, gate=gate, sandbox=sandbox, forge=forge, workspace=workspace,
+        kill_flag=flag, gate=gate, sandbox=sandbox, forge=forge, workspace=workspace_used,
         write_policy=write_policy, redactor=redactor, ledger_reader=writer.index,
         llm_factory=llm_factory, register_budget=register_budget, kill_switch=kill_switch)
     h = Harness(tmp=tmp, settings=settings, writer=writer, store=store, issuer=issuer, repo=repo,
