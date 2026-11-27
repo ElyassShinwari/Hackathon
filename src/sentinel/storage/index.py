@@ -15,6 +15,7 @@ record has fields that no event carries, so the contract has no other way to per
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sentinel.domain.common import utc_now
@@ -34,6 +35,10 @@ LEDGER_EVENT_STATUS: dict[EventType, LedgerStatus] = {
 }
 
 
+#: (trace_id, seq, hash, final, rebuilt) -> the keyed anchor seal (`Chain.anchor_mac`).
+AnchorSeal = Callable[[str, int, "str | None", bool, bool], str]
+
+
 def trace_id_of(event: Event) -> str:
     return "system" if event.run_id is None else event.run_id
 
@@ -49,8 +54,12 @@ def apply_event(
     offset: int,
     length: int,
     rebuilt: bool = False,
+    seal: AnchorSeal | None = None,
 ) -> None:
-    """Index one event and update its projections. Call inside a transaction."""
+    """Index one event and update its projections. Call inside a transaction.
+
+    `seal` is the writer's keyed anchor seal (14 L184). Without it the row's `mac` is cleared,
+    so an anchor moved by code that does not hold the key never carries a valid seal."""
     trace_id = trace_id_of(event)
     conn.execute(
         "INSERT INTO traces (trace_id, scope, run_id, seq, hash, final, rebuilt, updated_at) "
@@ -113,6 +122,13 @@ def apply_event(
         "WHERE trace_id = ?",
         (event.seq, event.hash, int(event.type is EventType.TRACE_CLOSED), _now(), trace_id),
     )
+    mac: str | None = None
+    if seal is not None:
+        row = conn.execute(
+            "SELECT seq, hash, final, rebuilt FROM traces WHERE trace_id = ?", (trace_id,)
+        ).fetchone()
+        mac = seal(trace_id, int(row[0]), row[1], bool(row[2]), bool(row[3]))
+    conn.execute("UPDATE traces SET mac = ? WHERE trace_id = ?", (mac, trace_id))
 
 
 def delete_trace_rows(conn: sqlite3.Connection, trace_id: str) -> None:

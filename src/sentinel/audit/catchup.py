@@ -7,6 +7,11 @@
   deleted and rebuilt from the file and flagged `rebuilt` (an anchor check then reads REBUILT,
   never MATCH). If SQLite is *ahead* of the file, the file was cut or replaced: nothing is
   rewritten and the defect is reported, so the anchor still fails a check.
+- The anchor seal (14 L184; P2-12b C-01). With the writer's `seal`, a row whose `mac` is present
+  but wrong was changed without the key: it is left exactly as it is (`anchor_tampered`), so
+  `trace verify` still fails it, and the writer refuses to write to that trace. A row with no
+  `mac` (written before schema 2, or cleared) is rebuilt from the file and flagged REBUILT: it is
+  never promoted to an independent anchor.
 - The report types returned by `EventWriter.catch_up` and `EventWriter.rebuild_index`, which the
   startup reconciler (P2-16 / P2-08, `startup.reconciled`) calls.
 
@@ -17,6 +22,7 @@ dropped when the next line has the same `seq`.
 
 from __future__ import annotations
 
+import hmac
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,9 +30,9 @@ from typing import Literal
 
 from sentinel.domain.events import Event
 from sentinel.storage.db import Database
-from sentinel.storage.index import apply_event, delete_trace_rows, trace_id_of
+from sentinel.storage.index import AnchorSeal, apply_event, delete_trace_rows, trace_id_of
 
-Action = Literal["none", "replayed", "rebuilt", "anchor_ahead"]
+Action = Literal["none", "replayed", "rebuilt", "anchor_ahead", "anchor_tampered"]
 
 
 class TraceDefect(Exception):
@@ -126,14 +132,21 @@ def _read_events(path: Path, offset: int) -> list[tuple[Event, int, int]]:
 
 
 def _replay(
-    db: Database, path: Path, trace_id: str, offset: int, last_seq: int, *, rebuilt: bool
+    db: Database,
+    path: Path,
+    trace_id: str,
+    offset: int,
+    last_seq: int,
+    *,
+    rebuilt: bool,
+    seal: AnchorSeal | None = None,
 ) -> int:
     events = _read_events(path, offset)
     with db.transaction() as conn:
         for event, off, length in events:
             if trace_id_of(event) != trace_id or event.seq != last_seq + 1:
                 raise TraceDefect(f"event seq {event.seq} does not follow seq {last_seq}")
-            apply_event(conn, event, offset=off, length=length, rebuilt=rebuilt)
+            apply_event(conn, event, offset=off, length=length, rebuilt=rebuilt, seal=seal)
             last_seq = event.seq
     return len(events)
 
@@ -147,17 +160,24 @@ def reconcile_trace(
     *,
     force_rebuild: bool = False,
     verify: bool = False,
+    seal: AnchorSeal | None = None,
 ) -> tuple[Action, int]:
     """Bring the SQLite rows of one trace in line with its file. Hold the trace lock.
 
     `head_seq` and `head_hash` are the head of the file's last complete line. `verify` also checks
     that the event rows are complete when the anchor already matches (startup; the write path
-    only compares the anchor).
+    only compares the anchor). `seal` is the writer's keyed anchor seal (module docstring).
     """
     conn = db.connection()
     row = conn.execute("SELECT * FROM traces WHERE trace_id = ?", (trace_id,)).fetchone()
     if row is not None and row["seq"] > head_seq:
         return "anchor_ahead", 0
+    if row is not None and seal is not None and not force_rebuild:
+        expected = seal(trace_id, row["seq"], row["hash"], bool(row["final"]), bool(row["rebuilt"]))
+        if row["mac"] is None:
+            force_rebuild = True  # unsealed: rebuilt from the file, flagged REBUILT
+        elif not hmac.compare_digest(str(row["mac"]), expected):
+            return "anchor_tampered", 0
     if (
         not force_rebuild
         and row is not None
@@ -177,12 +197,12 @@ def reconcile_trace(
                 (trace_id, row["seq"]),
             ).fetchone()
             offset = last["offset"] + last["length"]
-        replayed = _replay(db, path, trace_id, offset, row["seq"], rebuilt=False)
+        replayed = _replay(db, path, trace_id, offset, row["seq"], rebuilt=False, seal=seal)
         action: Action = "replayed"
     else:
         with db.transaction() as tx:
             delete_trace_rows(tx, trace_id)
-        replayed = _replay(db, path, trace_id, 0, 0, rebuilt=True)
+        replayed = _replay(db, path, trace_id, 0, 0, rebuilt=True, seal=seal)
         action = "rebuilt"
     after = conn.execute("SELECT seq, hash FROM traces WHERE trace_id = ?", (trace_id,)).fetchone()
     if head_seq > 0 and (after is None or after["seq"] != head_seq or after["hash"] != head_hash):

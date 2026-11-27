@@ -796,7 +796,12 @@ class KillPath:
                 outcome.record_persisted = True
                 at = outcome.ms_after_request(late.persisted_mono_ns)
                 outcome.steps["record_persisted"].detail += f"; record persisted late, at {at} ms"
-        text = render_report(outcome)
+        # The system-trace head after this kill's own records, read on the ordered writer thread
+        # (so it follows them) and bounded like every later write: an anchor that
+        # `trace verify --system` checks (14 L184; P2-12b C-02). Unknown is said, never guessed.
+        head_job = self._writer.submit(lambda: self._event_sink.head(EventScope.SYSTEM))
+        system_head = head_job.result if self._wait(head_job, budget_end) else None
+        text = render_report(outcome, system_head=system_head)
         path: Path | None = None
         try:
             path = write_report_file(self._report_dir, text)
@@ -863,8 +868,28 @@ def measured_how(outcome: KillOutcome) -> str:
     )
 
 
-def render_report(outcome: KillOutcome) -> str:
-    """The plain-text CANCELLED kill report (02 §5: latency, interrupted work, side effects)."""
+def system_head_line(head: object) -> str:
+    """The report line that anchors the system trace's head (14 L184; P2-12b C-02).
+
+    `head` is the sink's `TraceHead` for the system trace, read after this kill's records; the
+    hash is the event's own HMAC chain hash, so `trace verify --system` can check that the head
+    is an event of the system trace. Anything else is reported as unknown."""
+    seq = getattr(head, "seq", None)
+    digest = getattr(head, "hash", None)
+    if (
+        isinstance(seq, int)
+        and seq > 0
+        and isinstance(digest, str)
+        and len(digest) == 64
+        and all(c in "0123456789abcdef" for c in digest)
+    ):
+        return f"system trace head: seq {seq} hash {digest}"
+    return "system trace head: unknown (not read within the bound)"
+
+
+def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
+    """The plain-text CANCELLED kill report (02 §5: latency, interrupted work, side effects),
+    with the system-trace head as an anchor for `trace verify --system` (14 L184)."""
     request = outcome.request
     lines = [
         "SENTINEL kill report (v0)",
@@ -875,6 +900,7 @@ def render_report(outcome: KillOutcome) -> str:
         f"requested at: {ns_to_datetime(request.requested_at_ns).isoformat()} "
         f"(from {request.time_source})",
         f"measured how: {measured_how(outcome)}",
+        system_head_line(system_head),
         "",
         "runs:",
     ]

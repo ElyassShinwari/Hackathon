@@ -9,8 +9,10 @@ database reopens itself if its file was deleted or replaced (the rebuild path, J
 Tables (`PRAGMA user_version` is the schema version):
 
 - `traces`: one row per trace: the head anchor (`seq`, `hash`), `final` (closed at a terminal
-  state, 03 §4) and `rebuilt` (the row was rebuilt from the JSONL, so an anchor check must say
-  REBUILT, never MATCH; 14 L184).
+  state, 03 §4), `rebuilt` (the row was rebuilt from the JSONL, so an anchor check must say
+  REBUILT, never MATCH; 14 L184) and `mac`, the keyed seal of those four values written by the
+  event writer (`Chain.anchor_mac`; schema 2, P2-12b C-01). A row without a valid `mac` is not
+  evidence: `trace verify` reports it as MISMATCH.
 - `events`: the index of every event: where its line sits in the JSONL file (offset, length).
 - `runs`: the Run record as saved by the orchestrator (the contract's `Run`).
 - `evidence`: projection of `evidence.recorded` events (14 L78).
@@ -32,7 +34,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 
 _SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS traces (
@@ -43,7 +45,8 @@ CREATE TABLE IF NOT EXISTS traces (
     hash       TEXT,
     final      INTEGER NOT NULL DEFAULT 0,
     rebuilt    INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    mac        TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     trace_id TEXT NOT NULL REFERENCES traces (trace_id),
@@ -175,6 +178,11 @@ class Database:
                 for statement in _SCHEMA.split(";"):
                     if statement.strip():
                         conn.execute(statement)
+                # Schema 1 -> 2: the anchor seal. Old rows keep a NULL seal; the writer rebuilds
+                # such a trace's rows (flagged REBUILT) before it next writes to it.
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(traces)")}
+                if "mac" not in columns:
+                    conn.execute("ALTER TABLE traces ADD COLUMN mac TEXT")
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             except BaseException:
                 conn.execute("ROLLBACK")

@@ -21,9 +21,14 @@ and the caller (the gate) does not run the action (fail closed; K14). Error clas
     no_such_trace      `close_run` for a run with no trace
     trace_corrupt      the last complete line of the trace is not a valid event, or the index
                        cannot be made consistent with the file
-    anchor_mismatch    SQLite is ahead of the file: the file was cut or replaced
+    anchor_mismatch    SQLite is ahead of the file (the file was cut or replaced), or the anchor
+                       row's keyed seal does not verify (the row was changed without the key)
     lock_timeout       the trace lock was not obtained in time (16 L-J22)
     disk_full, io_error, db_error, internal_error, blob_not_text, invalid_blob
+
+Every SQLite anchor row the writer moves carries a keyed seal, `Chain.anchor_mac` over the trace
+ID, the head, `final` and `rebuilt` (14 L184; P2-12b C-01), so `trace verify` can tell a row it
+wrote from one written without the key.
 
 A torn last line (a crash mid-append) was never acknowledged. It stays in place; the next write
 appends a `trace.torn_tail` marker on a new line, then the event (14 L83, L183; 16 L-I24).
@@ -479,22 +484,44 @@ class EventWriter:
         try:
             with self.database.transaction() as conn:
                 for p in pending:
-                    apply_event(conn, p.event, offset=p.offset, length=len(p.line))
+                    apply_event(conn, p.event, offset=p.offset, length=len(p.line), seal=self._seal)
         except Exception:
             log.error("event index update failed; the JSONL is intact and will be replayed")
+
+    def _seal(
+        self, trace_id: str, seq: int, head_hash: str | None, final: bool, rebuilt: bool
+    ) -> str:
+        return self._chain.anchor_mac(trace_id, seq, head_hash, final, rebuilt)
 
     def _sync_index(self, trace_id: str, path: Any, head_seq: int, head_hash: str | None) -> None:
         row = (
             self.database.connection()
-            .execute("SELECT seq, hash FROM traces WHERE trace_id = ?", (trace_id,))
+            .execute(
+                "SELECT seq, hash, final, rebuilt, mac FROM traces WHERE trace_id = ?",
+                (trace_id,),
+            )
             .fetchone()
         )
         if row is None and head_seq == 0:
             return
-        if row is not None and row["seq"] == head_seq and row["hash"] == head_hash:
+        if (
+            row is not None
+            and row["seq"] == head_seq
+            and row["hash"] == head_hash
+            and self._chain.anchor_ok(
+                trace_id,
+                row["seq"],
+                row["hash"],
+                bool(row["final"]),
+                bool(row["rebuilt"]),
+                row["mac"],
+            )
+        ):
             return
-        action, _ = reconcile_trace(self.database, path, trace_id, head_seq, head_hash)
-        if action == "anchor_ahead":
+        action, _ = reconcile_trace(
+            self.database, path, trace_id, head_seq, head_hash, seal=self._seal
+        )
+        if action in ("anchor_ahead", "anchor_tampered"):
             raise _Refused("anchor_mismatch")
 
     def _catch_up_trace(self, trace_id: str, force_rebuild: bool) -> TraceCatchUp:
@@ -513,15 +540,25 @@ class EventWriter:
                 head_hash,
                 force_rebuild=force_rebuild,
                 verify=True,
+                seal=self._seal,
             )
             if action == "anchor_ahead":
                 defects.append("the SQLite anchor is ahead of the file: the file was cut")
+            elif action == "anchor_tampered":
+                defects.append(
+                    "the SQLite anchor's keyed seal does not verify: the row was changed "
+                    "without the key; it is kept as evidence"
+                )
             torn: TornTail | None = None
             if tail.torn_bytes:
                 line_number = count_newlines(path, tail.size - tail.torn_bytes) + 1
                 marker_seq: int | None = None
                 closed = head is not None and head.type is EventType.TRACE_CLOSED
-                if head is not None and not closed and action != "anchor_ahead":
+                if (
+                    head is not None
+                    and not closed
+                    and action not in ("anchor_ahead", "anchor_tampered")
+                ):
                     marker, _ = self._append_locked(trace_id, path, None)
                     marker_seq = None if marker is None else marker.seq
                 torn = TornTail(line_number, tail.torn_bytes, marker_seq)

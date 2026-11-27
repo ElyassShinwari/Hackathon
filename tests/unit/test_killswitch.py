@@ -868,3 +868,60 @@ def test_reconcile_startup_reaps_reports_and_fails_closed() -> None:
     assert len(result.in_doubt) == 1 and result.in_doubt[0].status is LedgerStatus.IN_DOUBT
     assert sink.types("system") == [EventType.LEDGER_IN_DOUBT, EventType.STARTUP_RECONCILED]
     assert not result.ok and any("kill record" in e for e in result.errors)
+
+
+# --- P2-12b pass 2, C-02: the kill report anchors the system-trace head (14 L184) ------------------
+
+
+def test_c02_kill_report_carries_the_system_trace_head_and_verify_checks_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pydantic import SecretStr
+
+    from sentinel.audit.verify import verify_trace
+    from sentinel.config import TraceSettings
+
+    key = secrets.token_hex(32)
+    layout = StorageLayout(tmp_path / "data")
+    writer = EventWriter(layout=layout, audit_key=key, redactor=str)
+    switch = KillSwitch(
+        stop_file=tmp_path / "data" / "STOP",
+        state_store=writer.state_store,
+        event_sink=writer,
+        label_killer=FakeLabelKiller(),
+        ledger_reader=writer.index,
+        report_dir=tmp_path / "data" / "reports",
+        exit_fn=lambda code: None,
+    )
+    switch.start()
+    try:
+        switch.request(KillChannel.CLI, Actor.OPERATOR, "report head")
+        outcome = switch.wait_done(DONE_TIMEOUT_S)
+    finally:
+        switch.shutdown()
+    assert outcome is not None and outcome.report_path is not None
+    text = outcome.report_path.read_text()
+    (line,) = [x for x in text.splitlines() if x.startswith("system trace head: ")]
+    events = [json.loads(x) for x in layout.system_trace_path.read_text().splitlines()]
+    by_seq = {e["seq"]: e for e in events}
+    _, _, _, _, seq, _, digest = line.split(" ")
+    assert by_seq[int(seq)]["hash"] == digest
+    assert by_seq[int(seq)]["type"] == "kill.acknowledged"  # read after this kill's records
+    settings = SimpleNamespace(
+        data_dir=tmp_path / "data", audit_key=SecretStr(key), trace=TraceSettings()
+    )
+    capsys.readouterr()
+    assert verify_trace(settings, None, system=True) == 0
+    assert f"Kill report anchor ({outcome.report_path.name}): MATCH" in capsys.readouterr().out
+    writer.close()
+
+
+def test_c02_kill_report_says_when_the_head_is_unknown(h: Harness) -> None:
+    h.register()
+    h.switch.start()
+    h.switch.request(KillChannel.CLI, Actor.OPERATOR, "test stop")
+    h.assert_invariants()
+    outcome = h.switch.outcome
+    assert outcome is not None
+    # The FakeSink has no head(): the report says so and never makes one up (CL rule 3).
+    assert "system trace head: unknown (not read within the bound)" in outcome.report_text
