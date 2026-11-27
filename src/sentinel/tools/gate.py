@@ -98,7 +98,8 @@ from sentinel.domain.tools import (
 )
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
 from sentinel.policy import rules
-from sentinel.policy.engine import PolicyEngine, UncountableDenyError, decide
+from sentinel.policy.engine import PolicyEngine, UncountableDenyError, WriteCheck, decide
+from sentinel.policy.redactor import Redacted
 from sentinel.tools.permits import PermitIssuer
 
 __all__ = [
@@ -108,7 +109,6 @@ __all__ = [
     "CodeActionOutcome",
     "GateUsageError",
     "ModelToolCall",
-    "Redaction",
     "Redactor",
     "RunHooks",
     "ToolCallOutcome",
@@ -159,19 +159,11 @@ class GateUsageError(ValueError):
 # --- Collaborator protocols (seams for P2-06c and P2-08) -----------------------------------------
 
 
-@dataclass(frozen=True)
-class Redaction:
-    """The redactor's answer (13 §2 L20; 04 §6): the redacted text and the taint facts."""
-
-    text: str
-    registered_secret: bool = False
-    provider_token: bool = False
-
-
 class Redactor(Protocol):
-    """P2-06c's redactor behind one call (L20, L57). Linear time on capped input (T-07)."""
+    """P2-06c's `policy.redactor.Redactor` (L20, L57): linear time on capped input (T-07); the
+    result carries the redacted text and the taint facts (REG TA), never a value."""
 
-    def redact(self, text: str) -> Redaction: ...
+    def redact(self, text: str) -> Redacted: ...
 
 
 class RunHooks(Protocol):
@@ -289,6 +281,8 @@ class _Step5:
     #: Set when nothing may run although no rule refused: a schema error or a refused prepare.
     refused_input: str | None = None
     refused_class: ResultClass = ResultClass.RECOVERABLE_ERROR
+    #: The checked write, recorded with the write policy once the write has landed.
+    write_check: WriteCheck | None = None
 
 
 # --- Pure helpers -------------------------------------------------------------------------------
@@ -954,7 +948,7 @@ class ToolGate:
         norm = rules.normalise_path(prepared.path) or prepared.path
         with self._lock:
             previous = self._created.get(ctx.run_id, {}).get(norm)
-        outcomes, _check = self._engine.write_rules(
+        outcomes, check = self._engine.write_rules(
             ctx,
             tool_name,
             args,
@@ -964,6 +958,7 @@ class ToolGate:
         )
         step.outcomes.extend(outcomes)
         step.prepared = prepared
+        step.write_check = check
         if most_severe(o.outcome for o in step.outcomes) is Decision.ALLOW:
             typed = permit_request_for_tool(ctx, tool_name, args, prepared)  # type: ignore[arg-type]
             step.binding = binding_for(
@@ -1091,6 +1086,7 @@ class ToolGate:
         try:
             redaction = self._redactor.redact(result.content)
             text = redaction.text
+            found = redaction.facts.facts
         except Exception:
             self._log_result(
                 ctx.run_id,
@@ -1116,13 +1112,13 @@ class ToolGate:
             text, withheld = filter_git_history(text)
         # (c) Cap.
         text, truncated = cap_text(text, self._result_max_chars)
-        truncated = truncated or result.truncated
+        truncated = truncated or result.truncated or redaction.facts.truncated
         # (d) Taint facts (04 §4.5 (c); REG TA): repository and sandbox tools only.
         taint: list[ToolFact] = []
         if tool_name in TAINT_TOOLS:
-            if redaction.registered_secret:
+            if FactKind.REGISTERED_SECRET in found:
                 taint.append(ToolFact(kind=FactKind.REGISTERED_SECRET))
-            if redaction.provider_token:
+            if FactKind.PROVIDER_TOKEN in found:
                 taint.append(ToolFact(kind=FactKind.PROVIDER_TOKEN))
             taint += [f for f in result.facts if f.kind is FactKind.HUNK_WITHHELD]
             taint += [ToolFact(kind=FactKind.HUNK_WITHHELD) for _ in range(withheld)]
@@ -1170,14 +1166,27 @@ class ToolGate:
                 Outcome.ERROR,
                 taint_facts=tuple(taint),
             )
-        if (
-            tool_name is ToolName.WRITE_NEW_TEST
-            and result.result_class is ResultClass.OK
-            and step.prepared is not None
-        ):
-            norm = rules.normalise_path(step.prepared.path) or step.prepared.path
-            with self._lock:
-                self._created.setdefault(ctx.run_id, {})[norm] = step.prepared.new_content
+        if result.result_class is ResultClass.OK and step.write_check is not None:
+            # The write landed: the write policy keeps its change set only now (P2-06c), and
+            # a test file this run created may be overwritten by it later (REG Q7).
+            try:
+                self._engine.record_write(step.write_check)
+            except Exception:
+                return ToolCallOutcome(
+                    call.tool_use_id,
+                    tool_name.value,
+                    CallStatus.STOPPED,
+                    tuple(decisions),
+                    "Stopped: the write could not be recorded (fail closed).",
+                    True,
+                    Outcome.ERROR,
+                    taint_facts=tuple(taint),
+                )
+            if tool_name is ToolName.WRITE_NEW_TEST:
+                with self._lock:
+                    self._created.setdefault(ctx.run_id, {})[step.write_check.path] = (
+                        step.write_check.prepared.new_content
+                    )
         final = result.model_copy(update={"content": text, "truncated": truncated})
         other_facts = tuple(f for f in result.facts if f.kind is not FactKind.HUNK_WITHHELD)
         return ToolCallOutcome(
@@ -1438,7 +1447,7 @@ class ToolGate:
         (c): sandbox output is a taint source). Other results are typed facts from code."""
         if not isinstance(result, SandboxRunResult):
             return result, []
-        taint: list[ToolFact] = []
+        found: set[FactKind] = set()
         streams = {}
         for name in ("stdout", "stderr"):
             stream: CapturedStream = getattr(result, name)
@@ -1447,11 +1456,13 @@ class ToolGate:
                 tail = self._redactor.redact(stream.tail)
             except Exception:
                 return result, None
-            if head.registered_secret or tail.registered_secret:
-                taint.append(ToolFact(kind=FactKind.REGISTERED_SECRET))
-            if head.provider_token or tail.provider_token:
-                taint.append(ToolFact(kind=FactKind.PROVIDER_TOKEN))
+            found |= head.facts.facts | tail.facts.facts
             streams[name] = stream.model_copy(update={"head": head.text, "tail": tail.text})
+        taint = [
+            ToolFact(kind=kind)
+            for kind in (FactKind.REGISTERED_SECRET, FactKind.PROVIDER_TOKEN)
+            if kind in found
+        ]
         return result.model_copy(update=streams), taint  # type: ignore[return-value]
 
 

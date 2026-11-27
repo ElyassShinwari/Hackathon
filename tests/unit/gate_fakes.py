@@ -47,7 +47,8 @@ from sentinel.domain.tools import (
     permit_request_for_tool,
 )
 from sentinel.policy.engine import WRITE_RULES_REQUIRED, PolicyEngine, WriteCheck
-from sentinel.tools.gate import Redaction, ToolGate
+from sentinel.policy.redactor import Redacted, RedactionFacts
+from sentinel.tools.gate import ToolGate
 from sentinel.tools.permits import PermitIssuer
 
 RUN_ID = "01JDQ8Z5V3W6X7Y8Z9ABCDEFGH"
@@ -353,6 +354,10 @@ class FakeWritePolicy:
         self.omit: set[str] = set()
         self.raises = False
         self.checks: list[WriteCheck] = []
+        self.recorded: list[WriteCheck] = []
+
+    def record_write(self, check: WriteCheck) -> None:
+        self.recorded.append(check)
 
     def check_write(self, check: WriteCheck) -> list[RuleOutcome]:
         self.checks.append(check)
@@ -372,15 +377,15 @@ class FakeRedactor:
         self.values: list[str] = []
         self.raises = False
 
-    def redact(self, text: str) -> Redaction:
+    def redact(self, text: str) -> Redacted:
         if self.raises:
             raise RuntimeError("redactor failure")
-        hit = False
+        hits = 0
         for value in self.values:
             if value in text:
-                hit = True
+                hits += text.count(value)
                 text = text.replace(value, "[REDACTED:registered]")
-        return Redaction(text=text, registered_secret=hit)
+        return Redacted(text, RedactionFacts(registered_hits=hits))
 
 
 @dataclass
@@ -391,8 +396,8 @@ class World:
     hooks: FakeHooks
     sandbox: FakeSandbox
     issuer: PermitIssuer
-    write_policy: FakeWritePolicy
-    redactor: FakeRedactor
+    write_policy: Any
+    redactor: Any
     kill_flag: KillFlag
     stop_file: Path
     files: dict[str, str] = field(default_factory=dict)
@@ -403,7 +408,9 @@ class World:
     gate: ToolGate | None = None
 
 
-def make_world(tmp_path: Path, **gate_kwargs: Any) -> World:
+def make_world(
+    tmp_path: Path, *, write_policy: Any = None, redactor: Any = None, **gate_kwargs: Any
+) -> World:
     world = World(
         sink=FakeSink(),
         state=FakeStateStore(),
@@ -411,8 +418,8 @@ def make_world(tmp_path: Path, **gate_kwargs: Any) -> World:
         hooks=FakeHooks(),
         sandbox=FakeSandbox(),
         issuer=PermitIssuer(),
-        write_policy=FakeWritePolicy(),
-        redactor=FakeRedactor(),
+        write_policy=write_policy if write_policy is not None else FakeWritePolicy(),
+        redactor=redactor if redactor is not None else FakeRedactor(),
         kill_flag=KillFlag(),
         stop_file=tmp_path / "STOP",
     )

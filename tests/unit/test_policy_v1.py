@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import itertools
+import secrets
 
 import pytest
 from gate_fakes import RUN_ID, ctx, engaged_budget_stop, make_world
@@ -19,7 +20,13 @@ from sentinel.domain.policy import Decision, GateRequest, GateStage, RuleOutcome
 from sentinel.domain.run import Outcome, RunState
 from sentinel.domain.tools import FactKind, PrepareRefused, ResultClass, ToolFact, ToolResult
 from sentinel.policy import rules
-from sentinel.policy.engine import COUNTABLE_IF_MODEL_VALUE, UncountableDenyError, decide
+from sentinel.policy.engine import (
+    COUNTABLE_IF_MODEL_VALUE,
+    ChangeSetWritePolicy,
+    UncountableDenyError,
+    decide,
+)
+from sentinel.policy.redactor import Redactor
 from sentinel.tools.gate import CallStatus, ModelToolCall
 
 
@@ -698,3 +705,52 @@ def test_path_matchers_adapter_is_the_gates_own_matchers(tmp_path) -> None:
     assert matchers.is_test_path("tests/test_a.py") and not matchers.is_test_path("src/a.py")
     spec = rules.PolicyPathMatchers(["spec", "tests"])
     assert spec.is_test_path("spec/helpers.py") and spec.is_test_path("tests/x.py")
+
+
+# --- The real P2-06c write-policy pack and redactor, through the gate (L57, L20) ------------------
+
+
+def test_real_write_pack_escalates_a_new_denylisted_import(tmp_path) -> None:
+    world = make_world(tmp_path, write_policy=ChangeSetWritePolicy())
+    before = world.files["roombook/reservations.py"]
+    args = {
+        "path": "roombook/reservations.py",
+        "old_text": "return a.end > b.start",
+        "new_text": "import subprocess; return a.end > b.start",
+    }
+    turn, call = _one(world, RunState.FIXING, "edit_source", args)
+    assert _decision(call).deciding_rule_ids == {"POL-09"}
+    assert _decision(call).decision is Decision.ESCALATE and turn.end_run is Outcome.ESCALATED
+    assert world.files["roombook/reservations.py"] == before
+
+
+def test_real_write_pack_keeps_only_landed_writes(tmp_path) -> None:
+    policy = ChangeSetWritePolicy()
+    world = make_world(tmp_path, write_policy=policy)
+    content = "def test_overlap():\n    assert False\n"
+    _, call = _one(
+        world,
+        RunState.REPRODUCING,
+        "write_new_test",
+        {"path": "tests/test_sentinel_overlap.py", "content": content},
+    )
+    assert call.status is CallStatus.EXECUTED
+    (change,) = policy.change_set(RUN_ID).changed()
+    assert change.path == "tests/test_sentinel_overlap.py" and change.base is None
+    # A protected path (POL-06, counted) is denied and never enters the change set.
+    world.files[".github/workflows/ci.yml"] = "on: push\n"
+    args = {"path": ".github/workflows/ci.yml", "old_text": "push", "new_text": "pull_request"}
+    _, denied = _one(world, RunState.FIXING, "edit_source", args)
+    assert _decision(denied).deciding_rule_ids == {"POL-06"} and _decision(denied).counted
+    assert [c.path for c in policy.change_set(RUN_ID).changed()] == [change.path]
+
+
+def test_real_redactor_masks_and_records_taint(tmp_path) -> None:
+    secret = secrets.token_hex(20)
+    world = make_world(tmp_path, redactor=Redactor([secret]))
+    world.results[ToolName.REPO_READ] = ToolResult(
+        result_class=ResultClass.OK, content=f"KEY={secret}\n"
+    )
+    _, call = _one(world, RunState.REPRODUCING, "repo_read", {"path": "roombook/x.py"})
+    assert secret not in call.model_text
+    assert [f.kind for f in call.taint_facts] == [FactKind.REGISTERED_SECRET]

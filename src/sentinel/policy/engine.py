@@ -21,6 +21,7 @@ L32, L57, L62, L63; 14 L133, L159, L160, L189.
 from __future__ import annotations
 
 import hashlib
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
@@ -40,10 +41,13 @@ from sentinel.domain.policy import (
 from sentinel.domain.registry import RepoEntry
 from sentinel.domain.tools import EditSourceInput, FactKind, PreparedWrite, RunContext, ToolFact
 from sentinel.policy import rules
+from sentinel.policy.write_rules import DEFAULT_LIMITS, ChangeSet, DiffLimits
+from sentinel.policy.write_rules import check_write as pack_check_write
 
 __all__ = [
     "COUNTABLE_IF_MODEL_VALUE",
     "WRITE_RULES_REQUIRED",
+    "ChangeSetWritePolicy",
     "PolicyEngine",
     "UncountableDenyError",
     "WriteCheck",
@@ -91,6 +95,45 @@ class WritePolicy(Protocol):
     evaluated, ALLOW included (L27). The lead wires P2-06c's pure functions into it."""
 
     def check_write(self, check: WriteCheck) -> Sequence[RuleOutcome]: ...
+
+    def record_write(self, check: WriteCheck) -> None:
+        """Called by the gate once the checked write has landed (the tool returned OK)."""
+        ...
+
+
+class ChangeSetWritePolicy:
+    """The `WritePolicy` over P2-06c's write rules (`policy.write_rules.check_write`, L57).
+
+    One `ChangeSet` per run against the base revision: at gate step 5 the candidate (the change
+    set as it would be after this write) is checked; it is kept only once the write has landed,
+    as P2-06c's `ChangeSet` asks. The first write to a path records its pre-image as the base;
+    a pre-image the gate could not rebuild counts as a new file, which only makes POL-08 and
+    POL-09 stricter. POL-08 counts every changed path (P2-06c's strictest default)."""
+
+    def __init__(self, limits: DiffLimits = DEFAULT_LIMITS) -> None:
+        self._limits = limits
+        self._lock = threading.Lock()
+        self._runs: dict[str, ChangeSet] = {}
+
+    def _candidate(self, check: WriteCheck) -> ChangeSet:
+        with self._lock:
+            current = self._runs.get(check.ctx.run_id, ChangeSet())
+        return current.with_write(
+            check.path, pre_image=check.pre_image, new_content=check.prepared.new_content
+        )
+
+    def check_write(self, check: WriteCheck) -> Sequence[RuleOutcome]:
+        return pack_check_write(self._candidate(check), check.path, self._limits)
+
+    def record_write(self, check: WriteCheck) -> None:
+        candidate = self._candidate(check)
+        with self._lock:
+            self._runs[check.ctx.run_id] = candidate
+
+    def change_set(self, run_id: str) -> ChangeSet:
+        """The run's tool-made change set (for V5 and POL-21, P2-08)."""
+        with self._lock:
+            return self._runs.get(run_id, ChangeSet())
 
 
 def short_reason(decision: Decision, deciding: frozenset[str]) -> str:
@@ -274,6 +317,10 @@ class PolicyEngine:
         )
         outcomes.extend(self._write_pack(check))
         return outcomes, check
+
+    def record_write(self, check: WriteCheck) -> None:
+        """Forward a landed write to the write policy (the gate calls it after the tool's OK)."""
+        self._write_policy.record_write(check)
 
     def _write_pack(self, check: WriteCheck) -> list[RuleOutcome]:
         """Call the pack; fail closed. A rule the pack did not evaluate, or a pack that raises,
