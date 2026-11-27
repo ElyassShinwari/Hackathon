@@ -676,7 +676,10 @@ def test_label_kill_is_retried_once_and_remaining_containers_fail_the_step(h: Ha
     assert len(h.killer.calls) == 2
 
 
-def test_remaining_containers_are_reported(h: Harness) -> None:
+def test_remaining_containers_are_reported(h: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sentinel.killswitch import kill_path
+
+    monkeypatch.setattr(kill_path, "LABEL_KILL_DEADLINE_S", 0.2)  # keep the bounded retry short
     h.killer.remaining = ("deadbeef",)
     h.switch.start()
     h.switch.request(KillChannel.CLI, Actor.OPERATOR, "test stop")
