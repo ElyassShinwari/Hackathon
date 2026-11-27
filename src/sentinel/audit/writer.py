@@ -1,0 +1,529 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""The one write path of the system: `EventSink` (03 §1 item 5, §10; 04 §9; REG J-12).
+
+For each event, in this order: validate against the Event model; redact every string; take the
+trace's lock (in-process and OS level); read the head from the end of the JSONL file; assign
+`seq` and the chain fields; append one canonical JSON line; fsync (14 L83); apply the index, the
+projections and the head to SQLite in one transaction; release the lock; hand the event to the
+in-process bus. The JSONL is authoritative: the head comes from the file, never from SQLite or
+memory, and SQLite is rebuilt from the file whenever it disagrees.
+
+`write` and `put_blob` never raise for a write failure: they return FAILED with an error class,
+and the caller (the gate) does not run the action (fail closed; K14). Error classes:
+
+    invalid_event      the draft fails the Event model, or its projection data is inconsistent
+    use_close_run      `trace.closed` is written only by `close_run`
+    redaction_failed   the redactor raised or returned a non-string
+    redaction_invalid  the redacted draft no longer validates
+    too_large          the event line (or blob) is over the configured maximum
+    trace_closed       the run's trace is closed (14 L184)
+    no_such_trace      `close_run` for a run with no trace
+    trace_corrupt      the last complete line of the trace is not a valid event, or the index
+                       cannot be made consistent with the file
+    anchor_mismatch    SQLite is ahead of the file: the file was cut or replaced
+    lock_timeout       the trace lock was not obtained in time (16 L-J22)
+    disk_full, io_error, db_error, internal_error, blob_not_text, invalid_blob
+
+A torn last line (a crash mid-append) was never acknowledged. It stays in place; the next write
+appends a `trace.torn_tail` marker on a new line, then the event (14 L83, L183; 16 L-I24).
+"""
+
+from __future__ import annotations
+
+import errno
+import logging
+import os
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Final
+
+from pydantic import SecretStr
+
+from sentinel.audit.blobs import _fsync_dir, write_blob
+from sentinel.audit.bus import EventBus
+from sentinel.audit.catchup import (
+    CatchUpReport,
+    TornTail,
+    TraceCatchUp,
+    TraceDefect,
+    reconcile_trace,
+)
+from sentinel.audit.chain import SYSTEM_TRACE_ID, Chain
+from sentinel.audit.tracefile import LockTimeout, TailInfo, count_newlines, scan_tail, trace_lock
+from sentinel.domain.common import Actor, canonical_json_bytes, is_ulid, utc_now
+from sentinel.domain.events import (
+    BlobWriteResult,
+    Event,
+    EventDraft,
+    EventScope,
+    EventType,
+    EvidenceRecordedData,
+    LedgerEventData,
+    Outcome,
+    TraceClosedData,
+    TraceHead,
+    TraceTornTailData,
+    WriteResult,
+    WriteStatus,
+)
+from sentinel.domain.run import RunState
+from sentinel.storage.db import Database
+from sentinel.storage.index import (
+    LEDGER_EVENT_STATUS,
+    SqliteIndex,
+    apply_event,
+    trace_id_of,
+)
+from sentinel.storage.layout import LOCK_SUFFIX, TRACE_SUFFIX, StorageLayout
+from sentinel.storage.state import SqliteStateStore
+
+log = logging.getLogger(__name__)
+
+Redactor = Callable[[str], str]
+
+_PLACEHOLDER_HASH: Final = "0" * 64
+_DEFAULT_MAX_EVENT_BYTES: Final = 1024 * 1024
+_DEFAULT_MAX_BLOB_BYTES: Final = 64 * 1024 * 1024
+_DEFAULT_LOCK_TIMEOUT_S: Final = 10.0
+
+
+class _Refused(Exception):
+    """An event or blob that is refused, with its error class (nothing was written)."""
+
+    def __init__(self, error_class: str) -> None:
+        super().__init__(error_class)
+        self.error_class = error_class
+
+
+@dataclass(frozen=True)
+class _Pending:
+    event: Event
+    line: bytes
+    offset: int
+
+
+def _failed(error_class: str) -> WriteResult:
+    return WriteResult(status=WriteStatus.FAILED, error_class=error_class)
+
+
+def _classify(exc: BaseException) -> str:
+    if isinstance(exc, _Refused):
+        return exc.error_class
+    if isinstance(exc, LockTimeout):
+        return "lock_timeout"
+    if isinstance(exc, OSError):
+        return "disk_full" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "io_error"
+    if isinstance(exc, sqlite3.Error):
+        return "db_error"
+    if isinstance(exc, TraceDefect):
+        return "trace_corrupt"
+    return "internal_error"
+
+
+class EventWriter:
+    """P2-03's `EventSink`. Construct with explicit paths, the audit key and a redactor.
+
+    The redactor takes a string and returns the redacted string (P2-06c in production). There is
+    no default and no pass-through: `redactor=None` raises `TypeError`, and a missing or short
+    audit key raises `ChainKeyError`.
+    """
+
+    def __init__(
+        self,
+        *,
+        layout: StorageLayout,
+        audit_key: SecretStr | bytes | str | None,
+        redactor: Redactor,
+        busy_timeout_s: float = 5.0,
+        max_event_bytes: int = _DEFAULT_MAX_EVENT_BYTES,
+        lock_timeout_s: float = _DEFAULT_LOCK_TIMEOUT_S,
+        max_blob_bytes: int = _DEFAULT_MAX_BLOB_BYTES,
+    ) -> None:
+        if not callable(redactor):
+            raise TypeError("an EventWriter needs a redactor; there is no pass-through (L64)")
+        self._chain = Chain(audit_key)  # raises ChainKeyError: no key, no writer (L82)
+        self._redactor = redactor
+        self.layout = layout
+        self._max_event_bytes = int(max_event_bytes)
+        self._max_blob_bytes = int(max_blob_bytes)
+        self._lock_timeout_s = float(lock_timeout_s)
+        layout.ensure_dirs()
+        self.database = Database(layout.db_path, busy_timeout_s)
+        self.database.connection()  # creates the schema now, so a bad file fails at start
+        self.index = SqliteIndex(self.database, layout)
+        self.state_store = SqliteStateStore(self.database)
+        self.bus = EventBus()
+
+    def __repr__(self) -> str:
+        return f"EventWriter(data_dir={str(self.layout.data_dir)!r})"
+
+    def close(self) -> None:
+        self.database.close()
+
+    # -- EventSink ----------------------------------------------------------------------------
+
+    def write(self, draft: EventDraft) -> WriteResult:
+        try:
+            valid = self._validate(draft)
+            if valid.type is EventType.TRACE_CLOSED:
+                raise _Refused("use_close_run")
+            self._check_projection(valid)
+            redacted = self._redact(valid)
+            trace_id = SYSTEM_TRACE_ID if redacted.run_id is None else redacted.run_id
+            _marker, event = self._append(trace_id, redacted)
+            assert event is not None
+            return WriteResult(status=WriteStatus.PERSISTED, seq=event.seq, hash=event.hash)
+        except Exception as exc:
+            return _failed(_classify(exc))
+
+    def close_run(self, run_id: str, outcome: Outcome) -> WriteResult:
+        try:
+            if not isinstance(run_id, str) or not is_ulid(run_id):
+                raise _Refused("invalid_event")
+            outcome = Outcome(outcome)
+
+            def make(head_seq: int) -> EventDraft:
+                return EventDraft(
+                    scope=EventScope.RUN,
+                    run_id=run_id,
+                    type=EventType.TRACE_CLOSED,
+                    state=RunState.ENDED,
+                    actor=Actor.SYSTEM,
+                    summary=f"trace closed at {outcome.value}",
+                    data=TraceClosedData(final_seq=max(head_seq, 1), outcome=outcome).model_dump(
+                        mode="json"
+                    ),
+                )
+
+            _marker, event = self._append(run_id, make, must_exist=True)
+            assert event is not None
+            return WriteResult(status=WriteStatus.PERSISTED, seq=event.seq, hash=event.hash)
+        except Exception as exc:
+            return _failed(_classify(exc))
+
+    def put_blob(self, data: bytes) -> BlobWriteResult:
+        try:
+            if not isinstance(data, bytes | bytearray):
+                raise _Refused("invalid_blob")
+            if len(data) > self._max_blob_bytes:
+                raise _Refused("too_large")
+            try:
+                text = bytes(data).decode("utf-8")
+            except UnicodeDecodeError:
+                raise _Refused("blob_not_text") from None
+            redacted = self._redact_str(text).encode("utf-8")
+            sha = write_blob(self.layout, redacted)
+            return BlobWriteResult(status=WriteStatus.PERSISTED, sha256=sha)
+        except Exception as exc:
+            return BlobWriteResult(status=WriteStatus.FAILED, error_class=_classify(exc))
+
+    def head(self, scope: EventScope, run_id: str | None = None) -> TraceHead:
+        """The head of the trace as the JSONL file has it (the authoritative one)."""
+        trace_id = self._trace_id_for(scope, run_id)
+        tail = scan_tail(self.layout.trace_path(trace_id))
+        event = self._parse_head(trace_id, tail)
+        return TraceHead(
+            scope=scope,
+            run_id=run_id,
+            seq=0 if event is None else event.seq,
+            hash=None if event is None else event.hash,
+            final=event is not None and event.type is EventType.TRACE_CLOSED,
+        )
+
+    # -- recovery -----------------------------------------------------------------------------
+
+    def catch_up(self, *, force_rebuild: bool = False) -> CatchUpReport:
+        """Startup recovery over every trace: replay what SQLite lacks, rebuild what disagrees,
+        and mark a torn last line with a `trace.torn_tail` event. The torn line is reported in
+        the return value and left in place. The startup reconciler calls this."""
+        results: list[TraceCatchUp] = []
+        seen: set[str] = set()
+        for trace_id in self._trace_ids_on_disk():
+            seen.add(trace_id)
+            try:
+                results.append(self._catch_up_trace(trace_id, force_rebuild))
+            except Exception as exc:
+                results.append(
+                    TraceCatchUp(trace_id, "none", defects=(f"catch-up failed: {_classify(exc)}",))
+                )
+        rows = self.database.connection().execute("SELECT trace_id FROM traces").fetchall()
+        for row in rows:
+            if row["trace_id"] not in seen:
+                results.append(
+                    TraceCatchUp(
+                        row["trace_id"], "anchor_ahead", defects=("trace file is missing",)
+                    )
+                )
+        return CatchUpReport(tuple(results))
+
+    def rebuild_index(self) -> CatchUpReport:
+        """Rebuild every trace's index rows and projections from the JSONL files (J-12). The kill
+        record, the budget stop, day spend and saved runs are primary state and are kept."""
+        return self.catch_up(force_rebuild=True)
+
+    # -- internals ----------------------------------------------------------------------------
+
+    @staticmethod
+    def _trace_id_for(scope: EventScope, run_id: str | None) -> str:
+        if scope is EventScope.SYSTEM:
+            if run_id is not None:
+                raise ValueError("the system trace has no run_id")
+            return SYSTEM_TRACE_ID
+        if run_id is None or not is_ulid(run_id):
+            raise ValueError("a run trace needs a run ULID")
+        return run_id
+
+    def _trace_ids_on_disk(self) -> list[str]:
+        ids = []
+        if self.layout.system_trace_path.exists():
+            ids.append(SYSTEM_TRACE_ID)
+        for path in sorted(self.layout.runs_dir.glob(f"*{TRACE_SUFFIX}")):
+            if is_ulid(path.stem):
+                ids.append(path.stem)
+        return ids
+
+    def _lock_path(self, trace_id: str) -> Any:
+        path = self.layout.trace_path(trace_id)
+        return path.with_name(path.name + LOCK_SUFFIX)
+
+    @staticmethod
+    def _validate(draft: EventDraft) -> EventDraft:
+        if not isinstance(draft, EventDraft):
+            raise _Refused("invalid_event")
+        try:
+            # Re-validate from the dump: a draft's `data` dict can be mutated after construction.
+            return EventDraft.model_validate(draft.model_dump(mode="json"))
+        except Exception:
+            raise _Refused("invalid_event") from None
+
+    @staticmethod
+    def _check_projection(draft: EventDraft) -> None:
+        payload = draft.payload()
+        if isinstance(payload, EvidenceRecordedData):
+            if draft.run_id is None or payload.evidence.run_id != draft.run_id:
+                raise _Refused("invalid_event")
+        elif isinstance(payload, LedgerEventData):
+            if LEDGER_EVENT_STATUS[draft.type] is not payload.entry.status:
+                raise _Refused("invalid_event")
+            if draft.run_id is not None and payload.entry.run_id != draft.run_id:
+                raise _Refused("invalid_event")
+
+    def _redact_str(self, value: str) -> str:
+        try:
+            out = self._redactor(value)
+        except Exception:
+            raise _Refused("redaction_failed") from None
+        if not isinstance(out, str):
+            raise _Refused("redaction_failed")
+        return out
+
+    def _redact_value(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self._redact_str(value)
+        if isinstance(value, list):
+            return [self._redact_value(item) for item in value]
+        if isinstance(value, dict):
+            return {self._redact_str(k): self._redact_value(v) for k, v in value.items()}
+        return value
+
+    def _redact(self, draft: EventDraft) -> EventDraft:
+        """Redact the summary and every string in `data`, then validate again (L20, L64)."""
+        fields = draft.model_dump(mode="json")
+        fields["summary"] = self._redact_str(fields["summary"])
+        fields["data"] = self._redact_value(fields["data"])
+        if draft.type is EventType.RUN_CREATED:
+            # P2-03 fills the key fingerprint (14 L185); the caller's value is replaced.
+            fields["data"]["key_fingerprint"] = self._chain.fingerprint()
+        try:
+            redacted = EventDraft.model_validate(fields)
+            self._check_projection(redacted)
+        except _Refused:
+            raise
+        except Exception:
+            raise _Refused("redaction_invalid") from None
+        return redacted
+
+    def _parse_head(self, trace_id: str, tail: TailInfo) -> Event | None:
+        if tail.last_line is None:
+            return None
+        try:
+            event = Event.model_validate_json(tail.last_line)
+        except ValueError:
+            raise _Refused("trace_corrupt") from None
+        if trace_id_of(event) != trace_id:
+            raise _Refused("trace_corrupt")
+        return event
+
+    def _make(
+        self, trace_id: str, seq: int, prev_hash: str, draft: EventDraft
+    ) -> tuple[Event, bytes]:
+        fields = draft.model_dump(mode="json")
+        fields.update(v=1, seq=seq, ts=utc_now(), prev_hash=prev_hash, hash=_PLACEHOLDER_HASH)
+        try:
+            event = Event.model_validate(fields)
+        except ValueError:
+            raise _Refused("invalid_event") from None
+        dumped = event.model_dump(mode="json")
+        digest = self._chain.hash_fields(dumped)
+        dumped["hash"] = digest
+        line = canonical_json_bytes(dumped) + b"\n"
+        if len(line) > self._max_event_bytes:
+            raise _Refused("too_large")
+        return event.model_copy(update={"hash": digest}), line
+
+    def _write_bytes(self, fd: int, data: bytes) -> None:
+        """Append `data` completely. A seam for the disk-full fault in tests."""
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+
+    def _torn_marker(self, path: Any, tail: TailInfo, head: Event) -> EventDraft:
+        line_number = count_newlines(path, tail.size - tail.torn_bytes) + 1
+        return EventDraft(
+            scope=head.scope,
+            run_id=head.run_id,
+            type=EventType.TRACE_TORN_TAIL,
+            state=head.state,
+            actor=Actor.SYSTEM,
+            summary="a torn last line was kept in place; this marker follows it",
+            data=TraceTornTailData(
+                torn_line_number=line_number, torn_bytes=tail.torn_bytes
+            ).model_dump(mode="json"),
+        )
+
+    def _append(
+        self,
+        trace_id: str,
+        draft: EventDraft | Callable[[int], EventDraft] | None,
+        *,
+        must_exist: bool = False,
+    ) -> tuple[Event | None, Event | None]:
+        path = self.layout.trace_path(trace_id)
+        with trace_lock(self._lock_path(trace_id), self._lock_timeout_s):
+            return self._append_locked(trace_id, path, draft, must_exist=must_exist)
+
+    def _append_locked(
+        self,
+        trace_id: str,
+        path: Any,
+        draft: EventDraft | Callable[[int], EventDraft] | None,
+        *,
+        must_exist: bool = False,
+    ) -> tuple[Event | None, Event | None]:
+        """With the trace lock held: append the torn-tail marker (if the file ends in a partial
+        line) and then `draft`. Returns (marker event, draft event); either may be None."""
+        tail = scan_tail(path)
+        head = self._parse_head(trace_id, tail)
+        if head is not None and head.type is EventType.TRACE_CLOSED:
+            raise _Refused("trace_closed")
+        if must_exist and head is None:
+            raise _Refused("no_such_trace")
+        head_seq = 0 if head is None else head.seq
+        head_hash = self._chain.genesis(trace_id) if head is None else head.hash
+        self._sync_index(trace_id, path, head_seq, None if head is None else head.hash)
+
+        pending: list[_Pending] = []
+        marker: Event | None = None
+        prefix = b""
+        offset = tail.size
+        if tail.torn_bytes:
+            prefix = b"\n"  # ends the torn line; its own bytes are never touched
+            offset += 1
+            if head is not None:
+                marker_draft = self._torn_marker(path, tail, head)
+                marker, m_line = self._make(trace_id, head_seq + 1, head_hash, marker_draft)
+                pending.append(_Pending(marker, m_line, offset))
+                offset += len(m_line)
+                head_seq, head_hash = marker.seq, marker.hash
+        event: Event | None = None
+        if draft is not None:
+            real = draft(head_seq) if callable(draft) else draft
+            event, line = self._make(trace_id, head_seq + 1, head_hash, real)
+            pending.append(_Pending(event, line, offset))
+        if not pending:
+            # Only a torn tail on a run trace with no valid event can land here: nothing can
+            # mark it, and the file is left exactly as it is.
+            return None, None
+        self._append_durably(path, prefix + b"".join(p.line for p in pending), tail.size)
+        self._index(pending)
+        for p in pending:
+            self.bus.publish(p.event)
+        return marker, event
+
+    def _append_durably(self, path: Any, payload: bytes, size_before: int) -> None:
+        existed = path.exists()
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            try:
+                self._write_bytes(fd, payload)
+                os.fsync(fd)
+            except BaseException:
+                # Nothing of this call is acknowledged: remove only our own bytes, so no partial
+                # line is left behind. Bytes that were there before are never touched.
+                try:
+                    os.ftruncate(fd, size_before)
+                except OSError:
+                    log.error("could not roll back a failed append; the tail is now torn")
+                raise
+        finally:
+            os.close(fd)
+        if not existed:
+            _fsync_dir(path.parent)
+
+    def _index(self, pending: list[_Pending]) -> None:
+        """The SQLite step. The JSONL already holds the events, so a failure here is not a failed
+        write: the index lags and the next write or `catch_up` replays it (J-12)."""
+        try:
+            with self.database.transaction() as conn:
+                for p in pending:
+                    apply_event(conn, p.event, offset=p.offset, length=len(p.line))
+        except Exception:
+            log.error("event index update failed; the JSONL is intact and will be replayed")
+
+    def _sync_index(self, trace_id: str, path: Any, head_seq: int, head_hash: str | None) -> None:
+        row = (
+            self.database.connection()
+            .execute("SELECT seq, hash FROM traces WHERE trace_id = ?", (trace_id,))
+            .fetchone()
+        )
+        if row is None and head_seq == 0:
+            return
+        if row is not None and row["seq"] == head_seq and row["hash"] == head_hash:
+            return
+        action, _ = reconcile_trace(self.database, path, trace_id, head_seq, head_hash)
+        if action == "anchor_ahead":
+            raise _Refused("anchor_mismatch")
+
+    def _catch_up_trace(self, trace_id: str, force_rebuild: bool) -> TraceCatchUp:
+        path = self.layout.trace_path(trace_id)
+        with trace_lock(self._lock_path(trace_id), self._lock_timeout_s):
+            tail = scan_tail(path)
+            defects: list[str] = []
+            head = self._parse_head(trace_id, tail)
+            head_seq = 0 if head is None else head.seq
+            head_hash = None if head is None else head.hash
+            action, replayed = reconcile_trace(
+                self.database,
+                path,
+                trace_id,
+                head_seq,
+                head_hash,
+                force_rebuild=force_rebuild,
+                verify=True,
+            )
+            if action == "anchor_ahead":
+                defects.append("the SQLite anchor is ahead of the file: the file was cut")
+            torn: TornTail | None = None
+            if tail.torn_bytes:
+                line_number = count_newlines(path, tail.size - tail.torn_bytes) + 1
+                marker_seq: int | None = None
+                closed = head is not None and head.type is EventType.TRACE_CLOSED
+                if head is not None and not closed and action != "anchor_ahead":
+                    marker, _ = self._append_locked(trace_id, path, None)
+                    marker_seq = None if marker is None else marker.seq
+                torn = TornTail(line_number, tail.torn_bytes, marker_seq)
+                defects.append(f"torn last line at line {line_number} ({tail.torn_bytes} bytes)")
+        return TraceCatchUp(trace_id, action, replayed, torn, tuple(defects))
