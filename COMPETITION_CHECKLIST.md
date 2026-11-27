@@ -34,13 +34,13 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] Submission made before the deadline
 
 ## B. Autonomy — 30 %
-- [ ] Agent accepts an independent trigger
+- [x] Agent accepts an independent trigger — `sentinel ingest` (CLI); more intake channels in Phase 3; PHASE_REPORTS.md "Phase 2 — Gate G2" item 1
 - [ ] Agent plans meaningful work
-- [ ] Agent executes multiple dependent actions
+- [x] Agent executes multiple dependent actions — live S01: reproduce, fix, verify, commit, push, PR; PHASE_REPORTS.md "Phase 2 — Gate G2" item 1–3
 - [ ] Agent selects tools autonomously
 - [ ] Agent adapts to tool responses
-- [ ] Agent verifies its own result
-- [ ] Agent completes the safe workflow unattended
+- [x] Agent verifies its own result — V1–V5 evidence on the exact verified tree; PHASE_REPORTS.md "Phase 2 — Gate G2" item 2
+- [x] Agent completes the safe workflow unattended — no human event after the trigger (live checker); PHASE_REPORTS.md "Phase 2 — Gate G2" item 1
 - [ ] Real trace proves autonomy
 
 ## C. Usefulness — 25 %
@@ -126,17 +126,17 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [x] Independent review completed — docs/reviews/P1-02_judge_review.md, docs/reviews/P1-03_threat_model_review.md; integration verified by docs/reviews/P1-07V_verification.md (G1 condition 'critical findings resolved': MET)
 
 ## Phase 2 — Core autonomous engine
-- [ ] Runtime architecture implemented
-- [ ] External triggering works
-- [ ] Planning works
-- [ ] Multiple tool calls work
-- [ ] Conditional decisions work
-- [ ] Execution state persists
-- [ ] Recovery boundaries exist
-- [ ] Termination conditions work
-- [ ] Execution budgets enforced
-- [ ] Basic integration tests pass
-- [ ] Independent code review completed
+- [x] Runtime architecture implemented — `src/sentinel/` (P2-01…P2-19 merged); PHASE_REPORTS.md "Phase 2 — Gate G2" item 4
+- [x] External triggering works — `sentinel ingest` on the S01 plain-text report; PHASE_REPORTS.md "Phase 2 — Gate G2" item 1
+- [x] Planning works — reproduce → fix → verify state machine (P2-08), live S01 trace; PHASE_REPORTS.md "Phase 2 — Gate G2" item 1–2
+- [x] Multiple tool calls work — live S01 trace: repo_search, repo_read, write_new_test, run_tests, edit_source; PHASE_REPORTS.md "Phase 2 — Gate G2" item 2, 7
+- [x] Conditional decisions work — V1–V5 guards and policy decisions with rule IDs; PHASE_REPORTS.md "Phase 2 — Gate G2" item 2, 7
+- [x] Execution state persists — SQLite index plus HMAC-chained JSONL; `trace verify` intact; PHASE_REPORTS.md "Phase 2 — Gate G2" item 10
+- [x] Recovery boundaries exist — bounded loops (a)–(j), retries ≤ 3, kill switch; PHASE_REPORTS.md "Phase 2 — Gate G2" item 5, 9
+- [x] Termination conditions work — FIXED, CANCELLED (live kill), every outcome closes the trace; PHASE_REPORTS.md "Phase 2 — Gate G2" item 5, 9
+- [x] Execution budgets enforced — run/day/host-day/$120 lifetime caps, BUD-01, R2-01 crash tests; PHASE_REPORTS.md "Phase 2 — Gate G2" item 5
+- [x] Basic integration tests pass — 3010 passed incl. Docker and integration (P2-11); PHASE_REPORTS.md "Phase 2 — Gate G2" item 4
+- [x] Independent code review completed — P2-02R, P2-12b (4), P2-12 (2) fresh Opus reviewers; `docs/reviews/P2-13_resolutions.md`; PHASE_REPORTS.md "Phase 2 — Gate G2" item 6
 
 ## Phase 3 — Integrations and workflow
 - [ ] Primary tool integrations work

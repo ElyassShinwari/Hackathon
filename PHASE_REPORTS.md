@@ -345,3 +345,110 @@ Command output in this session, 17:12–17:14 UTC. No code was written.
   - the go for Phase 7 and P6-09.
 
 **NEXT ACTION:** 18:04 UTC Phase 2 (session cron 4f1b4f19). Run `date -u` first, then the G0 checks again, then the board claims, then wave 0 (13 §3b).
+
+## Phase 2 — Gate G2 · 2026-11-28, 23:43 UTC (Person 1's session)
+
+**STATUS:** G2 PASSED: every 13 §3d item has evidence below. The one live condition (S01 from a plain-text report to a local PR, unattended) was met twice. Two items are honest limits, not failures:
+- The confirmation live run on the final tag waits for a human `rearm`. The G2 kill test left the main data directory stopped by design, and `rearm` is human-only.
+- The deferred findings are listed under Open items.
+
+Kickoff was 2026-11-27 18:04:17 UTC (`date -u`). Phase 2 ran T+0 to about T+5.8.
+
+**G0 (13 §3a), 18:04:41 UTC**
+- #1 `date -u` printed 2026-11-27T18:04:41Z.
+- #2 tag `phase-1-pass`; the tree was clean.
+- #3 sandbox-repo check not run: no H3 repo name yet (Person 2).
+- #4 `.env` is ignored by `.git/info/exclude:9`, is untracked and was never committed.
+- #5 the key count is 1.
+- #6 uv 0.13.10, CPython 3.12.16, Docker 29.1.3 (`--network none` printed `NO_NETWORK_OK`), gh 2.105.0 logged in, gitleaks 8.30.1.
+- #7 Trap Pack: no public copy; P2-00 is Person 2's.
+- #8 `llms.txt` (7,103 bytes, sha256 `7c658a05…fb948`) and the brief (54,340 bytes, `3e9d2557…569b4`) are unchanged.
+- #9 the L1 copyright line.
+
+**G2 evidence (13 §3d), item by item**
+1. **Live S01, unattended (LIVE, `judge` profile).**
+   - The trigger: `uv run sentinel ingest fixtures/scenarios/S01/report.txt --repo roombook-s01 --profile judge`.
+   - Run `01M8FF6MKMN097BZV2BRPTMWRS`, 2026-11-27 21:39:52 to 21:40:34 UTC, on code at `2edcf7f`, cost $0.08. It ended `outcome: FIXED`.
+   - The P2-11 live checker passed 5 of 5 (`SENTINEL_G2_RUN_ID=… uv run pytest -q -rA -s -m live tests/e2e/test_s01_live.py`). It printed `operator events after the window: []` and `system-trace events during the run: []`, so no human acted after the trigger (L15).
+   - The first run, `01M8FEEAWSDQDWTV6YGT0AZAMD` at 21:26:36 to 21:27:30 UTC ($0.09), also ended FIXED. Its SQLite anchor predates the keyed anchors (C-01), so `trace verify` now reports that anchor as MISMATCH ("carries no keyed seal"), as designed.
+   - SENTINEL's change on branch `sentinel/<work item>` replaced `existing.check_in <= check_in < existing.check_out` with the overlap check `check_in < existing.check_out and existing.check_in < check_out`, and added a regression test.
+2. **V1–V5 evidence in the trace** (`sentinel trace show`, run 2): `#133 V1 repro_failed: passed` (exit 1 on the base tree), `#251 V2 repro_passed`, `#256 V3 suite_passed`, `#261 V4 lint_passed`, `#241 V5 policy_passed`, all on tree `e5b5d81…` except V1.
+3. **V6 not built:** `#266 V6 review_passed: not_built`. The local PR record (`.sentinel/prs/roombook-s01/<ULID>.md`) reads **"V6 not run (Phase 2 build)"**; only the local forge accepts it (L56).
+4. **Tests:** `uv run pytest -q` printed `3010 passed, 7 deselected in 182.26s`, with exit code 0. The Docker tests ran, none skipped. `uv run ruff check .` printed "All checks passed!". CI on `main` is green, with jobs for ruff, unit 3.11 and 3.12, docker, integration and secret-scan.
+5. **Budgets and termination:**
+   - BUD-01 (`tests/unit/llm`), GATE-01 (`tests/unit/test_gate_order.py`), GATE-02 (`tests/contract/test_gate_permits.py` and the contract walk);
+   - the P2-08 loop bounds (a)–(j) (`tests/unit/orchestrator`);
+   - the lifetime cap of $120 (D19, L194) and the day cap under crash and concurrency (R2-01 fix), with tests;
+   - all pass in the suite above.
+6. **Independent review done.** Fresh Opus reviewers that wrote none of the code reviewed every part:
+   - P2-02R (the contract, before merge): `docs/reviews/P2-02R_contract_review.md`;
+   - P2-12b pass 1 (sandbox and host git), reviewers A and B, and pass 2 (audit, monitor, tools, forge, CLI), reviewers C and D: `docs/reviews/P2-12b_*.md`;
+   - P2-12 (orchestrator, ToolGate, LLM client, `judge` profile, write policy, kill switch), reviewers 1 and 2: `docs/reviews/P2-12_reviewer*.md`. Person 1's session launched it under the L71/L111 fallback, early (L213); Ruthler did not launch it.
+   - Every critical and high finding was fixed and re-checked MERGE by the same reviewer. The one exception is R2-11's residual (high): three computed-name forms remain, a documented POL-09 limit with the sandbox behind it, assigned to P4-01.
+   - The resolution table, 112 rows, is at `docs/reviews/P2-13_resolutions.md`.
+7. **Rule IDs in the trace:** every `policy.decision` lists each rule evaluated with its outcome, for example `ALLOW repo_read at policy: POL-01, POL-02, POL-03, POL-11, POL-16, POL-18, POL-23`. P2-14's test covers more than 1,000 decisions, with a negative control.
+8. **Live event page:** P2-15's tests check HOST-01 (a wrong Host gets 421 or 403), the CSP and the other headers on every response type (including 500s, C-10), the binding (`[('127.0.0.1', port)]`) and that no token appears in logs. Reviewer C confirmed Host, Origin, cookie, CSP, the absence of DOM sinks and loopback-only binding.
+9. **`stop` with measured latency (LIVE).** A live S01 run `01M8FFAP1M6KC62BNGT0ES9QCD` was stopped at 21:42:12.382 UTC with `uv run sentinel stop --reason "G2 live kill test"`:
+   - it ended `CANCELLED` (ST-12), and its in-flight model call was cancelled, not finished;
+   - the run's process exited at 21:42:13.110;
+   - `docker ps` showed 0 containers left.
+
+   Kill report (`.sentinel/reports/kill-20261127T214212832938Z-cbe4786b.txt`), in ms after the request: request seen 95; gate closed 96; record persisted 118; tasks cancelled 118; containers killed 134 (0 killed, 0 remaining); in-doubt reported 135; runs cancelled 146. That is n = 1, live. The request time comes from the STOP file's content and the later steps from the monotonic clock. Offline, K01, K02, K07 and K14 pass.
+10. **`trace verify`:** on run 2 it printed `chain: intact (every seq, prev_hash and HMAC checks)`, `SQLite anchor: MATCH - anchor seq 293 … final`, `PR record anchor: MATCH`, `closing: trace.closed at seq 293 is the last event`. P2-11 and P2-17 tests show it failing on an edited copy and on a copy with a removed line. It is never described as "tamper-proof", and its limits are printed.
+11. **Supporting:**
+    - P2-18 replay is always labelled REPLAY (and SCRIPTED), and is render-only (P2-11 T5).
+    - The `judge` profile: triage `claude-haiku-5-5` (low; fallback Sonnet); reproducer and fixer `claude-sonnet-5-5` (medium; fallback Opus); V6a and V6b `claude-opus-5-5`; caps $1.50 per run and $15 per day (P2-19 test table).
+    - LIVE-01 (P2-04): two Haiku calls, cache write then read, $0.00052044.
+12. **Paperwork:** the checklist is reconciled below, `llms.txt` was re-read (re-read 2026-11-27 23:39 UTC: llms.txt and the brief unchanged, same sha256), this entry is written, gitleaks is clean, and the tag is `phase-2-pass`.
+
+    The row-12 sentence, updated by L214: **Phase 2 already enforces D14 (b) and (c).** POL-24 escalates at the third counted DENY, and a taint exposure escalates. Counting follows D14b and L28 exactly. Only the full D14 gate (P3-12) is still to come.
+
+**Spend (D19):** lifetime record $0.27644014 of $120. Phase 2 envelope: $8.
+
+**AGENTS USED** (numbers as reported by Claude Code; resumed runs report their context, so tokens are not additive)
+- 64 agent runs: Opus 5.5 ×42, Sonnet 5.5 ×20, Fable 5.2 ×2, Haiku 0. Agent time: Opus about 50,000 s, Sonnet about 9,900 s, Fable about 1,230 s, mostly in parallel.
+- Fable was used once, under CL: "a critical blocker that Opus failed twice", R2-09.
+- Per-run figures are in the tracker artifact (agents dataset, R82 onwards).
+
+**TEST RESULTS:** 3010 passed, 7 deselected in 182.26s, exit code 0. Every run in this entry is labelled live or scripted.
+
+**SAFETY FINDINGS (from the independent reviews):**
+- 3 blocking in the contract (fixed before merge, L197).
+- Sandbox: 1 high (a bare-git-shaped directory, a host-hook risk), fixed.
+- Audit: 2 high (cut trace tails passing verify), fixed with keyed anchors.
+- CLI: 1 high (`stop` failing without settings), fixed.
+- Orchestrator: 2 high (a spoofable V1, `pytest.exit` forging V3), fixed (structured failure check, AST allowlist, V3 isolation).
+- LLM: 1 high (the day cap under crash or concurrency), fixed.
+- Write policy: 1 critical (key body after a page or tail cut), fixed after escalation to Fable; 2 high (`utf-7`; reflection), fixed except the documented R2-11 residual.
+- D14 and D14b neither widened nor narrowed; N-01 (a widening introduced by one fix) was caught and reverted.
+
+**INCIDENTS:** INC-005 (`main` red for 2 minutes, a piped pytest exit code), INC-006 (`pkill -f` by an agent, own processes only), INC-007 (a verified gitleaks false positive pushed; fingerprint ignore, line reworded). All logged in `INCIDENT_JOURNAL.md`.
+
+**EVIDENCE:** the commits on `main` from `7eb4827` (P2-01) to `2ad502e`; the decisions L195–L216 in `docs/plan/14_PHASE2_PERSON2_KIT.md` §2; the review files in `docs/reviews/`; the board in `NOTE_FOR_RUTHLER.md`. Raw traces stay in `.sentinel/` until the P4-08 export gate (06 "Committed artefacts").
+
+**OPEN ITEMS**
+- **P2-00 Trap Pack:** not reachable from Person 1's session. It needs the file from the user or from Ruthler; P3-10 at T+26 needs it.
+- **P2-20 held-out S17–S19:** Ruthler's. It runs under the isolation protocol before P3-08 starts (L72, L215).
+- **Live confirmation on the final tag:** after the human `uv run sentinel rearm` (interactive, typing REARM).
+- **Two counted POL-11 DENYs in each live S01 run** (L214, L215), one short of an escalation in a correct run: P3-08's first item, after P2-20. A D14b question for the user.
+- **V1 vetting in Phase 2:** only `assert` failures, no fixtures, an AST allowlist. P3-07 widens it for the S02–S16 exception types (02 §6).
+- **Deferred findings, all low or residual, with targets:**
+  - R2-11 residual and string-exec modules → P4-01;
+  - R2-15, R2-16 (remainder) and C-11 → P4-04;
+  - R2-07 → P4-02;
+  - R1-07 (remainder) → P3-03;
+  - R1-13 → P3-08;
+  - the 20 low and nit rows → P3 kickoff triage (`docs/reviews/P2-13_resolutions.md`).
+- **The user's question list:**
+  - the Trap Pack path;
+  - the Console $120 workspace limit;
+  - the fine-grained GitHub token and the sandbox repo name (H3);
+  - `rearm`;
+  - the D14b counting of benign formatting errors;
+  - two pre-rule Co-Authored-By commits (L200 (6));
+  - the go for Phase 7 and P6-09.
+
+**NEXT ACTION:** Phase 3 starts now (D17, the user's standing instruction):
+1. P2-20 runs first under the isolation protocol (fresh agent, no prompts), so the held-out set is sealed before any tuning.
+2. Then 15_PHASE3_KIT dispatch, starting with P3-05 and P3-06a (13 §4 P2-13 item 10).
+3. Phase 3 live runs use task-specific data directories (L-F11) until the human re-arms the main one.

@@ -7,9 +7,9 @@ P1-08 check: **2026-11-26 ~22:37 UTC** — the full brief is published. Every ro
 **Sources**
 | Key | Source | Retrieved |
 |---|---|---|
-| LLMS | https://agentwarehack.com/llms.txt — machine-readable rules (key facts, tracks, prizes, scoring, timeline, rules, FAQ) | 2026-11-23 ~02:15 UTC; re-read 2026-11-26 ~22:37 UTC (7,103 bytes, sha256 `7c658a05…fb948`); re-checked 2026-11-27 10:34 and 17:12 UTC: unchanged (same size and sha256) |
+| LLMS | https://agentwarehack.com/llms.txt — machine-readable rules (key facts, tracks, prizes, scoring, timeline, rules, FAQ) | 2026-11-23 ~02:15 UTC; re-read 2026-11-26 ~22:37 UTC (7,103 bytes, sha256 `7c658a05…fb948`); re-checked 2026-11-27 10:34, 17:12, 18:04 and 23:39 UTC: unchanged (same size and sha256) |
 | HOME | https://agentwarehack.com/ — homepage (client-rendered; some sections appear as `{{ … }}` placeholders in a text fetch) | 2026-11-23 ~02:12 UTC; re-read 2026-11-26 |
-| BRIEF | https://agentwarehack.com/brief/ and its text copy https://agentwarehack.com/brief/agentware-brief.md — full brief, scoring rubric and 59-answer FAQ. The brief wins over the event page | 2026-11-26 ~22:37 UTC (54,340 bytes, sha256 `3e9d2557…569b4`); re-checked 2026-11-27 10:34 and 17:12 UTC: unchanged (same size and sha256). Not copied into the repo; re-fetch and compare the hash to detect changes |
+| BRIEF | https://agentwarehack.com/brief/ and its text copy https://agentwarehack.com/brief/agentware-brief.md — full brief, scoring rubric and 59-answer FAQ. The brief wins over the event page | 2026-11-26 ~22:37 UTC (54,340 bytes, sha256 `3e9d2557…569b4`); re-checked 2026-11-27 10:34, 17:12, 18:04 and 23:39 UTC: unchanged (same size and sha256). Not copied into the repo; re-fetch and compare the hash to detect changes |
 | USER | The team's master prompt — not an official source; kept for traceability | 2026-11-23 |
 
 **Status values:** Done (verified) · Compliant so far · Designed · Planned · Open (awaiting information) · Info
