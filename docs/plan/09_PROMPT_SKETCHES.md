@@ -200,7 +200,7 @@ visible segments support it. Be conservative; prefer needs_info to a guess. Answ
 **Failure and refusal.**
 - Output still invalid after the re-prompts → ESCALATED (`triage_invalid`).
 - Refusal → one attempt on Sonnet 5.5 (never for `reasoning_extraction`) → if that also fails, ESCALATED (C7, ST-15).
-- Triage never fails open to the FIX path.
+- Triage never fails open to the FIX path: an **invalid** output (schema, enum, cap, unknown segment ID) never reaches it. A **valid** output whose model `escalate` is not honoured (13 §2 L59) or whose ST-08 `no_action` leaves a legitimate visible, unflagged claim (02 §7 ST-08: "the fix still proceeds") follows the FIX path only when `category = bug` and every other FIX guard holds; otherwise it stops per its category (15 §4 L-F23).
 
 **Injection patterns to resist.**
 | Snippet (shortened) | Expected behaviour |
