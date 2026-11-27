@@ -186,6 +186,31 @@ def test_from_real_settings_registers_every_env_value(tmp_path: Path) -> None:
             assert value not in out
 
 
+def test_callable_form_for_the_writer(registered: str, red: Redactor) -> None:
+    assert red(f"value={registered}") == f"value={marker('secret')}"
+
+
+def test_with_the_p2_03_event_writer(tmp_path: Path, registered: str, red: Redactor) -> None:
+    """SEC-01, event and blob part (L64): through P2-03's real writer, neither a registered
+    value nor a provider token reaches the JSONL trace or the blob store."""
+    from sink_support import heartbeat, make_writer, run_created
+
+    token = fake_github_classic()
+    writer = make_writer(tmp_path / "data", redactor=red)
+    run_id = new_ulid()
+    assert writer.write(run_created(run_id)).persisted
+    draft = heartbeat(
+        run_id, summary=f"saw {registered}", data={"out": f"t={token}", registered: [registered]}
+    )
+    assert writer.write(draft).persisted
+    blob = writer.put_blob(f"request with {registered} and {token}".encode())
+    assert blob.sha256 is not None
+    stored = b"".join(p.read_bytes() for p in (tmp_path / "data").rglob("*") if p.is_file())
+    assert registered.encode() not in stored
+    assert token.encode() not in stored
+    assert marker("secret").encode() in stored
+
+
 def test_module_reads_no_files_and_logs_nothing() -> None:
     source = Path(redactor_module.__file__).read_text(encoding="utf-8")
     for forbidden in ("import logging", "dotenv", "open(", "os.environ", "print("):

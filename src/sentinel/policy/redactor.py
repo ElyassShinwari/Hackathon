@@ -312,6 +312,11 @@ class Redactor:
             raise TypeError("redact() takes a str")
         return self._redact(text, self._max_input_chars)
 
+    def __call__(self, text: str) -> str:
+        """The `(str) -> str` form P2-03's EventWriter takes as its redactor (L64): the writer
+        calls it on the summary, every string of `data` (keys included) and every blob."""
+        return self.redact(text).text
+
     def redact_bytes(self, data: bytes) -> tuple[bytes, RedactionFacts]:
         """For blobs (EventSink `put_blob`): UTF-8 with undecodable bytes kept as they are."""
         if not isinstance(data, (bytes, bytearray, memoryview)):
