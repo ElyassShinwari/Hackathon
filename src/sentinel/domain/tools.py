@@ -437,6 +437,15 @@ class PreparedWrite(ContractModel):
     new_content_sha256: Sha256Hex
     #: None when the file does not exist yet (`write_new_test`).
     pre_image_sha256: Sha256Hex | None
+    #: The current file text the plan was built from, for POL-08 and POL-09 at gate step 5
+    #: (L205). Present exactly when `pre_image_sha256` is. Never logged and never sent to the model.
+    pre_image: str | None = None
+
+    @model_validator(mode="after")
+    def _pre_image_pairs_with_its_hash(self) -> Self:
+        if (self.pre_image is None) != (self.pre_image_sha256 is None):
+            raise ValueError("pre_image is given exactly when pre_image_sha256 is (L205)")
+        return self
 
 
 class PrepareRefused(Exception):  # noqa: N818 - the established name (P2-06b, L202)

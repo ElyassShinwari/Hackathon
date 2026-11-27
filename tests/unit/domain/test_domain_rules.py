@@ -385,3 +385,22 @@ def test_prepare_refused_carries_the_tool_result_and_is_exported() -> None:
     err = PrepareRefused(result)
     assert err.result is result
     assert domain.PrepareRefused is PrepareRefused
+
+
+def test_l205_additive_fields() -> None:
+    """L205: pre_image pairs with its hash; release can keep a failed worktree; revision may
+    be None for the default branch."""
+    from domain_examples import example
+
+    from sentinel.domain import sandbox, tools
+
+    base = example(tools.PreparedWrite)
+    with pytest.raises(ValueError):
+        tools.PreparedWrite.model_validate({**base, "pre_image": None})
+    new_file = {**base, "pre_image": None, "pre_image_sha256": None}
+    assert tools.PreparedWrite.model_validate(new_file).pre_image is None
+    assert "failed" in sandbox.ReleaseRequest.model_fields
+    assert sandbox.ReleaseRequest.model_fields["failed"].default is False
+    req = example(sandbox.PrepareFromRevisionRequest)
+    assert sandbox.PrepareFromRevisionRequest.model_validate({**req, "revision": None}).revision is None
+
