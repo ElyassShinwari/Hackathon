@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-26 23:56 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
+> **Last updated:** 2026-11-27 01:07 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
 > **Before every task:** run `git pull`, read this file, and claim the task here before you start it (§2).
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -22,7 +22,7 @@
   - P1-06: `docs/plan/10_SCENARIOS.md`, S01–S16. **S17–S19 are not in it** and stay yours (P2-20).
 
   You are welcome to review them and propose changes in a PR.
-- **Coming next, before kickoff:** `docs/plan/14_PHASE2_PERSON2_KIT.md`, dispatch briefs for every Person 2 task in Phase 2 (being drafted now, then independently reviewed). Use its briefs for your tasks in §3.
+- **Kits are on `main` (2026-11-27, each independently reviewed and patched):** `docs/plan/14_PHASE2_PERSON2_KIT.md` (Phase 2 tasks of Person 2; decisions L69–L188), `15_PHASE3_KIT.md`, `16_PHASE4_KIT.md`, `17_PHASE5_6_KIT.md`. Briefs are under `docs/plan/kits/`. **Your Phase 2 briefs:** P2-00 and P2-12 in `kits/P2_person2_briefs_C.md`, P2-20 in `kits/P2_person2_briefs_D.md`. Each index wins over its briefs where they differ.
 
 ## 2. How claiming works (both sessions)
 
@@ -83,14 +83,18 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-02 | Contracts | Person 1 | planned |
 | P2-03 | Storage, event bus, audit writer | Person 1 (D18) | planned |
 | P2-04 | LLM client | Person 1 | planned |
-| P2-05 | Sandbox, Docker only | Person 1 (D18) | planned |
+| P2-05a | Sandbox: launch, supervision, label kill, health check, ESC tests (14 L151) | Person 1 (D18) | planned |
+| P2-05b | Sandbox: worktrees, mirror, materialisation, image builder (14 L151) | Person 1 (D18) | planned |
 | P2-06a | ToolGate + policy v1 | Person 1 | planned |
-| P2-06b | Repo tools + POL-22 | Person 1 (D18) | planned |
+| P2-06b-1 | Host-git runner `sentinel/hostgit.py` (14 L124, L152), T+0.5 | Person 1 (D18) | planned |
+| P2-06b | Repo tools (part 2) | Person 1 (D18) | planned |
 | P2-06c | Write-policy pack | Person 1 | planned |
 | P2-07 | Fixture repo + S01 seeder | Person 1 (D18) | planned |
 | P2-08 | Orchestrator | Person 1 | planned |
 | P2-09 | Local forge | Person 1 (D18) | planned |
 | P2-10 | CLI v1 | Person 1 (D18) | planned |
+| P2-10b | Wire `doctor` to the image builder (14 L155) | Person 1 (D18) | planned |
+| P2-16b | Kill-registration hook for parse children (15 L-G27) | Person 1 | planned |
 | P2-11 | Tests incl. live S01 | Person 1 (D18) | planned |
 | P2-12 | Review of the engine | **Ruthler** | planned (fallback T+7.0) |
 | P2-12b | Review of the sandbox and Person 2's components | Person 1 (D18) | planned |
