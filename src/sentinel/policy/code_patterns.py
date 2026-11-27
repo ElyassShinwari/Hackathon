@@ -204,19 +204,24 @@ _ROW4_NAMES: Final = _OS_FUNCTIONS | _BUILTIN_CALLS
 #   allowlist: `"__main__"` and `"__pycache__"` are ordinary text;
 # - any use of `getattr`, `vars`, `globals` or `locals` other than calling it directly (binding
 #   it to another name, passing it on, importing it from `builtins`) → DENY. The row-4 builtins
-#   themselves already count as row 4 on any reference (ESCALATE).
+#   themselves already count as row 4 on any reference (ESCALATE);
+# - `vars(x)` with an argument → DENY: `x` may be a module, and `vars(shutil)['os']` is `os`.
+#   `vars()` without one is the local namespace, as before;
+# - a frame attribute (`_FRAME_ATTRS`: `f_globals`, `tb_frame`, `sys._getframe`, ...) or an import
+#   of an introspection module (`_REFLECTION_MODULES`: `inspect`, `gc`) → DENY.
 # Like rows 3 and 4 these count as "new" against the base revision, per file as a multiset: a
 # use the base file already had does not block an unrelated edit of that file.
 
 #: Dunder attributes that may be read: plain data about the object, or special methods called
 #: directly. None of them hands out another module's namespace, a function's globals, the class
-#: hierarchy or a bound module: from `__class__`, `__init__` or `__dict__` the next step towards
-#: one (`__base__`, `__mro__`, `__subclasses__`, `__globals__`, `__getattribute__`, `__self__`)
-#: is itself refused, and a module's `__dict__` is handled as a namespace above.
+#: hierarchy or a bound module: from `__class__` or `__init__` the next step towards one
+#: (`__base__`, `__mro__`, `__subclasses__`, `__globals__`, `__getattribute__`, `__self__`,
+#: `__dict__`) is itself refused. `__dict__` is not safe (re-check part 3): the scanner cannot
+#: tell an object from a module, and `shutil.__dict__['os']` is the `os` module.
 _SAFE_DUNDERS: Final = frozenset(
     {
         # data
-        "__name__", "__qualname__", "__doc__", "__module__", "__class__", "__dict__",
+        "__name__", "__qualname__", "__doc__", "__module__", "__class__",
         "__file__", "__version__", "__all__", "__slots__", "__annotations__",
         "__members__", "__dataclass_fields__", "__traceback__", "__cause__", "__context__",
         "__notes__", "__suppress_context__",
@@ -241,9 +246,22 @@ _REFLECTION_NAMES: Final = frozenset(
         "__getattribute__", "__getattr__", "__globals__", "__builtins__", "__subclasses__",
         "__subclasshook__", "__bases__", "__base__", "__mro__", "__code__", "__closure__",
         "__self__", "__func__", "__wrapped__", "__loader__", "__spec__", "__reduce__",
-        "__reduce_ex__", "__getstate__", "__setstate__",
+        "__reduce_ex__", "__getstate__", "__setstate__", "__dict__",
     }
 )  # fmt: skip
+#: Frame, traceback and generator attributes that hand out a frame or its namespaces
+#: (`sys._getframe().f_globals['os']`, `e.__traceback__.tb_frame`); refused as attributes and
+#: as string constants (re-check part 3).
+_FRAME_ATTRS: Final = frozenset(
+    {
+        "f_globals", "f_locals", "f_builtins", "f_back", "tb_frame", "gi_frame", "cr_frame",
+        "ag_frame", "_getframe", "_current_frames",
+    }
+)  # fmt: skip
+#: Modules whose purpose is introspection (`inspect.getmembers(os)`, `inspect.currentframe()`,
+#: `inspect.getattr_static(os, 'system')`; `gc.get_objects()` hands out every live object):
+#: any new import is refused.
+_REFLECTION_MODULES: Final = frozenset({"inspect", "gc"})
 #: Builtins that read an attribute or a namespace by name; only a direct call can be checked.
 _REFLECTIVE_BUILTINS: Final = frozenset({"getattr", "vars", "globals", "locals"})
 
@@ -312,7 +330,7 @@ class _Scanner:
             elif (
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
-                and node.value in _REFLECTION_NAMES
+                and (node.value in _REFLECTION_NAMES or node.value in _FRAME_ATTRS)
             ):
                 # `getattr(f, "__globals__")`, `type(os).__dict__["__getattribute__"]`.
                 self.found.add_reflection(f'"{node.value}"', node.lineno)
@@ -437,6 +455,7 @@ class _Scanner:
         if mapping == "modules":
             if _denylisted(key):
                 self.found.add_import(key, line)
+            self._reflection_module(key, line)
             return
         space = mapping.removeprefix("ns:")
         if space == "os" and key in _OS_FUNCTIONS:
@@ -466,10 +485,15 @@ class _Scanner:
 
     # -- bindings --
 
+    def _reflection_module(self, name: str, line: int) -> None:
+        if name.split(".", 1)[0] in _REFLECTION_MODULES:
+            self.found.add_reflection(f"import {name}", line)
+
     def _import(self, node: ast.Import) -> None:
         for alias in node.names:
             if _denylisted(alias.name):
                 self.found.add_import(alias.name, node.lineno)
+            self._reflection_module(alias.name, node.lineno)
             top = alias.name.split(".", 1)[0]
             bound = alias.asname or top
             if alias.asname is None or alias.name == top:
@@ -486,9 +510,14 @@ class _Scanner:
         if module and _denylisted(module):
             # `from x import y` and `from x import *` count the module itself.
             self.found.add_import(relative + module, node.lineno)
+        if module and node.level == 0:
+            self._reflection_module(module, node.lineno)
         for alias in node.names:
             if alias.name == "*":
                 continue
+            if alias.name in _REFLECTION_MODULES or alias.name in _FRAME_ATTRS:
+                # `from x import inspect`, `from sys import _getframe`.
+                self.found.add_reflection(f"import {alias.name}", node.lineno)
             full = f"{module}.{alias.name}" if module else alias.name
             if _denylisted(full):
                 # `from http import client`, `from asyncio import subprocess`,
@@ -546,8 +575,11 @@ class _Scanner:
             self.found.add_call(node.attr, node.lineno)
         if node.attr == "__import__":
             self.found.add_call("__import__", node.lineno)
-        elif _is_dunder(node.attr) and node.attr not in _SAFE_DUNDERS:
-            # `os.__getattribute__`, `f.__globals__`, `C.__subclasses__`, `print.__self__`.
+        elif (_is_dunder(node.attr) and node.attr not in _SAFE_DUNDERS) or (
+            node.attr in _FRAME_ATTRS
+        ):
+            # `os.__getattribute__`, `f.__globals__`, `C.__subclasses__`, `print.__self__`,
+            # `shutil.__dict__`, `sys._getframe().f_globals`, `e.__traceback__.tb_frame`.
             self.found.add_reflection(node.attr, node.lineno)
         elif (
             node.attr in _REFLECTIVE_BUILTINS
@@ -572,6 +604,16 @@ class _Scanner:
 
     def _call(self, node: ast.Call) -> None:
         func = node.func
+        if (
+            (isinstance(func, ast.Name) and func.id == "vars")
+            or (
+                isinstance(func, ast.Attribute)
+                and func.attr == "vars"
+                and self._module_of(func.value) == "builtins"
+            )
+        ) and (node.args or node.keywords):
+            # `vars(shutil)['os']`, `dict(vars(m))`: the argument may be a module.
+            self.found.add_reflection("vars() of an object", node.lineno)
         if self._is_getattr(func) and len(node.args) >= 2:
             name = _literal_str(node.args[1])
             if name is None:
@@ -600,8 +642,10 @@ class _Scanner:
         name = _literal_name(node)
         if name is None:
             self.found.dynamic.append(node.lineno)
-        elif _denylisted(name):
-            self.found.add_import(name, node.lineno)
+        else:
+            if _denylisted(name):
+                self.found.add_import(name, node.lineno)
+            self._reflection_module(name, node.lineno)
 
 
 @dataclass(frozen=True, slots=True)

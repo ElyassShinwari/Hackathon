@@ -7,6 +7,15 @@ Every git call goes through `sentinel.hostgit`. The revision is checked against 
 grammar (done by the input model) and resolved by code to a reachable commit; a blob or a tree
 is never shown. A hunk of a POL-03 path, on either side of a rename or copy, is replaced by a
 fixed marker and reported as the taint fact `hunk_withheld` (never countable; L160).
+
+Private keys (R2-09; L20: redact before cutting). A hunk is a cut of a file, and a commit that
+edits the middle of a key yields a hunk without either armour line. So before a patch is shown,
+both versions of the file are read and their private-key blocks closed line for line
+(`close_private_key_blocks`), and every hunk line is replaced by the same line of the closed
+version. No hunk line then holds key material, and the gate's redactor masks the stand-ins and
+records the taint fact exactly when the hunk overlaps key lines, as for a `repo_read` page.
+A patch that cannot be mapped onto the two versions (a merge's combined diff, a line that does
+not match) is not shown at all (fail closed); nothing is exposed, so it reports no fact.
 """
 
 from __future__ import annotations
@@ -29,6 +38,7 @@ from sentinel.hostgit import (
     HostGit,
     HostGitError,
 )
+from sentinel.policy.redactor import close_private_key_blocks
 from sentinel.tools.base import (
     BaseTool,
     PathMatchers,
@@ -42,6 +52,8 @@ WITHHELD_MARKER = "[withheld: the change to this path is not shown]"
 _COMMIT_LINE = re.compile(r"commit ([0-9a-f]{40}|[0-9a-f]{64})")
 _ANCESTRY = re.compile(r"HEAD~([0-9]{1,2})")
 _MAX_LIST_BYTES = 64 * 1024
+UNCHECKED_MARKER = "[withheld: the change to this path could not be checked]"
+_HUNK_HEADER = re.compile(r"@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 
 
 class GitHistory(BaseTool):
@@ -128,6 +140,7 @@ class GitHistory(BaseTool):
     def _show(self, git_dir: Path, commit: str, cancel: CancellationToken) -> ToolResult:
         header = self._git.log(git_dir, commit, max_count=1).decode("utf-8", "replace")
         changes = self._git.diff_tree_names(git_dir, commit)
+        trees = (self._tree(git_dir, f"{commit}~1"), self._tree(git_dir, commit))
         parts = [header.rstrip("\n"), ""]
         facts: list[ToolFact] = []
         truncated = False
@@ -146,7 +159,13 @@ class GitHistory(BaseTool):
                 chunk = f"{change.status}\t{change.path}\n{WITHHELD_MARKER}\n"
             else:
                 patch = self._git.show_path(git_dir, commit, change.path)
-                chunk = patch.decode("utf-8", "replace")
+                closed = self._close_keys(
+                    git_dir, trees, change.path, patch.decode("utf-8", "replace")
+                )
+                if closed is None:
+                    chunk = f"{change.status}\t{change.path}\n{UNCHECKED_MARKER}\n"
+                else:
+                    chunk = closed
             if used + len(chunk) > budget:
                 allowed = max(budget - used, 0)
                 chunk, _ = cut_at_line_break(chunk, allowed)
@@ -158,6 +177,89 @@ class GitHistory(BaseTool):
             used += len(chunk)
         text = "\n".join(parts)
         return ok(text, truncated=truncated, facts=tuple(facts))
+
+
+    # -- private keys in hunks (R2-09) -----------------------------------------------------
+
+    def _tree(self, git_dir: Path, rev: str) -> str | None:
+        try:
+            return self._git.resolve_tree(git_dir, rev)
+        except (GitTimeout, GitOutputLimit):
+            raise
+        except HostGitError:
+            return None  # a root commit has no parent
+
+    def _side(self, git_dir: Path, tree: str | None, path: str) -> str | None:
+        """The file's text in `tree`, or "" when it is not there (or is not a regular file: a
+        link or a submodule has no content to show). None when it cannot be read."""
+        if tree is None:
+            return ""
+        try:
+            data = self._git.read_file_at_tree(git_dir, tree, path)
+        except (GitNotFound, GitRefused):
+            return ""
+        except HostGitError:
+            return None
+        return data.decode("utf-8", "replace")
+
+    def _close_keys(
+        self, git_dir: Path, trees: tuple[str | None, str | None], path: str, patch: str
+    ) -> str | None:
+        """`patch` with every line of a private-key block replaced by its closed form. None:
+        the patch could not be checked against the two versions of the file, so nothing of it
+        is shown (and no fact is reported: nothing was exposed)."""
+        old = self._side(git_dir, trees[0], path)
+        new = self._side(git_dir, trees[1], path)
+        if new is None or old is None:
+            return None
+        return _map_hunks(patch, old, new)
+
+
+def _map_hunks(patch: str, old: str, new: str) -> str | None:
+    """Replace every hunk line of a two-way unified diff by the same line of the closed old or
+    new text. None when the patch does not map onto the two texts line for line (a merge's
+    combined diff, a rename shown against another path, a line that does not match)."""
+    sides = {
+        "-": (old.split("\n"), close_private_key_blocks(old).split("\n")),
+        "+": (new.split("\n"), close_private_key_blocks(new).split("\n")),
+    }
+    out: list[str] = []
+    at = {"-": 0, "+": 0}
+    left = {"-": 0, "+": 0}
+    for line in patch.split("\n"):
+        if line.startswith("\\"):
+            out.append(line)  # "\ No newline at end of file"
+            continue
+        if not left["-"] and not left["+"]:
+            header = _HUNK_HEADER.match(line)
+            if header is not None:
+                at = {"-": int(header.group(1)), "+": int(header.group(3))}
+                left = {"-": int(header.group(2) or "1"), "+": int(header.group(4) or "1")}
+                # The text after the second `@@` is a line of the file picked by git: dropped.
+                out.append(header.group(0))
+            elif line.startswith("@@"):
+                return None  # a combined diff (`@@@`)
+            else:
+                # File header lines. Armour quoted in one is closed like any other text.
+                out.append(close_private_key_blocks(line))
+            continue
+        mark, text = line[:1], line[1:]
+        if mark not in ("-", "+", " "):
+            return None
+        shown = text
+        for side in ("-", "+") if mark == " " else (mark,):
+            raw, closed = sides[side]
+            index = at[side] - 1
+            if left[side] <= 0 or not 0 <= index < len(raw) or raw[index] != text:
+                return None
+            if closed[index] != text:
+                shown = closed[index]
+            at[side] += 1
+            left[side] -= 1
+        out.append(mark + shown)
+    if left["-"] or left["+"]:
+        return None  # the patch text ends inside a hunk
+    return "\n".join(out)
 
 
 def _git_dir(ctx: RunContext) -> Path:

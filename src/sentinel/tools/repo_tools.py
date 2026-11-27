@@ -24,7 +24,7 @@ from sentinel.domain.tools import (
     RunContext,
     ToolResult,
 )
-from sentinel.policy.redactor import close_private_key_blocks
+from sentinel.policy.redactor import PRIVATE_KEY_STANDIN, close_private_key_blocks
 from sentinel.tools import safe_open as so
 from sentinel.tools.base import (
     CONTAINER_ALIVE_MESSAGE,
@@ -165,7 +165,12 @@ class RepoRead(_FileTool):
 
 
 class RepoSearch(_FileTool):
-    """A literal substring search, per line with `str.find`; no regular expression (L162)."""
+    """A literal substring search, per line with `str.find`; no regular expression (L162).
+
+    Private-key blocks are closed on each file's whole text before it is split into lines
+    (R2-09; L20), so the query is matched against, and a hit shows, the closed lines only: key
+    text is neither searchable nor shown, and a hit on a key line carries a whole stand-in,
+    which the gate's redactor masks and counts as the taint fact."""
 
     name = ToolName.REPO_SEARCH
 
@@ -216,13 +221,17 @@ class RepoSearch(_FileTool):
                     continue
                 if read.truncated:
                     truncated = True
-                for number, line in enumerate(read.data.decode("utf-8", "replace").split("\n"), 1):
+                text = close_private_key_blocks(read.data.decode("utf-8", "replace"))
+                for number, line in enumerate(text.split("\n"), 1):
                     if line.find(args.query) >= 0:
-                        shown = (
-                            line
-                            if len(line) <= MAX_HIT_LINE_CHARS
-                            else (line[:MAX_HIT_LINE_CHARS] + "...")
-                        )
+                        if len(line) <= MAX_HIT_LINE_CHARS:
+                            shown = line
+                        elif PRIVATE_KEY_STANDIN in line:
+                            # Never cut through a stand-in: half of one would read as an
+                            # unclosed block and mask every later hit.
+                            shown = PRIVATE_KEY_STANDIN + "..."
+                        else:
+                            shown = line[:MAX_HIT_LINE_CHARS] + "..."
                         hits.append(f"{path}:{number}: {shown}")
                         if len(hits) >= self._cfg.repo_search_max_hits:
                             return ok("\n".join(hits), truncated=True)

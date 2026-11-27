@@ -323,7 +323,6 @@ def test_r2_11_recheck_literal_exec_through_builtins_key_also_escalates() -> Non
         "def name(o):\n    return o.__class__.__name__ + type(o).__qualname__\n",
         "def doc(f):\n    return f.__doc__ or f.__module__\n",
         "if __name__ == '__main__':\n    print(__file__, '__pycache__', '__init__.py')\n",
-        "def state(o):\n    return dict(o.__dict__)\n",
         "def same(a, b):\n    return a.__eq__(b) and a.__hash__() == b.__hash__()\n",
         "def chain(e):\n    return e.__cause__ or e.__context__ or e.__traceback__\n",
         "def freeze(o, v):\n    object.__setattr__(o, 'value', v)\n",
@@ -342,3 +341,50 @@ def test_r2_11_recheck_counts_as_new_against_the_base() -> None:
     assert check(base.replace("x + 1", "x + 2"), base=base).outcome is Decision.ALLOW
     more = base + "def bases(c):\n    return c.__subclasses__() + list(c.__mro__)\n"
     assert check(more, base=base).outcome is Decision.DENY
+
+
+# --- R2-11, re-check part 3: module namespaces, frames and inspect ------------------------------
+
+R2_11_PART3_FORMS = {
+    # The ten forms of re-check part 3.
+    "shutil.__dict__['os']": "import shutil\nshutil.__dict__['os'].system('id')\n",
+    "shutil.__dict__.get('os')": "import shutil\nshutil.__dict__.get('os').system('id')\n",
+    "vars(shutil)['os']": "import shutil\nvars(shutil)['os'].system('id')\n",
+    "dict(vars(shutil))['os']": "import shutil\ndict(vars(shutil))['os'].system('id')\n",
+    "vars(shutil).items()": (
+        "import shutil\n[v for k, v in vars(shutil).items() if k == 'os'][0].system('id')\n"
+    ),
+    "{**shutil.__dict__}['os']": "import shutil\n{**shutil.__dict__}['os'].system('id')\n",
+    "sys._getframe().f_globals": "import os, sys\nsys._getframe().f_globals['os'].system('id')\n",
+    "inspect.currentframe().f_globals": (
+        "import inspect, os\ninspect.currentframe().f_globals['os'].system('id')\n"
+    ),
+    "inspect.getmembers(os)": "import inspect, os\ndict(inspect.getmembers(os))['system']('id')\n",
+    "inspect.getattr_static": "import inspect, os\ninspect.getattr_static(os, 'system')('id')\n",
+    # Variants of ours.
+    "e.__traceback__.tb_frame": (
+        "import os\ntry:\n    raise ValueError\nexcept ValueError as e:\n"
+        "    e.__traceback__.tb_frame.f_back\n"
+    ),
+    "generator gi_frame": "g = (x for x in [])\ng.gi_frame.f_builtins['exec']('x = 1')\n",
+    "from inspect import getmembers": "from inspect import getmembers as gm\nimport os\ngm(os)\n",
+    "sys.modules['inspect']": "import sys, os\nsys.modules['inspect'].getattr_static(os, 'system')\n",
+    "gc.get_objects()": "import gc\nmods = [o for o in gc.get_objects() if type(o).__name__ == 'module']\n",
+    "getattr(m, '__dict__')": "import shutil\ngetattr(shutil, '__dict__')['os'].system('id')\n",
+    "getattr(f, 'f_globals')": "def g(f):\n    return getattr(f, 'f_globals')\n",
+    "self.__dict__": "def state(o):\n    return dict(o.__dict__)\n",
+    "builtins.vars(m)": "import builtins, shutil\nbuiltins.vars(shutil)['os'].system('id')\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(R2_11_PART3_FORMS))
+def test_r2_11_part3_namespace_frame_and_inspect_forms_are_refused(name: str) -> None:
+    result = check(BASE + R2_11_PART3_FORMS[name])
+    assert result.outcome in (Decision.DENY, Decision.ESCALATE), result.detail
+    assert "introspection that cannot be checked" in result.detail
+
+
+def test_r2_11_part3_counts_as_new_against_the_base() -> None:
+    base = BASE + "import inspect\ndef state(o):\n    return dict(o.__dict__), vars(o)\n"
+    assert check(base.replace("x + 1", "x + 2"), base=base).outcome is Decision.ALLOW
+    assert check(base + "S = inspect.stack()[0].frame.f_globals\n", base=base).outcome is Decision.DENY

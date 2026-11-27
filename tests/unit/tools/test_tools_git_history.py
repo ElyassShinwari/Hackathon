@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import secrets
+import string
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,8 @@ from tools_testkit import FakeMatchers, _commit, make_env
 from sentinel.config import ToolSettings
 from sentinel.domain.run import CancellationToken
 from sentinel.domain.tools import FactKind, GitHistoryInput, ResultClass
-from sentinel.tools.git_history import WITHHELD_MARKER, GitHistory
+from sentinel.policy.redactor import Redactor
+from sentinel.tools.git_history import UNCHECKED_MARKER, WITHHELD_MARKER, GitHistory
 
 
 @pytest.fixture
@@ -180,3 +182,121 @@ def test_cancelled_token_returns_before_git(env) -> None:
         env.ctx, GitHistoryInput(operation="list"), permit=None, cancel=token
     )
     assert result.content == "cancelled"
+
+
+# --- R2-09: a hunk is a cut of a file; key blocks are closed on both versions first -----------
+
+_B64 = string.ascii_letters + string.digits + "+/"
+
+
+def _rand(n: int) -> str:
+    return "".join(secrets.choice(_B64) for _ in range(n))
+
+
+def _key_block(count: int = 24) -> tuple[list[str], list[str]]:
+    """Runtime fake armour and body (never a literal key)."""
+    label = "RSA PRIVATE" + " KEY"
+    body = [_rand(64) for _ in range(count - 1)] + [_rand(24) + "=="]
+    return [f"-----BEGIN {label}-----", *body, f"-----END {label}-----"], body
+
+
+def _key_text(text: str, bodies: list[str]) -> bool:
+    return any(line[k : k + 12] in text for line in bodies for k in range(0, len(line) - 11, 6))
+
+
+def _file(lines: list[str]) -> bytes:
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _show(made, index: int):
+    return tool(made).execute(
+        made.ctx,
+        GitHistoryInput(operation="show", revision=made.commits[index]),
+        permit=None,
+        cancel=CancellationToken(),
+    )
+
+
+@pytest.mark.parametrize("layout", ["plain", "python string literals"])
+def test_r2_09_no_hunk_shows_key_text_and_key_hunks_taint(tmp_path: Path, layout: str) -> None:
+    block, body = _key_block()
+    if layout == "plain":
+        wrap = list(block)
+    else:
+        wrap = [f'    "{line}\\n"' for line in block]
+    before = [f"line {i}" for i in range(30)]
+    after = [f"tail {i}" for i in range(30)]
+    v1 = before + wrap + after
+    # Commit 2 edits one line in the middle of the key: git's hunk has neither armour line.
+    replaced = _rand(64)
+    v2 = list(v1)
+    v2[30 + 12] = v2[30 + 12].replace(body[11], replaced)
+    assert v2 != v1
+    # Commit 3 edits a line far from the key; commit 4 deletes the last body lines and END.
+    v3 = list(v2)
+    v3[2] = "line two, changed"
+    v4 = v3[: 30 + 20] + after
+    made = make_env(
+        tmp_path,
+        [
+            {"a.py": b"1\n", "notes.txt": _file(v1)},
+            {"a.py": b"1\n", "notes.txt": _file(v2)},
+            {"a.py": b"1\n", "notes.txt": _file(v3)},
+            {"a.py": b"1\n", "notes.txt": _file(v4)},
+            {"a.py": b"1\n"},
+        ],
+    )
+    bodies = [*body, replaced]
+    red = Redactor([])
+    expected_taint = {0: True, 1: True, 2: False, 3: True, 4: True}
+    for index, tainted in expected_taint.items():
+        result = _show(made, index)
+        assert result.result_class is ResultClass.OK, index
+        assert not _key_text(result.content, bodies), index
+        assert UNCHECKED_MARKER not in result.content and WITHHELD_MARKER not in result.content
+        seen = red.redact(result.content)
+        assert not _key_text(seen.text, bodies) and "PRIVATE KEY" not in seen.text
+        assert (seen.facts.facts == {FactKind.PROVIDER_TOKEN}) is tainted, index
+        assert result.facts == ()
+    # The hunk far from the key is shown as git made it.
+    far = _show(made, 2).content
+    assert "-line 2\n" in far and "+line two, changed\n" in far and "@@ -1,6 +1,6 @@" in far
+    # The mid-key hunk keeps its shape: one removed and one added line, context around them.
+    mid = _show(made, 1).content.split("\n")
+    assert sum(1 for line in mid if line.startswith("-") and not line.startswith("--- ")) == 1
+    assert sum(1 for line in mid if line.startswith("+") and not line.startswith("+++ ")) == 1
+
+
+def test_r2_09_public_material_in_history_is_shown_unchanged_and_sets_no_fact(tmp_path) -> None:
+    cert = ["-----BEGIN CERTIFICATE-----", *(_rand(64) for _ in range(12)), "-----END CERTIFICATE-----"]
+    changed = list(cert)
+    changed[6] = _rand(64)
+    made = make_env(
+        tmp_path,
+        [{"a.py": b"1\n", "ca.txt": _file(cert)}, {"a.py": b"1\n", "ca.txt": _file(changed)}],
+    )
+    for index, lines in ((0, cert), (1, [cert[6], changed[6]])):
+        result = _show(made, index)
+        assert all(line in result.content for line in lines)
+        assert Redactor([]).redact(result.content).text == result.content
+        assert Redactor([]).redact(result.content).facts.facts == frozenset()
+
+
+def test_r2_09_a_patch_that_does_not_map_onto_the_file_is_not_shown() -> None:
+    from sentinel.tools.git_history import _map_hunks
+
+    block, body = _key_block(6)
+    old = "\n".join(["a", *block, "z"]) + "\n"
+    new = old.replace(body[2], _rand(64))
+    good = f"--- a/f\n+++ b/f\n@@ -4,3 +4,3 @@ {body[0]}\n {body[1]}\n-{body[2]}\n+x\n {body[3]}\n"
+    assert _map_hunks(good, old, new) is None  # "+x" is not the new line
+    combined = f"@@@ -1,2 -1,2 +1,2 @@@\n  {body[1]}\n"
+    assert _map_hunks(combined, old, new) is None
+    short = f"@@ -4,3 +4,3 @@\n {body[1]}\n"
+    assert _map_hunks(short, old, new) is None
+    # The section heading git appends to a hunk header (a line of the file) is dropped.
+    new_line = new.split("\n")[4]
+    real = f"@@ -4,3 +4,3 @@ {body[0]}\n {body[1]}\n-{body[2]}\n+{new_line}\n {body[3]}\n"
+    mapped = _map_hunks(real, old, new)
+    assert mapped is not None and not _key_text(mapped, [*body, new_line])
+    assert mapped.split("\n")[0] == "@@ -4,3 +4,3 @@"
