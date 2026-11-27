@@ -47,6 +47,9 @@ __all__ = [
     "CONTAINER_PATH",
     "FORBIDDEN_OPTIONS",
     "IMAGE_ID_RE",
+    "RUN_DIR_PREFIX",
+    "ULIMITS",
+    "WORKTREE_NAME_RE",
     "PROXY_VARIABLES",
     "LaunchLimits",
     "check_mount_source",
@@ -103,6 +106,10 @@ FORBIDDEN_OPTIONS: Final = (
     "--security-opt=apparmor=unconfined",
 )
 
+#: Fixed resource limits (P2-12b R1a-01, R1a-02): no core file can reach the host's crash
+#: handler, and no POSIX message queue makes `/dev/mqueue` a third writable area.
+ULIMITS: Final = (("core", 0, 0), ("msgqueue", 0, 0))
+
 #: pytest's fixed flags (03 §8; 04 §4.4; L121). pytest 9 makes the `-c` file's directory the
 #: rootdir unless `--rootdir` is given (checked in `_pytest.config.findpaths.determine_setup`
 #: of the pinned 9.2.0), so the rootdir is fixed to the mount point and node IDs resolve
@@ -117,6 +124,12 @@ PYTEST_FIXED_ARGS: Final = (
 )
 #: ruff's fixed flag (03 §8).
 RUFF_NO_CACHE: Final = "--no-cache"
+
+#: The worktree manager's layout (P2-05b `worktree.py`; L126): one run directory per run below
+#: the worktree root, one directory per worktree in it. Repeated here because only the Sandbox
+#: class module may import the manager (L187); a unit test checks both copies agree.
+RUN_DIR_PREFIX: Final = "sentinel-run-"
+WORKTREE_NAME_RE: Final = re.compile(r"wt-(?:rev|tree)-[0-9a-f]{16}", re.ASCII)
 
 #: Characters that `--mount`'s CSV syntax would interpret, plus control characters: a source
 #: containing one is refused, never quoted (03 §1 item 7).
@@ -201,13 +214,17 @@ def _within(path: Path, parent: Path) -> bool:
     return path == parent or parent in path.parents
 
 
-def forbidden_mount_roots(settings: Settings) -> tuple[Path, ...]:
+def forbidden_mount_roots(
+    settings: Settings, *, docker_socket: str | None = None
+) -> tuple[Path, ...]:
     """What a mount source may never be, lie inside or be an ancestor of (03 §8 Mounts; 13 §2
     L6; 14 L126, L165): the data directory, SENTINEL's checkout and config, `.env`, the
     account's home directory, SENTINEL's host-level state and cache directories, and the
-    Docker sockets. The home directory comes from the account database, not the environment
-    (L34: only `config.py` reads the environment)."""
+    Docker sockets, including the one the Docker CLI's `DOCKER_HOST` names (P2-12b R1a-06).
+    The home directory comes from the account database, not the environment (L34: only
+    `config.py` and the runner read the environment)."""
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    extra: list[str] = [docker_socket] if docker_socket and os.path.isabs(docker_socket) else []
     paths: list[Path | str] = [
         settings.data_dir,
         settings.project_root,
@@ -218,6 +235,7 @@ def forbidden_mount_roots(settings: Settings) -> tuple[Path, ...]:
         settings.host_cache_dir,
         *_DOCKER_SOCKETS,
         f"/run/user/{os.getuid()}/docker.sock",
+        *extra,
     ]
     roots: list[Path] = []
     for path in paths:
@@ -227,13 +245,17 @@ def forbidden_mount_roots(settings: Settings) -> tuple[Path, ...]:
     return tuple(roots)
 
 
-def check_mount_source(source: str, *, worktree_root: Path, forbidden: Iterable[Path]) -> str:
+def check_mount_source(
+    source: str, *, run_id: str, worktree_root: Path, forbidden: Iterable[Path]
+) -> str:
     """Return the real path of a worktree that may be mounted, or raise LaunchRefused.
 
-    Checked before any container is created (L165): an absolute, existing directory strictly
-    inside the worktree root (L126); not a `.git` and holding no top-level `.git` entry, in any
-    case (L24 matching); not equal to, inside or an ancestor of a forbidden root; and free of
-    characters that `--mount`'s CSV syntax would read as another field."""
+    Checked before any container is created (L165): an absolute, existing directory with
+    exactly the worktree manager's layout for this run, `<worktree root>/sentinel-run-<run
+    id>/wt-(rev|tree)-<16 hex>` (L126; P2-12b R1a-06: never any other directory under a shared
+    root such as `/tmp`), owned by this user; not a `.git` and holding no top-level `.git`
+    entry, in any case (L24 matching); not equal to, inside or an ancestor of a forbidden root;
+    and free of characters that `--mount`'s CSV syntax would read as another field."""
     if not source or _MOUNT_UNSAFE.search(source) or not os.path.isabs(source):
         raise LaunchRefused("the worktree path is not a plain absolute path")
     try:
@@ -247,6 +269,17 @@ def check_mount_source(source: str, *, worktree_root: Path, forbidden: Iterable[
     root = _real(worktree_root)
     if real == root or root not in real.parents:
         raise LaunchRefused("the worktree is not inside the configured worktree root")
+    if not matches(ULID_RE, run_id):
+        raise LaunchRefused("the run ID is not a ULID")
+    in_layout = real.parent == root / f"{RUN_DIR_PREFIX}{run_id}"
+    if not in_layout or not WORKTREE_NAME_RE.fullmatch(real.name):
+        raise LaunchRefused("the path is not one of this run's worktrees (manager layout)")
+    try:
+        owners = {os.stat(real).st_uid, os.stat(real.parent).st_uid}
+    except OSError:
+        raise LaunchRefused("the worktree cannot be checked") from None
+    if owners != {os.getuid()}:
+        raise LaunchRefused("the worktree is not owned by SENTINEL's user")
     if any(part.casefold() == ".git" for part in real.parts):
         raise LaunchRefused("a .git directory is never mounted")
     for path in forbidden:
@@ -342,6 +375,10 @@ def create_argv(
         "no-new-privileges",
         "--log-driver",
         "none",
+        "--ulimit",
+        "core=0",
+        "--ulimit",
+        "msgqueue=0",
         "--user",
         CONTAINER_USER,
         "--pids-limit",
@@ -402,7 +439,16 @@ def verify_created(
     _expect(problems, "cap-drop", [str(c).upper() for c in host.get("CapDrop") or []] == ["ALL"])
     _expect(problems, "cap-add", not host.get("CapAdd"))
     _expect(problems, "privileged", host.get("Privileged") is False)
-    _expect(problems, "no-new-privileges", "no-new-privileges" in (host.get("SecurityOpt") or []))
+    # Exactly no-new-privileges: nothing may loosen or replace the daemon's default seccomp and
+    # AppArmor profiles (P2-12b R1a-03); the health check requires seccomp in force.
+    security = list(host.get("SecurityOpt") or [])
+    _expect(problems, "security options", security == ["no-new-privileges"])
+    ulimits = {
+        (str(item.get("Name")), item.get("Soft"), item.get("Hard"))
+        for item in host.get("Ulimits") or []
+        if isinstance(item, Mapping)
+    }
+    _expect(problems, "ulimits", ulimits == set(ULIMITS))
     _expect(problems, "log driver", log.get("Type") == "none")
     _expect(problems, "auto-remove", host.get("AutoRemove") is True)
     _expect(problems, "init", host.get("Init") is True)
@@ -433,6 +479,19 @@ def verify_created(
         and mounts[0].get("Source") == mount_source
         and mounts[0].get("Target") == WORKTREE_MOUNT
         and mounts[0].get("ReadOnly") is True,
+    )
+    # The container's effective mounts: exactly the one read-only bind, so a VOLUME in the
+    # image (an uncapped writable area on host disk) refuses the launch (P2-12b R1a-08).
+    effective = inspect.get("Mounts") or []
+    _expect(
+        problems,
+        "effective mounts",
+        len(effective) == 1
+        and isinstance(effective[0], Mapping)
+        and effective[0].get("Type") == "bind"
+        and effective[0].get("Source") == mount_source
+        and effective[0].get("Destination") == WORKTREE_MOUNT
+        and effective[0].get("RW") is False,
     )
     _expect(problems, "user", config.get("User") == CONTAINER_USER)
     _expect(problems, "run label", labels.get(LABEL_RUN) == run_id)

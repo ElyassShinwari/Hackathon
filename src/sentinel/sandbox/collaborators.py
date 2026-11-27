@@ -101,6 +101,14 @@ class CliRunner:
     def __init__(self, cli: Any | None) -> None:
         self._cli = cli
 
+    @property
+    def docker_socket(self) -> str | None:
+        """The Unix socket that the CLI's `DOCKER_HOST` names, if any: never a mount source
+        (P2-12b R1a-06)."""
+        environment = getattr(self._cli, "environment", None) or {}
+        host = environment.get("DOCKER_HOST", "")
+        return host.removeprefix("unix://") if host.startswith("unix://") else None
+
     def call(self, args: Sequence[str], *, timeout: float) -> DockerCallResult:
         if self._cli is None:
             return DockerCallResult(None, b"", b"DockerNotFound")

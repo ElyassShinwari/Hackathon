@@ -29,7 +29,6 @@ import contextlib
 import json
 import threading
 import time
-from collections import Counter
 from collections.abc import Callable, Iterator
 from typing import Any, TypeVar
 
@@ -85,6 +84,13 @@ __all__ = ["DockerSandbox", "make_exempt_sandbox"]
 _M = TypeVar("_M", bound=BaseModel)
 
 _EMPTY = CapturedStream(head="", tail="", total_bytes=0, truncated=False)
+
+#: Runs with a `run` call in flight in this process, shared by every DockerSandbox object, so
+#: a run query on any object answers "alive" for them (L119; P2-12b R1b-09), and commands of
+#: one run are serialised: a second concurrent command would be killed by the first one's
+#: run-scoped reaping (P2-12b R1b-05).
+_RUNS_IN_FLIGHT: set[str] = set()
+_RUNS_IN_FLIGHT_LOCK = threading.Lock()
 
 
 def _validated(model: type[_M], request: object) -> _M:
@@ -173,7 +179,6 @@ class DockerSandbox:
         self._limits = LaunchLimits.from_settings(settings.sandbox)
         self._lock = threading.Lock()
         self._instance_id: str | None = None
-        self._in_flight: Counter[str] = Counter()
 
     # --- Action methods: a gate-issued single-use permit each (GATE-02) --------------------
 
@@ -221,8 +226,11 @@ class DockerSandbox:
             instance_id = self._require_instance_id()
             mount_source = check_mount_source(
                 request.worktree.path,
+                run_id=request.run_id,
                 worktree_root=self._settings.worktree_root,
-                forbidden=forbidden_mount_roots(self._settings),
+                forbidden=forbidden_mount_roots(
+                    self._settings, docker_socket=getattr(self._runner, "docker_socket", None)
+                ),
             )
             try:
                 repo = self._settings.repo(request.worktree.repo_id)
@@ -347,8 +355,8 @@ class DockerSandbox:
         unreaped container; an unknown state answers alive (L119)."""
         in_flight = False
         if run_id is not None:
-            with self._lock:
-                in_flight = self._in_flight[run_id] > 0
+            with _RUNS_IN_FLIGHT_LOCK:
+                in_flight = run_id in _RUNS_IN_FLIGHT
         return self._health.check(
             run_id, instance_id=self._known_instance_id(), run_in_flight=in_flight
         )
@@ -388,15 +396,16 @@ class DockerSandbox:
 
     @contextlib.contextmanager
     def _tracking(self, run_id: str) -> Iterator[None]:
-        with self._lock:
-            self._in_flight[run_id] += 1
+        """One command per run at a time, process-wide (P2-12b R1b-05, R1b-09)."""
+        with _RUNS_IN_FLIGHT_LOCK:
+            if run_id in _RUNS_IN_FLIGHT:
+                raise LaunchRefused("another command of this run is in flight")
+            _RUNS_IN_FLIGHT.add(run_id)
         try:
             yield
         finally:
-            with self._lock:
-                self._in_flight[run_id] -= 1
-                if self._in_flight[run_id] <= 0:
-                    del self._in_flight[run_id]
+            with _RUNS_IN_FLIGHT_LOCK:
+                _RUNS_IN_FLIGHT.discard(run_id)
 
     def _known_instance_id(self) -> str | None:
         try:

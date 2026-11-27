@@ -356,7 +356,10 @@ class DockerRig:
         `open_dirs`, directories are world-writable, so only the read-only mount can stop a
         write inside the container (ESC-03 isolates that layer)."""
         run_id = run_id or new_ulid()
-        root = self.session.settings.worktree_root / f"run-{run_id.lower()}"
+        # The worktree manager's layout (L126), the only one a launch accepts (P2-12b R1a-06).
+        run_dir = self.session.settings.worktree_root / f"sentinel-run-{run_id}"
+        run_dir.mkdir(mode=0o700, exist_ok=True)
+        root = run_dir / f"wt-rev-{secrets.token_hex(8)}"
         root.mkdir(mode=0o755)
         for rel, text in files.items():
             path = root / rel

@@ -6,6 +6,7 @@ the fakes only simulate the Docker CLI (brief A item 4 "Test seams")."""
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
@@ -29,6 +30,8 @@ from sentinel.sandbox.collaborators import DockerCallResult
 RUN_ID = "01JDQ8Z5V3W6X7Y8Z9ABCDEFGH"
 OTHER_RUN_ID = "01JDQ8Z5V3W6X7Y8Z9ABCDEFGJ"
 IMAGE_ID = "sha256:" + "d" * 64
+#: What this host's daemon reports (`docker info --format '{{json .SecurityOptions}}'`).
+SECURITY_OPTIONS = ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"]
 COMMIT = "b" * 40
 TREE = "c" * 40
 
@@ -140,10 +143,27 @@ def inspect_from_argv(argv: Sequence[str]) -> dict:
             target, _, options = value.partition(":")
             tmpfs[target] = options
     mount = dict(part.split("=", 1) for part in _option(argv, "--mount").split(",") if "=" in part)
+    read_only = "readonly" in _option(argv, "--mount").split(",")
+    ulimits = []
+    for flag, value in zip(argv, argv[1:], strict=False):
+        if flag == "--ulimit":
+            name, _, limit = value.partition("=")
+            ulimits.append({"Name": name, "Hard": int(limit), "Soft": int(limit)})
+    security = [v for f, v in zip(argv, argv[1:], strict=False) if f == "--security-opt"]
     memory = int(_option(argv, "--memory").rstrip("m")) * 1024 * 1024
     image = next(arg for arg in argv if arg.startswith("sha256:"))
     return {
         "Image": image,
+        "Mounts": [
+            {
+                "Type": mount["type"],
+                "Source": mount["source"],
+                "Destination": mount["target"],
+                "Mode": "",
+                "RW": not read_only,
+                "Propagation": "rprivate",
+            }
+        ],
         "Config": {"User": _option(argv, "--user"), "Labels": _labels(argv)},
         "HostConfig": {
             "NetworkMode": _option(argv, "--network"),
@@ -152,7 +172,8 @@ def inspect_from_argv(argv: Sequence[str]) -> dict:
             "CapDrop": [_option(argv, "--cap-drop")],
             "CapAdd": None,
             "Privileged": False,
-            "SecurityOpt": [_option(argv, "--security-opt")],
+            "SecurityOpt": security,
+            "Ulimits": ulimits,
             "LogConfig": {"Type": _option(argv, "--log-driver"), "Config": {}},
             "AutoRemove": "--rm" in argv,
             "Init": "--init" in argv,
@@ -173,7 +194,7 @@ def inspect_from_argv(argv: Sequence[str]) -> dict:
                     "Type": mount["type"],
                     "Source": mount["source"],
                     "Target": mount["target"],
-                    "ReadOnly": "readonly" in _option(argv, "--mount").split(","),
+                    "ReadOnly": read_only,
                 }
             ],
         },
@@ -188,6 +209,9 @@ class FakeDocker:
     image_id: str | None = IMAGE_ID
     behaviour: Behaviour = field(default_factory=Behaviour)
     create_warning: bytes = b""
+    security_options: list[str] | None = field(default_factory=lambda: list(SECURITY_OPTIONS))
+    ps_fails: bool = False
+    ps_times_out: bool = False
     create_fails: bool = False
     inspect_patch: Callable[[dict], None] | None = None
     containers: dict[str, FakeContainer] = field(default_factory=dict)
@@ -206,11 +230,19 @@ class FakeDocker:
             return DockerCallResult(1, b"", b"Cannot connect to the Docker daemon")
         if args[0] == "version":
             return DockerCallResult(0, b"29.1.3\n", b"")
+        if args[0] == "info":
+            if self.security_options is None:
+                return DockerCallResult(1, b"", b"info failed")
+            return DockerCallResult(0, json.dumps(self.security_options).encode(), b"")
         if args[:2] == ["image", "inspect"]:
             if self.image_id is not None and args[-1] == self.image_id:
                 return DockerCallResult(0, (self.image_id + "\n").encode(), b"")
             return DockerCallResult(1, b"", b"Error: No such image")
         if args[0] == "ps":
+            if self.ps_times_out:
+                return DockerCallResult(None, b"", b"DockerTimeout", timed_out=True)
+            if self.ps_fails:
+                return DockerCallResult(1, b"", b"Error response from daemon")
             return self._ps(args)
         if args[0] == "rm":
             return self._rm(args[2:])
@@ -310,7 +342,10 @@ class FakeWorktrees:
         self.prepared: list[object] = []
 
     def handle(self, run_id: str = RUN_ID) -> WorktreeHandle:
-        path = Path(self.settings.worktree_root) / f"run-{run_id.lower()}"
+        """A worktree in the manager's layout: `sentinel-run-<run id>/wt-rev-<16 hex>`."""
+        run_dir = Path(self.settings.worktree_root) / f"sentinel-run-{run_id}"
+        run_dir.mkdir(mode=0o700, exist_ok=True)
+        path = run_dir / f"wt-rev-{hashlib.sha256(run_id.encode()).hexdigest()[:16]}"
         path.mkdir(mode=0o755, exist_ok=True)
         return WorktreeHandle(
             run_id=run_id,
