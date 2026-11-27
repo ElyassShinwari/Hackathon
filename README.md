@@ -18,7 +18,7 @@ This repository currently contains **planning documents and the licence only —
 Setup and usage instructions will be added once the agent exists.
 
 ## Team
-Elyass Shinwari · Ruthler
+Ruthler Louis · Elyass Shinwari
 
 ## Licence
 Copyright 2026 Elyass Shinwari and Ruthler Louis.
