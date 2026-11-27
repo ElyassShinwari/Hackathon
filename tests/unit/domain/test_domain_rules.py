@@ -22,7 +22,7 @@ from domain_examples import (
 )
 from pydantic import ValidationError
 
-from sentinel.domain import common, events, evidence, forge, policy, tools, workitem
+from sentinel.domain import common, events, evidence, forge, policy, registry, tools, workitem
 from sentinel.domain.events import Event, EventDraft, EventType
 from sentinel.domain.policy import Decision, PolicyDecision
 from sentinel.domain.run import RunState
@@ -338,6 +338,29 @@ def test_v6_label_is_local_forge_only() -> None:
     with pytest.raises(ValidationError):
         forge.PrRecord.model_validate({**record, "forge": "github"})
     assert record["chain_head"] == TRACE_HEAD
+
+
+# --- Registry -------------------------------------------------------------------------------------
+
+
+def test_repo_entry_accepts_the_seeder_form_and_arrays() -> None:
+    # The P2-07 seeder prints commands as TOML strings; arrays work too. Both become argv.
+    entry = registry.RepoEntry.model_validate(
+        {
+            "source": ".sentinel/sources/roombook/",
+            "default_branch": "main",
+            "test_command": "pytest",
+            "lint_command": "ruff check --no-cache .",
+        }
+    )
+    assert entry.test_command == ("pytest",)
+    assert entry.lint_command == ("ruff", "check", "--no-cache", ".")
+    array = example(registry.RepoEntry)
+    assert registry.RepoEntry.model_validate(array).test_command == ("python", "-m", "pytest")
+    with pytest.raises(ValidationError):
+        registry.RepoEntry.model_validate({**array, "lint_command": ""})
+    with pytest.raises(ValidationError):
+        registry.RepoEntry.model_validate({**array, "test_dir": "../outside"})
 
 
 # --- Constants and layout -----------------------------------------------------------------------

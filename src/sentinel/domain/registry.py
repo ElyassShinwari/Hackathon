@@ -9,9 +9,10 @@ The lead's `config.py` loads the table into this model; only the lead edits `sen
 
 from __future__ import annotations
 
-from typing import Self
+import shlex
+from typing import Annotated, Any, Self
 
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 
 from sentinel.domain.common import ContractModel
 from sentinel.domain.grammars import PY_IDENTIFIER_RE, matches
@@ -22,6 +23,17 @@ def default_source(repo_id: str) -> str:
     return f".sentinel/sources/{repo_id}/"
 
 
+def _argv(value: Any) -> Any:
+    # A TOML string such as "ruff check --no-cache ." (the P2-07 seeder prints this form) is
+    # split into argv with POSIX shlex rules; no shell ever sees it (04 POL-11). Arrays are
+    # taken as they are.
+    return tuple(shlex.split(value)) if isinstance(value, str) else value
+
+
+#: A command as a fixed argv tuple.
+Argv = Annotated[tuple[str, ...], BeforeValidator(_argv), Field(min_length=1)]
+
+
 class RepoEntry(ContractModel):
     """One `[repos.<repo_id>]` table. The `repo_id` is the table key."""
 
@@ -29,10 +41,10 @@ class RepoEntry(ContractModel):
     #: L170). Default: `.sentinel/sources/<repo_id>/`, filled in by `config.py`.
     source: str = Field(min_length=1, max_length=4096)
     default_branch: str = Field(min_length=1, max_length=255)
-    #: Fixed argv lists, never a shell string (04 POL-11). The sandbox adds the fixed flags
-    #: itself (14 L121).
-    test_command: tuple[str, ...] = Field(min_length=1)
-    lint_command: tuple[str, ...] = Field(min_length=1)
+    #: Fixed argv, never run through a shell (04 POL-11); a string is split with shlex. The
+    #: sandbox adds the fixed flags itself (14 L121).
+    test_command: Argv
+    lint_command: Argv
     #: The configured test directory for `write_new_test` (04 POL-04; 03 §11).
     test_dir: str = Field(default="tests", min_length=1, max_length=255)
     #: Trusted repository facts for the triage prompt (09 §4): never read from repository text.
