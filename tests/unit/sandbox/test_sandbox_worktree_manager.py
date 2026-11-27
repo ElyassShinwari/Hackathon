@@ -343,3 +343,54 @@ def test_executable_mode_is_kept(manager: WorktreeManager) -> None:
     run = Path(handle.path) / "tools" / "run.sh"
     assert stat.S_IMODE(run.stat().st_mode) == 0o755
     assert EXECUTABLE == b"100755"
+
+
+# --------------------------------------------------------------------------- revision None (L205)
+
+
+def _no_revision(run_id: str = RUN_ID) -> PrepareFromRevisionRequest:
+    return PrepareFromRevisionRequest(run_id=run_id, repo_id="demo", revision=None)
+
+
+def test_a_no_revision_means_the_configured_default_branch(
+    manager: WorktreeManager, source: tuple[Path, str, str]
+) -> None:
+    """R1b-02: the real manager (no fake) resolves None to `refs/heads/main`, the head of the
+    registered default branch; a tag of the same name does not change the answer."""
+    git_dir, head, tree = source
+    other, _ = add_commit(git_dir, {"tag-only.txt": (b"t\n", REGULAR)}, "refs/tags/main")
+    assert other != head
+    handle = manager.prepare_from_revision(_no_revision(), cancel=token())
+    assert handle.base_commit == head and handle.base_tree == tree == handle.checked_out_tree
+    assert_equals_tree(git_dir, tree, Path(handle.path))
+
+
+def test_a_no_revision_follows_a_default_branch_whose_name_has_a_slash(tmp_path: Path) -> None:
+    """The case L205 was added for: `release/1.x` cannot be written as a triage revision."""
+    git_dir, _head, _tree = make_source(tmp_path / "src", SAMPLE_FILES)
+    new, tree = add_commit(git_dir, {"r.txt": (b"r\n", REGULAR)}, "refs/heads/release/1.x")
+    manager = WorktreeManager(make_settings(tmp_path, git_dir, default_branch="release/1.x"))
+    handle = manager.prepare_from_revision(_no_revision(), cancel=token())
+    assert handle.base_commit == new and handle.base_tree == tree
+
+
+def test_a_a_missing_default_branch_is_a_typed_error_and_creates_nothing(tmp_path: Path) -> None:
+    git_dir, _head, _tree = make_source(tmp_path / "src", SAMPLE_FILES)
+    manager = WorktreeManager(make_settings(tmp_path, git_dir, default_branch="trunk"))
+    with pytest.raises(RevisionError) as caught:
+        manager.prepare_from_revision(_no_revision(), cancel=token())
+    assert caught.value.reason == "default_branch_unresolvable"
+    _nothing_created(manager)
+
+
+@pytest.mark.parametrize("branch", ["main~1", "main^", "-main", "a..b", "x.lock", "a b", "@{1}"])
+def test_a_a_default_branch_that_is_not_a_branch_name_is_refused_before_git(
+    tmp_path: Path, branch: str
+) -> None:
+    git_dir, _head, _tree = make_source(tmp_path / "src", SAMPLE_FILES)
+    manager = WorktreeManager(make_settings(tmp_path, git_dir, default_branch=branch))
+    with pytest.raises(RevisionError) as caught:
+        manager.prepare_from_revision(_no_revision(), cancel=token())
+    assert caught.value.reason == "invalid_default_branch"
+    _nothing_created(manager)
+    assert not manager.mirror_path("demo").exists()
