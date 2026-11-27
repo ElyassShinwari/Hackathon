@@ -53,6 +53,7 @@ from sentinel.domain.run import CancellationToken, KillFlag
 from sentinel.forge.errors import (
     ForgeError,
     ForgeFailed,
+    ForgeInDoubt,
     ForgeKilled,
     ForgeLedgerFailed,
     ForgeRefused,
@@ -60,7 +61,7 @@ from sentinel.forge.errors import (
 )
 from sentinel.forge.ledger import LedgerWriter
 from sentinel.forge.records import atomic_write, file_lock, render_markdown
-from sentinel.hostgit import HostGit, HostGitError, IndexEntry
+from sentinel.hostgit import GitNotFound, GitRefused, HostGit, HostGitError, IndexEntry
 
 #: The fixed SENTINEL identity of every commit (T-15): never the operator's, never from the
 #: environment (the runner clears it).
@@ -295,16 +296,49 @@ class LocalForge:
             remote = self._ensure_remote(request.repo_id)
             self._push_git.push(clone, remote, request.commit_id, ref, protocol="file")
         except ForgeError:
+            # Raised before any push process started (no remote, killed): provably not pushed.
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise
-        except HostGitError:
+        except GitRefused:
+            # Refused before any process started: provably not pushed.
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise ForgeFailed("the push failed") from None
+        except HostGitError:
+            # The push process ran and the outcome is unknown (timeout, kill, lost
+            # confirmation): read the remote ref before claiming anything (D12, KS-I4).
+            verdict = self._remote_ref_verdict(remote, ref, request.commit_id)
+            if verdict == "landed":
+                if not self._ledger.write(
+                    self._ledger.entry(status=LedgerStatus.COMMITTED, external_ref=ref, **args)
+                ).persisted:
+                    raise ForgeLedgerFailed(
+                        "COMMITTED not persisted; the INTENT stays for the reconciler"
+                    ) from None
+                return PushResult(branch=branch, commit_id=request.commit_id, remote_ref=ref)
+            if verdict == "absent":
+                self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
+                raise ForgeFailed("the push failed") from None
+            # Unknown: no FAILED and no COMMITTED. The INTENT stays and the reconciler reports
+            # it IN_DOUBT (D12; 13 §2 L29).
+            raise ForgeInDoubt(
+                "the push outcome is unknown; the ledger entry is IN_DOUBT"
+            ) from None
         if not self._ledger.write(
             self._ledger.entry(status=LedgerStatus.COMMITTED, external_ref=ref, **args)
         ).persisted:
             raise ForgeLedgerFailed("COMMITTED not persisted; the INTENT stays for the reconciler")
         return PushResult(branch=branch, commit_id=request.commit_id, remote_ref=ref)
+
+    def _remote_ref_verdict(self, remote: Path, ref: str, commit_id: str) -> str:
+        """After an unknown push outcome: "landed" (the ref is the commit), "absent" (the ref is
+        missing or another commit: the effect did not happen), or "unknown" (unreadable)."""
+        try:
+            tip = self._git.resolve_commit(remote, ref)
+        except GitNotFound:
+            return "absent"
+        except HostGitError:
+            return "unknown"
+        return "landed" if tip == commit_id else "absent"
 
     # ------------------------------------------------------------------ pull request
 
@@ -374,6 +408,12 @@ class LocalForge:
                 atomic_write(md_path, render_markdown(record, request.flags))
                 atomic_write(json_path, record.model_dump_json(indent=2) + "\n")
             except OSError:
+                if json_path.exists() or md_path.exists():
+                    # A partial effect may exist: not provably undone, so the INTENT stays and
+                    # is reported IN_DOUBT (D12).
+                    raise ForgeInDoubt(
+                        "the PR record may be partly written; the ledger entry is IN_DOUBT"
+                    ) from None
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise ForgeFailed("the PR record could not be written") from None
             if not self._ledger.write(
