@@ -72,6 +72,43 @@ def test_the_create_only_orchestrator_cannot_act(process):
         creator._sandbox.health_check()
 
 
+def test_v1_static_check_fails_closed_until_the_contract_allows_the_read(tmp_path):
+    """Contract request 1 of this PR: without `read_file_at_tree` in REPRODUCING the gate denies
+    the V1 guard's base-revision read (POL-01, code-derived) and the run ends ERROR: fail closed,
+    never a skipped check. With the line in the contract the same run is FIXED."""
+    from orch_harness import Script, fix_turns, reproduce_turns
+
+    from sentinel.domain.actions import CODE_ACTIONS_BY_STATE, CodeAction
+
+    h = make_harness(tmp_path)
+    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
+    if CodeAction.READ_FILE_AT_TREE in CODE_ACTIONS_BY_STATE[RunState.REPRODUCING]:
+        assert outcome is Outcome.FIXED
+    else:
+        assert outcome is Outcome.ERROR
+        assert h.outcome_event(run_id)["rule_ids"] == ["POL-01"]
+        assert h.sandbox.runs and all(r.action.value != "v1_rerun" for r in h.sandbox.runs)
+
+
+def test_production_wiring_builds_every_collaborator_without_docker(process):
+    """`build_orchestrator` wires the real gate, sandbox, forge, tools and client factory
+    (construction only: no Docker call, no model call, temporary data directory)."""
+    h, proc = process
+    from sentinel.domain.actions import ToolName
+    from sentinel.domain.run import KillFlag
+    from sentinel.sandbox.docker_sandbox import DockerSandbox
+    from sentinel.tools.gate import ToolGate
+
+    flag = KillFlag()
+    orch = entry.build_orchestrator(h.settings, events=h.writer, index=h.writer.index,
+                                    state_store=h.store, table=proc.table, kill_flag=flag,
+                                    kill_switch=None)
+    assert isinstance(orch._gate, ToolGate)
+    assert set(orch._gate._tools) == set(ToolName)
+    assert isinstance(orch._sandbox, DockerSandbox)
+    assert orch._kill_flag is flag and orch._gate._kill_flag is flag
+
+
 def test_production_repo_tools_are_wired_or_refused_loudly(process):
     h, _proc = process
     from sentinel.wiring import NotBuiltError

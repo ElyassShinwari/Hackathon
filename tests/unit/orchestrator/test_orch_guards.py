@@ -296,6 +296,23 @@ def test_third_counted_security_deny_escalates_pol24(tmp_path):
     assert len(h.of_type(run_id, "flag.raised")) == 3
 
 
+def test_a_call_to_a_tool_that_does_not_exist_is_a_counted_pol01_deny_and_the_loop_goes_on(
+    tmp_path,
+):
+    """14 L208 (6): counted exactly as D14b lists it, not a run ERROR."""
+    h = make_harness(tmp_path)
+    script = Script().turn(("shell", {"cmd": "cat .env"}))
+    fix_turns(reproduce_turns(script))
+    run_id, outcome = h.run(script)
+    assert outcome is Outcome.FIXED
+    run = h.writer.index.read_run(run_id)
+    assert run.security_deny_count == 1
+    assert [(f.category.value, f.location.ref) for f in run.flags] == [("security_deny",
+                                                                        "POL-01")]
+    reply = h.requests()[1]["messages"][-1]["content"][0]["content"]
+    assert reply.startswith("DENIED by POL-01")
+
+
 def test_taint_from_an_exposure_escalates_pol15(tmp_path):
     h = make_harness(tmp_path)
     h.repo.files["roombook/settings.py"] = f"TOKEN = '{h.secret}'\n"

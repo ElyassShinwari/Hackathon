@@ -34,6 +34,7 @@ __all__ = [
     "proposal_evidence",
     "run_text",
     "symbol_defined",
+    "v6_not_built",
     "verdict_v1",
 ]
 
@@ -305,6 +306,21 @@ def escalate_check(
 
 
 # --- PROPOSING: V1-V5 evidence for the current diff hash (04 POL-12; 03 §4) -------------------
+# The Phase 2 V6 path lives here and only here (13 §4 P2-08 item 9): `v6_not_built` makes the
+# record, `proposal_evidence` lets only the local forge take it. G3 removes both (06 G3).
+
+
+def v6_not_built(run_id: str, diff_hash: str) -> Evidence:
+    """13 §2 L56: V6 is recorded as an Evidence entry of kind V6 with status `not_built`."""
+    from sentinel.domain.common import utc_now
+
+    return Evidence(
+        run_id=run_id,
+        kind=EvidenceKind.REVIEW_PASSED,
+        status=EvidenceStatus.NOT_BUILT,
+        diff_hash=diff_hash,
+        ts=utc_now(),
+    )
 
 
 class ProposalRefused(Exception):

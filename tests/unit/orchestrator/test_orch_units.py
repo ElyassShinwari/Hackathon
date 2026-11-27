@@ -77,12 +77,16 @@ def _v1(result: SandboxRunResult, exc: str = "AssertionError", msg: str | None =
         (1, "roombook/core.py:9: TypeError\n", "TypeError", None, False, "neither"),
         (1, f"{TEST}:4: AttributeError\n", "AttributeError", None, False, "AttributeError"),
         (1, "roombook/core.py:3: NameError\n", "NameError", None, False, "excluded"),
+        (1, f"{TEST}:2: SyntaxError\n", "SyntaxError", None, False, "excluded"),
+        (1, "roombook/core.py:1: ModuleNotFoundError\n", "AssertionError", None, False,
+         "excluded"),
         (1, "x/y.py:3: ImportError\n", "AssertionError", None, False, "excluded"),
         (1, f"{TEST}:4: ValueError\n", "AssertionError", None, False, "observed ValueError"),
         (1, "roombook/core.py:9: ValueError\n", "ValueError", None, False, "neither"),
     ],
 )
-def test_v1_verdict_table(exit_code, out, exc, msg, ok, why):
+def test_v1_rej_verdict_table(exit_code, out, exc, msg, ok, why):
+    """05 §5a V1-rej, every row (J-03; 03 §4 check 5), plus the accepted cases."""
     verdict = _v1(_result(exit_code, out), exc, msg)
     assert verdict.reproduced is ok
     assert why in verdict.reason

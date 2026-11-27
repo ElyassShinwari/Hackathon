@@ -554,7 +554,7 @@ class Orchestrator:
             registration = RunRegistration(
                 run_id=run_id,
                 token=self._table.cancellation_token(run_id),
-                current_state=lambda: self._table.state(run_id),
+                current_state=lambda: self._kill_view_state(run_id),
                 # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
                 cancel_tasks=lambda: loop.call_soon_threadsafe(main.cancel),
                 provenance=self._table.slot(run_id).provenance,
@@ -1080,10 +1080,8 @@ class Orchestrator:
                             + untrusted_block(nonce, "tool.output", capped, tool=action.value))
         finally:
             await self._release(run_id, state, handle, failed=False)
-        # V6 at G2: recorded as not built (L56); one place, removed at G3.
-        self._record_evidence(run_id, state, Evidence(
-            run_id=run_id, kind=EvidenceKind.REVIEW_PASSED, status=EvidenceStatus.NOT_BUILT,
-            diff_hash=cand.tree_id, ts=utc_now()))
+        # V6 at G2: recorded as not built (L56); the path lives in `checks`, removed at G3.
+        self._record_evidence(run_id, state, checks.v6_not_built(run_id, cand.tree_id))
         return None
 
     async def _v5(
@@ -1424,12 +1422,17 @@ class Orchestrator:
         issued = self._table.take_issued_flag_ids(run_id)
         flags: list[Flag] = []
         for call in turn.calls:
-            for decision in call.decisions:
-                if decision.counted and issued:
+            # The gate raises one flag per counted DENY, in call order (L27): a decision's
+            # deciding rule, or POL-01 for a call to a tool that does not exist (14 L208 (6)),
+            # which the gate counts without a PolicyDecision.
+            refs = [sorted(d.deciding_rule_ids)[0] for d in call.decisions if d.counted]
+            if call.action == "unknown_tool" and call.status is CallStatus.DENIED:
+                refs.append("POL-01")
+            for ref in refs:
+                if issued:
                     flags.append(Flag(
                         id=issued.pop(0), category=FlagCategory.SECURITY_DENY,
-                        location=FlagLocation(kind=FlagLocationKind.RULE,
-                                              ref=sorted(decision.deciding_rule_ids)[0]),
+                        location=FlagLocation(kind=FlagLocationKind.RULE, ref=ref),
                         source=FlagSource.SECURITY_DENY))
         taint = any(call.taint_facts for call in turn.calls)
         rehash = any(f.kind is FactKind.REHASH_MISMATCH for call in turn.calls
@@ -1705,6 +1708,14 @@ class Orchestrator:
                                  f"the run record was not saved: {_name(exc)}")) from None
 
     # === Terminal outcomes (03 §4 "any -> terminal"; L58) =====================================
+
+    def _kill_view_state(self, run_id: str) -> RunState:
+        """The state the kill thread reads at its step 6 (P2-16 `current_state`). It takes the
+        terminal lock, so the kill path and `_terminate` decide in one order: the kill cancels the
+        token (step 1) before it reads the state (step 6), and `_terminate` checks the token and
+        marks ENDED under this lock. Exactly one of them writes the outcome."""
+        with self._terminal_lock:
+            return self._table.state(run_id)
 
     def _terminate(self, run_id: str, end: _End, *, registered: bool) -> Outcome:
         token = self._table.cancellation_token(run_id)

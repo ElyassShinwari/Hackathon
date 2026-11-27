@@ -121,9 +121,12 @@ def start_run(handle: RunHandle) -> Outcome:
             kill_switch=kill_switch,
         )
     except Exception as exc:
-        return creator.end_unstarted(
-            handle, Outcome.ERROR, f"the run could not be wired: {type(exc).__name__}: {exc}"
-        )
+        from sentinel.wiring import NotBuiltError
+
+        # Only code-written text reaches the report, which no redactor sees: the class name,
+        # plus the message of our own NotBuiltError.
+        why = type(exc).__name__ + (f": {exc}" if isinstance(exc, NotBuiltError) else "")
+        return creator.end_unstarted(handle, Outcome.ERROR, f"the run could not be wired: {why}")
     orchestrator.adopt(creator, handle.run_id)
     return orchestrator.start_run(handle)
 
@@ -235,11 +238,12 @@ def _repo_tools(
     is on `main` this raises NotBuiltError, and `start_run` ends the run ERROR (never a silent
     no-op, 14 L80)."""
     try:
+        from sentinel.tools.base import WriteLedger
         from sentinel.tools.git_history import GitHistory
         from sentinel.tools.repo_tools import RepoList, RepoRead, RepoSearch
         from sentinel.tools.run_tests import RunTests
         from sentinel.tools.workspace import GitWorkspace
-        from sentinel.tools.write_tools import EditSource, WriteLedger, WriteNewTest
+        from sentinel.tools.write_tools import EditSource, WriteNewTest
     except ImportError as exc:
         from sentinel.wiring import NotBuiltError
 
