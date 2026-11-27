@@ -44,7 +44,7 @@ Reviewer C, fresh Opus agent launched by Person 1's session; no second person la
      - `traces.final = 1`;
      - the `runs` row is ENDED;
      - a PR record or a kill report names the run.
-  2. Key the anchor. Store `HMAC(key, "sentinel/anchor/v1" ‖ trace_id ‖ seq ‖ hash ‖ final ‖ rebuilt)` in the `traces` row and check it in verify. A missing or wrong anchor MAC is MISMATCH, so `rebuilt=0`, `final=0` or another head cannot be written without the key.
+  2. Key the anchor. Store `HMAC(audit key, <domain label> ‖ trace_id ‖ seq ‖ hash ‖ final ‖ rebuilt)` in the `traces` row and check it in verify. A missing or wrong anchor MAC is MISMATCH, so `rebuilt=0`, `final=0` or another head cannot be written without the key. [Lead's note: the quoted label was replaced by `<domain label>` so that gitleaks does not report it (INC-007).]
   3. Accept index lag only for a trace that is not final.
   4. Add the L184 regression test: write a closed run, cut the tail, rewrite every host anchor without the key, and assert exit ≠ 0. Also fix the docstring.
 - **Checked by:** `uv run python …/probes/p1_cut_tail.py <worktree>` (output above), and code reading.

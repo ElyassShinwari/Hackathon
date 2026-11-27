@@ -83,3 +83,16 @@ Genuine incidents only — never invented. Source material for the optional Near
 - **Root cause:** The agent treated a unique script name as a safe target. The rule exists because a name pattern can also match processes the agent did not start.
 - **Fix / mitigation:** The shared agent rules already require PIDs; the lead repeats L193 in every brief that starts processes.
 - **Lesson:** Stop processes by the PID your own test recorded, never by a name pattern, however unique.
+
+### INC-007 · 2026-11-27 · Phase 2 · process (secret scan exit code)
+- **What happened:** At 21:57 UTC the lead committed and pushed the review files (commit 1c37df3) although the staged secret scan reported "leaks found: 1". The command piped `gitleaks` through `tail -1` and chained the commit with `&&`, so the shell saw `tail`'s exit code (the same mistake as INC-005).
+- **What gitleaks found:** the `generic-api-key` rule matched a 15-character, quoted domain-separation label next to the word "key" in a reviewer's sentence (`docs/reviews/P2-12b_pass2_C_audit_monitor_review.md:47`). The lead checked the match: it is a label, not a credential.
+- **Impact:** No secret was committed. The pushed history contained a scanner finding, which would have failed CI's history scan and would show to anyone running gitleaks.
+- **Fix:**
+  - The sentence was reworded (`<domain label>`, with a note).
+  - The one exact finding is listed in `.gitleaksignore` by its fingerprint.
+  - `gitleaks git --redact .` now exits 0.
+  - History was not rewritten: CL forbids force-pushes.
+- **Lesson:**
+  - Never pipe a gate command. Check `gitleaks` and `pytest` by their own exit codes before `git commit` or `git push`.
+  - INC-005 fixed this for pytest only; it now applies to every gate command.
