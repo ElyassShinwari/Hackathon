@@ -66,3 +66,12 @@ The review found 3 high, 11 medium and 9 low items (P56-F1…F23) and confirmed 
 | L-L41 | F21: the video check | The user pastes the logged-out URL; an agent checks only the HTTP status; duration and content are a human check, recorded. |
 | L-L42 | F22: hostile text in the PR body | Flags in the PR body name category and segment only (15 L-G16; P1-06R F6); acceptance is a 0-hit grep of the flagged spans over the PR body, drafts and report. |
 | L-L43 | F23: when the freeze starts | From G5 closing, whether tagged or recorded BLOCKED. |
+
+**Re-check of the fixes** (same reviewer, continued; ≈ 00:11 UTC; 37.9 s, 3 tool calls as reported): 21 of 23 resolved, F6 and F10 partly; four new items N1–N4 (one medium). Resolved by the lead:
+
+| ID | Finding | Decision |
+|---|---|---|
+| L-L44 | N1 (medium): an export has no history, so the evaluator's history scan would pass empty | The lead runs the full-history scan on the real clone and gives the evaluator the count; the evaluator scans the tree only. |
+| L-L45 | N2: P5-02 needs a person for each GitHub write in the sleep window | Ruthler prepares the three labelled demo issues before his sleep window, or the user does them; the board names who at the Phase 5 start. |
+| L-L46 | N3: "never open `.env`" is a prompt rule | Stated as "enforced by the prompt only; the exact-value scan is the check" in P5-05, P6-07 and their reports. |
+| L-L47 | N4: tuned rows may ran under another configuration | Each results table states the configuration it ran under; the results document says when the tuned suite and the shipped configuration differ. |
