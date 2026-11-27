@@ -19,8 +19,9 @@ What it returns: the redacted text plus the facts taint needs (REG TA): a regist
 Bounded time (T-07; L20; L29: the EventSink hook runs inside the kill thread's 200 ms write):
 - every pattern is a literal prefix followed by single character classes, with no nested or
   ambiguous quantifier, so a scan is linear in the input;
-- private-key blocks are found procedurally (BEGIN line, then the next END line, or the end
-  of the input when there is none), so a missing END cannot cause a rescan;
+- private-key blocks are found procedurally on their armour lines (BEGIN to the next END; a
+  BEGIN with no END to the end of the input; an END with no BEGIN from the start), so a
+  missing line cannot cause a rescan. Base64 without private-key armour is never a key (N-01);
 - registered values are found with `str.find` (linear in CPython 3.10+), one pass per value;
 - the input is capped at `MAX_INPUT_CHARS`. Over the cap, only the head is processed and
   emitted, cut so that no partial secret survives at the cut, and the rest is replaced by the
@@ -51,10 +52,13 @@ __all__ = [
     "MAX_VALUES",
     "MAX_VALUE_CHARS",
     "MIN_VALUE_CHARS",
+    "PRIVATE_KEY_STANDIN",
     "Redacted",
     "RedactionFacts",
     "Redactor",
+    "close_private_key_blocks",
     "marker",
+    "private_key_spans",
     "redact_text",
 ]
 
@@ -144,32 +148,28 @@ _PROVIDER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
     )
 )
 
-# Private keys (PEM, OpenSSH, PGP), wherever the text was cut before it got here (R2-09: a
-# `repo_read` page, a sandbox head or tail, a diff hunk). Found procedurally (`_pem_spans`):
+# Private keys (PEM, OpenSSH, PGP). Found procedurally (`private_key_spans`), on the armour lines
+# only (R2-09):
 # - BEGIN line to the next END line;
 # - BEGIN line with no END after it: to the end of the input;
 # - END line with no BEGIN before it: from the start of the input (or the end of the previous
-#   block) to that END line;
-# - armour-free body lines (`_PEM_BODY`): a line holding only 64 or 70 base64 characters with
-#   both upper- and lower-case letters (PEM and PGP use 64, OpenSSH 70), so a page that starts
-#   and ends inside a key body is masked too, together with the short last line that follows.
-#   Hex digests, commit IDs, UUIDs and ULIDs never match: they lack one of the two cases or
-#   have another length.
+#   block) to that END line.
 # Each is the `private_key` provider kind, so the taint fact is reported (REG TA; 04 §4.5).
+#
+# There is no armour-free body heuristic (N-01; D14 (c): taint only from an actual exposure).
+# A line of base64 is not a private key: public certificates, public keys, certificate requests
+# and base64 assets look the same, so such a rule masked them and ended runs ESCALATED without
+# any exposure. Only `... PRIVATE KEY` armour counts. A cut can therefore not be allowed to
+# remove both armour lines of a key: every cutter works on text whose key blocks were closed
+# first with `close_private_key_blocks` (`repo_read` pages, `run_tests` head and tail), so the
+# model-facing redaction always sees whole stand-in blocks. Known limit until P4-01's entropy
+# detector: text that has no private-key armour at its source (a key body pasted alone).
 _PEM_BEGIN: Final = re.compile(r"-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----", re.ASCII)
 _PEM_END: Final = re.compile(r"-----END[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----", re.ASCII)
-# One body line: optional indentation, an optional diff marker (+ or -) and quote, then exactly
-# 70 or 64 base64 characters, then an optional quote or comma and the line end. Possessive
-# quantifiers (Python 3.11+) and the marker group starting with a non-space keep it linear.
-_PEM_BODY: Final = re.compile(
-    r"^[ \t]*+(?:[+\-][ \t]*+)?[\"']?(?P<b64>[A-Za-z0-9+/]{70}|[A-Za-z0-9+/]{64})[\"']?,?[ \t]*+\r?$",
-    re.ASCII | re.MULTILINE,
-)
-# The short last body line, checked only on the line right after a body line.
-_PEM_LAST: Final = re.compile(
-    r"[ \t]*+(?:[+\-][ \t]*+)?[\"']?[A-Za-z0-9+/]{2,69}={0,2}[\"']?,?[ \t]*+\r?", re.ASCII
-)
 _PRIVATE_KEY_KIND: Final = "private_key"
+#: What `close_private_key_blocks` writes for each line of a private-key block: empty armour, no
+#: key material. Any redactor masks it as one `private_key` hit and reports the taint fact.
+PRIVATE_KEY_STANDIN: Final = "-----BEGIN PRIVATE KEY----- -----END PRIVATE KEY-----"
 
 
 # --- Results ------------------------------------------------------------------------------------
@@ -437,7 +437,7 @@ class Redactor:
             for match in pattern.finditer(window):
                 spans.append((match.start(), match.end(), kind, False))
                 provider_kinds.add(kind)
-        for start, end in (*_pem_spans(window), *_pem_body_spans(window)):
+        for start, end in private_key_spans(window):
             spans.append((start, end, _PRIVATE_KEY_KIND, False))
             provider_kinds.add(_PRIVATE_KEY_KIND)
 
@@ -501,7 +501,7 @@ def _find_all(text: str, needle: _Needle) -> Iterable[tuple[int, int]]:
         start = following
 
 
-def _pem_spans(text: str) -> Iterable[tuple[int, int]]:
+def private_key_spans(text: str) -> Iterable[tuple[int, int]]:
     """Private-key spans, fail closed wherever the text was cut (R2-09; see `_PEM_BEGIN`):
     BEGIN to END; BEGIN to the end of the input; the start of the input (or the end of the
     previous block) to an END that has no BEGIN before it. The next BEGIN and END matches are
@@ -530,20 +530,34 @@ def _pem_spans(text: str) -> Iterable[tuple[int, int]]:
             end = _PEM_END.search(text, max(pos - 5, 0))
 
 
-def _pem_body_spans(text: str) -> Iterable[tuple[int, int]]:
-    """Armour-free key body lines (R2-09), each with the short last line that follows a run."""
-    for match in _PEM_BODY.finditer(text):
-        body = match.group("b64")
-        if body.lower() == body or body.upper() == body:
-            continue  # one letter case only: hex digests, words, IDs
-        yield match.start(), match.end()
-        after = match.end() + 1  # skip the newline
-        if after < len(text) and text[after - 1] == "\n":
-            line_end = text.find("\n", after)
-            line_end = len(text) if line_end < 0 else line_end
-            nxt = text[after:line_end]
-            if _PEM_BODY.fullmatch(nxt) is None and _PEM_LAST.fullmatch(nxt) is not None:
-                yield after, line_end
+def close_private_key_blocks(text: str) -> str:
+    """Replace every private-key block by stand-in armour, line for line, before the text is
+    cut into pages or into a head and a tail (R2-09: redact before cutting; L20).
+
+    The first line of a block, and every later line of it at least as long as the stand-in
+    (every key body line is: 64 characters or more), becomes `PRIVATE_KEY_STANDIN`; a shorter
+    line of the block becomes empty. The text before the block on its first line and after it
+    on its last line is kept, and so is the number of lines. So no line of the result holds key
+    material, each stand-in is a complete BEGIN ... END block, and whichever lines a cut keeps,
+    the redactor that runs afterwards masks them and reports the `private_key` fact when the
+    cut text overlaps key lines. The result is at most one stand-in longer per block than the
+    input. Text without private-key armour is returned unchanged. Linear in the input."""
+    pieces: list[str] = []
+    pos = 0
+    for start, end in private_key_spans(text):
+        pieces.append(text[pos:start])
+        lines = text[start:end].split("\n")
+        pieces.append(
+            "\n".join(
+                PRIVATE_KEY_STANDIN if i == 0 or len(line) >= len(PRIVATE_KEY_STANDIN) else ""
+                for i, line in enumerate(lines)
+            )
+        )
+        pos = end
+    if not pieces:
+        return text
+    pieces.append(text[pos:])
+    return "".join(pieces)
 
 
 def _assemble(

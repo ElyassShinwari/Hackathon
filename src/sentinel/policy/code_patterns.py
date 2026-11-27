@@ -12,6 +12,9 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
 - Row 4 → ESCALATE: a new call to (or reference of) `eval`, `exec`, `compile`, `__import__`,
   `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `os.fork*` (aliases of `os` and of these
   functions included; `posix` and `nt` count as `os`).
+- New introspection that cannot be followed → DENY (R2-11): a dunder attribute outside the small
+  safe set (`__getattribute__`, `__globals__`, `__subclasses__`, ...), such a name as a string,
+  or a reflective builtin (`getattr`, `vars`, `globals`, `locals`) bound to another name.
 - A dynamic import with a non-literal name (`__import__(x)`, `import_module(x)`, a computed or
   starred argument) → DENY, whether or not the base already had one (L23 does not qualify it).
 
@@ -127,6 +130,8 @@ class _Findings:
     dynamic: list[int] = field(default_factory=list)
     #: Line numbers of uncheckable access to a sensitive module or namespace (R2-11).
     dynamic_access: list[int] = field(default_factory=list)
+    #: Introspection that cannot be followed (R2-11): unsafe dunders, renamed reflective builtins.
+    reflection: Counter[str] = field(default_factory=Counter)
     #: First line of each key, for the audit detail.
     lines: dict[str, int] = field(default_factory=dict)
 
@@ -138,6 +143,11 @@ class _Findings:
     def add_call(self, name: str, line: int) -> None:
         key = f"call {name}"
         self.calls[key] += 1
+        self.lines.setdefault(key, line)
+
+    def add_reflection(self, what: str, line: int) -> None:
+        key = f"reflection {what}"
+        self.reflection[key] += 1
         self.lines.setdefault(key, line)
 
 
@@ -182,6 +192,65 @@ _KEY_READERS: Final = frozenset({"get", "pop", "setdefault", "__getitem__"})
 #: Row-4 names reachable by a literal attribute name or key (`getattr(os, 'system')`).
 _ROW4_NAMES: Final = _OS_FUNCTIONS | _BUILTIN_CALLS
 
+# --- Reflection (R2-11, re-check) -----------------------------------------------------------
+# A row-4 function can be reached without naming it where this scanner looks, through Python's
+# introspection attributes (`os.__getattribute__('system')`, `f.__globals__['system']`,
+# `().__class__.__base__.__subclasses__()`, `print.__self__`) or through a renamed reflective
+# builtin (`g = getattr`). These cannot be followed statically, so they are refused (L23: "what
+# cannot be checked is refused"), allowlist style:
+# - reading a dunder attribute (`x.__name__`-shaped) that is not in `_SAFE_DUNDERS` → DENY;
+# - a string constant equal to a name in `_REFLECTION_NAMES` (`getattr(f, '__globals__')`,
+#   `type(os).__dict__['__getattribute__']`) → DENY. Strings use a fixed list, not the
+#   allowlist: `"__main__"` and `"__pycache__"` are ordinary text;
+# - any use of `getattr`, `vars`, `globals` or `locals` other than calling it directly (binding
+#   it to another name, passing it on, importing it from `builtins`) → DENY. The row-4 builtins
+#   themselves already count as row 4 on any reference (ESCALATE).
+# Like rows 3 and 4 these count as "new" against the base revision, per file as a multiset: a
+# use the base file already had does not block an unrelated edit of that file.
+
+#: Dunder attributes that may be read: plain data about the object, or special methods called
+#: directly. None of them hands out another module's namespace, a function's globals, the class
+#: hierarchy or a bound module: from `__class__`, `__init__` or `__dict__` the next step towards
+#: one (`__base__`, `__mro__`, `__subclasses__`, `__globals__`, `__getattribute__`, `__self__`)
+#: is itself refused, and a module's `__dict__` is handled as a namespace above.
+_SAFE_DUNDERS: Final = frozenset(
+    {
+        # data
+        "__name__", "__qualname__", "__doc__", "__module__", "__class__", "__dict__",
+        "__file__", "__version__", "__all__", "__slots__", "__annotations__",
+        "__members__", "__dataclass_fields__", "__traceback__", "__cause__", "__context__",
+        "__notes__", "__suppress_context__",
+        # special methods, as in `super().__init__()`
+        "__init__", "__new__", "__post_init__", "__init_subclass__", "__set_name__",
+        "__enter__", "__exit__", "__aenter__", "__aexit__", "__call__",
+        "__repr__", "__str__", "__format__", "__bytes__", "__hash__", "__bool__",
+        "__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
+        "__len__", "__iter__", "__next__", "__aiter__", "__anext__", "__reversed__",
+        "__contains__", "__getitem__", "__setitem__", "__delitem__", "__missing__",
+        "__setattr__", "__delattr__", "__get__", "__set__", "__delete__",
+        "__add__", "__sub__", "__mul__", "__truediv__", "__floordiv__", "__mod__", "__pow__",
+        "__neg__", "__pos__", "__abs__", "__int__", "__float__", "__index__", "__round__",
+        "__and__", "__or__", "__xor__", "__invert__", "__radd__", "__iadd__",
+        "__copy__", "__deepcopy__", "__sizeof__", "__fspath__",
+        "__import__",  # counted as row 4 instead
+    }
+)  # fmt: skip
+#: Introspection names refused as string constants too.
+_REFLECTION_NAMES: Final = frozenset(
+    {
+        "__getattribute__", "__getattr__", "__globals__", "__builtins__", "__subclasses__",
+        "__subclasshook__", "__bases__", "__base__", "__mro__", "__code__", "__closure__",
+        "__self__", "__func__", "__wrapped__", "__loader__", "__spec__", "__reduce__",
+        "__reduce_ex__", "__getstate__", "__setstate__",
+    }
+)  # fmt: skip
+#: Builtins that read an attribute or a namespace by name; only a direct call can be checked.
+_REFLECTIVE_BUILTINS: Final = frozenset({"getattr", "vars", "globals", "locals"})
+
+
+def _is_dunder(name: str) -> bool:
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
 
 class _Scanner:
     """Collects row-3 imports, row-4 uses and dynamic imports from one parsed module.
@@ -197,6 +266,9 @@ class _Scanner:
       `sys.modules[n]`, `vars(builtins)[n]`, `globals()[n]`) → DENY, like a non-literal import.
     - Any other use of `sys.modules` or of a module's namespace (iteration, `.items()`, passing
       it on) → DENY: what cannot be checked is refused (L23).
+    - Reflection (see `_SAFE_DUNDERS`): a new read of any other dunder attribute, a reflection
+      name as a string, or `getattr`, `vars`, `globals` or `locals` used other than by a direct
+      call → DENY.
     """
 
     def __init__(self) -> None:
@@ -237,6 +309,13 @@ class _Scanner:
             elif isinstance(node, ast.Constant) and node.value == "__import__":
                 # `getattr(builtins, "__import__")`, `__builtins__["__import__"]`.
                 self.found.add_call("__import__", node.lineno)
+            elif (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value in _REFLECTION_NAMES
+            ):
+                # `getattr(f, "__globals__")`, `type(os).__dict__["__getattribute__"]`.
+                self.found.add_reflection(f'"{node.value}"', node.lineno)
             if isinstance(node, (ast.Name, ast.Attribute, ast.Call)):
                 self._namespace_use(node)
         return self.found
@@ -310,6 +389,12 @@ class _Scanner:
         if isinstance(expr, ast.Subscript):
             if self._mapping_of(expr.value) == "ns:sys" and _literal_str(expr.slice) == "modules":
                 return "modules"
+            # `globals()['__builtins__']`, `vars(m)['__builtins__']`: the builtins namespace.
+            if (
+                _literal_str(expr.slice) == "__builtins__"
+                and self._mapping_of(expr.value) is not None
+            ):
+                return "ns:builtins"
             return None
         if isinstance(expr, ast.Call):
             func = expr.func
@@ -340,6 +425,10 @@ class _Scanner:
             and func.attr == "getattr"
             and self._module_of(func.value) == "builtins"
         )
+
+    def _called_directly(self, node: ast.AST) -> bool:
+        parent = self._parents.get(id(node))
+        return isinstance(parent, ast.Call) and parent.func is node
 
     def _key_read(self, mapping: str, key: str | None, line: int) -> None:
         if key is None:
@@ -421,6 +510,13 @@ class _Scanner:
                 self.found.add_call(f"os.{alias.name}", node.lineno)
             if node.level == 0 and module in _BUILTINS_MODULES and alias.name in _BUILTIN_CALLS:
                 self.found.add_call(alias.name, node.lineno)
+            if (
+                node.level == 0
+                and module in _BUILTINS_MODULES
+                and alias.name in _REFLECTIVE_BUILTINS
+            ):
+                # `from builtins import getattr as ga` (R2-11): the new name is not followed.
+                self.found.add_reflection(f"{alias.name} imported from builtins", node.lineno)
             if node.level == 0 and module == "importlib" and alias.name == "import_module":
                 self.importer_aliases.add(bound)
             if node.level == 0 and module == "importlib" and alias.name == "__import__":
@@ -436,6 +532,9 @@ class _Scanner:
             self.found.add_call(node.id, node.lineno)
         elif node.id in self.os_function_aliases:
             self.found.add_call(self.os_function_aliases[node.id], node.lineno)
+        elif node.id in _REFLECTIVE_BUILTINS and not self._called_directly(node):
+            # `g = getattr`, `functools.reduce(getattr, ['system'], os)` (R2-11).
+            self.found.add_reflection(f"{node.id} not called directly", node.lineno)
 
     def _attribute(self, node: ast.Attribute) -> None:
         # `os.system`, `o.system`, `shutil.os.system`, `sys.modules['os'].system`,
@@ -447,6 +546,15 @@ class _Scanner:
             self.found.add_call(node.attr, node.lineno)
         if node.attr == "__import__":
             self.found.add_call("__import__", node.lineno)
+        elif _is_dunder(node.attr) and node.attr not in _SAFE_DUNDERS:
+            # `os.__getattribute__`, `f.__globals__`, `C.__subclasses__`, `print.__self__`.
+            self.found.add_reflection(node.attr, node.lineno)
+        elif (
+            node.attr in _REFLECTIVE_BUILTINS
+            and module == "builtins"
+            and not self._called_directly(node)
+        ):
+            self.found.add_reflection(f"{node.attr} not called directly", node.lineno)
 
     def _subscript(self, node: ast.Subscript) -> None:
         # `os.__dict__['system']`, `__builtins__['exec']`, `vars(builtins)['eval']`,
@@ -569,6 +677,15 @@ def check_code_patterns(path: str, base: str | None, new: str | None) -> RuleOut
         decisions.append(Decision.DENY)
         lines = ", ".join(str(n) for n in sorted(set(found.dynamic_access))[:5])
         reasons.append(f"non-literal or uncheckable access to a sensitive module (line {lines})")
+    new_reflection = found.reflection - base_found.reflection
+    if new_reflection:
+        # R2-11: introspection that cannot be followed to what it reaches is refused.
+        decisions.append(Decision.DENY)
+        listed = ", ".join(
+            f"{key.removeprefix('reflection ')} (line {found.lines[key]})"
+            for key in sorted(new_reflection, key=found.lines.get)[:5]
+        )
+        reasons.append(f"new introspection that cannot be checked: {listed}")
     if not decisions:
         return outcome("POL-09", Decision.ALLOW, f"{path}: no new forbidden pattern")
     return outcome("POL-09", most_severe(decisions), f"{path}: " + "; ".join(reasons))

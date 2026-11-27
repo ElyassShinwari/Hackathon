@@ -24,6 +24,7 @@ from sentinel.domain.tools import (
     RunContext,
     ToolResult,
 )
+from sentinel.policy.redactor import close_private_key_blocks
 from sentinel.tools import safe_open as so
 from sentinel.tools.base import (
     CONTAINER_ALIVE_MESSAGE,
@@ -135,7 +136,11 @@ class RepoRead(_FileTool):
                 return result_for_open_error(exc, args.path)
         if _is_binary(read.data):
             return recoverable("binary file")
-        lines = read.data.decode("utf-8", "replace").split("\n")
+        # Redact before cutting (R2-09; L20): private-key blocks are closed on the whole text
+        # read, line for line, so no page, whatever `start_line` and `end_line` the model
+        # chose, starts or ends inside an unmasked key. The gate's redactor then masks the
+        # stand-ins and records the taint fact for a page that overlaps a key.
+        lines = close_private_key_blocks(read.data.decode("utf-8", "replace")).split("\n")
         if lines and lines[-1] == "":
             lines.pop()
         start = args.start_line or 1

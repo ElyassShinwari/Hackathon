@@ -30,6 +30,7 @@ from sentinel.domain.tools import (
     ToolResult,
 )
 from sentinel.hostgit import HostGit, HostGitError
+from sentinel.policy.redactor import close_private_key_blocks
 from sentinel.tools import safe_open as so
 from sentinel.tools.base import (
     CONTAINER_ALIVE_MESSAGE,
@@ -54,10 +55,20 @@ _MAX_REHASH_FACTS = 20
 
 
 def _stream_text(stream: CapturedStream) -> str:
+    """One stream for the model. The head and the tail are separate cuts of the output, so each
+    has its private-key blocks closed on its own first (R2-09; L20): a head that ends inside a
+    key (BEGIN without END) and a tail that starts inside one (END without BEGIN) both become
+    stand-in blocks, which the gate's redactor masks and counts. Joined unclosed, a BEGIN in
+    the head would instead mask everything up to the end of the tail."""
+    head = close_private_key_blocks(stream.head)
+    tail = close_private_key_blocks(stream.tail)
     if not stream.truncated:
-        return stream.head + (stream.tail if stream.tail and stream.tail != stream.head else "")
+        if not stream.tail or stream.tail == stream.head:
+            return head
+        # Nothing was dropped between the two parts: one text, closed as a whole.
+        return close_private_key_blocks(stream.head + stream.tail)
     omitted = max(stream.total_bytes - len(stream.head.encode()) - len(stream.tail.encode()), 0)
-    return f"{stream.head}\n[... {omitted} bytes omitted ...]\n{stream.tail}"
+    return f"{head}\n[... {omitted} bytes omitted ...]\n{tail}"
 
 
 class RunTests(BaseTool):

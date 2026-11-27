@@ -103,7 +103,9 @@ def test_r2_09_diff_starting_mid_key_is_denied() -> None:
     assert "private_key" in result.detail
     assert not any(b in result.detail for b in body)
     body_only = "+++ b/pkg/keys.py\n@@ -3,3 +3,3 @@\n" + "".join(f"+{b}\n" for b in body[1:4])
-    assert check_diff_secrets(body_only, Redactor([])).outcome is Decision.DENY
+    # N-01: base64 lines without private-key armour are not a key (a certificate or an asset
+    # looks the same). Recorded limit until P4-01's entropy detector.
+    assert check_diff_secrets(body_only, Redactor([])).outcome is Decision.ALLOW
 
 
 def test_added_lines_numbers() -> None:
