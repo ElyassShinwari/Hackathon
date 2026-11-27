@@ -306,6 +306,12 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
     policy.GateRequest: GATE_REQUEST,
     policy.PermitBinding: PERMIT_BINDING,
     policy.Permit: PERMIT,
+    policy.UnknownTool: {
+        "kind": "unknown_tool",
+        "name": "shell",
+        "sanitised": False,
+        "requested_chars": 5,
+    },
     # evidence
     evidence.FailureSignature: FAILURE_SIGNATURE,
     evidence.V6Finding: V6_FINDING,

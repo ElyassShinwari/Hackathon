@@ -4,7 +4,7 @@
 
 Sources: 04 §7, §9; 03 §1 item 5, §3.2, §10; REG J-11, J-12; 05 §5a REPLAY-01;
 13 §2 L20, L27, L29, L36, L48, L61, L63, L64, L68; 13 §4 trace fields for P2-14 and P2-16;
-14 L78, L82, L83, L88, L168, L183, L184, L185.
+14 L78, L82, L83, L88, L168, L183, L184, L185, L211.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from sentinel.domain.common import (
 from sentinel.domain.evidence import Evidence, LedgerEntry
 from sentinel.domain.grammars import PermitId, ProfileName, RuleId, Sha256Hex, Token, Ulid
 from sentinel.domain.llm import ErrorClass, RefusalCategory, StopReason, TokenUsage
-from sentinel.domain.policy import PolicyDecision
+from sentinel.domain.policy import PolicyDecision, RequestedAction, UnknownTool
 from sentinel.domain.run import (
     BudgetStopCause,
     KillChannel,
@@ -129,10 +129,18 @@ class ToolRequestedData(ContractModel):
     """`tool.requested`, written before any check so blocked calls appear (04 §4.1 step 1)."""
 
     requester: Requester
-    action: GatedAction
+    #: An `UnknownTool` for a model call to a tool name that does not exist: sanitised and
+    #: capped, never a real tool name (14 L211).
+    action: RequestedAction
     #: Redacted arguments (13 §2 L20, L64).
     arguments: dict[str, JsonValue]
     tool_use_id: str | None = Field(default=None, max_length=128)
+
+    @model_validator(mode="after")
+    def _unknown_tool_is_the_models(self) -> Self:
+        if isinstance(self.action, UnknownTool) and self.requester is not Requester.MODEL:
+            raise ValueError("only the model calls a tool that does not exist")
+        return self
 
 
 class LlmRequestData(ContractModel):

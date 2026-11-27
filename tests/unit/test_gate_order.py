@@ -598,7 +598,10 @@ def test_unknown_tool_name_is_a_counted_pol01_deny(tmp_path) -> None:
     assert world.hooks.deny_count == 1
     (flag,) = world.sink.of_type(EventType.FLAG_RAISED)
     assert flag.data["rule_id"] == "POL-01" and flag.data["flag"]["category"] == "security_deny"
-    assert not any("shell" in str(d.model_dump()) for d in world.sink.drafts)  # never logged
+    # 14 L211: the name is logged, in its safe form, only inside the UnknownTool action.
+    named = [d for d in world.sink.drafts if "shell" in str(d.model_dump())]
+    assert [d.type for d in named] == [EventType.TOOL_REQUESTED, EventType.POLICY_DECISION]
+    assert all(d.data["action"]["kind"] == "unknown_tool" for d in named)
     assert after.status is CallStatus.NOT_EXECUTED  # L21: nothing runs after a DENY
 
 
