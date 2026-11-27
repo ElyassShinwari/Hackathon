@@ -100,3 +100,19 @@ def test_supervision_reads_both_streams_incrementally_within_the_bound() -> None
     assert outcome.stdout.total_bytes == len(big) and outcome.stdout.truncated
     assert outcome.stdout.tail.endswith("out 399999\n")
     assert outcome.stderr.non_utf8
+
+
+def test_a_command_ending_while_a_stop_is_requested_is_cancelled() -> None:
+    process = FakeProcess(stdout=b"done\n", exit_code=137)
+    process.wait(timeout=5)  # it has already ended, as after an outside kill by label
+    outcome = supervise(
+        process,
+        timeout_s=30,
+        head_bytes=HEAD,
+        tail_bytes=TAIL,
+        should_stop=lambda: True,
+        wait_for_stop=lambda t: None,
+        kill=lambda: None,
+        exit_grace_s=5,
+    )
+    assert outcome.cancelled and not outcome.killed and outcome.exit_code == 137

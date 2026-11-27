@@ -250,6 +250,24 @@ def permit_registry() -> FakePermitRegistry:
     return FakePermitRegistry()
 
 
+# --- Until this branch merges P2-05b (brief A shared section) ---------------------------------
+
+
+def _p2_05b_merged() -> bool:
+    try:
+        import sentinel.sandbox.builder  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+#: Removed when this branch merges P2-05b: until then the real runner, manager and builder are
+#: not on the branch, and the integration tests say so instead of failing.
+requires_p2_05b = pytest.mark.skipif(
+    not _p2_05b_merged(), reason="P2-05b (runner, manager, builder) not merged yet"
+)
+
+
 # --- The docker test session (14 L164) ---------------------------------------------------------
 
 

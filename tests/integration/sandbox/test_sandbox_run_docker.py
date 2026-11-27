@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from conftest import requires_p2_05b
 from sentinel.domain.common import new_ulid
 from sentinel.domain.policy import binding_for
 from sentinel.domain.sandbox import (
@@ -25,13 +26,7 @@ from sentinel.domain.sandbox import (
 )
 from sentinel.sandbox.launch import CONTAINER_ENV
 
-pytestmark = pytest.mark.docker
-
-# Removed when this branch merges P2-05b: until then the real runner, manager and builder are
-# not on the branch, and these tests say so instead of failing (brief A shared section).
-pytest.importorskip(
-    "sentinel.sandbox.builder", reason="P2-05b (runner, manager, builder) not merged yet"
-)
+pytestmark = [pytest.mark.docker, requires_p2_05b]
 
 
 def test_timeout_kills_by_label_and_returns_after_reaping(docker_session, sandbox_image) -> None:
@@ -125,7 +120,9 @@ def test_container_environment_is_the_allowlist(docker_rig, monkeypatch) -> None
     )
     result = docker_rig.run(handle, ("tests/test_env.py",))
     assert result.exit_code == 0, result.stdout.head
-    line = next(x for x in result.stdout.head.splitlines() if x.startswith("ENV="))
+    lines = [x for x in (result.stdout.head + result.stdout.tail).splitlines() if "ENV=" in x]
+    assert lines, result.stdout.head + "\n---\n" + result.stdout.tail
+    line = lines[0][lines[0].index("ENV=") :]
     env = json.loads(line[4:])
     assert value not in json.dumps(env) and name not in env
     image_env = docker_rig.docker(

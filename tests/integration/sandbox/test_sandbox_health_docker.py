@@ -9,7 +9,13 @@ import shutil
 
 import pytest
 
-from conftest import FakePermitRegistry, make_real_runner, make_sandbox_settings, write_instance_id
+from conftest import (
+    FakePermitRegistry,
+    make_real_runner,
+    make_sandbox_settings,
+    requires_p2_05b,
+    write_instance_id,
+)
 from sentinel.domain.actions import CodeAction
 from sentinel.domain.common import new_ulid
 from sentinel.domain.policy import binding_for
@@ -19,13 +25,8 @@ from sentinel.sandbox.docker_sandbox import DockerSandbox
 from sentinel.sandbox.health import REASON_DAEMON_UNREACHABLE
 from sentinel.sandbox.sandbox_errors import SandboxUnavailable
 
-# Removed when this branch merges P2-05b: until then the real runner, manager and builder are
-# not on the branch, and these tests say so instead of failing (brief A shared section).
-pytest.importorskip(
-    "sentinel.sandbox.builder", reason="P2-05b (runner, manager, builder) not merged yet"
-)
 
-
+@requires_p2_05b
 @pytest.mark.skipif(shutil.which("docker") is None, reason="the Docker CLI is not installed")
 def test_esc09_unreachable_daemon_refuses_everything(tmp_path, monkeypatch) -> None:
     """The Docker CLI pointed at a daemon that does not exist: not ready, a reason, a level
@@ -48,6 +49,7 @@ def test_esc09_unreachable_daemon_refuses_everything(tmp_path, monkeypatch) -> N
         sandbox.prepare_from_revision(request, permit=permit, cancel=CancellationToken())
 
 
+@requires_p2_05b
 @pytest.mark.docker
 def test_level_docker_with_the_built_image(docker_rig, sandbox_image) -> None:
     report = docker_rig.sandbox.health_check()

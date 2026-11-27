@@ -29,8 +29,10 @@ from sentinel.domain.grammars import INSTANCE_ID_RE, NODE_ID_RE, ULID_RE, matche
 from sentinel.domain.registry import RepoEntry
 from sentinel.domain.sandbox import RunKind
 from sentinel.sandbox.layout import (
+    CONTAINER_GID,
     CONTAINER_HOME,
     CONTAINER_TMP,
+    CONTAINER_UID,
     CONTAINER_USER,
     LABEL_INSTANCE,
     LABEL_RUN,
@@ -149,7 +151,14 @@ class LaunchLimits:
         return f"{self.cpus:g}"
 
     def tmpfs(self, target: str, mib: int) -> str:
-        return f"{target}:size={mib}m,nosuid,nodev,noexec"
+        """The two writable areas (03 §8; 04 §4.6): size-capped, nosuid, nodev, noexec. HOME
+        belongs to the sandbox user with mode 0700, and /tmp is 1777, whatever the image's
+        directories are: a tmpfs over an existing directory otherwise takes that directory's
+        owner and mode, and a root-owned HOME would not be writable (seen on Docker 29.1.3)."""
+        options = f"size={mib}m,nosuid,nodev,noexec"
+        if target == CONTAINER_HOME:
+            return f"{target}:{options},uid={CONTAINER_UID},gid={CONTAINER_GID},mode=0700"
+        return f"{target}:{options},mode=1777"
 
 
 def new_container_name(run_id: str) -> str:

@@ -17,13 +17,9 @@ import textwrap
 
 import pytest
 
-pytestmark = pytest.mark.docker
+from conftest import requires_p2_05b
 
-# Removed when this branch merges P2-05b: until then the real runner, manager and builder are
-# not on the branch, and these tests say so instead of failing (brief A shared section).
-pytest.importorskip(
-    "sentinel.sandbox.builder", reason="P2-05b (runner, manager, builder) not merged yet"
-)
+pytestmark = [pytest.mark.docker, requires_p2_05b]
 
 
 def _inner(body: str) -> dict[str, str]:

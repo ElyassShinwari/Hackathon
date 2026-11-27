@@ -32,7 +32,9 @@ _POLL_SECONDS = 0.05
 @dataclass(frozen=True)
 class SupervisionOutcome:
     """Facts about one attached run. `exit_code` is the CLI's exit code, which is the
-    container's when the command ended on its own; None when the run was killed."""
+    container's when the command ended on its own; None when this supervisor killed it.
+    `killed` means this supervisor killed it (timeout or stop); a kill by label from outside
+    shows as the container's exit code 137, and as `cancelled` when a stop was requested."""
 
     exit_code: int | None
     timed_out: bool
@@ -96,6 +98,10 @@ def supervise(
         returncode = process.poll()
 
     killed = returncode is None
+    if not killed and should_stop():
+        # The command ended while a stop was requested, for example because the kill thread or
+        # `sentinel stop` killed it by label first: a cancelled command, whatever its exit code.
+        cancelled = True
     cli_exited = True
     if killed:
         try:

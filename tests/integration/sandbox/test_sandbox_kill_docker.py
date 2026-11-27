@@ -15,16 +15,12 @@ import time
 
 import pytest
 
+from conftest import requires_p2_05b
 from sentinel.domain.common import new_instance_id, new_ulid
 from sentinel.domain.sandbox import ContainerScope
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, requires_p2_05b]
 
-# Removed when this branch merges P2-05b: until then the real runner, manager and builder are
-# not on the branch, and these tests say so instead of failing (brief A shared section).
-pytest.importorskip(
-    "sentinel.sandbox.builder", reason="P2-05b (runner, manager, builder) not merged yet"
-)
 
 SLEEPER = {
     "tests/__init__.py": "",
@@ -91,7 +87,9 @@ def test_kill_by_run_label_stops_a_long_command(docker_rig) -> None:
     worker.join(timeout=60)
     assert set(names) <= set(report.killed) and report.remaining == ()
     assert report.duration_seconds > 0
-    assert results and results[0].killed and results[0].reaped
+    # Killed from outside (as `sentinel stop` does from another process): the command ends
+    # with SIGKILL's 137 and the run still returns only after reaping is confirmed.
+    assert results and results[0].exit_code == 137 and results[0].reaped
     assert docker_rig.session_containers() == []
 
 

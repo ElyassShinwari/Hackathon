@@ -77,8 +77,8 @@ def test_argv_holds_every_fixed_flag_with_its_value() -> None:
     assert _values(options, "--memory-swap") == ["1024m"]  # swap equal to memory
     assert _values(options, "--cpus") == ["1"]
     assert _values(options, "--tmpfs") == [
-        "/tmp:size=256m,nosuid,nodev,noexec",
-        f"{CONTAINER_HOME}:size=64m,nosuid,nodev,noexec",
+        "/tmp:size=256m,nosuid,nodev,noexec,mode=1777",
+        f"{CONTAINER_HOME}:size=64m,nosuid,nodev,noexec,uid=10001,gid=10001,mode=0700",
     ]
     assert _values(options, "--workdir") == ["/work"]
 
