@@ -191,7 +191,7 @@ Gate G5 (06): real autonomy, meaningful results, robust failure behaviour and ef
 10. **Required output.** The drill table; real command output per channel; the PID scan output; findings; exported evidence paths; the commit hash.
 11. **After merge (lead).** Table to P5-05 and P5-07; latency numbers to the README (P6-01); the clip plan to P7-01; findings to P5-06.
 
-### P5-05 — Judge simulation from the README in a clean environment (Person 2 owner; launched by Person 1's session in the sleep window, NB option (a); opus, fresh context; est. 2.0 h; depends on P5-01…P5-04)
+### P5-05 — Judge simulation from the README in a clean environment (Person 2 owner; launched by Person 1's session in the sleep window, NB option (a); opus, fresh context; est. 2.0 h; depends on P5-01…P5-04; also the DRAFT README sections and at least one committed, scanned trace for the replay path, L-L34)
 
 1. **Goal and why.** Score the project as a stranger would, from the README, with evidence, before the real judges do (06 P5-05; 07 §3 "Judge simulator").
    - JR (P1-02) is the model: predicted scores per criterion, findings with severity, top three changes. This task replaces predictions with observations.
