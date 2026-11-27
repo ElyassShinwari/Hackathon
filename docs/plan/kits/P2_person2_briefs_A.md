@@ -1,8 +1,9 @@
-# Draft briefs A for Person 2's Phase 2 tasks (P2-06b-1, P2-05a, P2-05b, P2-06b, P2-12b) — planning text, no code — drafted 2026-11-27 for review
+# Draft briefs A for Person 2's Phase 2 tasks (P2-06b-1, P2-05a, P2-05b, P2-06b, P2-10b, P2-12b) — planning text, no code — drafted 2026-11-27 for review
 
 > **Status.** This is planning text only. No code exists, and nothing here is described as built or tested.
 > - `date -u` at the start of drafting showed 2026-11-26T23:09Z, before kickoff (2026-11-27 18:00 UTC). The local date (CET) was already 2026-11-27.
-> - Patched on 2026-11-27, before kickoff (`date -u` showed 00:23Z at the start of the patch), to the lead decisions of 14 §1–§2, L69–L180. Every decision that answers or changes a brief is written into the brief's items (L149); §4 only names the answering decision. L150–L180 answer the independent review of this file (K1). P2-05 is split into P2-05a and P2-05b (L151), and the host-git runner is its own brief, P2-06b-1 (L124, L152).
+> - Patched on 2026-11-27, before kickoff (`date -u` showed 00:23Z at the start of the patch), to the lead decisions of 14 §1–§2. Every decision that answers or changes a brief is written into the brief's items (L149); §4 only names the answering decision. L150–L180 answer the independent review of this file (K1). P2-05 is split into P2-05a and P2-05b (L151), and the host-git runner is its own brief, P2-06b-1 (L124, L152).
+> - Patched again on 2026-11-27, before kickoff (`date -u` showed 01:12Z), for the re-check of briefs A and C (L189: N2–N4, N7–N11 and the P2-10b mini-brief). The briefs cite all of 14 §1–§2, never a closed range (L189 N2).
 > - Every estimate is a planning estimate (06, "About Est. (h)").
 > - Drafted by one Opus agent of Person 1's session and patched by another, for the lead's review.
 > - **Who runs these.** Person 1's session (D18, L69). Each task is claimed on the board in `NOTE_FOR_RUTHLER.md`, and the claim is pushed before the agent starts (L70). Branches are `p1/<task-id>`; commit messages and PR descriptions say "D18". Person 1's session fixes the review findings in these tasks (L11, L69) and launches P2-12b with fresh Opus reviewers (L71, L137).
@@ -11,12 +12,12 @@
 
 - **Format.** One brief per task, with the eleven items of the P2-01 brief in 13 §4. Item 4 holds the general requirements; items 5 and 6 hold the task-specific groups. P2-05a and P2-05b also share one section, which comes before them and is part of each of the two briefs (L151).
 - **Authority.** The order of 13 §1 applies:
-  - first D1–D18 (00 §3), REG §1 and §7a, 13 §2 L1–L68 and 14 §1–§2 L69–L180;
+  - first D1–D18 (00 §3), REG §1 and §7a, 13 §2 L1–L68 and all of 14 §1–§2;
   - then the plan files.
 
   Where this draft disagrees with them, the draft is corrected, not followed. Where a brief and 14 §2 differ, 14 §2 wins.
 - **Source tags.** As in 13 §1 (00–12, REG, HO, CL, INC), plus three more:
-  - `Ln` = a decision in 13 §2 (L1–L68) or in 14 §1–§2 (L69–L180);
+  - `Ln` = a decision in 13 §2 (L1–L68) or in 14 §1–§2 (L69 onwards; the briefs cite all of 14 §1–§2, never a closed range, L189);
   - `P1-03` = `docs/reviews/P1-03_threat_model_review.md`;
   - `OQ-An` = an open question of the first draft, answered in §4 below.
 - **Shared rules.** The "Shared rules for every brief below" of 13 §4 apply unchanged to every brief here: the branch is `p1/<task-id>`, the claim on the board is pushed before dispatch (L70), and commit messages and PR descriptions say "D18".
@@ -28,17 +29,18 @@
     - So the pin is the multi-platform index digest, not a single-platform manifest. The platform stored locally is linux/amd64.
   - **Docker.** `docker version`: client and server 29.1.3. `docker info`: storage driver overlayfs, cgroup v2, security options apparmor, seccomp (builtin profile) and cgroupns; not rootless.
   - **git.** `git --version`: 2.53.0.
-- **The briefs and their timing** (L124, L151, L152, L155, L169, L179). Times are hours after kickoff, as in 13 §3b. Every brief runs in Person 1's session (D18).
+- **The briefs and their timing** (L124, L151, L152, L155, L169, L179, L189 N10). Times are hours after kickoff, as in 13 §3b. Every brief runs in Person 1's session (D18).
 
   | Brief | Tier | Est. (h) | Window | Depends on | Merge (L147 order) |
   |---|---|---|---|---|---|
   | P2-06b-1 host-git runner | `opus` (L179) | 0.3 | T+0.5 → 0.8 | P2-01 | third, after P2-02; before P2-05a, P2-05b and P2-09 start (L152) |
   | P2-05a sandbox: launch, supervision, label kill, health check, ESC tests | `opus` | 1.5 | from T+1.5, beside P2-05b; its `docker` tests run once P2-05b is on `main` | P2-02 (P2-06b-1 merged before it starts, L152); P2-05b for its `docker` tests and merge | in P2-05's slot, right after P2-05b |
   | P2-05b sandbox: worktrees, mirror, materialisation, image and builder | `opus` | 1.5 | T+1.5 → 3.0, beside P2-05a | P2-02, P2-06b-1 | in P2-05's slot, first of the two |
-  | P2-06b repo tools (part 2) | `sonnet`; `safe_open.py` at `opus` (L179) | 0.7 | non-sandbox parts from T+1.5; `run_tests` and the `docker` tests once both sandbox parts have merged | P2-02, P2-06b-1; P2-05a and P2-05b for `run_tests` and the `docker` tests; P2-06a and P2-06c for merge | P2-06b's slot |
-  | P2-12b review | fresh `opus` reviewers | 1.5 (0.5 + 1.0) | pass 1 as soon as both sandbox parts have merged (planned from about T+3.0); pass 2 about T+4.5 → 5.5 | pass 1: P2-05a, P2-05b, P2-06b-1; pass 2: P2-03, P2-06b, P2-09, P2-10, P2-10b, P2-15, P2-17 | findings files only |
+  | P2-06b repo tools (part 2) | `sonnet`; `safe_open.py` at `opus` (L179) | 1.5, for its two agents in sequence (L189 N10) | non-sandbox parts from T+1.5; `run_tests` and the `docker` tests T+3.5 → 4.0, once both sandbox parts have merged | P2-02, P2-06b-1; P2-05a and P2-05b for `run_tests` and the `docker` tests; P2-06a and P2-06c for merge | P2-06b's slot |
+  | P2-10b `doctor` builds the image | `sonnet` | 0.25 | right after P2-05 merges (≈ T+3.5) | P2-05a, P2-05b, P2-10; P2-06a for the empty registry (L189 N7) | after P2-05 ("then the rest", L147); reviewed in P2-12b pass 2 (L187) |
+  | P2-12b review | fresh `opus` reviewers | 1.5 (0.5 + 1.0) | pass 1 T+3.5 → 4.0, as soon as both sandbox parts have merged; pass 2 from about T+5.0, after P2-15 (L189 N10) | pass 1: P2-05a, P2-05b, P2-06b-1; pass 2: P2-03, P2-06b, P2-09, P2-10, P2-10b, P2-15, P2-17 | findings files only |
 
-  The split adds 1.0 h of agent time (P2-05 was 2.0 h; it is now 2 × 1.5 h) and moves the sandbox's planned landing from T+3.5 to about T+3.0 (L151). P2-06b drops from 1.0 h to 0.7 h, because its 0.3 h runner moved to P2-06b-1 (L124). The new task P2-10b (sonnet, 0.25 h, Person 1's session) wires `doctor` to the image builder right after P2-05 merges (L155); its brief is not in this file.
+  The split adds 1.0 h of agent time (P2-05 was 2.0 h; it is now 2 × 1.5 h). Both agents work from T+1.5 to about T+3.0, and P2-05 lands at about T+3.5, after P2-05b has merged and P2-05a has rebased and run its `docker` tests (L151, L189 N10). P2-06b's time-box is 1.5 h for its two agents in sequence, `opus` for `safe_open.py`, then `sonnet` for the rest (L187, L189 N10); its 0.3 h runner moved to P2-06b-1 (L124). P2-08 still starts at T+4.5 (L189 N10). The new task P2-10b (sonnet, 0.25 h, Person 1's session) wires `doctor` to the image builder right after P2-05 merges (L155); its short brief is in §2 below (L189).
 
 ## 2. Briefs
 
@@ -58,7 +60,7 @@
    - 05: §1 rules 5 and 7; §5c ADV-02b.
    - REG: §3 T-02, T-10.
    - 13 §2 L2, L26.
-   - 14 §1–§2 (L69–L180), in particular L84, L124, L131, L135, L152, L163 and L179.
+   - All of 14 §1–§2, in particular L84, L124, L131, L135, L152, L163, L179, L182 and L189 (N3, N4).
    - The git release notes for 2.24 (`--end-of-options`) and 2.32 (`GIT_CONFIG_GLOBAL`).
 
 3. **Owns.** `src/sentinel/hostgit.py` and `tests/unit/test_hostgit.py` (L152). Everything else is read-only, including `domain/`, `tools/`, `sandbox/`, `forge/`, `config.py`, `pyproject.toml` and `uv.lock`.
@@ -66,6 +68,8 @@
 4. **Content requirements: who calls it and how.**
    - **The only path to host git.** P2-05b, P2-06b and P2-09 call only this runner (L124). No other module starts git.
    - **A fixed argv per operation.** Callers name an operation and pass its revision and path arguments; the runner builds the argv itself. No caller passes raw git options.
+   - **The operations it offers** (L189 N3), each with its fixed argv: clone with `--no-local`, and fetch; init of the run's git directory with alternates; peel to a commit and to a tree; `ls-tree`; `cat-file --batch`; `merge-base --is-ancestor`; log; `diff-tree -M -C`; per-path show; `hash-object --no-filters`; `read-tree`; `update-index --cacheinfo`; `write-tree`; `diff-tree -p`; `commit-tree`; init `--bare`; push; read a file at a tree id (L182); status.
+     - **Additions** go through the P2-06b-1 agent, continued by SendMessage, and merge before the consumer needs them (L189 N3). No consumer adds a git operation of its own or calls git another way.
    - **Revisions and paths:**
      - `--end-of-options` comes before any revision or path;
      - a revision argument is one of two things: a full 40-hex object ID or a ref chosen by code; or, for the one resolve operation that peels a value to a full object ID, a model or triage value that the caller has already checked against its POL-11 grammar (04 POL-22, §4.4; the grammars live in `domain/`, L135). It is never an unchecked model value;
@@ -104,7 +108,7 @@
      - `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_PARAMETERS` and a fake secret, all set in the parent environment at runtime, reach no git process.
    - (b) **Observable canaries** (L163). Hostile configuration that sets `diff.noprefix=true` and `core.abbrev=4` is planted wherever git would read it without the hardening: a global file reached through the parent's `HOME` or `GIT_CONFIG_GLOBAL`, a system file through `GIT_CONFIG_SYSTEM`, and a `.git` file in the work tree that points at a hostile git directory. Diff and log output through the runner still shows the normal `a/` and `b/` prefixes and full 40-hex IDs.
    - (c) **Configuration origins** (L163): `git config --show-origin --list` through the runner, on a git directory whose own config file is empty, shows only command-line entries.
-   - (d) **Mutation check** (L163): with `--git-dir` or `GIT_CONFIG_GLOBAL` removed from the runner, by patching inside the test only, the tests of (b) or (c) fail. A test that passes without exercising its property is a finding.
+   - (d) **Mutation check** (L163, L189 N4): the test removes one isolation layer at a time (for example `--git-dir` or `GIT_CONFIG_GLOBAL`), by patching inside the test only. For each layer, the canary of (b) is planted where only that layer guards it, and the test asserts that the canary appears (lost `a/` and `b/` prefixes or abbreviated IDs). A layer whose removal makes no canary appear is a finding: its test passes without exercising its property.
    - (e) **ADV-02b, runner part** (05 §5c; REG T-02): a `.git` file in the work tree points at a hostile git directory whose configuration sets `core.fsmonitor` and `core.hooksPath` to a command that creates a marker file, and a hostile `.gitconfig` sits in a fake HOME. After status, diff, show, log and an object-moving call through the runner, the marker file does not exist.
    - (f) **Transfers:** an object-moving call allows exactly one protocol and refuses every other; a fetch of a corrupt object over `file://` fails, because `transfer.fsckObjects` is on.
    - (g) `uv run pytest -q` (the SPDX test included, L2) and `uv run ruff check .` pass.
@@ -131,6 +135,7 @@
     - Record the merge commit on the board (L70).
     - P2-05a, P2-05b and P2-09 may start (L152). P2-05b and P2-09 call host git only through `sentinel.hostgit`, and P2-06b starts its non-sandbox parts against it (L124, L151).
     - Include `src/sentinel/hostgit.py` in P2-12b pass 1 (L124, L152).
+    - When a consumer needs an operation that is not on the item 4 list, continue this agent by SendMessage to add it, and merge that change before the consumer needs it (L189 N3).
 
 ---
 
@@ -157,21 +162,21 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
   2. The health check (POL-23). When it fails, the method refuses with the POL-23 error.
   3. The kill flag and the run's cancellation token.
 
-  The registry is a required constructor argument of the Sandbox class, and `src/` has no null or default registry (L157). P2-06a's registry merges after the sandbox (L147), so both briefs test against a fake of the P2-02 verify and consume operations (L120); the fake lives only in the tests. The worktree manager (P2-05b) takes no permit: it is reached only through the Sandbox class, after the preamble.
+  The registry is a required constructor argument of the Sandbox class, and `src/` has no null or default registry (L157). P2-06a's registry merges after the sandbox (L147), so both briefs test against a fake of the P2-02 verify and consume operations (L120); the fake lives only in the tests. The callers that use only the three exempt methods, `doctor`, `stop_request`, the reconciler and the `docker` skip hook, pass a real, empty registry from `tools/permits.py` that refuses every action (L189 N7); they never get a null registry, and no exempt method is added for them. The worktree manager (P2-05b) takes no permit: it is reached only through the Sandbox class, after the preamble, and only the Sandbox class module imports it (L187, L189 N8).
 - **Seams fixed here**, so that both agents can work at once. P2-05a codes against (a) and (b) with fakes in its unit tests until P2-05b is on `main`; nothing temporary stays in `src/`.
   - (a) **The Docker CLI runner** (P2-05b). Every Docker call of both briefs goes through it.
     - It uses the binary's absolute path, resolved once, and takes an argument list, never a shell.
     - Every call has a timeout, so a hung daemon cannot hang the kill thread (03 §1 item 6).
     - Its process environment is the L129 allowlist only: `PATH`, `HOME`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH` and `DOCKER_TLS_VERIFY`, copied when present, never a `.env` name.
     - It has two forms: a bounded call, which returns the exit code and bounded output; and a started process for an attached run, whose output P2-05a's supervision reads incrementally.
-  - (b) **The worktree manager** (P2-05b). `prepare_from_revision` and `prepare_from_tree` take the P2-02 request without the permit, plus the run's cancellation token, and return the `WorktreeHandle` (run ID, path, git directory, base commit, base tree; L158). `release` takes the handle. Nothing outside `sandbox/` imports the manager.
+  - (b) **The worktree manager** (P2-05b). `prepare_from_revision` and `prepare_from_tree` take the P2-02 request without the permit, plus the run's cancellation token, and return the `WorktreeHandle` (run ID, path, git directory, base commit, base tree; L158). `release` takes the handle. Only the Sandbox class module (P2-05a) imports the manager (L187, L189 N8).
   - (c) **The image ID file.** `build_image(settings)` (P2-05b) returns the image ID and writes it atomically, as one line, to `.sentinel/sandbox/image_id` under the settings' data directory (L155). The health check (P2-05a) reads that file and checks that the image exists under exactly that ID. A missing or malformed file, or an absent image, makes the sandbox "not ready", with the reason "sandbox image missing". Runs use that ID with `--pull=never` (L118).
-  - (d) **Values both briefs use.** Before dispatch, the lead commits them in `src/sentinel/sandbox/layout.py` (one writer, as for `domain/`; neither brief edits it): the fixed non-root container user `10001:10001`; HOME `/home/sandbox`; the mount point `/work`; and the fixed pytest configuration at `/etc/sentinel/pytest.ini` inside the image. The values are proposals that the lead may change before dispatch.
+  - (d) **Values both briefs use.** Before dispatch, the lead commits them in `src/sentinel/sandbox/layout.py` (one writer, as for `domain/`; neither brief edits it): the fixed non-root container user `10001:10001`; HOME `/home/sandbox`; the mount point `/work`; and the fixed pytest configuration at `/etc/sentinel/pytest.ini` inside the image. L188 fixes these values, and the file is one of P2-02's owned files (13 §4 P2-02; L189 N9).
 - **Files.** One writer per file. P2-05a owns its modules, `tests/conftest.py` and the Docker job in `.github/workflows/ci.yml`. P2-05b owns its modules and the image directory, except `src/sentinel/sandbox/image/requirements.txt`, which is the lead's (P2-01, L156). The module names are proposals; the split by responsibility is fixed. Test files are named `test_sandbox_<part>_*.py`, with parts that differ between the two briefs, so the branches never add two files of the same name (the test directories may not be packages).
 - **Merge order** (L147, in P2-05's slot). P2-05b merges first. P2-05a then rebases onto it, switches its fakes to the real runner and manager, runs its `docker` tests against the image that `build_image(settings)` built, and merges. P2-12b pass 1 starts when both have merged (L71, L169).
 - **Docker tests in both briefs** (05 §1a; L154, L164, L169).
   - One host-wide file lock for `docker`-marked tests: a session fixture in `tests/conftest.py` (P2-05a), with the lock file in the user's cache directory, shared across worktrees (L164). Until P2-05a merges, the P2-01 skip hook (`docker info`) applies, and P2-05b runs its `docker` tests only while no other `docker` test session runs on the host.
-  - Each test session uses its own instance ID (L139) and its own temporary data directory. Container checks filter by the session's instance ID and run IDs (L164).
+  - Each test session uses its own temporary data directory, with its own instance ID in that directory's `instance_id` file, as `.sentinel/instance_id` is for the real data directory (L139, L183). Container checks filter by the session's instance ID and run IDs (L164).
   - No `docker` tests run during a live run (L164).
   - Tests use short timeouts, so the suite fits P2-12b's 0.5 h pass 1 (L169).
   - Fake secrets are generated at runtime (05 §1 rules 5 and 7).
@@ -196,10 +201,10 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
   - P1-03: T-01, T-02, T-07, T-19 (the threats these controls answer).
   - 13:
     - §2 L3, L5, L6, L18, L25, L26, L29, L34, L61, L66, L68;
-    - §3b wave 2; §3c rows T+1.5, T+3.5 and T+4.5 (timings as changed by L151);
+    - §3b wave 2; §3c rows T+1.5, T+3.5 and T+4.5 (timings as changed by L151 and L189 N10);
     - the P2-02 brief: the Sandbox and Permit rows, its "Additions from 14 §2" line, and "What Person 2's tasks take from it";
     - the P2-16 brief, items 5, 8 and 10 (what the kill path calls).
-  - 14 §1–§2 (L69–L180), in particular L118–L130, L135, L136 with L154, L139, L150, L151, L155–L158, L161, L164, L165 and L169–L172.
+  - All of 14 §1–§2, in particular L118–L130, L135, L136 with L154, L139, L150, L151, L155–L158, L161, L164, L165, L169–L172, L183, L187, L188 and L189.
   - HO: §7.3 (the `NO_NETWORK_OK` check), §8 (Sandbox row), §9.
   - The merged `src/sentinel/domain/` contract, `src/sentinel/hostgit.py` (P2-06b-1) and `src/sentinel/sandbox/layout.py` (the lead).
 
@@ -215,7 +220,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - The kill must work while the gate is closed (POL-18): kill by label and startup reaping are two of the three permit-exempt methods (L18; KS-I2).
    - The ESC suite ships here, because hostile Trap Pack input reaches the sandbox at P3-10, before Phase 4 (L122).
 
-2. **Read first.** The shared list above, which includes 14 §1–§2 (L69–L180); then closely: 03 §3.2 and §8 (Container, Mounts, Supervision, Startup); 04 §4.6, §6 "Never handed on" and §7; 05 §1a, §5 (K02, K11–K13) and §5b; the P2-16 brief, items 5, 8 and 10; 14 L119, L121, L122, L128, L129, L139, L150, L154, L161, L164, L165, L169 and L172.
+2. **Read first.** The shared list above, which includes all of 14 §1–§2; then closely: 03 §3.2 and §8 (Container, Mounts, Supervision, Startup); 04 §4.6, §6 "Never handed on" and §7; 05 §1a, §5 (K02, K11–K13) and §5b; the P2-16 brief, items 5, 8 and 10; 14 L119, L121, L122, L128, L129, L139, L150, L154, L161, L164, L165, L169, L172, L183, L187, L188 and L189 (N7, N8, N11).
 
 3. **Owns.** Everything else is read-only, including P2-05b's files, `src/sentinel/sandbox/layout.py` (the lead), `domain/`, `tools/`, `killswitch/`, `cli.py`, `config.py`, `sentinel.toml`, `pyproject.toml` and `uv.lock`.
    - **`src/sentinel/sandbox/`** (03 §14: Docker backend, supervision, label reaping; an empty package from P2-01, L4). Proposed modules:
@@ -227,7 +232,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - **Tests** (L26), named `test_sandbox_<part>_*.py` with the parts `launch`, `run`, `kill`, `health`, `esc` and `skip`:
      - `tests/unit/sandbox/`, without Docker: argv construction, permit refusals, caps, the health check against a fake runner, the skip hook;
      - `tests/integration/sandbox/`, marked `docker`: the escape cases, kill and reaping, the end-to-end run.
-   - **`tests/conftest.py`** (L154, L164): the `docker` skip hook, the host-wide lock, the per-session instance ID and data directory, and the image fixture.
+   - **`tests/conftest.py`** (L154, L164): the `docker` skip hook, the host-wide lock, the per-session instance ID and data directory, and the image fixture. The skip hook calls the health check on a Sandbox built with a real, empty registry from `tools/permits.py` that refuses every action (L189 N7).
    - **The Docker job in `.github/workflows/ci.yml`**, which L3 lets owners add (L3; L155; 05 §1a, §9):
      - `permissions: contents: read` and no secrets;
      - the build step: it builds the image through `build_image(settings)`, as the image fixture does, before the `docker` tests, and prints the image ID (L155);
@@ -264,7 +269,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - It checks that the daemon answers, and that the image is present under the ID recorded in `.sentinel/sandbox/image_id` (shared section (c); L155).
      - Given a run ID, it also says whether that run has a live or unreaped container (L119). When that state cannot be established, it answers "alive": fail closed.
      - It never starts, execs or writes (L18), and its duration is bounded.
-   - **Instance ID** (L139). Every container carries `sentinel.run=<run id>` and `sentinel.instance=<instance id>`, the random ID that `doctor` (P2-10) creates in the data directory. If P2-02 or P2-10 has not fixed the ID's file name, ask the lead (L73). Without a readable instance ID, a launch refuses: an unlabelled container is never started.
+   - **Instance ID** (L139). Every container carries `sentinel.run=<run id>` and `sentinel.instance=<instance id>`, the random ID that `doctor` (P2-10) creates with a CSPRNG in the data directory's file `.sentinel/instance_id` (L183, L187; L189 N9). Without a readable instance ID in that file, a launch refuses: an unlabelled container is never started (L187).
    - **Concurrency.** Follow the sync or async shape of P2-02. A long container run must never block the event loop that writes the heartbeat every 2 s (04 §8; 03 §3.2).
    - **Configuration.** Values come from the `config.py` settings object (L34).
      - Request the keys in the PR description, with proposed defaults (L25).
@@ -372,6 +377,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - Every action method, the three worktree methods included, refuses before any I/O (no container, no file, no call to the manager) when it gets no permit, a used permit, or a permit for another action, another run or another request hash.
      - A valid permit works once.
      - A unit test lists the public methods and confirms that exactly the three methods of L18 take no permit.
+     - After the rebase, P2-05b's import walk passes with this class's module as the worktree manager's only importer (L187, L189 N8).
    - (i) **Health check and run query** (L119, L155, L165): the level is `docker` when all is well, and "not ready" with the right reason for an unreachable daemon, a missing or malformed image ID file and an absent image; for a run ID, the query answers "alive" while the run's container lives, while it is unreaped and whenever the state is unknown, and "none" only once reaping is confirmed.
    - (j) `docker` **Kill by label** (03 §3.2 step 4; KS-I2; L139; the subject of P2-16's K02):
      - a long command is killed by its run label;
@@ -387,12 +393,12 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - (m) `docker` **K12, sandbox part:** startup reaping removes this instance's containers left by a process killed with `kill -9`, whether running, created or exited, and leaves another instance's container alone (03 §3.2; 04 §7 Startup; REG T-07; L139).
    - (n) `docker` **Timeout:** a command that runs past its short, test-set timeout is killed by label; the call returns only after reaping is confirmed; the result marks the timeout (03 §8 Supervision; 05 §4 row 6; L169).
    - (o) **Output:** a multi-megabyte output and a non-UTF-8 output stay within the capture bound, keep head and tail, carry the truncation mark and the total size, are cut only at a line break, and cause no crash (03 §8; 05 §4 row 11; L128).
-   - (p) `docker` **Logs** (L150): `docker inspect` of a running container shows the `none` logging driver, and a test that prints 1 GiB to stdout leaves the host's disk use unchanged, within a tolerance the test states.
+   - (p) `docker` **Logs** (L150, L189 N11): the test passes when `docker inspect` of a running container shows LogConfig.Type `none` and an empty LogPath. A test that prints 1 GiB to stdout also records the host's disk use before and after; that figure is information only, not a pass condition.
    - (q) `docker` **Environment** (04 §6; 05 §1 rules 5 and 7; L161). A fake secret, generated at runtime in SENTINEL's process environment, does not reach the container (checked with `env` inside it). The container's environment equals the allowlist, with the proxy variables empty, plus `HOSTNAME` and the image's own variables. The Docker CLI process's part is P2-05b's runner test.
    - (r) **Mount sources** (L126, L165): a source inside the data directory, the checkout or `$HOME` is refused before any container is created.
    - (s) `docker` **End to end:** through the Sandbox class and P2-05b's real manager, a worktree prepared from a revision of a small temporary repository runs one targeted test and is released. The test runs as the `layout.py` user, pytest loads the fixed configuration, and the rootdir is the mount point.
    - (t) **Skips** (L154; 05 §1a; 13 §3d item 4).
-     - The hook skips a `docker` test only when the health check reports the daemon unreachable, and prints "Docker daemon not available". A missing or stale image fails the test and never skips it; the image fixture builds the image through `build_image(settings)`.
+     - The hook skips a `docker` test only when the health check reports the daemon unreachable, and prints "Docker daemon not available". A missing or stale image fails the test and never skips it; the image fixture builds the image through `build_image(settings)`. The hook's Sandbox has a real, empty registry from `tools/permits.py` (L189 N7).
      - Both branches are unit-tested with a fake health result.
      - On Person 1's machine, the `docker` tests run and pass; they do not skip.
    - (u) **Lock and instances** (L164): a unit test shows that a second holder of the host-wide lock waits for the first; each session uses its own instance ID; no container check sees another session's containers.
@@ -448,7 +454,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - The image is pinned and its packages are hash-checked; `doctor` builds it, and a run never builds or pulls one (L118, L155, L156; TH-18).
    - It also provides the Docker CLI runner that every Docker call uses (shared section (a)).
 
-2. **Read first.** The shared list above, which includes 14 §1–§2 (L69–L180); then closely: 03 §8 (Worktree, Container, Dependencies), §9 (Host git), §10 (data directory) and §16; 04 §4.4 (the triage `revision` row), POL-21, POL-22 and §4.6 Image; 13 §2 L66; the merged `src/sentinel/hostgit.py`; 14 L95, L118, L123, L125, L126, L127 with L156, L129, L130, L134, L135, L141, L155, L165, L170 and L171.
+2. **Read first.** The shared list above, which includes all of 14 §1–§2; then closely: 03 §8 (Worktree, Container, Dependencies), §9 (Host git), §10 (data directory) and §16; 04 §4.4 (the triage `revision` row), POL-21, POL-22 and §4.6 Image; 13 §2 L66; the merged `src/sentinel/hostgit.py`; 14 L95, L118, L123, L125, L126, L127 with L156, L129, L130, L134, L135, L141, L155, L165, L170, L171, L187, L188 and L189 (N3, N8).
 
 3. **Owns.** Everything else is read-only, including P2-05a's files, `tests/conftest.py`, `src/sentinel/sandbox/layout.py` (the lead), `src/sentinel/sandbox/image/requirements.txt` (the lead's hash-pinned export, committed in P2-01 with its equality test; L156), `src/sentinel/hostgit.py` (P2-06b-1), `domain/`, `tools/`, `cli.py`, `config.py`, `sentinel.toml`, `pyproject.toml` and `uv.lock`.
    - **`src/sentinel/sandbox/`** (03 §14). Proposed modules:
@@ -462,7 +468,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - `tests/integration/sandbox/`, marked `docker`: the real image build.
 
 4. **Content requirements: the manager's place, configuration, seams.**
-   - **The manager is internal.** The Sandbox class (P2-05a) calls it only after the shared preamble: permit, POL-23, then the kill flag and token (L18, L120). It takes no permit itself, and nothing outside `sandbox/` imports it. Its methods and arguments are those of shared section (b).
+   - **The manager is internal.** The Sandbox class (P2-05a) calls it only after the shared preamble: permit, POL-23, then the kill flag and token (L18, L120). It takes no permit itself, and only the Sandbox class module imports it (L187, L189 N8). Its methods and arguments are those of shared section (b).
    - **The cancellation token.** Check it between the steps (mirror, resolve, materialise) and in long loops. A set token stops the step, and nothing more is created (03 §3.2 "Races").
    - **Results are facts, not decisions.** The manager and the builder return handles, IDs and typed errors, never an outcome; the caller logs and decides (L27, L58; §1 D14 guard).
    - **Configuration.** Values come from the `config.py` settings object (L34). Request the keys in the PR description, with proposed defaults (L25). These are proposals:
@@ -479,7 +485,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - The value passes the 04 §4.4 grammar `^[0-9A-Za-z][0-9A-Za-z._-]{0,39}$`, imported from `domain/` (full match, ASCII; L135), as defence in depth.
      - It resolves to exactly one commit in the local mirror, with `--end-of-options`, peeled to a commit. Without a value, use the configured default branch.
      - An invalid or unresolvable value is a typed error, and nothing is created. Falling back to the default revision with a parse warning is the caller's job (04 §4.4).
-     - Every host git call goes through `sentinel.hostgit` (P2-06b-1; L124).
+     - Every host git call goes through `sentinel.hostgit` (P2-06b-1; L124), using only the operations on its list; a missing one is added by the P2-06b-1 agent, continued, never here (L189 N3).
    - **The mirror and the run's git directory** (L125, L170, L171), inside this permit-checked action.
      - The mirror lives at `.sentinel/mirrors/<repo_id>/`. That path is P2-05b's own and is not configurable (L170).
      - It is cloned, or fetched, from the source repository that `[repos.<repo_id>].source` names (default `.sentinel/sources/<repo_id>/`, which the P2-07 seeder writes; L125, L170), over the `file` protocol only, with object checks on.
@@ -534,7 +540,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - objects written into the run's git directory leave the mirror's object store unchanged.
    - (f) **Worktree root** (L126): each run's directory is owner-only and lies outside `.sentinel/`.
    - (g) **Runner** (L129; 04 §6; 05 §1 rules 5 and 7): its argv starts with the absolute binary path; a hung call ends at its timeout; a fake secret generated at runtime in SENTINEL's process environment does not reach the Docker CLI process, whose environment holds only the allowlist.
-   - (h) **Imports** (L118, L165): a unit test walks all of `src/sentinel` and finds the builder imported by `cli.py` at most, and the worktree manager and the runner imported by nothing outside `sandbox/`.
+   - (h) **Imports** (L118, L165, L187, L189 N8): a unit test walks all of `src/sentinel` and finds the builder imported by `cli.py` at most, the worktree manager imported by the Sandbox class module only, and the runner imported by nothing outside `sandbox/`.
    - (i) `docker` **Image build** (L155, L156): `build_image(settings)` returns an image ID and writes it to `sandbox/image_id` under the test's data directory, and the image exists under that ID; a scratch copy of the image directory with one changed hash fails to build; the build context is the image directory only.
    - (j) **Skips.** Until P2-05a merges, the P2-01 hook applies: on a machine without Docker, the `docker` tests skip and print "Docker daemon not available"; on Person 1's machine, they run and pass.
    - (k) `uv run pytest -q` (the SPDX test included, L2) and `uv run ruff check .` pass.
@@ -571,14 +577,14 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
 
 ---
 
-### P2-06b — Repo tools, part 2 (Person 1's session (D18), sonnet, with `safe_open.py` at opus; est. 0.7 h; depends on P2-02 and P2-06b-1; P2-05a and P2-05b for `run_tests` and the Docker tests; P2-06a and P2-06c for merge)
+### P2-06b — Repo tools, part 2 (Person 1's session (D18), sonnet, with `safe_open.py` at opus; est. 1.5 h for its two agents in sequence (L189 N10); depends on P2-02 and P2-06b-1; P2-05a and P2-05b for `run_tests` and the Docker tests; P2-06a and P2-06c for merge)
 
-**Branch** `p1/P2-06b`, claimed on the board and pushed before dispatch (L70); commit messages and PR descriptions say "D18" · **Agents** tools engineers, each in its own worktree on this branch, one after the other (06 P2-06b; 07 §2; L179): an `opus` agent first writes `safe_open.py` and its tests and pushes them; then a `sonnet` agent starts from that commit and writes the rest · **Wave** from T+1.5, against P2-02 and P2-06b-1 (L151); only `run_tests` and the `docker` integration tests wait until P2-05a and P2-05b have merged (L151; 13 §3b) · **Merge** in P2-06b's slot of the L147 order, after P2-06a and P2-06c · **Review** P2-12b pass 2 (L10) · **Findings** fixed by Person 1's session (L11, L69).
+**Branch** `p1/P2-06b`, claimed on the board and pushed before dispatch (L70); commit messages and PR descriptions say "D18" · **Agents** tools engineers, each in its own worktree on this branch, one after the other (06 P2-06b; 07 §2; L179): an `opus` agent first writes `safe_open.py` and its tests and pushes them; then a `sonnet` agent starts from that commit and writes the rest · **Wave** from T+1.5, against P2-02 and P2-06b-1 (L151); only `run_tests` and the `docker` integration tests wait until P2-05a and P2-05b have merged, T+3.5 → 4.0 (L151, L189 N10; 13 §3b) · **Merge** in P2-06b's slot of the L147 order, after P2-06a and P2-06c · **Review** P2-12b pass 2 (L10) · **Findings** fixed by Person 1's session (L11, L69).
 
 1. **Goal and why.**
    - Build two things:
      - the seven model tools that the reproducer and the fixer use: `repo_list`, `repo_read`, `repo_search`, `git_history`, `write_new_test`, `edit_source` and `run_tests` (03 §6);
-     - the Workspace `diff()` read that names the evidence tree (L53, L66, L134).
+     - the Workspace `diff()` read that names the evidence tree (L53, L66, L134), and the gated, read-only Workspace operation "read a file at a tree id" (L182; L189 N9).
    - The POL-22 runner, through which every host git call goes, is P2-06b-1's `sentinel.hostgit` (L124); this brief uses it.
    - Each part guards a known attack path:
      - host git acting on repository-controlled files can run commands on the host (REG T-02; TH-19);
@@ -602,10 +608,10 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - 06: P2-06b, P2-08.
    - 13:
      - §2 L18, L19, L20, L22, L23, L24, L26, L28, L53, L54, L55, L66;
-     - §3c rows T+3.5 and T+4.5 (timings as changed by L151);
+     - §3c rows T+3.5 and T+4.5 (timings as changed by L151 and L189 N10);
      - the P2-02 brief: the Tool and Workspace rows, its "Additions from 14 §2" line, and "What Person 2's tasks take from it";
      - the P2-06a brief: its "Additions from 14 §2" line and items 4, 5 and 7 (what the gate does around these tools).
-   - 14 §1–§2 (L69–L180), in particular L119–L121, L124, L128, L132–L135, L151, L157, L159, L160, L162, L163, L165 and L179.
+   - All of 14 §1–§2, in particular L119–L121, L124, L128, L132–L135, L151, L157, L159, L160, L162, L163, L165, L179, L182, L187 and L189 (N3, N9, N10).
    - The merged `domain/` contract and `src/sentinel/hostgit.py`; as they merge, the Sandbox (P2-05a, P2-05b: the `WorktreeHandle`, `run` and the health check's run query) and P2-06a's and P2-06c's matchers in `policy/`.
 
 3. **Owns.** Everything else is read-only.
@@ -615,7 +621,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - `git_history.py`;
      - `write_tools.py`: `write_new_test`, `edit_source`;
      - `run_tests.py`;
-     - `workspace.py`: Workspace `diff()`.
+     - `workspace.py`: Workspace `diff()` and the read of a file at a tree id (L182).
 
      Tests go in `tests/unit/tools/` (`test_tools_*.py`) and `tests/integration/tools/` (marked `docker`).
    - **Not owned:**
@@ -652,7 +658,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - Every read and every output has a memory bound, well above the gate's model-facing cap and cut only at line breaks (L128).
      - Timeouts follow 03 §6: 5 s, 10 s or 120 s.
      - Check the cancellation token in long loops, and immediately before every write and every sandbox call (03 §3.2 "Races"; the P2-08 brief, Build item 12).
-   - **Subprocesses.** Only host git through `sentinel.hostgit` (P2-06b-1), and the sandbox. No shell and no other program (03 §6: "deliberately no shell tool"; 04 §6).
+   - **Subprocesses.** Only host git through `sentinel.hostgit` (P2-06b-1), and the sandbox. No shell and no other program (03 §6: "deliberately no shell tool"; 04 §6). Use only the operations on the runner's list; a missing one is added by the P2-06b-1 agent, continued, never in this brief (L189 N3).
    - **Configuration.** Request the keys with proposed defaults in the PR description (L25). These are proposals:
 
      | Key | Proposed default | Source |
@@ -664,7 +670,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      | tool writes | 64 KiB per write; 256 KiB written by tools per run | proposal |
      | test directory | per repository | 03 §11 |
 
-5. **`git_history` and Workspace `diff()`, through the host-git runner.**
+5. **`git_history`, Workspace `diff()` and the tree-file read, through the host-git runner.**
    - **Every git call** goes through `sentinel.hostgit` (P2-06b-1; L124), with its fixed POL-22 configuration (04 POL-22, with the L131 restrictions). A model value reaches git only after its grammar and after `--end-of-options`.
    - **`git_history`** (03 §6; 04 §4.4; REG T-04, T-20).
      - **Two fixed operations:** list recent commits, and show one commit. The list uses a fixed format with NUL separators (full ID, date, subject), up to the configured count.
@@ -683,6 +689,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - (iii) the diff text between the base tree and that tree, computed from the two trees alone.
 
      It writes only content-addressed objects into the run's git directory, which naming a tree requires and which L53 counts as part of the read (L134). It never writes the worktree, the mirror or a ref.
+   - **Read a file at a tree id** (L182; L189 N9). A gated, read-only Workspace operation: it returns the exact bytes of one path at a given tree id, through the runner's "read a file at a tree id" operation (P2-06b-1). It writes nothing: no object, ref, worktree file or mirror change. V6 uses it later to strip comments on whole files (L182).
 
 6. **Write tools and `run_tests`.**
    - **Both write tools** (L18, L19, L120, L159; POL-02; REG T-12; 03 §8 Worktree; 04 §4.6):
@@ -759,6 +766,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - the evidence tree id equals one computed independently from the same bytes;
      - the diff text comes from the two trees;
      - only objects in the run's git directory change.
+   - (j2) **Read a file at a tree id** (L182): for a tree the test built, it returns each file's exact bytes through `sentinel.hostgit`, and nothing in the run's git directory, the mirror or the worktree changes.
    - (k) **Timeouts:** each tool's limit holds, and the cancellation token stops a long `repo_search` (03 §6).
    - (l) **Schemas:** each tool refuses input that breaks its domain schema or a cap, as a recoverable error (L55).
    - (m) `uv run pytest -q` (with the SPDX test) and `uv run ruff check .` pass.
@@ -773,7 +781,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - Tools report facts; the gate decides (item 4). If a case seems to need a DENY or an escalation in a tool, ask the lead in the PR instead.
    - Never call git except through `sentinel.hostgit`. Never pass a model value to git unless it has passed the grammar and stands after `--end-of-options`.
    - Never read a POL-03 path's content into a result, a log or an exception, not even to "redact it later".
-   - Time-box: 0.7 h (planning estimate: the 1.0 h of 06 less the 0.3 h of P2-06b-1). If it will be exceeded, tell the lead at once (13 §3c, T+4.5 row).
+   - Time-box: 1.5 h for the two agents in sequence (planning estimate; L189 N10). If it will be exceeded, tell the lead at once: P2-08 still starts at T+4.5 (13 §3c, T+4.5 row).
 
 10. **Required output** (on top of 13 §4).
     - A table: acceptance item → test name → real result.
@@ -789,9 +797,56 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
 
 ---
 
+### P2-10b — `doctor` builds the sandbox image (Person 1's session (D18), sonnet; est. 0.25 h; right after P2-05 merges; depends on P2-05a, P2-05b and P2-10; P2-06a for the empty registry)
+
+**Branch** `p1/P2-10b`, claimed on the board and pushed before dispatch (L70); commit messages and PR descriptions say "D18" · **Agent** a fresh `sonnet` agent in its own worktree (L155, L189) · **Wave** right after P2-05 merges, about T+3.5 (L155; L189 N10) · **Merge** after P2-05, in "the rest" of the L147 order · **Review** P2-12b pass 2, reviewer R4 (L187) · **Findings** fixed by Person 1's session (L11, L69). This is the short brief that L189 asks for.
+
+1. **Goal and why.**
+   - In `cli.py`, replace `doctor`'s "builder not built yet" path with the real `build_image(settings)` call (L189). P2-10 merges before P2-05 (L147), so until now `doctor` could only say that the builder does not exist.
+   - With the image built and its ID recorded, the health check can report level `docker`, which the live G2 run needs (L155).
+2. **Read first.**
+   - CL: hard rules; "Engineering conventions".
+   - All of 14 §1–§2, in particular L80, L118, L139, L155, L165, L183, L187 and L189 (the P2-10b mini-brief and N7).
+   - The P2-10 brief in briefs B: item 4 (`doctor`) and acceptance (e2).
+   - Above: the shared P2-05 section, seam (c), and the P2-05b brief, item 6 ("The builder").
+   - The merged `src/sentinel/cli.py` and P2-05b's builder module.
+3. **Owns.** In `src/sentinel/cli.py`, only `doctor`'s builder path and its health-check wiring (P2-10's brief names P2-10b as the only other task that edits `cli.py`); one new test file, `tests/unit/test_cli_doctor_build.py` (name proposed). Everything else is read-only, including the builder, `sandbox/`, `tools/` and every other command in `cli.py`.
+4. **Content requirements: the one change.**
+   - `doctor` calls `build_image(settings)` once and prints the image ID it returns. The builder itself writes `.sentinel/sandbox/image_id` (shared section (c); L155).
+   - A failed build gives level `none` with the reason, as the P2-10 brief says; `doctor` never prints a secret.
+   - The test injects a fake builder by argument only, never through configuration or the environment (05 §2 "test-only fault hooks"; CL: never add a bypass).
+5. **The builder's boundary.** `cli.py` stays the builder's only importer (L118, L165), and P2-05b's import walk still passes. No run, tool or gate path reaches the builder; runs only inspect the image and use `--pull=never` (L118).
+6. **What does not change, and the registry.**
+   - `doctor`'s other duties stay as P2-10 built them: the secrets it creates, the `.env` rules, and the instance ID, created in `.sentinel/instance_id` only when none exists (L183).
+   - `doctor` builds its Sandbox for the health check with a real, empty registry from `tools/permits.py` that refuses every action (L189 N7). If `cli.py` does not do so yet, this task wires it, after P2-06a is on `main`. It calls only the read-only health check, one of the three exempt methods (L18).
+7. **Acceptance.**
+   - (a) With an injected fake builder, `doctor` calls it once and prints the image ID.
+   - (b) A failing fake gives level `none` with a reason.
+   - (c) No "builder not built yet" path remains in `cli.py`.
+   - (d) P2-05b's import walk still finds the builder imported by `cli.py` only (L118, L165).
+   - (e) `doctor`'s health check runs with a real, empty registry from `tools/permits.py` (L189 N7).
+   - (f) The P2-10 tests still pass; `uv run pytest -q` (the SPDX test included, L2) and `uv run ruff check .` pass.
+8. **Commands.**
+   - `date -u`, first and again before each commit.
+   - `uv run pytest -q tests/unit/test_cli_doctor_build.py`.
+   - `uv run pytest -q`; `uv run ruff check .`; `gitleaks git --staged --redact --no-banner .`.
+9. **Constraints** (on top of 13 §4).
+   - Only `doctor`'s builder path and its health-check wiring change. No new dependency (L5).
+   - The unit tests build no image: they use the fake builder only.
+   - Time-box: 0.25 h (planning estimate). If it will be exceeded, tell the lead at once: the G2 precondition waits for it (L155).
+10. **Required output** (on top of 13 §4).
+    - A table: acceptance item → test name → real result.
+    - One line on what changed in `cli.py`, and the commit hash.
+11. **After merge (lead).**
+    - Record the merge commit on the board (L70).
+    - In the main checkout, run `uv run sentinel doctor` and record the sandbox level and the image ID it prints (L155).
+    - Include this task in P2-12b pass 2, reviewer R4 (L187).
+
+---
+
 ### P2-12b — Independent review: the sandbox and host git first, then the other safety-relevant Phase 2 code of Person 2's task list (Person 1's session (D18) launches, opus reviewers; est. 1.5 h; depends on P2-05a, P2-05b and P2-06b-1, and for pass 2 on P2-03, P2-06b, P2-09, P2-10, P2-10b, P2-15 and P2-17)
 
-**Branch** for the findings files: `p1/P2-12b`, claimed on the board and pushed before the first reviewer starts (L70); commit messages say "D18" · **Launcher** Person 1's session (D18; L69, L71, L137). It launches fresh reviewers that wrote, briefed or fixed none of the code they review, and the findings files record that no second person launched the review (L137) · **Reviewers** fresh `opus` agents (CL; 07 §4 step 5; L71) · **Timing** 1.5 h in all (L10): pass 1, 0.5 h, two reviewers in parallel (L169), as soon as P2-05a and P2-05b have merged (planned from about T+3.0, L151); pass 2, 1.0 h, starting once its seven tasks are merged, about T+4.5 (13 §3b).
+**Branch** for the findings files: `p1/P2-12b`, claimed on the board and pushed before the first reviewer starts (L70); commit messages say "D18" · **Launcher** Person 1's session (D18; L69, L71, L137). It launches fresh reviewers that wrote, briefed or fixed none of the code they review, and the findings files record that no second person launched the review (L137) · **Reviewers** fresh `opus` agents (CL; 07 §4 step 5; L71) · **Timing** 1.5 h in all (L10): pass 1, 0.5 h, two reviewers in parallel (L169), as soon as P2-05a and P2-05b have merged (planned T+3.5 → 4.0; L189 N10); pass 2, 1.0 h, starting once its seven tasks are merged, P2-15 last, about T+5.0 (L189 N10; 13 §3b).
 
 1. **Goal and why.**
    - CL requires a review of safety-critical code by a different agent at Opus tier. L10 extends this to every safety-relevant Phase 2 component before G2: untrusted Trap Pack input reaches these components at P3-10, before the Phase 4 red team (P4-07).
@@ -810,7 +865,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - CL: the model tiers and the "different reviewer" rule.
    - 13: §2 L10, L11; §3b waves 3–7; §3c rows T+3.5 and T+4.5; §3d item 6; the P2-13 brief, step 4(b).
    - 11: rule 3. The launch clause of rule 6 is replaced by L71.
-   - 14 §1–§2 (L69–L180), in particular L69–L71, L137, L138, L153, L164, L169 and L177.
+   - All of 14 §1–§2, in particular L69–L71, L137, L138, L153, L164, L169, L177 and L189 (N2, N10).
    - Each reviewer's reading list is in item 5.
 
 3. **Owns.**
@@ -823,7 +878,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - **Reviewers receive** (L153):
      - the commit to review (the `main` hash after the merges) and the paths in scope;
      - the primary specs, from the reading lists in item 5;
-     - the binding decisions: D1–D18 (00 §3; D18 included), REG §1 and §7a, 13 §2 L1–L68, and 14 §1–§2 L69–L180;
+     - the binding decisions: D1–D18 (00 §3; D18 included), REG §1 and §7a, 13 §2 L1–L68, and all of 14 §1–§2 (L189 N2);
      - the checklist (item 5), the severity scale and the findings format (item 6).
    - **Withheld** (07 §4 step 5; L138): PR descriptions; the authors' summaries; their reports of how they read decisions; their test output; implementation transcripts; earlier verdicts.
      - Reviewers skip `COMPETITION_CHECKLIST.md` and `PHASE_REPORTS.md`, which hold the authors' conclusions. The board in `NOTE_FOR_RUTHLER.md` may be read for task status only (L138).
@@ -859,7 +914,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - 06 P2-05;
      - REG §1 D13; §3 T-01, T-02, T-07, T-10, T-12, T-19, T-23, T-26; §7a M1;
      - 13 §2 L18, L26, L29, L61, L66, L68;
-     - 14 §1–§2 (L69–L180), in particular L118–L136, L139, L150, L151, L154–L158, L161, L163–L165 and L169–L172;
+     - all of 14 §1–§2, in particular L118–L136, L139, L150, L151, L154–L158, L161, L163–L165, L169–L172, L183, L187, L188 and L189 (N3, N4, N7, N8, N11);
      - the merged P2-02 Sandbox and Permit contract.
    - **S1 Confinement** (D13; POL-23; 03 §8 "What runs inside", Backends; REG T-01):
      - no path runs repository or model code on the host, and there is no fallback backend;
@@ -867,7 +922,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - every subprocess is the Docker CLI, through the one runner (L129), or host git, through `sentinel.hostgit` (L124).
    - **S2 Flags** (03 §8 Container; 04 §4.6; L139, L150, L155, L172):
      - every flag is set on every launch, `--log-driver none` and `--ipc none` included, and only numbers come from configuration;
-     - every container carries `sentinel.run` and `sentinel.instance`, and a launch without an instance ID refuses;
+     - every container carries `sentinel.run` and `sentinel.instance`, and a launch without a readable instance ID in `.sentinel/instance_id` refuses (L183, L187);
      - nothing loosens isolation;
      - `--pull=never` and the image ID that the builder recorded;
      - a flag the host does not support leads to a refusal, never to a silent drop.
@@ -885,13 +940,13 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - the container's environment equals the allowlist plus `HOSTNAME` and the image's own variables;
      - the Docker CLI process has its own allowlist;
      - a fake secret generated at runtime reaches neither.
-   - **S6 Privilege** (ESC-08): a fixed non-root UID; `--cap-drop ALL`; no-new-privileges; the default seccomp and AppArmor profiles kept.
+   - **S6 Privilege** (ESC-08; L188): a fixed non-root UID, `10001:10001` from `sandbox/layout.py`, which also fixes HOME, the mount point and the pytest configuration path; `--cap-drop ALL`; no-new-privileges; the default seccomp and AppArmor profiles kept.
    - **S7 Bounds** (03 §8; TH-09; REG T-19; ESC-05, ESC-06; L128, L150):
      - limits on pids, memory (without extra swap) and CPU;
      - a timeout kills by label;
      - output is read incrementally, with head and tail caps and truncation marks, and is cut only at line breaks;
      - huge or non-UTF-8 output neither crashes the call nor exhausts memory;
-     - no container log is written on the host, and the 1 GiB stdout test passes.
+     - no container log is written on the host: `docker inspect` shows LogConfig.Type `none` and an empty LogPath; the 1 GiB stdout test's disk-use figure is information only (L189 N11).
    - **S8 Kill path** (03 §3.2; 04 §7 step 4, Startup; L18, L29, L119, L139; REG T-07, T-23; K02, K11, K12, K13):
      - every container carries both labels;
      - the label kill covers created, exited and running containers; its scopes are one run, this instance, and all instances; startup reaping leaves other instances' containers alone;
@@ -899,12 +954,12 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - the launch re-checks before and after the start, and kills its own container;
      - the token is honoured during a run;
      - a run returns only once reaping is confirmed. An unconfirmed reap is reported, and the run query answers "alive" for it and for an unknown state.
-   - **S9 Permits** (L18, L120, L157; GATE-02; 03 §3.1 step 8):
-     - every action method, the worktree methods included, checks first, before any I/O;
+   - **S9 Permits** (L18, L120, L157, L187; GATE-02; 03 §3.1 step 8):
+     - every action method, the worktree methods included, checks first, before any I/O; the Sandbox class runs the permit → POL-23 → kill-check preamble for all four action methods (L187);
      - it refuses a permit that is missing, used, or meant for another action, run or request hash; the hash is over the canonical typed request, and the action comes from the L157 vocabulary;
-     - consumption is atomic and single-use, through the gate's registry, which is a required constructor argument; `src/` has no null or default registry;
+     - consumption is atomic and single-use, through the gate's registry, which is a required constructor argument; `src/` has no null or default registry, and the callers that use only exempt methods (`doctor`, `stop_request`, the reconciler, the skip hook) pass a real, empty registry from `tools/permits.py` that refuses every action (L189 N7);
      - exactly three methods are exempt, and each only stops or inspects;
-     - no private or alternative path reaches an action without a permit: the worktree manager and the runner are reachable only inside `sandbox/` (CL: no bypass).
+     - no private or alternative path reaches an action without a permit: only the Sandbox class module imports the worktree manager (L187, L189 N8), and the runner is imported only inside `sandbox/` (CL: no bypass).
    - **S10 Worktrees** (03 §8 Worktree; 04 §4.4; L66, L123, L126, L130, L135; REG T-02, T-12; TH-08):
      - from a revision: the grammar from `domain/`, exactly one commit, `--end-of-options`, peeled to a commit;
      - from a tree id: peeled to a tree;
@@ -913,7 +968,8 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - symlinks, submodule links and other non-regular entries are refused with a typed error and a recorded reason;
      - release never follows a symlink; the worktree of a killed run is kept and listed in the kill report.
    - **S11 Host git** (04 POL-22; 03 §9; REG T-02; L124, L125, L131, L163, L170, L171):
-     - the runner (P2-06b-1): its fixed flags with the L131 restrictions, its environment, its working directory and its version floor (2.32); the L163 canaries, the configuration-origin test and the mutation check exist, and fail when a control is removed;
+     - the runner (P2-06b-1): its fixed flags with the L131 restrictions, its environment, its working directory and its version floor (2.32); the L163 canaries and the configuration-origin test exist, and the mutation check removes one isolation layer at a time, with the canary planted where only that layer guards it, and sees the canary appear each time (L189 N4);
+     - the runner offers only the operations on its P2-06b-1 item 4 list, plus additions made through the P2-06b-1 agent, and no caller builds a git command itself (L189 N3);
      - every host git call of the sandbox goes through the runner;
      - the mirror lives at `.sentinel/mirrors/<repo_id>/` and is cloned from `[repos.<repo_id>].source` with `--no-local --no-hardlinks`, over `file` only, with object checks on; a corrupt source object fails the clone;
      - the run's git directory borrows the mirror's objects read-only;
@@ -944,10 +1000,10 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - 06 P2-06b, P2-09, G2;
      - REG §3 T-02, T-04, T-10, T-12, T-15, T-20, T-26; §4 Q7, Q8; §7a M1, P1, TA, D14b;
      - 13 §2 L18, L19, L20, L24, L28, L53, L55, L56, L66;
-     - 14 §1–§2 (L69–L180), in particular L85, L86, L90, L119–L121, L124, L128, L132–L135, L141, L157, L159, L160, L162, L163 and L165;
+     - all of 14 §1–§2, in particular L85, L86, L90, L119–L121, L124, L128, L132–L135, L141, L157, L159, L160, L162, L163, L165, L182, L183 and L187;
      - the P2-02 Tool, Forge and Workspace contract.
    - **T1 POL-22 everywhere** (04 POL-22; 03 §9; REG T-10; ADV-02b; L124):
-     - P2-06b and P2-09 call host git only through `sentinel.hostgit`, which pass 1 reviewed; nothing is discovered from the worktree;
+     - P2-06b and P2-09 call host git only through `sentinel.hostgit`, which pass 1 reviewed, and only through the operations on its list (L189 N3); nothing is discovered from the worktree;
      - each object move allows exactly one protocol;
      - the push token travels only through an inherited descriptor, and the local forge uses `file` only;
      - a planted `.git` file with a hostile git directory, and a hostile HOME configuration, create no marker.
@@ -977,18 +1033,19 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - creation is exclusive, or a rename through directory descriptors;
      - the size caps hold;
      - `edit_source` creates nothing, and on a missing path it reports the POL-04 fact that the gate counts as a POL-04 DENY, not a "file not found" error (L133); `write_new_test` overwrites only files that are absent at the base.
-   - **T6 Workspace `diff()`** (L53, L66, L134; POL-21; 03 §4):
+   - **T6 Workspace `diff()` and the tree-file read** (L53, L66, L134, L182; POL-21; 03 §4):
      - the full delta comes from a direct walk, ignored files included;
      - the evidence tree is the base plus the named paths, from exact bytes;
      - the diff text comes from the two trees;
-     - objects change only in the run's git directory, and pathspecs are literal.
+     - objects change only in the run's git directory, and pathspecs are literal;
+     - the read of a file at a tree id is gated and read-only, goes through `sentinel.hostgit`, and writes nothing (L182).
    - **T7 The local forge, P2-09** (03 §9; 04 POL-12; L18, L56, L85, L86, L90, L141; 06 G2; REG T-10, T-15, T-26; ID-01):
      - a permit on every Forge method;
      - a ledger INTENT before each step and COMMITTED after it, with IN_DOUBT reported;
      - the commit is made from a temporary index, by an explicit literal pathspec, and its tree id equals `diff_hash`;
      - a template commit message, with no trailers taken from model text; the PR text is the minimal fixed template of code-derived facts (L85);
      - only `sentinel/<ULID>` branches, never forced, never the default branch;
-     - the remote is the forge's own bare repository at `.sentinel/forge/<repo_id>.git`, created on first use by a permit-checked method from the registered source over `file`, never the source or the mirror; the push clone fetches from the run's git directory (L141);
+     - the remote is the forge's own bare repository at `.sentinel/forge/<repo_id>.git`, created on first use from the registered source over `file` by `push_branch` under its own permit, with no separate method (L183), never the source or the mirror; the push clone fetches from the run's git directory (L141);
      - one PR per work item; an existing record is reused;
      - the push runs from a separate clean clone that is never mounted;
      - the `v6: not_built` path lives in one place and is accepted by the local forge only;
@@ -1008,7 +1065,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - 06 P2-03, P2-17, G2;
      - REG §2 J-11, J-12; §3 T-07, T-08;
      - 13 §2 L20, L29, L34, L35, L46, L61, L64, L68;
-     - 14 §1–§2 (L69–L180), in particular L78, L82, L83 (amended by 16 L-I24), L90 and L142;
+     - all of 14 §1–§2, in particular L78, L82, L83 (amended by 16 L-I24), L90, L142, L181 (for scope only), L183, L184, L185 and L186;
      - the P2-02 Event and EventSink contract.
    - **A1 One write path** (REG J-12; 03 §10; L78):
      - JSONL first, then SQLite;
@@ -1026,18 +1083,22 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - **A4 Sequence** (04 §9; L68):
      - `seq` has no gaps within a run, even with concurrent writers;
      - system events carry `scope: system` and no run ID.
-   - **A5 Persisted state** (L29, L35, L46, L78): the kill flag, the budget stop and the UTC-day spend total are updated atomically through the StateStore and survive a restart.
+   - **A5 Persisted state** (L29, L35, L46, L78): the kill flag, the budget stop and the UTC-day spend total are updated atomically through the StateStore and survive a restart. The host-wide UTC-day total of L181 is P2-04's, outside this pass; P2-12 checks it (briefs C, R2-C03).
    - **A6 The chain** (REG J-11; 04 §9; AUD-01; L82):
      - HMAC-SHA-256 over `prev_hash` and the canonical JSON;
      - the first `prev_hash` of a trace is the HMAC of a fixed label and the trace ID, so chains of different runs differ;
      - the canonical form is stable: key order, separators, encoding, no NaN;
      - the key comes from the settings object (L34) and is never logged; the writer refuses to start without it;
+     - `run.created` records a key fingerprint, a truncated HMAC of a fixed label (L185);
      - comparisons are constant-time.
    - **A7 `trace verify`** (04 §9; 06 P2-17; 13 §3d item 10; L90):
      - it detects an edited, removed, reordered or truncated event, and it checks every anchor;
      - it prints MATCH, MISMATCH, ABSENT or REBUILT for each anchor; a MISMATCH or a chain failure exits non-zero; for a FIXED run, an ABSENT PR-record anchor fails;
+     - **cut tail** (L184): at every terminal state the writer appends one keyed `trace.closed` event that records the final seq; `trace verify` fails a trace without it whenever an anchor or record says the run ended; the SQLite anchor must equal the last event; a rebuilt anchor prints REBUILT, never MATCH; the system-trace head is anchored in SQLite and in each kill report; the test that cuts the tail and rewrites every host anchor without the key makes verify fail;
+     - **another key** (L185): a trace written under a different key prints "written under another key: HMAC not checkable here" and exits with a distinct code, never "edited"; structure-only checks run only with an explicit `--no-key`, and every line they print carries that label;
+     - **blob references** (L186): a reference must fully match 64 lowercase hex characters and resolves only inside the blob store, opened with `O_NOFOLLOW`; anything else rejects the trace;
      - the wording is "detects edits and gaps", never "tamper-proof".
-   - **A8 Torn writes** (L83, amended by 16 L-I24): a partial last line left by a crash stays in place; the writer appends a marker event on a new line, `trace verify` reports the defect, and nothing is moved, rewritten or skipped in silence.
+   - **A8 Torn writes** (L83, amended by 16 L-I24; L183): a partial last line left by a crash stays in place; the writer appends a marker event of type `trace.torn_tail` on a new line, `trace verify` reports the defect, and nothing is moved, rewritten or skipped in silence.
 
    **Pass 2, R4: the operator surfaces.**
    - **Reading list:**
@@ -1047,10 +1108,11 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - 06 P2-10, P2-15, G2;
      - REG §3 T-03, T-18, T-21, T-25;
      - 13 §2 L6, L14, L15, L29, L34, L45, L46, L52, L67; §3e;
-     - 14 §1–§2 (L69–L180), in particular L80, L87, L104–L106, L139, L140, L142, L155, L166, L168 and L173;
+     - all of 14 §1–§2, in particular L80, L87, L104–L106, L139, L140, L142, L155, L166, L168, L173, L183, L187 and L189 (N7);
      - HO §7.
    - **O1 `stop`** (L29, L80, L139; 04 §7; KS-I2):
-     - it calls `stop_request`, which sets the persisted global flag, writes the STOP file, and kills this instance's labelled containers through the exempt label kill; `stop --all-instances` stops every SENTINEL container on the host;
+     - it calls `stop_request(reason, actor, scope)`, with scope `instance` (the default) or `all_instances` (L183), which sets the persisted global flag, writes the STOP file, and kills this instance's labelled containers through the exempt label kill; `stop --all-instances` stops every SENTINEL container on the host;
+     - the label kill runs on a Sandbox built with a real, empty registry from `tools/permits.py` that refuses every action (L189 N7);
      - it works while the run process is dead or stuck;
      - a failure in one step does not skip the others.
    - **O2 `rearm`** (L29, L46, L87; 04 §7; REG T-03):
@@ -1065,7 +1127,8 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
      - it first checks that git ignores `.env`, and refuses otherwise;
      - it never prints a value, only the sandbox level and permission names;
      - it reports "no key" cleanly (13 §3e), and checks the API key by presence only, never with a live call;
-     - it builds the image only through `build_image(settings)` and prints the image ID (P2-10b); it creates the instance ID when none exists;
+     - it builds the image only through `build_image(settings)` and prints the image ID (P2-10b); it creates the instance ID with a CSPRNG in `.sentinel/instance_id` when none exists (L183);
+     - its health check runs on a Sandbox built with a real, empty registry from `tools/permits.py` that refuses every action (L189 N7);
      - it never loads `.env` into the process environment (L34).
    - **O4 `ingest`** (L15, L29, L45, L140, L168):
      - it calls `ingest_text`, then `create_run`, prints the run ID, calls `killswitch.arm()`, then runs `start_run(handle)` in the foreground;
@@ -1184,7 +1247,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
 | 13 | 13 §3b waves 2 and 3; 06 rows P2-05 and P2-06b | P2-05 is one 2.0 h task (T+1.5 → 3.5), and P2-06b (one sonnet task with POL-22) starts after it | L151, L124, L179: P2-05a and P2-05b in parallel from T+1.5; P2-06b-1 at `opus`; P2-06b's non-sandbox parts from T+1.5 |
 | 14 | 13 §3c merge order (L147) | It names P2-05 once | P2-05b, then P2-05a, in that slot (shared section) |
 | 15 | 06 row P2-12b, 11 rule 6 and 13 §3c "Reviews" | Person 2 launches P2-12b when Person 1 built P2-05 | L71, L137: Person 1's session launches fresh Opus reviewers, and the reports say that no second person did |
-| 16 | 14, table of brief files | It lists P2-05, P2-06b and P2-12b for this file | This file now holds P2-06b-1, P2-05a, P2-05b, P2-06b and P2-12b; for the lead to update 14 |
+| 16 | 14, table of brief files | It lists P2-05, P2-06b and P2-12b for this file | This file now holds P2-06b-1, P2-05a, P2-05b, P2-06b, P2-10b (L189) and P2-12b; for the lead to update 14 |
 
 ## 4. Open questions of the first draft, answered (L149)
 
