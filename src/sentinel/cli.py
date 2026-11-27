@@ -435,17 +435,12 @@ def doctor() -> None:
     # Sandbox: the one networked step, then the read-only health check (L118, L119).
     level_none_reason: str | None = None
     try:
-        build_image = _resolve("build_image")
-    except NotBuilt as exc:
-        not_built.append(str(exc))
-        build_image = None
-    if build_image is not None:
-        try:
-            _say(f"sandbox image: {safe_line(build_image(settings))}")
-        except Exception as exc:
-            level_none_reason = (
-                f"image build failed ({type(exc).__name__}: {safe_line(exc, max_line=120)})"
-            )
+        image_id = _resolve("build_image")(settings)
+        _say(f"sandbox image: {safe_line(image_id)}")
+    except Exception as exc:
+        level_none_reason = (
+            f"image build failed ({type(exc).__name__}: {safe_line(exc, max_line=120)})"
+        )
     if level_none_reason is None:
         try:
             health = _resolve("make_sandbox")(settings).health_check()
