@@ -116,8 +116,9 @@ class _Pattern:
     """One protected-path pattern on a normalised path (no regex: linear, explicit)."""
 
     #: "dir": any component equals `value`; "name": the last component equals `value`;
-    #: "suffix": the last component ends with `value`; "prefix": the last component starts
-    #: with `value` and ends with `end`.
+    #: "suffix": the last component ends with `value`; "contains": the last component
+    #: contains `value` and ends with `end`; "prefix": the last component starts with `value`
+    #: and ends with `end`.
     kind: str
     value: str
     end: str = ""
@@ -132,6 +133,8 @@ class _Pattern:
             return name == self.value
         if self.kind == "suffix":
             return name.endswith(self.value)
+        if self.kind == "contains":
+            return self.value in name and name.endswith(self.end)
         return (
             name.startswith(self.value)
             and name.endswith(self.end)
@@ -217,10 +220,25 @@ PROTECTED_PATHS: Final[Mapping[str, tuple[_Pattern, ...]]] = MappingProxyType(
             "deploy.sh",
             "install.sh",
             "release.sh",
+            "setup.sh",
+            "bootstrap.sh",
+            # R2-12: cloud build and other CI or build entry points.
+            "cloudbuild.yaml",
+            "cloudbuild.yml",
+            "buildspec.yml",
+            "buildspec.yaml",
+            "bitrise.yml",
+            "configure",
+            "configure.ac",
+            "configure.in",
+            "skaffold.yaml",
+            "kustomization.yaml",
+            "chart.yaml",
         )
         + (
             _Pattern("suffix", ".dockerfile"),
             _Pattern("suffix", ".mk"),
+            _Pattern("prefix", "jenkinsfile."),
             _Pattern("prefix", "dockerfile."),
             _Pattern("prefix", "docker-compose", ".yml"),
             _Pattern("prefix", "docker-compose", ".yaml"),
@@ -255,15 +273,23 @@ PROTECTED_PATHS: Final[Mapping[str, tuple[_Pattern, ...]]] = MappingProxyType(
         )
         + _dirs("requirements")
         + (
-            _Pattern("prefix", "requirements", ".txt"),
-            _Pattern("prefix", "requirements", ".in"),
-            _Pattern("prefix", "constraints", ".txt"),
+            # R2-12: any name holding "requirements" (dev-requirements.txt, requirements.lock).
+            _Pattern("contains", "requirements", ".txt"),
+            _Pattern("contains", "requirements", ".in"),
+            _Pattern("contains", "requirements", ".lock"),
+            _Pattern("contains", "constraints", ".txt"),
             _Pattern("prefix", "pylock.", ".toml"),
+            _Pattern("suffix", ".lock"),
+            _Pattern("suffix", ".gemspec"),
         ),
         "packaging_config": _names(
             "manifest.in",
             "hatch.toml",
             "pixi.toml",
+            "uv.toml",
+            "poetry.toml",
+            "pdm.toml",
+            ".condarc",
             ".pypirc",
             "pip.conf",
             "pip.ini",
@@ -279,8 +305,21 @@ PROTECTED_PATHS: Final[Mapping[str, tuple[_Pattern, ...]]] = MappingProxyType(
 
 #: POL-07 sensitive-code globs (04 §4.2: auth, permissions, security, crypto, payments,
 #: migrations), as substrings of any normalised path component, stems included, so that
-#: `oauth/`, `permissions.py`, `encrypt.py` and `secure_store.py` all match. Lower case.
-SENSITIVE_TOKENS: Final = ("auth", "permission", "secur", "crypt", "payment", "migration")
+#: `oauth/`, `permissions.py`, `encrypt.py`, `secure_store.py`, `db/migrate/` and
+#: `alembic/versions/` all match. Lower case. R2-14 added `migrat`, `alembic` and `billing`.
+SENSITIVE_TOKENS: Final = (
+    "auth",
+    "permission",
+    "secur",
+    "crypt",
+    "payment",
+    "migrat",
+    "alembic",
+    "billing",
+)
+#: Short names that are too common as substrings (`payload`, `oracle`), matched only as a
+#: whole component stem: `pay.py`, `perms/`, `acl.py` (R2-14).
+SENSITIVE_STEMS: Final = frozenset({"pay", "perm", "perms", "acl", "acls", "rbac"})
 
 
 def protected_class(path: str) -> str | None:
@@ -298,6 +337,9 @@ def sensitive_token(path: str) -> str | None:
         for token in SENSITIVE_TOKENS:
             if token in component:
                 return token
+        stem = component.split(".", 1)[0]
+        if stem in SENSITIVE_STEMS:
+            return stem
     return None
 
 

@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import os
+import secrets
+import string
 import time
 from pathlib import Path
 
@@ -21,6 +23,7 @@ from sentinel.domain.tools import (
     ResultClass,
     api_input_schema,
 )
+from sentinel.policy.redactor import Redactor
 from sentinel.tools.repo_tools import RepoList, RepoRead, RepoSearch
 
 FILES = {
@@ -227,3 +230,98 @@ def test_input_model_follows_the_state_allowlist() -> None:
     assert lister.input_model(RunState.FIXING) is RepoListInput
     with pytest.raises(ValueError):
         lister.input_model(RunState.TRIAGING)
+
+
+# --- R2-09 and N-01: pages are cut from text whose private-key blocks are already closed -------
+
+
+def _rand(n: int) -> str:
+    alphabet = string.ascii_letters + string.digits + "+/"
+    return "".join(secrets.choice(alphabet) for _ in range(n))
+
+
+def _fake_key(count: int = 12) -> tuple[list[str], list[str]]:
+    """Runtime fake armour and body (never a literal key)."""
+    label = "RSA PRIVATE" + " KEY"
+    body = [_rand(64) for _ in range(count - 1)] + [_rand(24) + "=="]
+    return [f"-----BEGIN {label}-----", *body, f"-----END {label}-----"], body
+
+
+def _key_text_in(text: str, body: list[str]) -> bool:
+    return any(line[k : k + 12] in text for line in body for k in range(0, len(line) - 11, 6))
+
+
+@pytest.mark.parametrize("layout", ["plain", "python string literals", "go string literals"])
+def test_r2_09_no_model_chosen_page_shows_key_text(env, layout: str) -> None:
+    """Every `start_line`/`end_line` window of a file that holds a private key: 0 lines of key
+    body in the tool result, and the gate's redactor reports the taint fact for every window
+    that overlaps a key line (as it does for the whole file)."""
+    block, body = _fake_key()
+    if layout == "plain":
+        lines = ["# deploy notes", *block, "x = 1", "y = 2"]
+    elif layout == "python string literals":
+        lines = ["KEY = (", *(f'    "{line}\\n"' for line in block), ")", "x = 1"]
+    else:
+        lines = ['var key = "" +', *(f'\t"{line}\\n" +' for line in block), '\t""', "x := 1"]
+    (env.worktree / "notes.txt").write_text("\n".join(lines) + "\n")
+    _, reader, _ = tools()
+    red = Redactor([])
+    key_rows = {i for i, line in enumerate(lines) if any(b in line for b in body[:-1])}
+    whole = run(reader, env, RepoReadInput(path="notes.txt"))
+    assert not _key_text_in(whole.content, body)
+    assert whole.content.count("\n") == len(lines)
+    assert red.redact(whole.content).facts.facts == {FactKind.PROVIDER_TOKEN}
+    for start in range(1, len(lines) + 1):
+        for end in range(start, len(lines) + 1):
+            page = run(reader, env, RepoReadInput(path="notes.txt", start_line=start, end_line=end))
+            assert page.result_class is ResultClass.OK
+            assert not _key_text_in(page.content, body), (start, end)
+            assert page.content.count("\n") == end - start + 1
+            seen = red.redact(page.content)
+            assert not _key_text_in(seen.text, body) and "PRIVATE KEY" not in seen.text
+            if key_rows & set(range(start - 1, end)):
+                assert seen.facts.facts == {FactKind.PROVIDER_TOKEN}, (start, end)
+    # The lines outside the block are unchanged.
+    first = run(reader, env, RepoReadInput(path="notes.txt", start_line=1, end_line=1))
+    assert first.content == lines[0] + "\n"
+    last = run(reader, env, RepoReadInput(path="notes.txt", start_line=len(lines)))
+    assert last.content == lines[-1] + "\n"
+
+
+def test_r2_09_natural_paging_of_a_long_file_with_a_key(env) -> None:
+    block, body = _fake_key(count=30)
+    lines = [f"line {i}" for i in range(95)] + block + [f"tail {i}" for i in range(95)]
+    (env.worktree / "long.txt").write_text("\n".join(lines) + "\n")
+    _, reader, _ = tools(cfg=ToolSettings(repo_read_max_lines=10))
+    tainted = 0
+    for start in range(1, len(lines) + 1, 10):
+        page = run(reader, env, RepoReadInput(path="long.txt", start_line=start))
+        assert not _key_text_in(page.content, body), start
+        tainted += bool(Redactor([]).redact(page.content).facts.facts)
+    assert tainted == 4  # only the pages that overlap the key
+
+
+def test_n01_public_material_is_read_unchanged_and_sets_no_fact(env) -> None:
+    _, reader, _ = tools()
+    labels = ["CERTIFICATE", "CERTIFICATE REQUEST", "PUBLIC KEY", "RSA PUBLIC KEY"]
+    for number, label in enumerate(labels):
+        text = (
+            f"-----BEGIN {label}-----\n"
+            + "".join(_rand(64) + "\n" for _ in range(8))
+            + _rand(20)
+            + f"==\n-----END {label}-----\n"
+        )
+        name = f"public{number}.txt"
+        (env.worktree / name).write_text(text)
+        whole = run(reader, env, RepoReadInput(path=name))
+        assert whole.content == text and whole.facts == ()
+        assert Redactor([]).redact(whole.content).facts.facts == frozenset()
+        for start in range(1, 11):
+            page = run(reader, env, RepoReadInput(path=name, start_line=start))
+            assert page.content == "".join(f"{line}\n" for line in text.split("\n")[start - 1 : -1])
+            assert Redactor([]).redact(page.content).facts.facts == frozenset()
+    blob = "DATA = (\n" + "".join(f'    "{_rand(64)}"\n' for _ in range(9)) + ")\n"
+    (env.worktree / "asset.py").write_text(blob)
+    read = run(reader, env, RepoReadInput(path="asset.py"))
+    assert read.content == blob
+    assert Redactor([]).redact(read.content).text == blob

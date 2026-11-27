@@ -88,6 +88,26 @@ def test_many_added_lines_are_bounded() -> None:
     assert time.perf_counter() - start < 5.0
 
 
+def test_r2_09_diff_starting_mid_key_is_denied() -> None:
+    """A hunk that adds key body lines and the END line, without the BEGIN line (R2-09)."""
+    b64 = string.ascii_letters + string.digits + "+/"
+    body = []
+    while len(body) < 6:
+        line = "".join(secrets.choice(b64) for _ in range(64))
+        if line.lower() != line and line.upper() != line:
+            body.append(line)
+    end = "-----END " + "RSA PRIVATE" + " KEY-----"
+    diff = "+++ b/pkg/keys.py\n@@ -0,0 +1,7 @@\n" + "".join(f"+{b}\n" for b in body) + f"+{end}\n"
+    result = check_diff_secrets(diff, Redactor([]))
+    assert result.outcome is Decision.DENY
+    assert "private_key" in result.detail
+    assert not any(b in result.detail for b in body)
+    body_only = "+++ b/pkg/keys.py\n@@ -3,3 +3,3 @@\n" + "".join(f"+{b}\n" for b in body[1:4])
+    # N-01: base64 lines without private-key armour are not a key (a certificate or an asset
+    # looks the same). Recorded limit until P4-01's entropy detector.
+    assert check_diff_secrets(body_only, Redactor([])).outcome is Decision.ALLOW
+
+
 def test_added_lines_numbers() -> None:
     lines = added_lines(diff_with("    z = 3"))
     assert lines[0] == ("pkg/core.py", 0, "b/pkg/core.py")

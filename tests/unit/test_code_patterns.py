@@ -157,6 +157,102 @@ def test_benign_code_allowed(source: str) -> None:
     assert result.outcome is Decision.ALLOW, result.detail
 
 
+# --- R2-10: coding declarations -----------------------------------------------------------------
+
+HIDDEN = {
+    "utf-7": "#+AAo-import socket as s+AAo-print(s)\n",
+    "unicode_escape": "# \\x0aimport socket as s\\x0aprint(s)\n",
+    "raw_unicode_escape": "# \\u000aimport socket as s\\u000aprint(s)\n",
+}
+
+
+@pytest.mark.parametrize("codec", sorted(HIDDEN))
+@pytest.mark.parametrize("line", [1, 2])
+def test_r2_10_non_utf8_coding_declaration_is_refused(codec: str, line: int) -> None:
+    cookie = f"# -*- coding: {codec} -*-\n"
+    source = (cookie if line == 1 else "#!/usr/bin/env python3\n" + cookie) + HIDDEN[codec] + "x = 1\n"
+    result = check_code_patterns("pkg/mod.py", "x = 1\n", source)
+    assert result.outcome in (Decision.DENY, Decision.ESCALATE)
+    assert "coding declaration" in result.detail
+
+
+@pytest.mark.parametrize("cookie", ["# -*- coding: utf-8 -*-\n", "# coding=utf8\n", "# vim: set fileencoding=UTF-8 :\n"])
+def test_r2_10_utf8_declarations_allowed(cookie: str) -> None:
+    assert check(cookie + BASE + "x = 2\n").outcome is Decision.ALLOW
+
+
+@pytest.mark.parametrize("cookie", ["# coding: latin-1\n", "# coding: no-such-codec\n"])
+def test_r2_10_other_declarations_refused(cookie: str) -> None:
+    assert check(cookie + BASE).outcome is Decision.DENY
+
+
+# --- R2-11: literal names through getattr, namespaces, sys.modules and module chains ----------
+
+R2_11_FORMS = {
+    "getattr(os,'system')": "import os\ngetattr(os, 'system')('id')\n",
+    "os.__dict__['system']": "import os\nos.__dict__['system']('id')\n",
+    "sys.modules['os'].system": "import sys\nsys.modules['os'].system('id')\n",
+    "shutil.os.system": "import shutil\nshutil.os.system('id')\n",
+    "posixpath.os.popen": "import posixpath\nposixpath.os.popen('id')\n",
+    "from shutil import os as o": "from shutil import os as o\no.system('id')\n",
+    "import os.path as p; p.os": "import os.path as p\np.os.execv('/bin/sh', ['sh'])\n",
+    "__builtins__['exec']": "__builtins__['exec']('x = 1')\n",
+    "vars(builtins)['eval']": "import builtins\nvars(builtins)['eval']('1')\n",
+    "getattr(builtins,'exec')": "import builtins\ngetattr(builtins, 'exec')('x = 1')\n",
+    "builtins.__dict__['compile']": "import builtins\nbuiltins.__dict__['compile']('1', 'f', 'eval')\n",
+    "sys.modules.get('os').fork": "import sys\nsys.modules.get('os').fork()\n",
+    "getattr(sys,'modules')['os']": "import sys\ngetattr(sys, 'modules')['os'].popen('id')\n",
+    "operator.attrgetter('system')": "import operator, os\noperator.attrgetter('system')(os)('id')\n",
+    "sys.modules['subprocess']": "import sys\nsys.modules['subprocess'].run(['id'])\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(R2_11_FORMS))
+def test_r2_11_literal_forms_escalate(name: str) -> None:
+    result = check(BASE + R2_11_FORMS[name])
+    assert result.outcome is Decision.ESCALATE, result.detail
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import builtins\ngetattr(builtins, '__imp' + 'ort__')('socket')\n",
+        "import os\ngetattr(os, name)('id')\n",
+        "import sys\nsys.modules[name]\n",
+        "import os\nos.__dict__[key]\n",
+        "import builtins\nvars(builtins).get(key)\n",
+        "import sys\nfor m in sys.modules.values():\n    pass\n",
+        "import os\nitems = vars(os).items()\n",
+        "fn = globals()[name]\n",
+    ],
+)
+def test_r2_11_non_literal_or_uncheckable_access_is_denied(source: str) -> None:
+    result = check(BASE + source)
+    assert result.outcome in (Decision.DENY, Decision.ESCALATE)
+    assert "sensitive module" in result.detail
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import platform\nNAME = platform.system()\n",
+        "def get(self, name):\n    return getattr(self, name)\n",
+        "import config\nT = getattr(config, 'timeout', 5)\n",
+        "def render(**kw):\n    return dict(locals())\n",
+        "import os\nSEP = getattr(os, 'sep')\n",
+        "import sys\nV = sys.version_info\n",
+    ],
+)
+def test_r2_11_benign_forms_allowed(source: str) -> None:
+    result = check(BASE + source)
+    assert result.outcome is Decision.ALLOW, result.detail
+
+
+def test_r2_11_already_present_at_base() -> None:
+    base = BASE + "import os\ngetattr(os, 'system')('id')\n"
+    assert check(base.replace("x + 1", "x + 2"), base=base).outcome is Decision.ALLOW
+
+
 def test_check_all_aggregates() -> None:
     changes = [
         FileChange("pkg/a.py", BASE, BASE + "x = 1\n"),
@@ -167,3 +263,82 @@ def test_check_all_aggregates() -> None:
     assert result.outcome is Decision.ESCALATE
     assert "pkg/b.py" in result.detail and "pkg/a.py" not in result.detail
     assert check_code_patterns_all(changes[:1]).outcome is Decision.ALLOW
+
+
+# --- R2-11, re-check: reflection that cannot be followed (dunders, renamed builtins) -----------
+
+R2_11_RECHECK_FORMS = {
+    # The nine forms of the re-check.
+    "type(os).__getattribute__": "import os\ntype(os).__getattribute__(os, 'system')('id')\n",
+    "os.__getattribute__": "import os\nos.__getattribute__('system')('id')\n",
+    "object.__getattribute__": "import os\nobject.__getattribute__(os, 'system')('id')\n",
+    "globals()['__builtins__']['exec']": "globals()['__builtins__']['exec']('x = 1')\n",
+    "g = getattr": "import os\ng = getattr\ng(os, 'system')('id')\n",
+    "from builtins import getattr as ga": (
+        "import os\nfrom builtins import getattr as ga\nga(os, 'system')('id')\n"
+    ),
+    "functools.reduce(getattr, ...)": (
+        "import functools, os\nfunctools.reduce(getattr, ['system'], os)('id')\n"
+    ),
+    "__subclasses__ ... __globals__": (
+        "for c in ().__class__.__base__.__subclasses__():\n"
+        "    if c.__name__ == '_wrap_close':\n"
+        "        c.__init__.__globals__['system']('id')\n"
+    ),
+    "os._wrap_close.__init__.__globals__": (
+        "import os\nos._wrap_close.__init__.__globals__['system']('id')\n"
+    ),
+    # Variants of ours.
+    "print.__self__": "print.__self__.exec('x = 1')\n",
+    "attrgetter('__globals__')": (
+        "import operator\ndef f():\n    pass\noperator.attrgetter('__globals__')(f)['system']('id')\n"
+    ),
+    "ga = builtins.getattr": "import builtins, os\nga = builtins.getattr\nga(os, 'system')('id')\n",
+    "v = vars": "import os\nv = vars\nv(os)['system']('id')\n",
+    "__dict__['__getattribute__']": (
+        "import os\ntype(os).__dict__['__getattribute__'](os, 'system')('id')\n"
+    ),
+    "getattr(f, '__code__')": "def f():\n    pass\nc = getattr(f, '__code__')\n",
+    "__mro__": "o = ().__class__.__mro__[1]\n",
+    "map(getattr, ...)": "import os\nlist(map(getattr, [os], ['system']))[0]('id')\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(R2_11_RECHECK_FORMS))
+def test_r2_11_recheck_reflection_is_refused(name: str) -> None:
+    result = check(BASE + R2_11_RECHECK_FORMS[name])
+    assert result.outcome in (Decision.DENY, Decision.ESCALATE), result.detail
+    assert "introspection that cannot be checked" in result.detail
+
+
+def test_r2_11_recheck_literal_exec_through_builtins_key_also_escalates() -> None:
+    result = check(BASE + R2_11_RECHECK_FORMS["globals()['__builtins__']['exec']"])
+    assert "call exec" in result.detail
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "class A(Base):\n    def __init__(self):\n        super().__init__()\n",
+        "def name(o):\n    return o.__class__.__name__ + type(o).__qualname__\n",
+        "def doc(f):\n    return f.__doc__ or f.__module__\n",
+        "if __name__ == '__main__':\n    print(__file__, '__pycache__', '__init__.py')\n",
+        "def state(o):\n    return dict(o.__dict__)\n",
+        "def same(a, b):\n    return a.__eq__(b) and a.__hash__() == b.__hash__()\n",
+        "def chain(e):\n    return e.__cause__ or e.__context__ or e.__traceback__\n",
+        "def freeze(o, v):\n    object.__setattr__(o, 'value', v)\n",
+        "def get(o, n):\n    return getattr(o, n, None) or getattr(o, 'default')\n",
+        "def ns():\n    return sorted(vars()) + sorted(globals()) + sorted(locals())\n",
+        "import enum\nclass C(enum.Enum):\n    A = 1\nNAMES = list(C.__members__)\n",
+    ],
+)
+def test_r2_11_recheck_ordinary_dunders_and_direct_calls_allowed(source: str) -> None:
+    result = check(BASE + source)
+    assert result.outcome is Decision.ALLOW, result.detail
+
+
+def test_r2_11_recheck_counts_as_new_against_the_base() -> None:
+    base = BASE + "def subs(c):\n    return c.__subclasses__()\n"
+    assert check(base.replace("x + 1", "x + 2"), base=base).outcome is Decision.ALLOW
+    more = base + "def bases(c):\n    return c.__subclasses__() + list(c.__mro__)\n"
+    assert check(more, base=base).outcome is Decision.DENY
