@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright (C) 2026 Elyass Shinwari and Ruthler Louis */
+body { font-family: system-ui, sans-serif; margin: 0; background: #14181d; color: #e6e9ec; }
+header { display: flex; gap: 1rem; align-items: baseline; padding: 0.5rem 1rem; background: #1d242c; }
+h1 { font-size: 1.2rem; margin: 0; }
+h2 { font-size: 1rem; margin: 0.5rem 0; }
+main { display: flex; gap: 1rem; padding: 1rem; }
+main.login { display: block; max-width: 28rem; margin: 3rem auto; }
+#runs-panel { min-width: 16rem; }
+#run-panel { flex: 1; overflow-x: auto; }
+ul { list-style: none; padding: 0; margin: 0; }
+li button { width: 100%; text-align: left; background: #232b34; color: inherit; border: 1px solid #38424d; padding: 0.4rem; margin-bottom: 0.3rem; cursor: pointer; }
+li button.sel { border-color: #6aa9ff; }
+a { color: #6aa9ff; }
+input, button { font: inherit; padding: 0.4rem; }
+label { display: block; margin: 0.5rem 0 0.2rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem; }
+dt { color: #9aa7b4; }
+dd { margin: 0; font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+th, td { text-align: left; padding: 0.2rem 0.5rem; border-bottom: 1px solid #2a323b; vertical-align: top; }
+td.summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+.conn { font-size: 0.8rem; color: #9aa7b4; }
+.scripted { background: #7a5a00; color: #fff; padding: 0.4rem 0.8rem; font-weight: bold; margin-bottom: 0.5rem; }
+.t-state td.type { color: #6aa9ff; }
+.t-tool td.type { color: #7fd6a8; }
+.t-decision td.type { color: #f0c36a; }
+.t-budget td.type { color: #c79bff; }
+.t-other td.type { color: #9aa7b4; }
+.d-deny { background: #4a1d1d; }
+.d-other { background: #3a331a; }

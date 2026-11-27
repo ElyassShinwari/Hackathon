@@ -374,3 +374,14 @@ def test_sandbox_layout_is_l188() -> None:
     assert layout.WORKTREE_MOUNT == "/work"
     assert layout.PYTEST_CONFIG == "/etc/sentinel/pytest.ini"
     assert (layout.LABEL_RUN, layout.LABEL_INSTANCE) == ("sentinel.run", "sentinel.instance")
+
+
+def test_prepare_refused_carries_the_tool_result_and_is_exported() -> None:
+    """L202: a refused prepare hands its facts to the gate through `result`."""
+    import sentinel.domain as domain
+    from sentinel.domain.tools import PrepareRefused, ResultClass, ToolResult
+
+    result = ToolResult(result_class=ResultClass.UNSAFE, content="refused")
+    err = PrepareRefused(result)
+    assert err.result is result
+    assert domain.PrepareRefused is PrepareRefused

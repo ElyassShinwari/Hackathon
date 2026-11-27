@@ -439,6 +439,17 @@ class PreparedWrite(ContractModel):
     pre_image_sha256: Sha256Hex | None
 
 
+class PrepareRefused(Exception):  # noqa: N818 - the established name (P2-06b, L202)
+    """Raised by `Tool.prepare` when it cannot return a PreparedWrite: a forbidden-target fact
+    (POL-02, POL-03, POL-04) or a size cap. `result` carries the facts; the gate reads them at
+    step 5, decides (and counts per L28), and gives the model only the decided short reason.
+    No side effect has happened (14 L159; lead decision L202)."""
+
+    def __init__(self, result: ToolResult) -> None:
+        super().__init__(result.result_class.value)
+        self.result = result
+
+
 class RunContext(ContractModel):
     """The run facts every tool and Workspace call needs (B3 of the P2-02 review; brief A: the
     tools need the WorktreeHandle). Built by the orchestrator; the gate passes it through."""
@@ -524,7 +535,8 @@ class Tool(Protocol):
         ...
 
     def prepare(self, ctx: RunContext, args: ContractModel) -> PreparedWrite:
-        """Write tools only: build the would-be file at gate step 5 (14 L159)."""
+        """Write tools only: build the would-be file at gate step 5 (14 L159). Raises
+        PrepareRefused, with the facts, when no write plan can exist (L202)."""
         ...
 
     def permit_request(
