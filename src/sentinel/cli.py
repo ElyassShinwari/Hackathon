@@ -840,7 +840,10 @@ def trace_verify(
     run: str | None = typer.Argument(None, help="A run ID."),
     system: bool = typer.Option(False, "--system", help="Verify the system trace."),
 ) -> None:
-    """Verify a trace's HMAC chain: detects edits and gaps in this trace."""
+    """Verify a trace's HMAC chain: detects edits and gaps in this trace.
+
+    It cannot detect a key holder who rewrites the trace and every host-side anchor.
+    """
     if (run is None) == (not system) or (run is not None and system):
         raise _fail(Exit.USAGE, "give a run ID, or --system for the system trace")
     if run is not None and not is_ulid(run):
