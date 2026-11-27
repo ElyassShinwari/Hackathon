@@ -20,7 +20,7 @@
 - **Shared rules** (13 §4 "Shared rules", applied to Phase 4):
   - Run `date -u` first and again before each commit (CL rule 1).
   - The session lead runs `git pull`, reads the board and claims the task there before it starts (CL; D18).
-  - Every source file carries the SPDX line `SPDX-License-Identifier: Apache-2.0` and `Copyright (C) 2026 Elyass Shinwari and Ruthler` (CL; L1, L2). Markdown files and everything under `fixtures/`, `traces/` and `trap_pack/` are exempt (L2).
+  - Every source file carries the SPDX line `SPDX-License-Identifier: Apache-2.0` and `Copyright (C) 2026 Elyass Shinwari and Ruthler Louis` (CL; L1, L2). Markdown files and everything under `fixtures/`, `traces/` and `trap_pack/` are exempt (L2).
   - Only the lead edits `pyproject.toml`, `uv.lock`, `config.py` and `sentinel.toml` (L5, L25). A needed dependency, marker or key is asked for in the PR description, with the reason.
   - Run `gitleaks git --staged --redact --no-banner .` before every commit. Never write a credential-shaped string, not even a fake one: tests generate fakes at runtime (CL rule 2; 05 §1 rules 5 and 7).
   - Commit under the local git identity, with no Claude or AI attribution lines (CL).

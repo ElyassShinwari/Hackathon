@@ -12,7 +12,7 @@ Bug reports arrive as emails, issue pages, documents and call transcripts; faile
 |---|---|
 | Track | Developer Workflow — "the chores between writing code and shipping it: PR triage, code review, failed-build diagnosis, on-call first response" |
 | Team | Elyass Shinwari, Ruthler (2 people; limit 1–4) |
-| Licence | Apache-2.0 (`LICENSE`, `NOTICE`; changed from AGPL-3.0-only on 2026-11-26, D10) · © 2026 Elyass Shinwari and Ruthler |
+| Licence | Apache-2.0 (`LICENSE`, `NOTICE`; changed from AGPL-3.0-only on 2026-11-26, D10) · © 2026 Elyass Shinwari and Ruthler Louis |
 | Theme fit | "Build an agent you can walk away from, then prove it knows when to stop." SENTINEL's core rule: **no evidence, no action.** |
 
 ## 2. Official rules at a glance

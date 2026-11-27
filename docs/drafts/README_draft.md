@@ -91,12 +91,12 @@ Each item must still be true at submission:
 Short table: `src/sentinel/`, `tests/`, `fixtures/`, `traces/`, `trap_pack/`, `docs/`, `AGENT.md`, `SAFETY.md`, `.env.example`, `.agentware.toml` (track and one-line pitch). The real file lists only what exists.
 
 ## 8. Licence [00 D10, NOTICE]
-The line in the real file must match `NOTICE` exactly. `NOTICE` says: "Copyright 2026 Elyass Shinwari and Ruthler", "licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-2.0). See the file LICENSE."
+The line in the real file must match `NOTICE` exactly. `NOTICE` says: "Copyright 2026 Elyass Shinwari and Ruthler Louis", "licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-2.0). See the file LICENSE."
 
 Also carry over the NOTICE warning: SENTINEL is an autonomous agent, provided "AS IS", without warranties, and the authors accept no liability.
 
 ## 9. Team [00 §1]
-Elyass Shinwari and Ruthler. Who built which part: `[from 11_TEAM_SPLIT.md and git history, at P6]`. Development tools are named in `AGENT.md` §7.
+Elyass Shinwari and Ruthler Louis. Who built which part: `[from 11_TEAM_SPLIT.md and git history, at P6]`. Development tools are named in `AGENT.md` §7.
 
 ## Open points for P6-01
 - Dashboard address and port.

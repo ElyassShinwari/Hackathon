@@ -1,14 +1,14 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 09:38 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
-> **Before every task:** run `git pull`, read this file, and claim the task here before you start it (§2).
+> **Last updated:** 2026-11-27 11:56 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
+> **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
 ## 1. What changed since the handoff (2026-11-25)
 
 - **Your agreement is recorded.** Elyass reported on 2026-11-27 that you agreed to the points he raised:
   - the licence change to **Apache-2.0** (D10; `LICENSE`, `NOTICE`; every source file starts with `SPDX-License-Identifier: Apache-2.0`);
-  - the copyright line `Copyright (C) 2026 Elyass Shinwari and Ruthler` (13 §2 L1);
+  - the copyright line `Copyright (C) 2026 Elyass Shinwari and Ruthler Louis` (13 §2 L1);
   - Phase 5 option (a): Elyass's session starts your P5-02 and P5-03 runs and the P5-05 judge while you sleep (11 rule 5);
   - this task board (D18).
 
@@ -28,7 +28,16 @@
 
 ## 2. How claiming works (both sessions)
 
-1. `git pull` on `main`.
+1. **Sync first, every new session and every new task** (same as `CLAUDE.md`, "Sync first"):
+   ```
+   git status --short                  # anything uncommitted? commit it to its task branch, never discard it
+   git fetch origin --prune
+   git switch main
+   git pull --ff-only origin main      # not a fast-forward? stop and tell Elyass; never force, never reset
+   git switch p2/<task-id>             # only when continuing a task
+   git merge --no-edit origin/main     # conflict? git merge --abort, stop, note it on this board
+   ```
+   For a new task, claim it first (step 3), then start the branch from the fresh `main`: `git switch -c p2/<task-id> origin/main`. Before every push, fetch and merge `origin/main` again.
 2. Find the task's row in §5. Start only if the owner is you and the status is `planned` or `unclaimed`.
 3. **Claim it before you start.**
    - Set the status to `claimed <UTC time>, branch <name>`, commit "Board: claim <task-id>", and push.

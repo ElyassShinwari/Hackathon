@@ -2,13 +2,21 @@
 
 Rules for every Claude Code session and subagent working in this repository.
 
+## Sync first: at the start of every session and before every task (both sessions)
+Do this before anything else, including at the start of every new Claude Code session and every resumed one. The other session pushes all the time; working on an old copy causes duplicate work and merge conflicts.
+1. `git status --short`. If anything is uncommitted, never discard it: commit it to the task branch it belongs to, or stop and ask the human.
+2. `git fetch origin --prune`, then `git switch main` and `git pull --ff-only origin main`. If that is not a fast-forward, stop and report. Never force-push, never `git reset --hard`.
+3. Read `NOTE_FOR_RUTHLER.md` (the live task board, D18) and the newest `PHASE_REPORTS.md` entry again; both may have changed since your last session.
+4. **Continuing a task:** `git switch p2/<task-id>` (Person 1: `p1/<task-id>`), then `git merge --no-edit origin/main`. Merge, never rebase a pushed branch, so no force-push is ever needed. On a conflict: `git merge --abort`, stop, and report it on the board.
+5. **Starting a new task:** claim it on the board first (commit "Board: claim <task-id>" on `main` and push), then `git switch -c p2/<task-id> origin/main`. Never start a task the other session has claimed; a pushed `p1/…` or `p2/…` branch also counts as a claim.
+6. **Before every push:** `git fetch origin` and merge `origin/main` again, run the tests and `gitleaks git --staged --redact .`, then push.
+7. **In a git worktree** (subagents): skip `git switch main`; run `git fetch origin`, then merge `origin/main` into the worktree's branch.
+
 ## Read first, in this order
 1. `docs/plan/00_MASTER_PLAN.md` — mission, decisions, timeline, gates
 2. `COMPETITION_CHECKLIST.md` — what is done (with evidence) and what is not
 3. `REQUIREMENTS_TRACKER.md` — official rules with sources
 4. The newest entry in `PHASE_REPORTS.md` — its NEXT ACTION is where to resume
-
-**Both sessions (Person 1 and Person 2):** before starting any task, run `git pull` and read `NOTE_FOR_RUTHLER.md`, the live task board (D18). Claim the task there and push before you start it. Never start a task the other session has claimed (a pushed `p1/…` or `p2/…` branch also counts as a claim).
 
 Ruthler (Person 2), and any session working for Person 2: start with `NOTE_FOR_RUTHLER.md`, then `HANDOFF_RUTHLER.md`, then the four files above.
 
@@ -37,10 +45,10 @@ Ruthler (Person 2), and any session working for Person 2: start with `NOTE_FOR_R
 
 ## Engineering conventions (from kickoff)
 - Python ≥ 3.11 (develop on 3.12), managed with `uv`; `ruff`; `pytest`; `src/sentinel/` layout.
-- Every source file starts with `SPDX-License-Identifier: Apache-2.0` and `Copyright (C) 2026 Elyass Shinwari and Ruthler`. Scope and exemptions: `docs/plan/13_PHASE2_KICKOFF.md` §2 L2. No headers go inside `fixtures/`, `traces/` or `trap_pack/`, because a header would change the test inputs.
+- Every source file starts with `SPDX-License-Identifier: Apache-2.0` and `Copyright (C) 2026 Elyass Shinwari and Ruthler Louis`. Scope and exemptions: `docs/plan/13_PHASE2_KICKOFF.md` §2 L2. No headers go inside `fixtures/`, `traces/` or `trap_pack/`, because a header would change the test inputs.
 - Shared contracts (domain models, interfaces) are owned by the lead; a subagent edits only the files listed in its brief.
 - Every action of the runtime agent goes through the ToolGate (log request → kill → budget → state allowlist → policy → log decision, failing closed → kill re-check → execute). Forge and sandbox calls need a gate-issued single-use permit. Never add a bypass.
 - Commits use the local git identity only (`git config user.name`/`user.email`). No Claude or AI co-author or attribution lines in commit messages or PR descriptions.
 
 ## If context is lost
-Read the four files above, run `git log --oneline -20`, and continue from the newest NEXT ACTION in `PHASE_REPORTS.md`.
+Sync first (top of this file), read the four files above, run `git log --oneline -20`, and continue from the newest NEXT ACTION in `PHASE_REPORTS.md`.

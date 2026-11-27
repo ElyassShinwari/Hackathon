@@ -1,5 +1,7 @@
 # Handoff for Ruthler (Person 2)
 
+> **Every new Claude Code session starts with the sync in `CLAUDE.md` ("Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch.**
+>
 > **Update 2026-11-26/27: read [`NOTE_FOR_RUTHLER.md`](NOTE_FOR_RUTHLER.md) first.** It is the live task board (D18). Several of your Phase 2 tasks moved to Person 1's session, P1-04 and P1-06 are done, and the licence is now Apache-2.0. Where this handoff and the board disagree on who does a task, the board wins.
 
 Written on 2026-11-25 by Person 1's session, after Person 1's Phase 1 work was merged to `main`. Start here. Each section links to the plan file that is the source of truth; if this file and a plan file disagree, the plan file wins (00 §3, "Authority").
@@ -115,7 +117,7 @@ The Phase 2 critical path runs through your sandbox: P2-01 → P2-02 → **P2-05
 
    The same plan keeps Elyass awake from T+38 to T+72 (34 h), so plan a rest window for Elyass in Phase 6 if the work allows.
 2. **Your name in copyright lines.**
-   - `CLAUDE.md` requires every source file to start with `Copyright (C) 2026 Elyass Shinwari and Ruthler`.
+   - `CLAUDE.md` requires every source file to start with `Copyright (C) 2026 Elyass Shinwari and Ruthler Louis`.
    - `README.md` line 24 reads "Ruthler Louis Elyass Shinwari" (finding C-23, fixed in P6-01).
    - Confirm the exact form before kickoff, because every source file carries the header from the first commit.
 

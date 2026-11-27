@@ -33,7 +33,7 @@
 
 - Run `date -u` first, and again before each commit (CL rule 1).
 - Work in your own git worktree (07 §4 step 4), on a branch per the board (`p1/<task-id>` or `p2/<task-id>`). Claim the task on the board and push the claim before you start (BOARD §2; CL).
-- Every file you write starts with `SPDX-License-Identifier: Apache-2.0` and `Copyright (C) 2026 Elyass Shinwari and Ruthler`, within the L2 scope. The check is `tests/unit/test_spdx_headers.py` (CL; L1, L2). No headers go inside `fixtures/`, `traces/`, `trap_pack/` or `prompts/*.md` (L2, L65).
+- Every file you write starts with `SPDX-License-Identifier: Apache-2.0` and `Copyright (C) 2026 Elyass Shinwari and Ruthler Louis`, within the L2 scope. The check is `tests/unit/test_spdx_headers.py` (CL; L1, L2). No headers go inside `fixtures/`, `traces/`, `trap_pack/` or `prompts/*.md` (L2, L65).
 - Only the lead edits `pyproject.toml`, `uv.lock`, `config.py` and `sentinel.toml`. Ask for a dependency or a configuration key in the PR description and give the reason. Add no dependency yourself (L5, L25; 07 §4).
 - Contracts in `domain/` belong to the lead, and a change needs both people's agreement (CL; 11 rule 2). The lead pins the L-I50 interfaces at dispatch. List any other contract addition you need in the PR description.
 - Edit only the files your brief lists (§3 of this file; CL). `cli.py` has one Phase 4 writer, Person 1's session: these tasks provide functions and request thin commands in the PR description (L-I17, L-I54; the L81 pattern). The directories of other owners (the board, D18) are read-only for these tasks; send behaviour changes there as findings with a failing test.

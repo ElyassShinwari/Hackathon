@@ -10,7 +10,7 @@ Draft briefs D for Person 2's Phase 2 tasks (P2-07, P2-20) — planning text, no
 >
 > **Drafting notes for the lead (not part of the briefs).**
 > 1. Both briefs depend on `docs/plan/10_SCENARIOS.md`. Its corrected text (November dates, the fixture-library rules, the seeding paragraph) wins over anything this file once said. Make sure that version is on `main` before dispatch.
-> 2. The copyright and SPDX line was read from the current `CLAUDE.md` and 13 §4 P2-01 item 4: `SPDX-License-Identifier: Apache-2.0` plus `Copyright (C) 2026 Elyass Shinwari and Ruthler`.
+> 2. The copyright and SPDX line was read from the current `CLAUDE.md` and 13 §4 P2-01 item 4: `SPDX-License-Identifier: Apache-2.0` plus `Copyright (C) 2026 Elyass Shinwari and Ruthler Louis`.
 > 3. `date -u` at drafting time printed 2026-11-26 23:12 UTC, before kickoff. Only this Markdown file was written (CL rule 1).
 
 ---
