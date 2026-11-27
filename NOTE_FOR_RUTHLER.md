@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 19:45 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-27 19:50 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -113,10 +113,10 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-12b | Review of the sandbox and Person 2's components | Person 1 (D18) | planned |
 | P2-13 | Fix findings, gate G2 | Person 1 | planned |
 | P2-14 | Rule IDs in the trace | Person 1 | planned |
-| P2-15 | Minimal live event page | Person 1 (D18) | claimed 19:36 UTC, branch `p1/P2-15` |
+| P2-15 | Minimal live event page | Person 1 (D18) | merged `ee43b3e` (CI run 46058895145 green; review in P2-12b pass 2) |
 | P2-16 | Kill switch v0 | Person 1 | claimed 19:19 UTC, branch `p1/P2-16` |
 | P2-17 | Hash chain + `trace verify` | Person 1 (D18) | merged `c855a36` (CI run 46058526799 green; review in P2-12b pass 2) |
-| P2-18 | Labelled replay | Person 1 (D18) | planned |
+| P2-18 | Labelled replay | Person 1 (D18) | claimed 19:50 UTC, branch `p1/P2-18` |
 | P2-19 | `judge` profile | Person 1 | planned |
 | P2-20 | Held-out S17–S19 | **Ruthler** | planned (fallback T+12) |
 
