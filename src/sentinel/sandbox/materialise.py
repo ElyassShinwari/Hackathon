@@ -13,8 +13,11 @@ Two steps:
    error and a recorded reason (L123): symlinks, submodule links, any other mode than a regular
    or executable file or a directory; an empty, `.` or `..` name; a name containing `/`; any
    `.git` entry, compared case-insensitively and in its HFS and NTFS spellings (L24 matching
-   rule); names that are not UTF-8 or hold control characters; duplicate names; trees deeper,
-   larger or with more entries than the caps.
+   rule); any directory shaped like a git directory (`HEAD` beside `objects`, `refs`,
+   `commondir` or `config`), which git's discovery would take for a repository and whose
+   `config` could run a program on the host when someone runs git in a kept worktree
+   (P2-12b R1b-01; REG T-02; L130); names that are not UTF-8 or hold control characters;
+   duplicate names; trees deeper, larger or with more entries than the caps.
 2. `write_plan` writes the files through directory descriptors, never following a link
    (`O_NOFOLLOW`, `O_DIRECTORY`, `O_EXCL`): the POL-02 rules applied to the writer. It writes the
    blob bytes as git stores them: no `.gitattributes` conversion, no `export-ignore` or
@@ -29,7 +32,7 @@ more is created (03 §3.2 "Races"). Results are facts: a plan, or a typed error.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -49,6 +52,7 @@ __all__ = [
     "WorktreeCancelled",
     "WorktreeError",
     "is_dot_git",
+    "looks_like_git_dir",
     "plan_tree",
     "write_plan",
 ]
@@ -69,7 +73,14 @@ _PATH_MAX: Final = 4095
 _BATCH: Final = 256
 _HEADER_SLACK: Final = 128
 #: Characters HFS+ ignores when it compares names (git's `is_hfs_dotgit`).
-_HFS_IGNORABLE: Final = dict.fromkeys(ord(c) for c in "‌‍‎‏‪‫‬‭‮⁪⁫⁬⁭⁮⁯﻿")
+_HFS_IGNORABLE: Final = dict.fromkeys(
+    [0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E]
+    + [0x206A, 0x206B, 0x206C, 0x206D, 0x206E, 0x206F, 0xFEFF]
+)
+#: Names git's discovery (`is_git_directory` in git's setup.c) accepts beside a `HEAD`:
+#: `objects` and `refs`, or `commondir`. `config` is added because it alone can carry
+#: `core.fsmonitor` and `core.worktree`; any one of them beside `HEAD` is refused (R1b-01).
+_GIT_DIR_MARKERS: Final = frozenset({"objects", "refs", "commondir", "config"})
 _SHA1_RAW: Final = 20
 _DETAIL_MAX: Final = 200
 
@@ -115,12 +126,25 @@ def check_cancel(cancel: CancellationToken) -> None:
         raise WorktreeCancelled()
 
 
+def _fold(name: str) -> str:
+    """A name as case-insensitive, HFS+ and NTFS file systems compare it: casefolded, without
+    HFS-ignorable code points and without trailing dots and spaces."""
+    return name.translate(_HFS_IGNORABLE).casefold().rstrip(" .")
+
+
 def is_dot_git(name: str) -> bool:
     """True for `.git` in any case, and for the spellings HFS+ and NTFS treat as `.git`
     (ignorable code points, trailing dots and spaces, the `git~1` short name, a stream suffix)."""
     folded = name.translate(_HFS_IGNORABLE).casefold()
-    trimmed = folded.rstrip(" .")
-    return trimmed in (".git", "git~1") or folded.startswith(".git:")
+    return _fold(name) in (".git", "git~1") or folded.startswith(".git:")
+
+
+def looks_like_git_dir(names: Iterable[str]) -> bool:
+    """True when a directory holding these entry names could be taken by git for a git
+    directory: a `HEAD` beside `objects`, `refs`, `commondir` or `config`, compared as `_fold`
+    does (a superset of git's own test, so a kept worktree never holds a repository)."""
+    folded = {_fold(name) for name in names}
+    return "head" in folded and not folded.isdisjoint(_GIT_DIR_MARKERS)
 
 
 def _refuse(reason: str, message: str, path: bytes | str | None = None) -> TreeRefused:
@@ -268,6 +292,13 @@ def plan_tree(
                         "the tree holds an entry of an unsupported mode",
                         "/".join(child_parts),
                     )
+            names = [raw.decode("utf-8") for raw in seen]
+            if looks_like_git_dir(names):
+                raise _refuse(
+                    "embedded_git_dir",
+                    "a tree directory has the shape of a git directory",
+                    "/".join(parts) or ".",
+                )
         level = next_level
     files.sort(key=lambda f: (f.parts[:-1], f.parts[-1]))
     return TreePlan(tree_id, tuple(directories), tuple(files))
