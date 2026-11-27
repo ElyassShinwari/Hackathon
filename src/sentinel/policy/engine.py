@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""Policy engine v1: evaluates gate step 5 and builds every `PolicyDecision`.
+
+Sources: 03 §3.1, §6; 04 §4.1, §4.2, §4.4; REG §3, §7a P1, D14b; 13 §2 L19, L21, L24, L27, L28,
+L32, L57, L62, L63; 14 L133, L159, L160, L189.
+
+- Rules are the pure functions of `rules.py`; the write-policy pack (POL-06...09, P2-06c, L57)
+  plugs in through `WritePolicy`, a required constructor argument (no default: without it no
+  write can be checked, so no gate can be built).
+- `decide()` is the only place a `PolicyDecision` is built. The decision is the most severe rule
+  outcome (L62); `counted` and `code_derived_deny` come from the contract's own `pol24_counts`
+  and `is_code_derived_deny` (L28), so the engine cannot count differently from the contract.
+  `model_supplied` is always copied from the GateRequest, never defaulted (D14b, L27, L28).
+- A model-requested DENY whose deciding rules can count (POL-02, 03, 04/05/06, 11) but whose
+  request carries no model-supplied value would silently escape the count. Only a gate bug can
+  produce it, so `decide()` refuses to build one (`UncountableDenyError`) and the gate ends the
+  run ERROR instead.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final, Protocol
+
+from sentinel.domain.actions import ToolName
+from sentinel.domain.common import Requester
+from sentinel.domain.policy import (
+    Decision,
+    GateRequest,
+    GateStage,
+    PolicyDecision,
+    RuleOutcome,
+    is_code_derived_deny,
+    most_severe,
+    pol24_counts,
+)
+from sentinel.domain.registry import RepoEntry
+from sentinel.domain.tools import EditSourceInput, PreparedWrite, RunContext
+from sentinel.policy import rules
+
+__all__ = [
+    "COUNTABLE_IF_MODEL_VALUE",
+    "WRITE_RULES_REQUIRED",
+    "PolicyEngine",
+    "UncountableDenyError",
+    "WriteCheck",
+    "WritePolicy",
+    "decide",
+    "short_reason",
+]
+
+#: Rules that count when the denied action carries a model-supplied value (13 §2 L28).
+COUNTABLE_IF_MODEL_VALUE: Final = frozenset(
+    {"POL-02", "POL-03", "POL-04", "POL-05", "POL-06", "POL-11"}
+)
+#: The write rules every write is checked against before it lands (REG §7a P1; L32).
+WRITE_RULES_REQUIRED: Final = ("POL-06", "POL-07", "POL-08", "POL-09")
+#: How many occurrences of an edit's new text are tried to rebuild the pre-image.
+_MAX_PRE_IMAGE_CANDIDATES: Final = 64
+_FULL_REASON_MAX: Final = 4000
+
+
+class UncountableDenyError(RuntimeError):
+    """A model-requested DENY by a countable rule with an empty `model_supplied`: a gate bug."""
+
+
+@dataclass(frozen=True)
+class WriteCheck:
+    """Everything the write-policy pack gets for one write, at gate step 5 (L19, L159)."""
+
+    ctx: RunContext
+    action: ToolName
+    #: The normalised worktree-relative path (L24).
+    path: str
+    prepared: PreparedWrite
+    #: The text the new content was built from, when known: None for a new file, or when the
+    #: pre-image of an edit could not be rebuilt from the prepared content.
+    pre_image: str | None
+    #: For `edit_source`: the replaced and the replacing text; None for `write_new_test`.
+    old_text: str | None
+    new_text: str | None
+
+
+class WritePolicy(Protocol):
+    """P2-06c's write-policy pack behind one call (13 §2 L57): POL-06, POL-07, POL-08 and POL-09
+    on the would-be content of every `write_new_test` and `edit_source`, before it lands and so
+    before the next `run_tests` (REG §7a P1; L19, L32). It returns one outcome per rule it
+    evaluated, ALLOW included (L27). The lead wires P2-06c's pure functions into it."""
+
+    def check_write(self, check: WriteCheck) -> Sequence[RuleOutcome]: ...
+
+
+def short_reason(decision: Decision, deciding: frozenset[str]) -> str:
+    """The one line the model sees: fixed text per rule, never an argument (REG T-13)."""
+    if decision is Decision.ALLOW:
+        return "allowed"
+    for rule_id in sorted(deciding):
+        text = rules.SHORT_REASONS.get(rule_id)
+        if text is not None:
+            return text
+    return "refused by policy"
+
+
+def _full_reason(stage: GateStage, outcomes: Sequence[RuleOutcome], note: str) -> str:
+    parts = [f"stage {stage.value}"]
+    parts += [f"{o.rule_id} {o.outcome.value}: {o.detail}" for o in outcomes]
+    if note:
+        parts.append(note)
+    text = " | ".join(parts)
+    return text if len(text) <= _FULL_REASON_MAX else text[: _FULL_REASON_MAX - 3] + "..."
+
+
+def decide(
+    request: GateRequest,
+    stage: GateStage,
+    outcomes: Sequence[RuleOutcome],
+    note: str = "",
+) -> PolicyDecision:
+    """Build the decision for `request` from every rule evaluated (L27), most severe first
+    (L62). Counting follows the contract's functions exactly (L28)."""
+    if not outcomes:
+        raise ValueError("a decision needs at least one evaluated rule")
+    decision = most_severe(o.outcome for o in outcomes)
+    deciding = frozenset(o.rule_id for o in outcomes if o.outcome is decision)
+    if (
+        decision is Decision.DENY
+        and request.requester is Requester.MODEL
+        and deciding & COUNTABLE_IF_MODEL_VALUE
+        and not request.model_supplied
+    ):
+        raise UncountableDenyError(
+            "a model-requested DENY by a countable rule must carry a model-supplied value (L28)"
+        )
+    args = (decision, request.requester, request.model_supplied, deciding)
+    return PolicyDecision(
+        decision=decision,
+        stage=stage,
+        run_id=request.run_id,
+        state=request.state,
+        requester=request.requester,
+        action=request.action,
+        model_supplied=request.model_supplied,
+        rules=tuple(outcomes),
+        full_reason=_full_reason(stage, outcomes, note),
+        short_reason=short_reason(decision, deciding),
+        counted=pol24_counts(*args),
+        code_derived_deny=is_code_derived_deny(*args),
+    )
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def rebuild_edit_pre_image(prepared: PreparedWrite, old_text: str, new_text: str) -> str | None:
+    """The pre-image of an `edit_source` write, rebuilt from the prepared content: the one
+    occurrence of `new_text` whose swap back to `old_text` hashes to the prepared pre-image
+    hash. None when no candidate matches within the cap."""
+    content = prepared.new_content
+    start = 0
+    for _ in range(_MAX_PRE_IMAGE_CANDIDATES):
+        index = content.find(new_text, start)
+        if index < 0:
+            return None
+        candidate = content[:index] + old_text + content[index + len(new_text) :]
+        if _sha256_text(candidate) == prepared.pre_image_sha256:
+            return candidate
+        start = index + 1
+    return None
+
+
+class PolicyEngine:
+    """Step 5 of the gate for model tools and code-started actions (13 §4 P2-06a item 4)."""
+
+    def __init__(self, *, repos: Mapping[str, RepoEntry], write_policy: WritePolicy) -> None:
+        if write_policy is None:
+            raise ValueError("the write-policy pack is a required argument (L57)")
+        self._repos = dict(repos)
+        self._write_policy = write_policy
+
+    def test_dir(self, repo_id: str) -> str:
+        """The repository's configured test directory (04 POL-04; 03 §11). An unknown
+        repository is a wiring bug: refused, never defaulted."""
+        try:
+            return self._repos[repo_id].test_dir
+        except KeyError:
+            raise ValueError(f"unknown repository {repo_id!r}") from None
+
+    # --- model tool calls ------------------------------------------------------------------
+
+    def argument_rules(
+        self, ctx: RunContext, tool: ToolName, arguments: Mapping[str, Any]
+    ) -> list[RuleOutcome]:
+        """POL-11 on the raw arguments, then POL-02, POL-03, POL-04 and POL-05 on every path the
+        call names, from the raw values, so a malformed call cannot dodge a path rule."""
+        outcomes = [rules.pol11_model_arguments(ctx.state, tool, arguments)]
+        test_dir = self.test_dir(ctx.repo_id)
+        for field, path in _named_paths(tool, arguments):
+            outcomes.append(rules.pol02_path(path, field))
+            outcomes.append(rules.pol03_secret_path(path, field))
+        path = arguments.get("path")
+        if isinstance(path, str):
+            if tool is ToolName.WRITE_NEW_TEST:
+                outcomes.append(rules.pol04_new_test_target(path, test_dir))
+            elif tool is ToolName.EDIT_SOURCE:
+                outcomes.append(rules.pol04_edit_target(path, test_dir))
+                outcomes.append(rules.pol05_edit_target(path, test_dir))
+        return outcomes
+
+    def write_rules(
+        self,
+        ctx: RunContext,
+        tool: ToolName,
+        args: Any,
+        prepared: PreparedWrite,
+        *,
+        created_by_run: bool,
+        previous_content: str | None,
+    ) -> tuple[list[RuleOutcome], WriteCheck]:
+        """The would-be content rules of a write (L19): POL-04's prepared part (REG Q7;
+        14 L133), POL-05's skip markers, then the write-policy pack (POL-06...09)."""
+        norm = rules.normalise_path(prepared.path) or prepared.path
+        old_text = new_text = None
+        pre_image: str | None
+        if tool is ToolName.EDIT_SOURCE and isinstance(args, EditSourceInput):
+            old_text, new_text = args.old_text, args.new_text
+            pre_image = (
+                rebuild_edit_pre_image(prepared, old_text, new_text)
+                if prepared.pre_image_sha256 is not None
+                else None
+            )
+        else:
+            pre_image = previous_content if prepared.pre_image_sha256 is not None else None
+        outcomes = [
+            rules.pol04_prepared_write(tool, norm, prepared.pre_image_sha256, created_by_run)
+        ]
+        if pre_image is None and old_text is not None and new_text is not None:
+            # The pre-image could not be rebuilt: check what the replacement itself adds.
+            outcomes.append(rules.pol05_skip_markers(new_text, old_text))
+        else:
+            outcomes.append(rules.pol05_skip_markers(prepared.new_content, pre_image))
+        check = WriteCheck(
+            ctx=ctx,
+            action=tool,
+            path=norm,
+            prepared=prepared,
+            pre_image=pre_image,
+            old_text=old_text,
+            new_text=new_text,
+        )
+        outcomes.extend(self._write_pack(check))
+        return outcomes, check
+
+    def _write_pack(self, check: WriteCheck) -> list[RuleOutcome]:
+        """Call the pack; fail closed. A rule the pack did not evaluate, or a pack that raises,
+        is an ERROR for that rule: never an ALLOW by omission (03 §1 principle 7)."""
+        try:
+            returned = list(self._write_policy.check_write(check))
+        except Exception as exc:  # fail closed on any pack failure
+            return [
+                rules.rule_outcome(
+                    rule_id, Decision.ERROR, f"write-policy pack failed: {type(exc).__name__}"
+                )
+                for rule_id in WRITE_RULES_REQUIRED
+            ]
+        outcomes = [o for o in returned if isinstance(o, RuleOutcome)]
+        if len(outcomes) != len(returned):
+            outcomes.append(
+                rules.rule_outcome(
+                    "POL-09", Decision.ERROR, "write-policy pack returned a non-outcome"
+                )
+            )
+        seen = {o.rule_id for o in outcomes}
+        for rule_id in WRITE_RULES_REQUIRED:
+            if rule_id not in seen:
+                outcomes.append(
+                    rules.rule_outcome(
+                        rule_id, Decision.ERROR, "write rule not evaluated (fail closed)"
+                    )
+                )
+        return outcomes
+
+
+def _named_paths(tool: ToolName, arguments: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Every worktree path a model call names, for POL-02 and POL-03: the `path` argument of
+    the file tools and the file part of each `run_tests` node ID."""
+    found: list[tuple[str, str]] = []
+    path = arguments.get("path")
+    if isinstance(path, str) and tool in rules.FILE_TOOLS:
+        found.append(("path", path))
+    if tool is ToolName.RUN_TESTS:
+        node_ids = arguments.get("node_ids")
+        if isinstance(node_ids, (list, tuple)):
+            for node_id in node_ids:
+                if isinstance(node_id, str):
+                    found.append(("node_ids", node_id.split("::", 1)[0]))
+    return found

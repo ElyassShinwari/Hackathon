@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""GATE-02: no forge or sandbox call without a gate-issued single-use permit (05 §5a; 13 §2 L18;
+14 L120, L157, L191).
+
+This file proves the permit side: the registry refuses a missing, unknown, reused, forged or
+mismatched permit; it cannot issue; consume is atomic; the exempt list is exactly the three of
+L18. The walk over the real Sandbox and Forge classes runs once P2-05 and P2-09 are merged
+(13 §4 P2-06a item 8 (b)); until then it skips with a printed reason.
+"""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import pkgutil
+import threading
+
+import pytest
+
+from sentinel.domain import forge as forge_contract
+from sentinel.domain import sandbox as sandbox_contract
+from sentinel.domain.actions import CodeAction, ToolName
+from sentinel.domain.common import public_surface
+from sentinel.domain.policy import (
+    Permit,
+    PermitBinding,
+    PermitRefused,
+    RefuseAllPermitRegistry,
+    binding_for,
+)
+from sentinel.domain.sandbox import RunKind, SandboxAction, SandboxRunRequest, WorktreeHandle
+from sentinel.domain.tools import WriteRequest
+from sentinel.tools.permits import GatePermitRegistry, PermitIssuer
+
+RUN = "01JDQ8Z5V3W6X7Y8Z9ABCDEFGH"
+OTHER_RUN = "01JDQ8Z5V3W6X7Y8Z9ABCDEFGK"
+HANDLE = WorktreeHandle(
+    run_id=RUN,
+    repo_id="roombook",
+    path="/tmp/wt",
+    git_dir="/tmp/gd",
+    base_commit="b" * 40,
+    base_tree="c" * 40,
+    checked_out_tree="c" * 40,
+)
+
+
+def _suite(run_id: str = RUN) -> SandboxRunRequest:
+    return SandboxRunRequest(
+        run_id=run_id,
+        action=SandboxAction.V3_SUITE,
+        kind=RunKind.FULL_SUITE,
+        worktree=HANDLE.model_copy(update={"run_id": run_id}),
+    )
+
+
+def _binding(**update) -> PermitBinding:
+    base = binding_for(CodeAction.V3_SUITE, _suite()).model_dump()
+    base.update(update)
+    return PermitBinding.model_validate(base)
+
+
+def _write_binding(content: str = "c" * 64, pre: str | None = None) -> PermitBinding:
+    request = WriteRequest(
+        run_id=RUN,
+        action=ToolName.WRITE_NEW_TEST,
+        path="tests/test_sentinel_x.py",
+        new_content_sha256=content,
+        pre_image_sha256=pre,
+    )
+    return binding_for(
+        ToolName.WRITE_NEW_TEST, request, content_sha256=content, pre_image_sha256=pre
+    )
+
+
+# --- The exempt list (L18) ---------------------------------------------------------------------
+
+
+def test_exempt_list_is_exactly_the_three() -> None:
+    assert sandbox_contract.SANDBOX_PERMIT_EXEMPT_METHODS == {
+        "kill_by_label",
+        "reap_startup",
+        "health_check",
+    }
+    assert forge_contract.FORGE_PERMIT_EXEMPT_METHODS == frozenset()
+    for name in sandbox_contract.SANDBOX_ACTION_METHODS:
+        params = inspect.signature(getattr(sandbox_contract.Sandbox, name)).parameters
+        assert "permit" in params, name
+    for name in sandbox_contract.SANDBOX_PERMIT_EXEMPT_METHODS:
+        params = inspect.signature(getattr(sandbox_contract.Sandbox, name)).parameters
+        assert "permit" not in params, name
+    for name in ("commit", "push_branch", "open_pr", "find_pr", "delete_branch", "close_pr"):
+        assert "permit" in inspect.signature(getattr(forge_contract.Forge, name)).parameters
+
+
+# --- The registry (14 L120) ---------------------------------------------------------------------
+
+
+def test_issued_permit_is_accepted_once() -> None:
+    issuer = PermitIssuer()
+    binding = _binding()
+    permit = issuer.issue(binding)
+    issuer.registry.verify(permit, binding)  # verify never uses it up
+    issuer.registry.verify(permit, binding)
+    issuer.registry.consume(permit, binding)
+    with pytest.raises(PermitRefused):
+        issuer.registry.consume(permit, binding)  # reused
+    with pytest.raises(PermitRefused):
+        issuer.registry.verify(permit, binding)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        lambda: _binding(run_id=OTHER_RUN),
+        lambda: _binding(action=CodeAction.V4_LINT),
+        lambda: _binding(args_hash="e" * 64),
+        lambda: binding_for(CodeAction.V3_SUITE, _suite(OTHER_RUN)),
+    ],
+    ids=["other-run", "other-action", "other-args", "other-request"],
+)
+def test_mismatched_binding_is_refused(other) -> None:
+    issuer = PermitIssuer()
+    permit = issuer.issue(_binding())
+    with pytest.raises(PermitRefused):
+        issuer.registry.consume(permit, other())
+    issuer.registry.consume(permit, _binding())  # the refusal did not use it up
+
+
+def test_write_permit_binds_content_and_pre_image() -> None:
+    issuer = PermitIssuer()
+    permit = issuer.issue(_write_binding())
+    with pytest.raises(PermitRefused):
+        issuer.registry.consume(permit, _write_binding(content="d" * 64))
+    with pytest.raises(PermitRefused):
+        issuer.registry.consume(permit, _write_binding(pre="a" * 64))
+    issuer.registry.consume(permit, _write_binding())
+
+
+def test_missing_unknown_and_forged_permits_are_refused() -> None:
+    issuer = PermitIssuer()
+    binding = _binding()
+    with pytest.raises(PermitRefused):
+        issuer.registry.consume(None, binding)
+    stranger = PermitIssuer().issue(binding)  # another issuer's permit is unknown here
+    with pytest.raises(PermitRefused):
+        issuer.registry.consume(stranger, binding)
+    real = issuer.issue(_binding(args_hash="e" * 64))
+    forged = Permit(permit_id=real.permit_id, binding=binding, issued_at=real.issued_at)
+    with pytest.raises(PermitRefused):  # the stored binding wins over the presented fields
+        issuer.registry.consume(forged, binding)
+
+
+def test_retired_permit_is_refused() -> None:
+    issuer = PermitIssuer()
+    permit = issuer.issue(_binding())
+    issuer.retire(permit)
+    with pytest.raises(PermitRefused):
+        issuer.registry.consume(permit, _binding())
+    assert issuer.open_permits() == 0
+
+
+def test_consume_is_atomic() -> None:
+    issuer = PermitIssuer()
+    binding = _binding()
+    permit = issuer.issue(binding)
+    wins: list[int] = []
+    barrier = threading.Barrier(16)
+
+    def worker(i: int) -> None:
+        barrier.wait()
+        try:
+            issuer.registry.consume(permit, binding)
+            wins.append(i)
+        except PermitRefused:
+            pass
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(wins) == 1
+
+
+def test_registry_cannot_issue() -> None:
+    """A component that checks permits can never mint one (L157)."""
+    registry = PermitIssuer().registry
+    assert isinstance(registry, GatePermitRegistry)
+    assert public_surface(registry) == {"verify", "consume"}
+
+
+def test_refuse_all_registry_refuses_everything() -> None:
+    registry = RefuseAllPermitRegistry()
+    permit = PermitIssuer().issue(_binding())
+    for method in (registry.verify, registry.consume):
+        with pytest.raises(PermitRefused):
+            method(permit, _binding())
+
+
+# --- The walk over the real Sandbox and Forge (GATE-02, once P2-05 and P2-09 are merged) ---------
+
+
+def _implementations(package: str, methods: frozenset[str]) -> list[type]:
+    try:
+        root = importlib.import_module(package)
+    except ImportError:
+        return []
+    found = []
+    for info in pkgutil.walk_packages(root.__path__, prefix=f"{package}."):
+        try:
+            module = importlib.import_module(info.name)
+        except Exception:  # an optional module that cannot import here is not an implementation
+            continue
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            if cls.__module__ == module.__name__ and methods <= set(dir(cls)):
+                found.append(cls)
+    return found
+
+
+def test_every_public_action_method_takes_a_permit() -> None:
+    sandbox_methods = (
+        sandbox_contract.SANDBOX_ACTION_METHODS | sandbox_contract.SANDBOX_PERMIT_EXEMPT_METHODS
+    )
+    forge_methods = frozenset(
+        {"commit", "push_branch", "open_pr", "find_pr", "delete_branch", "close_pr"}
+    )
+    sandboxes = _implementations("sentinel.sandbox", sandbox_methods)
+    forges = _implementations("sentinel.forge", forge_methods)
+    if not sandboxes and not forges:
+        pytest.skip("no Sandbox or Forge implementation merged yet (P2-05, P2-09)")
+    for cls in sandboxes:
+        public = {n for n in dir(cls) if not n.startswith("_")}
+        assert public == sandbox_methods, (cls, public ^ sandbox_methods)
+        for name in sandbox_contract.SANDBOX_ACTION_METHODS:
+            assert "permit" in inspect.signature(getattr(cls, name)).parameters, (cls, name)
+    for cls in forges:
+        public = {n for n in dir(cls) if not n.startswith("_")}
+        assert public == forge_methods, (cls, public ^ forge_methods)
+        for name in forge_methods:
+            assert "permit" in inspect.signature(getattr(cls, name)).parameters, (cls, name)
