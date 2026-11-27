@@ -5,8 +5,8 @@
 `make_event_sink(settings)` is the only production EventSink factory: P2-03's writer with
 P2-06c's redactor (every `.env` value registered, `Settings.redaction_values`) and the audit key
 (`Settings.audit_key`), all from the settings object (13 §2 L34, L64). Until P2-03 and P2-06c
-are on `main` it raises `NotBuiltError`: never a silent no-op and never a test double. Callers
-(P2-10) exit non-zero with the message.
+landed it raised `NotBuiltError` (kept for other unbuilt pieces): never a silent no-op and never
+a test double.
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from sentinel.audit.chain import SYSTEM_TRACE_ID
+from sentinel.audit.writer import EventWriter
 from sentinel.config import Settings
-from sentinel.domain.events import EventSink
+from sentinel.policy.redactor import Redactor
 from sentinel.storage.db import Database
 from sentinel.storage.index import SqliteIndex
 from sentinel.storage.layout import StorageLayout
@@ -34,9 +35,19 @@ class NotBuiltError(RuntimeError):
     """A production component that this factory needs is not on `main` yet."""
 
 
-def make_event_sink(settings: Settings) -> EventSink:
-    """The seam `sentinel.domain.seams.MakeEventSink` (14 L142)."""
-    raise NotBuiltError("event sink not built yet: needs P2-03 and P2-06c")
+def make_event_sink(settings: Settings) -> EventWriter:
+    """The seam `sentinel.domain.seams.MakeEventSink` (14 L142): P2-03's writer with P2-06c's
+    redactor (every non-empty `.env` value, from the settings object only) and the audit key.
+    The writer refuses a missing or short audit key itself; `sentinel doctor` creates one."""
+    layout = StorageLayout(settings.data_dir)
+    layout.ensure_dirs()
+    return EventWriter(
+        layout=layout,
+        audit_key=settings.audit_key,
+        redactor=Redactor.from_settings(settings),
+        busy_timeout_s=settings.storage.busy_timeout_s,
+        max_event_bytes=settings.storage.max_event_bytes,
+    )
 
 
 # --- Read-side factories for the CLI (P2-10 seams; 14 L78, L200 item 4) ------------------------
