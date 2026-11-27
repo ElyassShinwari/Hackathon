@@ -289,7 +289,7 @@ Branch per the board (`p1/<task-id>` or `p2/<task-id>`): `p2/P4-06` while the ow
 11. **After merge (lead).**
     - Re-run the three suites on `main` with Docker and keep the output for G4 (06: "a drill that passes KS-I1–KS-I6", "reliability matrix passing or failures documented").
     - Set the Docker kill-latency target from the K03 data at P4-10 and write it next to the number (05 §1a; L-I19). Register the local-push row in 05 §5.
-    - Hand every failure to P4-10 and every escape or kill finding to P4-07, whose red team re-runs these first.
+    - Hand every failure and every escape or kill finding to P4-10 only; P4-07 receives no other task's findings, so its red team stays independent (16 L-K17).
 
 ---
 
