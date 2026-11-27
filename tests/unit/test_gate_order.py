@@ -587,10 +587,26 @@ def test_tool_that_raises_stops_the_run_and_retires_the_permit(tmp_path) -> None
     assert turn.end_run is Outcome.ERROR and world.issuer.open_permits() == 0
 
 
-def test_unknown_tool_name_stops_the_run(tmp_path) -> None:
+def test_unknown_tool_name_is_a_counted_pol01_deny(tmp_path) -> None:
+    """14 L208 (6): a call to a tool that does not exist is a POL-01 DENY for "a tool not
+    offered", counted as D14b lists it; the loop continues (it was a run ERROR before)."""
     world = make_world(tmp_path)
-    turn = world.gate.run_model_turn(ctx(), [ModelToolCall("shell", {"cmd": "id"})])
-    assert turn.end_run is Outcome.ERROR and turn.calls[0].status is CallStatus.STOPPED
+    turn = world.gate.run_model_turn(ctx(), [ModelToolCall("shell", {"cmd": "id"}, "tu_1"), READ])
+    unknown, after = turn.calls
+    assert unknown.status is CallStatus.DENIED and turn.end_run is None
+    assert unknown.model_text == "DENIED by POL-01: this tool is not available in the current state"
+    assert world.hooks.deny_count == 1
+    (flag,) = world.sink.of_type(EventType.FLAG_RAISED)
+    assert flag.data["rule_id"] == "POL-01" and flag.data["flag"]["category"] == "security_deny"
+    assert not any("shell" in str(d.model_dump()) for d in world.sink.drafts)  # never logged
+    assert after.status is CallStatus.NOT_EXECUTED  # L21: nothing runs after a DENY
+
+
+def test_unknown_tool_name_under_a_kill_is_not_counted(tmp_path) -> None:
+    world = make_world(tmp_path)
+    world.kill_flag.engage()
+    turn = world.gate.run_model_turn(ctx(), [ModelToolCall("shell", {})])
+    assert turn.end_run is Outcome.CANCELLED and world.hooks.deny_count == 0
 
 
 def test_cap_keeps_head_and_tail() -> None:
