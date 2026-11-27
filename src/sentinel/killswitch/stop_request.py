@@ -60,6 +60,9 @@ STOP_FINISH_WAIT_S: Final = 5.0
 
 _ORIGIN = "stop command"
 
+#: What the kill record holds instead of the operator's reason when it cannot be redacted.
+REASON_WITHHELD: Final = "reason withheld"
+
 
 class KillEngaged(RuntimeError):
     """A run may not start: the STOP file exists or the global kill record is engaged, or one
@@ -175,6 +178,24 @@ def refuse_if_stopped(*, stop_file: Path, state_store: StateStore) -> None:
 # --- stop ------------------------------------------------------------------------------------------
 
 
+def record_reason(reason: str, settings: Any) -> str:
+    """The operator's reason as the kill record may hold it (14 L207 item 4).
+
+    The StateStore writes the record to SQLite without redaction, so the reason first passes
+    through `Redactor.from_settings(settings)`, which masks every registered `.env` value and
+    provider token pattern. With minimal settings (`load_stop_settings`, D-01) no `.env` value
+    is known, so nothing of the text is kept; any failure withholds it too (fail closed).
+    """
+    if not getattr(settings, "env_file_found", False):
+        return REASON_WITHHELD
+    try:
+        from sentinel.policy.redactor import Redactor
+
+        return Redactor.from_settings(settings).redact(reason).text
+    except Exception:
+        return REASON_WITHHELD
+
+
 def stop_request(
     reason: str,
     actor: Actor,
@@ -191,6 +212,7 @@ def stop_request(
     if scope is ContainerScope.RUN:
         raise ValueError("per-run stop arrives in P4-02; v0 `stop` is global (13 §2 L29)")
     requested_at_ns = time.time_ns()
+    reason = record_reason(reason, settings)  # before the record is built (14 L207 item 4)
     deps = load_dependencies(settings, kill_flag=KillFlag())
     return execute_stop(
         reason,

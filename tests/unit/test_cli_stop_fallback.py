@@ -83,6 +83,49 @@ def test_stop_settings_never_read_env_and_hold_no_secret(project: Path, tmp_path
     assert settings.data_dir == project / ".sentinel"
 
 
+def test_any_settings_exception_still_stops(project: Path, tmp_path: Path, monkeypatch) -> None:
+    """D-01a (reviewer D, LOW): not only a ConfigError; any exception falls back."""
+    secret = "s-" + secrets.token_hex(16)
+
+    def broken() -> None:
+        raise RuntimeError(f"unexpected failure near {secret}")
+
+    monkeypatch.setattr(cli, "load_settings", broken)
+    killer = _Killer()
+    _minimal(monkeypatch, project, tmp_path, killer)
+    result = runner.invoke(cli.app, ["stop"])
+    settings = load_stop_settings(project, environ=environ_for(tmp_path))
+    assert settings.stop_file.exists() and len(killer.scopes) == 1
+    record = wiring.open_state_store(settings).read_kill_switch()
+    assert record is not None and record.engaged and record.reason == "reason withheld"
+    assert "RuntimeError" in result.output and secret not in result.output
+
+
+def test_failing_minimal_settings_retry_without_home_lookups(
+    project: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """D-01a: when the minimal settings fail too (a password-database lookup with HOME
+    unusable), `stop` retries with absolute host directories and still stops."""
+    calls: list[object] = []
+
+    def flaky(**kwargs: object):
+        calls.append(kwargs.get("environ"))
+        if "environ" not in kwargs:
+            raise KeyError("getpwuid(): uid not found")
+        return load_stop_settings(project, environ=kwargs["environ"])  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "load_settings", lambda: (_ for _ in ()).throw(KeyError("HOME")))
+    monkeypatch.setattr(cli, "load_stop_settings", flaky)
+    killer = _Killer()
+    monkeypatch.setattr(wiring, "make_label_killer", lambda settings, *, kill_flag: killer)
+    runner.invoke(cli.app, ["stop"])
+    assert len(calls) == 2 and calls[0] is None
+    spare = calls[1]
+    assert isinstance(spare, dict) and all(Path(v).is_absolute() for v in spare.values())
+    settings = load_stop_settings(project, environ=spare)
+    assert settings.stop_file.exists() and len(killer.scopes) == 1
+
+
 # --- D-02 ---------------------------------------------------------------------------------------
 
 
