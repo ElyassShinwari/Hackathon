@@ -741,6 +741,26 @@ def test_stop_request_with_the_real_state_store_and_missing_parts(tmp_path: Path
         refuse_if_stopped(stop_file=settings.stop_file, state_store=store)
 
 
+def test_stop_request_production_path_with_an_audit_key(tmp_path: Path) -> None:
+    """With an audit key (generated at runtime) the production sink is P2-03's writer with
+    P2-06c's redactor: `stop` writes its kill events to the real system trace, and only the
+    label kill (P2-05a) is still missing."""
+    root = tmp_path / "project"
+    settings = real_settings(tmp_path)
+    env = root / ".env"
+    env.write_text(f"SENTINEL_AUDIT_KEY={secrets.token_hex(32)}\n", encoding="utf-8")
+    env.chmod(0o600)
+    settings = load_settings(root, environ={"HOME": str(tmp_path / "home")})
+    report = stop_request("operator stop", Actor.OPERATOR, settings=settings)
+    assert report.stop_file_written and report.flag_persisted
+    assert [
+        e for e in report.errors if "label kill" not in e and "make_label_killer" not in e
+    ] == []
+    trace = StorageLayout(settings.data_dir).system_trace_path
+    types = [json.loads(line)["type"] for line in trace.read_text().splitlines()]
+    assert types == ["kill.requested", "kill.acknowledged", "kill.completed"]
+
+
 def test_stop_writes_file_then_record_then_kills_containers(h: Harness) -> None:
     order: list[str] = []
     h.store.on_engage.append(lambda: order.append(f"engage:stop_file={h.stop_file.exists()}"))
