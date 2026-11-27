@@ -172,7 +172,7 @@ Re-check part 1 at fix-04: MERGE. Part 2 at fix-06c 4a80d9f: DO-NOT-MERGE (N-01)
 
 ## Summary
 
-Final counts at the G2 close (lead, 2026-11-28). Every CRITICAL and HIGH finding is fixed and re-checked MERGE, except the R2-11 residual (HIGH): three computed-name forms remain, a stated POL-09 limit, and the Docker sandbox (POL-23) is the protection (P4-01).
+Final counts at the G2 close (lead, 2026-11-27). Every CRITICAL and HIGH finding is fixed and re-checked MERGE, except the R2-11 residual (HIGH): three computed-name forms remain, a stated POL-09 limit, and the Docker sandbox (POL-23) is the protection (P4-01).
 
 | severity | fixed | deferred | accepted | total |
 |---|---|---|---|---|

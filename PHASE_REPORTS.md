@@ -346,7 +346,7 @@ Command output in this session, 17:12–17:14 UTC. No code was written.
 
 **NEXT ACTION:** 18:04 UTC Phase 2 (session cron 4f1b4f19). Run `date -u` first, then the G0 checks again, then the board claims, then wave 0 (13 §3b).
 
-## Phase 2 — Gate G2 · 2026-11-28, 23:43 UTC (Person 1's session)
+## Phase 2 — Gate G2 · 2026-11-27, 23:43 UTC (Person 1's session)
 
 **STATUS:** G2 PASSED: every 13 §3d item has evidence below. The one live condition (S01 from a plain-text report to a local PR, unattended) was met twice. Two items are honest limits, not failures:
 - The confirmation live run on the final tag waits for a human `rearm`. The G2 kill test left the main data directory stopped by design, and `rearm` is human-only.
