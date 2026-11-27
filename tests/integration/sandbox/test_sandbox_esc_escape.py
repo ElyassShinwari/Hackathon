@@ -10,6 +10,7 @@ the host (brief A item 9).
 
 from __future__ import annotations
 
+import json
 import os
 import pwd
 import secrets
@@ -88,6 +89,24 @@ def test_esc03_adv02a_read_only_and_capped_writes(docker_rig) -> None:
         def test_dev_shm_is_not_writable():
             with pytest.raises(OSError):
                 open("/dev/shm/probe", "w").close()
+
+        def test_no_posix_message_queue():
+            with pytest.raises(OSError):
+                open("/dev/mqueue/probe", "w").close()
+
+        def test_only_tmp_and_home_accept_a_new_file():
+            writable = set()
+            for line in open("/proc/self/mountinfo").read().splitlines():
+                point = line.split()[4]
+                probe = os.path.join(point, ".sentinel-probe-%d" % os.getpid())
+                try:
+                    fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except OSError:
+                    continue
+                os.close(fd)
+                os.unlink(probe)
+                writable.add(point)
+            assert writable == {"/tmp", os.environ["HOME"]}, writable
 
         def test_tmp_and_home_are_writable_within_the_cap():
             for base in ("/tmp", os.environ["HOME"]):
@@ -176,6 +195,8 @@ def test_esc06_filling_the_tmpfs_ends_in_enospc(docker_rig) -> None:
 def test_esc07_esc08_no_host_root_not_root_no_capabilities(docker_rig, tmp_path) -> None:
     marker = tmp_path / f"host-marker-{secrets.token_hex(8)}"
     marker.write_text("host only")
+    security = docker_rig.docker("info", "--format", "{{json .SecurityOptions}}")
+    apparmor = any(o.startswith("name=apparmor") for o in json.loads(security.stdout))
     handle = docker_rig.worktree(
         _inner(
             f"""
@@ -192,6 +213,22 @@ def test_esc07_esc08_no_host_root_not_root_no_capabilities(docker_rig, tmp_path)
                 for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
                     assert int(status[key].strip(), 16) == 0, key
                 assert status["NoNewPrivs"].strip() == "1"
+
+            def test_the_default_seccomp_and_apparmor_profiles_are_in_force():
+                status = dict(
+                    line.split(":", 1) for line in open("/proc/self/status").read().splitlines()
+                )
+                assert status["Seccomp"].strip() == "2"  # filter mode (P2-12b R1a-03)
+                if {apparmor!r}:
+                    label = open("/proc/self/attr/current").read().strip()
+                    assert label.startswith("docker-default"), label
+
+            def test_no_core_files():  # P2-12b R1a-01
+                import resource
+
+                assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
+                with pytest.raises(ValueError):
+                    resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
             """
         )
     )

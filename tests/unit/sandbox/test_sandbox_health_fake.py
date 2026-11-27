@@ -14,10 +14,15 @@ from sentinel.domain.actions import ToolName
 from sentinel.domain.policy import RefuseAllPermitRegistry
 from sentinel.domain.run import CancellationToken, KillFlag, SandboxLevel
 from sentinel.sandbox.docker_sandbox import DockerSandbox
-from sentinel.sandbox.health import REASON_DAEMON_UNREACHABLE, REASON_IMAGE_MISSING
+from sentinel.sandbox.health import (
+    REASON_DAEMON_UNREACHABLE,
+    REASON_IMAGE_MISSING,
+    REASON_SECCOMP,
+    seccomp_in_force,
+)
 from sentinel.sandbox.image_id import read_image_id
 
-READ_ONLY_VERBS = {"version", "image", "ps"}
+READ_ONLY_VERBS = {"version", "info", "image", "ps"}
 
 
 @pytest.fixture
@@ -137,3 +142,44 @@ def test_run_query_refuses_a_malformed_run_id(setup) -> None:
     _, _, _, sandbox = setup
     with pytest.raises(ValueError):
         sandbox.health_check("--all")
+
+
+# --- P2-12b R1a-03: the default seccomp profile must be in force --------------------------------
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        None,  # `docker info` failed: unknown, so not ready
+        [],
+        ["name=apparmor", "name=cgroupns"],
+        ["name=seccomp,profile=unconfined", "name=apparmor"],
+    ],
+)
+def test_no_seccomp_in_force_is_not_ready(setup, options) -> None:
+    _, _, docker, sandbox = setup
+    docker.security_options = options
+    report = sandbox.health_check()
+    assert not report.ready and report.reason == REASON_SECCOMP
+
+
+def test_seccomp_option_parsing() -> None:
+    assert seccomp_in_force(["name=seccomp,profile=builtin"])
+    assert seccomp_in_force(["name=apparmor", "name=seccomp,profile=default", "name=cgroupns"])
+    assert seccomp_in_force(["name=seccomp"])  # no profile named: the daemon's default
+    assert not seccomp_in_force(["name=seccomp,profile=unconfined"])
+    assert not seccomp_in_force(["name=apparmor"])
+    assert not seccomp_in_force("name=seccomp")  # not a list
+    assert not seccomp_in_force(None)
+
+
+# --- P2-12b R1b-03: the daemon answers, but the label listing fails ------------------------------
+
+
+@pytest.mark.parametrize("failure", ["ps_fails", "ps_times_out"])
+def test_run_query_answers_alive_when_the_listing_fails(setup, failure) -> None:
+    _, _, docker, sandbox = setup
+    setattr(docker, failure, True)
+    report = sandbox.health_check(RUN_ID)
+    assert report.ready  # `docker version` and the image check succeeded
+    assert report.run_container_alive is True
