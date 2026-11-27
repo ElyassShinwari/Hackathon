@@ -37,7 +37,12 @@ from pydantic import BaseModel
 
 from sentinel.config import ConfigError, Settings
 from sentinel.domain.actions import CodeAction, GatedAction, ToolName
-from sentinel.domain.policy import Permit, PermitRegistry, binding_for
+from sentinel.domain.policy import (
+    Permit,
+    PermitRegistry,
+    RefuseAllPermitRegistry,
+    binding_for,
+)
 from sentinel.domain.run import CancellationToken, KillFlag
 from sentinel.domain.sandbox import (
     CapturedStream,
@@ -75,7 +80,7 @@ from sentinel.sandbox.sandbox_errors import (
 )
 from sentinel.sandbox.supervise import supervise
 
-__all__ = ["DockerSandbox"]
+__all__ = ["DockerSandbox", "make_exempt_sandbox"]
 
 _M = TypeVar("_M", bound=BaseModel)
 
@@ -141,9 +146,10 @@ class DockerSandbox:
         self._permits = permits
         self._kill_flag = kill_flag
         self._runner = runner if runner is not None else _p2_05b_runner(settings)
-        self._worktrees = (
-            worktrees if worktrees is not None else _p2_05b_worktrees(settings, self._runner)
-        )
+        # Built on first use, after a preamble: an exempt-only sandbox (doctor, stop, the
+        # reconciler, the skip hook) never builds the manager.
+        self._worktrees_given = worktrees
+        self._worktrees_built: WorktreeManager | None = None
         self._test_delay_hook = test_delay_hook
         self._call_timeout = settings.sandbox.docker_call_timeout_s
         self._sweeper = LabelSweeper(self._runner, call_timeout_s=self._call_timeout)
@@ -166,7 +172,7 @@ class DockerSandbox:
         request = _validated(PrepareFromRevisionRequest, request)
         self._admit(SandboxAction.PREPARE_FROM_REVISION, request, permit, cancel)
         self._refuse_if_stopping(cancel)
-        return self._worktrees.prepare_from_revision(request, cancel)
+        return self._manager().prepare_from_revision(request, cancel)
 
     def prepare_from_tree(
         self, request: PrepareFromTreeRequest, *, permit: Permit, cancel: CancellationToken
@@ -174,7 +180,7 @@ class DockerSandbox:
         request = _validated(PrepareFromTreeRequest, request)
         self._admit(SandboxAction.PREPARE_FROM_TREE, request, permit, cancel)
         self._refuse_if_stopping(cancel)
-        return self._worktrees.prepare_from_tree(request, cancel)
+        return self._manager().prepare_from_tree(request, cancel)
 
     def release(
         self, request: ReleaseRequest, *, permit: Permit, cancel: CancellationToken
@@ -182,7 +188,7 @@ class DockerSandbox:
         request = _validated(ReleaseRequest, request)
         self._admit(SandboxAction.RELEASE, request, permit, cancel)
         self._refuse_if_stopping(cancel)
-        self._worktrees.release(request.worktree)
+        self._manager().release(request.worktree)
 
     def run(
         self, request: SandboxRunRequest, *, permit: Permit, cancel: CancellationToken
@@ -334,6 +340,17 @@ class DockerSandbox:
 
     # --- Internals ----------------------------------------------------------------------
 
+    def _manager(self) -> WorktreeManager:
+        """The worktree manager, reached only here, after the preamble (L187, L189 N8)."""
+        with self._lock:
+            if self._worktrees_built is None:
+                self._worktrees_built = (
+                    self._worktrees_given
+                    if self._worktrees_given is not None
+                    else _p2_05b_worktrees(self._settings, self._runner)
+                )
+            return self._worktrees_built
+
     def _admit(
         self, action: SandboxAction, request: BaseModel, permit: Permit, cancel: object
     ) -> HealthReport:
@@ -465,3 +482,11 @@ class DockerSandbox:
             duration_seconds=time.monotonic() - started,
             container_name=name,
         )
+
+
+def make_exempt_sandbox(settings: Settings) -> DockerSandbox:
+    """A sandbox for callers that use only the three permit-exempt methods: `doctor`'s health
+    check, `stop_request`'s kill by label, the reconciler's startup reaping and the `docker`
+    skip hook (14 L189 N7, L191). It holds the real, empty refuse-all registry, so every
+    action method refuses; it is never a default for anything that runs code (L157)."""
+    return DockerSandbox(settings, permits=RefuseAllPermitRegistry(), kill_flag=KillFlag())

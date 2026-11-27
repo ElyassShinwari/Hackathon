@@ -376,3 +376,33 @@ def test_v3_and_v4_use_their_own_timeouts_and_commands(rig: Rig) -> None:
     assert creates[0][-1].startswith("--basetemp=")  # suite: fixed pytest flags, no node IDs
     # The configured lint command already holds --no-cache; it is not added twice.
     assert creates[1][-4:] == ["ruff", "check", "--no-cache", "."]
+
+
+# --- The exempt-only factory (L189 N7, L191) ---------------------------------------------------
+
+
+def test_exempt_only_sandbox_never_builds_the_manager_and_refuses_actions(
+    settings: Settings, monkeypatch
+) -> None:
+    from sentinel.domain.sandbox import ContainerScope
+    from sentinel.sandbox import docker_sandbox
+
+    docker = FakeDocker()
+
+    def no_manager(*args, **kwargs):
+        raise AssertionError("an exempt-only call built the worktree manager")
+
+    monkeypatch.setattr(docker_sandbox, "_p2_05b_runner", lambda settings: docker)
+    monkeypatch.setattr(docker_sandbox, "_p2_05b_worktrees", no_manager)
+    sandbox = docker_sandbox.make_exempt_sandbox(settings)
+    assert public_surface(sandbox) == SANDBOX_ACTION_METHODS | SANDBOX_PERMIT_EXEMPT_METHODS
+    assert sandbox.health_check(RUN_ID).ready
+    sandbox.kill_by_label(ContainerScope.RUN, RUN_ID)
+    sandbox.reap_startup()
+    handle = FakeWorktrees(settings).handle()
+    request = ReleaseRequest(run_id=RUN_ID, worktree=handle)
+    issuer = __import__("conftest").FakePermitRegistry()
+    permit = issuer.issue_for(CodeAction.RELEASE, request)
+    with pytest.raises(PermitRefused):
+        sandbox.release(request, permit=permit, cancel=CancellationToken())
+    assert {call[0] for call in docker.calls} <= {"version", "image", "ps", "rm"}
