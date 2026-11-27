@@ -722,6 +722,23 @@ def test_stop_request_refuses_the_run_scope_before_any_effect(tmp_path: Path) ->
     assert not (tmp_path / "STOP").exists()
 
 
+def test_r2_08_the_stop_file_is_written_before_any_dependency_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = SimpleNamespace(stop_file=tmp_path / "STOP", data_dir=tmp_path)
+    seen: list[bool] = []
+
+    def boom(*args: object, **kwargs: object) -> Dependencies:
+        seen.append((tmp_path / "STOP").exists())
+        raise RuntimeError("every factory raises")
+
+    monkeypatch.setattr("sentinel.killswitch.stop_request.load_dependencies", boom)
+    with pytest.raises(RuntimeError):
+        stop_request("x", Actor.OPERATOR, settings=settings)
+    assert seen == [True]
+    assert read_stop_file(tmp_path / "STOP") is not None
+
+
 def real_settings(tmp_path: Path) -> Settings:
     """Real settings over a temporary project, data directory and host directories."""
     root = tmp_path / "project"

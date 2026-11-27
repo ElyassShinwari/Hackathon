@@ -212,6 +212,17 @@ def stop_request(
     if scope is ContainerScope.RUN:
         raise ValueError("per-run stop arrives in P4-02; v0 `stop` is global (13 §2 L29)")
     requested_at_ns = time.time_ns()
+    # R2-08: the STOP file is the fastest, dependency-free channel, so it is written before
+    # anything is built; execute_stop writes it again (atomic, idempotent) and reports a failure.
+    try:
+        write_stop_file(
+            settings.stop_file,
+            StopFileContent(
+                requested_at_ns=requested_at_ns, channel=KillChannel.CLI, actor=actor
+            ),
+        )
+    except OSError:
+        pass
     reason = record_reason(reason, settings)  # before the record is built (14 L207 item 4)
     deps = load_dependencies(settings, kill_flag=KillFlag())
     return execute_stop(
