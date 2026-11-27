@@ -187,3 +187,61 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
 - **Source headers from kickoff:** `SPDX-License-Identifier: Apache-2.0` (CLAUDE.md; 13 P2-01 brief). The copyright line is unchanged (L1).
 - **Also updated:** README licence line, 00 §1 and D10, 03 §13, 06 P6-01, 08 RK-16 (closed), tracker R-05, and the checklist. Dated records (Phase 0 report, INC-000, J-23 in the reviews) stay as they were written.
 - **Ruthler is a co-holder of the copyright line.** Their agreement to the change is question 9 in 13 §7. No code exists yet, so nothing was relicensed.
+
+## Phase 1 — closing entry · 2026-11-27, 01:10 UTC (Person 1's session)
+
+**PHASE:** 1 — strategy, research, architecture (pre-kickoff). **STATUS: PASSED (G1 closed).**
+
+**TASKS**
+- Completed in this session:
+  - P1-08 brief reconciliation (`REQUIREMENTS_TRACKER.md`; BRIEF sha256 `3e9d2557…569b4`).
+  - P1-01 (covered by P1-08).
+  - P1-04 problem validation (02 §1; five sources, every quote re-checked by the lead).
+  - P1-06 scenario specs S01–S16 (`docs/plan/10_SCENARIOS.md`): independent review and re-check, 25 findings fixed, no change to D14 (`docs/reviews/P1-06R_scenarios_review.md`).
+- Licence changed to Apache-2.0 (user's instruction; D10).
+- Task board for both sessions (`NOTE_FOR_RUTHLER.md`, D18); the user reported Ruthler's agreement to the licence change, L1, Phase 5 option (a) and D18.
+- **Phase kits for every later phase, each independently reviewed by fresh Opus or Sonnet agents, then patched:**
+  - 14: Person 2's Phase 2 tasks; lead decisions L69–L188.
+  - 15: Phase 3.
+  - 16: Phase 4.
+  - 17: Phases 5–6.
+  - Rule L149: every decision is written into the brief items, so dispatched agents read current text.
+- Review records: `docs/reviews/P2K14_review_B_D.md`, plus review sections in 15, 16 and 17.
+- **Corrections found by the reviews and fixed before any dispatch:**
+  - the 13 refusal wording that widened ST-15 (L180);
+  - the 09 §4 fail-open wording (L-F23);
+  - the POL-24 threshold made a code constant (L-E8);
+  - a host-wide daily spend total (L181);
+  - instance-scoped kills (L139, L-I28);
+  - a keyed closing event against cut tails (L184).
+- `docs/drafts/` holds README, AGENT.md and SAFETY.md outlines (planning only).
+- Failed: none. Blocked: none in Phase 1.
+
+**AGENTS USED** (this session; numbers as reported by Claude Code when each run finished; resumed reviewers report their own run)
+- Opus 5.5: 22 finished runs, 598.0 min, 9,739,399 tokens, 1,260 tool calls (briefs, reviews, patches of safety-critical briefs).
+- Sonnet 5.5: 17 finished runs, 85.9 min, 2,449,042 tokens, 353 tool calls (research, scenarios, briefs, patches, the Phase 5–6 review).
+- Default (web-fetch): 1 run, 0.4 min, 34,258 tokens, 3 tool calls.
+- One re-check (briefs A and C) was still running at the time of this entry; its result is recorded with the Phase 2 start.
+
+**TEST RESULTS:** n/a; no code exists, by rule (G0). `date -u` was checked before every commit, and all of them were before 2026-11-27 18:00 UTC.
+
+**SAFETY FINDINGS**
+- No D14 or D14b change. Several drafts and one lead decision would have moved it; each was caught by an independent review and restored to the written rule (L-F23, L-F24, L-F29, L-I29–L-I31, L180).
+- Two agents saw an outdated `CLAUDE.md` snapshot (AGPL) in their start-up context. The file on disk says Apache-2.0, and every brief now states it explicitly.
+
+**EVIDENCE**
+- Files: `docs/plan/10_SCENARIOS.md`, `docs/plan/14`–`17`, `docs/plan/kits/`, `docs/reviews/P1-06R_scenarios_review.md`, `docs/reviews/P2K14_review_B_D.md`, `NOTE_FOR_RUTHLER.md`, `REQUIREMENTS_TRACKER.md`.
+- Secret scans: `gitleaks git --redact .` over the full history before every push, "no leaks found". One push at 2026-11-26 23:27 UTC preceded its scan by about a minute; that scan found no leaks.
+- The pinned sandbox base image `python:3.12-slim@sha256:191083cd…4b4b` contains Debian `tzdata` 2026f, checked with `--network none` (14 L95).
+
+**COMPETITION IMPACT:** Every phase can be dispatched without delay. Briefs carry the decisions that keep D14 exact, the four safety capabilities testable, the spend bounded and the held-out set sealed. The sandbox split and the host-git runner task give the G2 critical path slack.
+
+**NEXT ACTION**
+- **Lead (automatic):** at 17:12 UTC the pre-kickoff checks (cron); at 18:04 UTC Phase 2 per 13 §3 with 14 (D18 board claims first), then Phases 3–6 in order (D17).
+- **User, before kickoff (question list, 13 §7 and below):**
+  - H2 Anthropic key in `.env` (deadline T+7.5 = 28 Nov 01:30 UTC);
+  - `gh auth login`;
+  - a fine-grained GitHub token for the sandbox repo in Elyass's own `.env` (L75);
+  - the Trap Pack files from the kickoff email or Discord, or Ruthler passes them on;
+  - Ruthler's personal registration.
+- **Ruthler:** start at `NOTE_FOR_RUTHLER.md`: H3 (the sandbox repo, empty until T+0), P2-00, P2-12 and P2-20 briefs in kit 14.
