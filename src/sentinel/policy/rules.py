@@ -36,6 +36,7 @@ from sentinel.domain.tools import READ_WORK_ITEM_PARTS, STATE_TOOLS
 
 __all__ = [
     "FILE_TOOLS",
+    "PolicyPathMatchers",
     "SANDBOX_EXEC_ACTIONS",
     "SECRET_PATH_GLOBS",
     "SHORT_REASONS",
@@ -151,10 +152,14 @@ def rule_outcome(rule_id: str, decision: Decision, detail: str) -> RuleOutcome:
 def normalise_path(path: str) -> str | None:
     """The worktree-relative POSIX form of `path`, or None when it cannot be confined lexically:
     an absolute path, any `..` component (04 POL-02 refuses `..` even when it stays inside), or
-    NUL. Empty and `.` components are dropped; the root is `.`. Links, non-regular files and
+    a C0 control character, DEL or a surrogate (the same set the tools' path-safe open refuses,
+    so the gate decides it first). Empty and `.` components are dropped; the root is `.`.
+    Links, non-regular files and
     `st_nlink > 1` are checked at the tool's path-safe open (03 §6; B-OQ 4)."""
-    if not isinstance(path, str) or "\x00" in path or path.startswith("/"):
+    if not isinstance(path, str) or path.startswith("/"):
         return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or 0xD800 <= ord(ch) <= 0xDFFF for ch in path):
+        return None  # control characters and surrogates, as the tools' path-safe open refuses
     parts: list[str] = []
     for part in path.split("/"):
         if part in ("", "."):
@@ -215,6 +220,30 @@ def new_skip_markers(new_content: str, pre_image: str | None) -> tuple[str, ...]
     new = new_content.casefold()
     old = (pre_image or "").casefold()
     return tuple(m for m in SKIP_MARKERS if new.count(m) > old.count(m))
+
+
+class PolicyPathMatchers:
+    """The adapter the repo tools take (`tools.base.PathMatchers`, P2-06b; 14 L135): the very
+    matchers the gate decides with, so a tool and the gate never disagree. Every configured
+    test directory counts as a test path for `is_test_path` (stricter than one default)."""
+
+    __slots__ = ("_test_dirs",)
+
+    def __init__(self, test_dirs: Iterable[str] = ("tests",)) -> None:
+        dirs = tuple(dict.fromkeys(test_dirs))
+        self._test_dirs = dirs or ("tests",)
+
+    def is_secret_path(self, path: str) -> bool:
+        """POL-03."""
+        return is_secret_path(path)
+
+    def is_new_test_path(self, path: str, test_dir: str) -> bool:
+        """POL-04: directly in `test_dir`, named `test_sentinel_*.py`."""
+        return is_new_test_target(path, test_dir)
+
+    def is_test_path(self, path: str) -> bool:
+        """POL-05: a test path under any configured test directory, or by name (L24)."""
+        return any(is_test_path(path, test_dir) for test_dir in self._test_dirs)
 
 
 # --- POL-01 (03 §6; 13 §2 L28) ------------------------------------------------------------------

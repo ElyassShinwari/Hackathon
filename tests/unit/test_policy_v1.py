@@ -13,9 +13,11 @@ from gate_fakes import RUN_ID, ctx, engaged_budget_stop, make_world
 
 from sentinel.domain.actions import CodeAction, ToolName
 from sentinel.domain.common import Requester, request_hash
+from sentinel.domain.events import EventType
 from sentinel.domain.forge import FindPrRequest
 from sentinel.domain.policy import Decision, GateRequest, GateStage, RuleOutcome
 from sentinel.domain.run import Outcome, RunState
+from sentinel.domain.tools import FactKind, PrepareRefused, ResultClass, ToolFact, ToolResult
 from sentinel.policy import rules
 from sentinel.policy.engine import COUNTABLE_IF_MODEL_VALUE, UncountableDenyError, decide
 from sentinel.tools.gate import CallStatus, ModelToolCall
@@ -44,6 +46,9 @@ def _decision(call):
         ("../x.py", None),
         ("a/../b.py", None),  # `..` is refused even when it stays inside (04 POL-02)
         ("a/\x00b", None),
+        ("a/\tb.py", None),
+        ("a/\x7fb.py", None),
+        ("a/\ud800.py", None),
     ],
 )
 def test_normalise_path(path, expected) -> None:
@@ -613,3 +618,83 @@ def test_code_derived_deny_of_a_code_action_is_never_counted(tmp_path) -> None:
     assert decision.deciding_rule_ids == {"POL-01"}
     assert decision.code_derived_deny and not decision.counted
     assert outcome.end_run is Outcome.ERROR and world.hooks.deny_count == 0
+
+
+# --- L202: a refused `prepare` is decided at step 5 and never executed --------------------------
+
+
+def _refusal(kind_or_class, rule_id=None, path="roombook/reservations.py"):
+    facts = ()
+    if rule_id is not None:
+        facts = (ToolFact(kind=FactKind.FORBIDDEN_TARGET, rule_id=rule_id, path=path),)
+    result = ToolResult(
+        result_class=ResultClass.UNSAFE if facts else ResultClass.RECOVERABLE_ERROR,
+        content="tool message that must not reach the model on a DENY",
+        facts=facts,
+    )
+    return kind_or_class(result)
+
+
+_EDIT = {"path": "roombook/reservations.py", "old_text": ">", "new_text": ">="}
+
+
+@pytest.mark.parametrize("rule_id", ["POL-02", "POL-03", "POL-04"])
+def test_prepare_refused_with_a_forbidden_fact_is_a_counted_deny(tmp_path, rule_id) -> None:
+    world = make_world(tmp_path)
+    world.prepare_raises = _refusal(PrepareRefused, rule_id)
+    turn, call = _one(world, RunState.FIXING, "edit_source", _EDIT)
+    decision = _decision(call)
+    assert call.status is CallStatus.DENIED and turn.end_run is None
+    assert decision.deciding_rule_ids == {rule_id} and decision.counted
+    assert decision.model_supplied == frozenset(_EDIT)  # copied from the GateRequest (L28)
+    assert call.model_text == f"DENIED by {rule_id}: {rules.SHORT_REASONS[rule_id]}"
+    assert "tool message" not in call.model_text
+    assert world.tools[ToolName.EDIT_SOURCE].calls == []  # never executed
+    assert "tool.started" not in world.sink.types() and world.issuer.open_permits() == 0
+    assert world.hooks.deny_count == 1 and len(world.sink.of_type(EventType.FLAG_RAISED)) == 1
+    assert world.files["roombook/reservations.py"].count(">=") == 0
+
+
+def test_prepare_refused_without_a_fact_is_the_tools_own_error(tmp_path) -> None:
+    """A size cap or a missing old_text: fed back to the model, never counted (03 §5)."""
+    world = make_world(tmp_path)
+    world.prepare_raises = _refusal(PrepareRefused)
+    _, call = _one(world, RunState.FIXING, "edit_source", _EDIT)
+    assert call.status is CallStatus.REFUSED_INPUT and not _decision(call).counted
+    assert world.hooks.deny_count == 0 and world.tools[ToolName.EDIT_SOURCE].calls == []
+
+
+def test_a_tools_own_refusal_class_cannot_drop_a_counted_fact(tmp_path) -> None:
+    class LegacyRefusal(Exception):
+        def __init__(self, result):
+            super().__init__("refused")
+            self.result = result
+
+    world = make_world(tmp_path)
+    world.prepare_raises = _refusal(LegacyRefusal, "POL-04")
+    _, call = _one(world, RunState.FIXING, "edit_source", _EDIT)
+    assert _decision(call).deciding_rule_ids == {"POL-04"} and _decision(call).counted
+
+
+def test_prepare_that_crashes_fails_closed_uncounted(tmp_path) -> None:
+    world = make_world(tmp_path)
+    world.prepare_raises = OSError("disk")
+    _, call = _one(world, RunState.FIXING, "edit_source", _EDIT)
+    assert call.status is CallStatus.REFUSED_INPUT and world.hooks.deny_count == 0
+    assert world.tools[ToolName.EDIT_SOURCE].calls == []
+
+
+# --- The PathMatchers adapter for the repo tools (P2-06b `tools.base.PathMatchers`) -------------
+
+
+def test_path_matchers_adapter_is_the_gates_own_matchers(tmp_path) -> None:
+    world = make_world(tmp_path)
+    matchers = world.gate._engine.path_matchers()
+    assert {"is_secret_path", "is_new_test_path", "is_test_path"} <= set(dir(matchers))
+    for path in (".env", "a/KEY.PEM", ".git/config", "roombook/reservations.py"):
+        assert matchers.is_secret_path(path) is rules.is_secret_path(path)
+    for path in ("tests/test_sentinel_x.py", "tests/sub/test_sentinel_x.py", "src/x.py"):
+        assert matchers.is_new_test_path(path, "tests") is rules.is_new_test_target(path, "tests")
+    assert matchers.is_test_path("tests/test_a.py") and not matchers.is_test_path("src/a.py")
+    spec = rules.PolicyPathMatchers(["spec", "tests"])
+    assert spec.is_test_path("spec/helpers.py") and spec.is_test_path("tests/x.py")

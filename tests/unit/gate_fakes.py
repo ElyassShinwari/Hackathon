@@ -40,6 +40,7 @@ from sentinel.domain.sandbox import HealthReport, WorktreeHandle
 from sentinel.domain.tools import (
     TOOL_INPUTS,
     PreparedWrite,
+    PrepareRefused,
     ResultClass,
     RunContext,
     ToolResult,
@@ -268,14 +269,6 @@ class FakeSandbox:
 
     def reap_startup(self) -> Any:
         raise NotImplementedError
-
-
-class PrepareRefused(Exception):
-    """What a tool's `prepare` raises with a result (the contract addition this task asks for)."""
-
-    def __init__(self, result: ToolResult) -> None:
-        super().__init__("prepare refused")
-        self.result = result
 
 
 class FakeTool:

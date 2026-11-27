@@ -240,3 +240,39 @@ def test_every_public_action_method_takes_a_permit() -> None:
         assert public == forge_methods, (cls, public ^ forge_methods)
         for name in forge_methods:
             assert "permit" in inspect.signature(getattr(cls, name)).parameters, (cls, name)
+
+
+# --- The real local forge with the real registry (GATE-02 end to end, P2-09 merged) ---------------
+
+
+def test_local_forge_accepts_a_gate_permit_once_and_refuses_the_rest(tmp_path) -> None:
+    forge_support = pytest.importorskip("forge_support")
+    if forge_support.GIT is None:
+        pytest.skip("git not installed on the fixed PATH")
+    from sentinel.forge.local import LocalForge
+
+    h = forge_support.build_harness(tmp_path)
+    issuer = PermitIssuer()
+    forge = LocalForge(
+        git=h.runner,
+        push_git=None,
+        permits=issuer.registry,
+        events=h.events,
+        kill_flag=h.kill,
+        forge_dir=h.forge_dir,
+        records_dir=h.records_dir,
+        source_for=lambda _repo: h.source,
+        default_branch_for=lambda _repo: "main",
+        mirrors_dir=tmp_path / "data" / "mirrors",
+    )
+    request = h.commit_request()
+    with pytest.raises(PermitRefused):
+        forge.commit(request, permit=None, cancel=h.cancel)
+    other_action = issuer.issue(binding_for(CodeAction.FIND_PR, h.find_request()))
+    with pytest.raises(PermitRefused):
+        forge.commit(request, permit=other_action, cancel=h.cancel)
+    permit = issuer.issue(binding_for(CodeAction.COMMIT, request))
+    result = forge.commit(request, permit=permit, cancel=h.cancel)
+    assert result.tree_id
+    with pytest.raises(PermitRefused):
+        forge.commit(request, permit=permit, cancel=h.cancel)

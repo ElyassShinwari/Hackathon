@@ -88,6 +88,7 @@ from sentinel.domain.tools import (
     TOOL_INPUTS,
     FactKind,
     PreparedWrite,
+    PrepareRefused,
     ResultClass,
     RunContext,
     Tool,
@@ -910,29 +911,31 @@ class ToolGate:
         try:
             prepared = tool.prepare(ctx, args)  # type: ignore[arg-type]
         except Exception as exc:
-            result = getattr(exc, "result", None)
-            if isinstance(result, ToolResult):
-                forbidden = [f for f in result.facts if f.kind is FactKind.FORBIDDEN_TARGET]
-                for fact in forbidden:
-                    step.outcomes.append(
-                        rules.rule_outcome(
-                            fact.rule_id or "POL-02",
-                            Decision.DENY,
-                            f"forbidden target found while preparing: {fact.path!r}",
-                        )
-                    )
-                if not forbidden:
-                    step.refused_input = result.content[:300] or "the write could not be prepared"
-                    step.refused_class = (
-                        result.result_class
-                        if result.result_class is not ResultClass.OK
-                        else ResultClass.RECOVERABLE_ERROR
-                    )
-                    step.note = "prepare refused the write: returned to the model, not executed"
-            else:
+            # L202: a refused prepare carries its facts in `result`; nothing has happened. The
+            # contract class is the channel; any other exception carrying a ToolResult is read
+            # the same way, so a tool's own class can never drop a counted fact (L28, L133).
+            result = exc.result if isinstance(exc, PrepareRefused) else getattr(exc, "result", None)
+            if not isinstance(result, ToolResult):
                 step.refused_input = "The write could not be prepared."
                 step.refused_class = ResultClass.PERMANENT_ERROR
                 step.note = f"prepare failed ({type(exc).__name__}): not executed (fail closed)"
+                return
+            denials = self._engine.fact_rules(result.facts)
+            if denials:
+                # Decided by the engine and counted per L28 at step 6; the model gets only the
+                # decided short reason, never the tool's message.
+                step.outcomes.extend(denials)
+                step.note = "prepare refused the write with a forbidden-target fact (L202)"
+                return
+            # No forbidden target (a size cap, a missing old_text, a live container): the
+            # tool's own error, fed back to the model (03 §5), never counted, never executed.
+            step.refused_input = result.content[:300] or "The write could not be prepared."
+            step.refused_class = (
+                result.result_class
+                if result.result_class is not ResultClass.OK
+                else ResultClass.RECOVERABLE_ERROR
+            )
+            step.note = "prepare refused the write: returned to the model, not executed"
             return
         path = getattr(args, "path", None)
         if (
@@ -1057,16 +1060,8 @@ class ToolGate:
     ) -> ToolCallOutcome:
         tool_name = ToolName(request.action)
         # A forbidden target the tool found at open is a DENY (L19; 14 L160), counted per L28.
-        forbidden = [f for f in result.facts if f.kind is FactKind.FORBIDDEN_TARGET]
-        if forbidden:
-            outcomes = [
-                rules.rule_outcome(
-                    f.rule_id or "POL-02",
-                    Decision.DENY,
-                    f"forbidden target found by the tool at open: {f.path!r}",
-                )
-                for f in forbidden
-            ]
+        outcomes = self._engine.fact_rules(result.facts)
+        if outcomes:
             block = self._block(
                 request,
                 GateStage.POLICY,

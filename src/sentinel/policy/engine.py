@@ -21,7 +21,7 @@ L32, L57, L62, L63; 14 L133, L159, L160, L189.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
@@ -38,7 +38,7 @@ from sentinel.domain.policy import (
     pol24_counts,
 )
 from sentinel.domain.registry import RepoEntry
-from sentinel.domain.tools import EditSourceInput, PreparedWrite, RunContext
+from sentinel.domain.tools import EditSourceInput, FactKind, PreparedWrite, RunContext, ToolFact
 from sentinel.policy import rules
 
 __all__ = [
@@ -180,6 +180,27 @@ class PolicyEngine:
             raise ValueError("the write-policy pack is a required argument (L57)")
         self._repos = dict(repos)
         self._write_policy = write_policy
+
+    def path_matchers(self) -> rules.PolicyPathMatchers:
+        """The adapter the repo tools take (`tools.base.PathMatchers`, P2-06b; 14 L135): the
+        gate's own matchers, with every configured test directory as a test path."""
+        return rules.PolicyPathMatchers(entry.test_dir for entry in self._repos.values())
+
+    @staticmethod
+    def fact_rules(facts: Iterable[ToolFact]) -> list[RuleOutcome]:
+        """The decision for the facts a tool reports (14 L160; L19; L202): only an explicit
+        request with a forbidden target is a decision, a DENY of the fact's rule (POL-02 at
+        open, POL-03 on a read, POL-04/05/06 on a write), counted per L28 by `decide()`. Every
+        other fact (`hunk_withheld`, `rehash_mismatch`, truncation) decides nothing here."""
+        return [
+            rules.rule_outcome(
+                fact.rule_id or "POL-02",
+                Decision.DENY,
+                f"forbidden target reported by the tool: {fact.path!r}",
+            )
+            for fact in facts
+            if fact.kind is FactKind.FORBIDDEN_TARGET
+        ]
 
     def test_dir(self, repo_id: str) -> str:
         """The repository's configured test directory (04 POL-04; 03 §11). An unknown
