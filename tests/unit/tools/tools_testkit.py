@@ -11,17 +11,15 @@ permit is refused exactly as the real one must.
 
 from __future__ import annotations
 
-import fnmatch
-import secrets
 import shutil
 import subprocess
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 
 from sentinel.config import ToolSettings
 from sentinel.domain.common import new_ulid
-from sentinel.domain.policy import Permit, PermitBinding, PermitRefused
+from sentinel.domain.policy import Permit, PermitBinding
+from sentinel.domain.registry import RepoEntry
 from sentinel.domain.run import CancellationToken, RunState, SandboxLevel
 from sentinel.domain.sandbox import (
     CapturedStream,
@@ -33,62 +31,57 @@ from sentinel.domain.sandbox import (
 )
 from sentinel.domain.tools import RunContext
 from sentinel.hostgit import HostGit, IndexEntry
+from sentinel.policy.engine import PolicyEngine
+from sentinel.tools.permits import PermitIssuer
 
 IDENT = {"name": "SENTINEL test", "email": "sentinel@localhost"}
 REPO_ID = "roombook"
 
 
-class FakeMatchers:
-    """Case-insensitive stand-ins for the `policy/` matchers (L24)."""
+class _NoWritePack:
+    """The engine needs a write-policy pack; the tools never call it."""
 
-    def is_secret_path(self, path: str) -> bool:
-        name = path.rsplit("/", 1)[-1].lower()
-        return name == ".env" or name.startswith(".env.") or name.endswith((".pem", ".key"))
+    def check_write(self, check):  # type: ignore[no-untyped-def]
+        raise AssertionError("the tools never run the write pack")
 
-    def is_new_test_path(self, path: str, test_dir: str) -> bool:
-        parent, _, name = path.lower().rpartition("/")
-        return parent == test_dir.lower() and fnmatch.fnmatchcase(name, "test_sentinel_*.py")
+    def record_write(self, check):  # type: ignore[no-untyped-def]
+        raise AssertionError("the tools never run the write pack")
 
-    def is_test_path(self, path: str) -> bool:
-        low = path.lower()
-        name = low.rsplit("/", 1)[-1]
-        return (
-            low.startswith("tests/")
-            or name == "conftest.py"
-            or fnmatch.fnmatchcase(name, "test_*.py")
-            or fnmatch.fnmatchcase(name, "*_test.py")
-        )
+
+def real_matchers(test_dir: str = "tests"):  # type: ignore[no-untyped-def]
+    """The gate's own matchers, through `PolicyEngine.path_matchers()` (P2-06a; L24, L135)."""
+    entry = RepoEntry(
+        source="source",
+        default_branch="main",
+        test_command=["pytest"],
+        lint_command=["ruff", "check", "."],
+        test_dir=test_dir,
+    )
+    return PolicyEngine(repos={REPO_ID: entry}, write_policy=_NoWritePack()).path_matchers()  # type: ignore[arg-type]
+
+
+def FakeMatchers(test_dir: str = "tests"):  # type: ignore[no-untyped-def]  # noqa: N802
+    return real_matchers(test_dir)
 
 
 class FakeRegistry:
-    """A strict single-use registry: the stored binding is compared, never the presented one."""
+    """The real permit store and registry (`tools/permits.py`, P2-06a), plus a record of the
+    consume calls that succeeded."""
 
     def __init__(self) -> None:
-        self._issued: dict[str, PermitBinding] = {}
-        self._used: set[str] = set()
+        self.issuer = PermitIssuer()
         self.consumed: list[str] = []
 
     def issue(self, binding: PermitBinding) -> Permit:
-        permit_id = secrets.token_hex(16)
-        self._issued[permit_id] = binding
-        return Permit(permit_id=permit_id, binding=binding, issued_at=datetime.now(UTC))
-
-    def _check(self, permit: Permit | None, binding: PermitBinding) -> str:
-        if permit is None or permit.permit_id not in self._issued:
-            raise PermitRefused("no such permit")
-        if permit.permit_id in self._used:
-            raise PermitRefused("used")
-        if self._issued[permit.permit_id] != binding:
-            raise PermitRefused("binding mismatch")
-        return permit.permit_id
+        return self.issuer.issue(binding)
 
     def verify(self, permit: Permit | None, binding: PermitBinding) -> None:
-        self._check(permit, binding)
+        self.issuer.registry.verify(permit, binding)
 
     def consume(self, permit: Permit | None, binding: PermitBinding) -> None:
-        permit_id = self._check(permit, binding)
-        self._used.add(permit_id)
-        self.consumed.append(permit_id)
+        self.issuer.registry.consume(permit, binding)
+        assert permit is not None
+        self.consumed.append(permit.permit_id)
 
 
 class FakeHealth:
@@ -210,6 +203,9 @@ def make_env(
     *,
     state: RunState = RunState.REPRODUCING,
     materialise: bool = True,
+    worktree_dir: Path | None = None,
+    run_id: str | None = None,
+    repo_id: str = REPO_ID,
 ) -> Env:
     """Commit each file set in turn (the last is the base), keep the objects in a mirror, give
     the run a git directory that borrows them, and write the base files as the worktree."""
@@ -227,22 +223,22 @@ def make_env(
     runner.init_run_git_dir(run_git, mirror / "objects")
     base = commits[-1]
     base_tree = runner.resolve_tree(run_git, base)
-    worktree = tmp / "worktree"
-    worktree.mkdir()
+    worktree = worktree_dir if worktree_dir is not None else tmp / "worktree"
+    worktree.mkdir(exist_ok=True)
     if materialise:
         for rel, data in history[-1].items():
             target = worktree / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-    run_id = new_ulid()
+    run_id = run_id or new_ulid()
     handle = WorktreeHandle(
         run_id=run_id,
-        repo_id=REPO_ID,
+        repo_id=repo_id,
         path=str(worktree),
         git_dir=str(run_git),
         base_commit=base,
         base_tree=base_tree,
         checked_out_tree=base_tree,
     )
-    ctx = RunContext(run_id=run_id, repo_id=REPO_ID, state=state, worktree=handle)
+    ctx = RunContext(run_id=run_id, repo_id=repo_id, state=state, worktree=handle)
     return Env(tmp, runner, run_git, worktree, handle, ctx, commits)

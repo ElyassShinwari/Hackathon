@@ -205,7 +205,8 @@ def test_no_file_tool_while_the_container_is_alive_or_unknown(env, alive) -> Non
         (search, RepoSearchInput(query="hello")),
     ):
         result = run(tool, env, model)
-        assert result.result_class is ResultClass.RECOVERABLE_ERROR
+        assert result.result_class is ResultClass.PERMANENT_ERROR  # POL-23, L208
+        assert "POL-23" in result.content and not result.facts
         assert "hello" not in result.content
     assert health.calls == 3
 

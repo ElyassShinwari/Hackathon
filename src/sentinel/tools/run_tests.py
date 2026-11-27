@@ -120,7 +120,7 @@ class RunTests(BaseTool):
         worktree (rejects `..`, absolute paths and links). `None` means all are fine."""
         assert ctx.worktree is not None
         if container_may_be_alive(self._health, ctx.run_id):
-            return recoverable(CONTAINER_ALIVE_MESSAGE)
+            return permanent(CONTAINER_ALIVE_MESSAGE)
         try:
             root = so.SafeRoot(ctx.worktree.path)
         except so.SafeOpenError:

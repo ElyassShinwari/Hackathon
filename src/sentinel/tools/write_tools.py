@@ -80,7 +80,7 @@ class _WriteTool(BaseTool):
         if ctx.worktree is None:
             raise PrepareRefused(permanent("no worktree is prepared for this run"))
         if container_may_be_alive(self._health, ctx.run_id):
-            raise PrepareRefused(recoverable(CONTAINER_ALIVE_MESSAGE))
+            raise PrepareRefused(permanent(CONTAINER_ALIVE_MESSAGE))
         try:
             return so.SafeRoot(ctx.worktree.path)
         except so.SafeOpenError:
@@ -202,9 +202,15 @@ class WriteNewTest(_WriteTool):
         except so.SafeOpenError as exc:
             raise PrepareRefused(result_for_open_error(exc, path)) from None
         try:
-            pre_image = root.read_file_whole(path, max_bytes=self._cfg.write_max_bytes).sha256
+            existing = root.read_file_whole(path, max_bytes=self._cfg.write_max_bytes)
+            pre_image = existing.sha256
+            try:
+                pre_image_text: str | None = existing.data.decode("utf-8")
+            except UnicodeDecodeError:
+                raise PrepareRefused(recoverable("the existing file is not UTF-8 text")) from None
         except so.PathNotFound:
             pre_image = None
+            pre_image_text = None
         except so.FileTooLarge:
             raise PrepareRefused(recoverable("the existing file is over the size cap")) from None
         except so.SafeOpenError as exc:
@@ -215,6 +221,7 @@ class WriteNewTest(_WriteTool):
                 new_content=args.content,
                 new_content_sha256=_sha256(data),
                 pre_image_sha256=pre_image,
+                pre_image=pre_image_text,
             ),
             data,
         )
@@ -270,6 +277,7 @@ class EditSource(_WriteTool):
                 new_content=new_text,
                 new_content_sha256=_sha256(data),
                 pre_image_sha256=current.sha256,
+                pre_image=text,
             ),
             data,
         )

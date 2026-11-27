@@ -59,7 +59,7 @@ class _FileTool(BaseTool):
         if ctx.worktree is None:
             return None, permanent("no worktree is prepared for this run")
         if container_may_be_alive(self._health, ctx.run_id):
-            return None, recoverable(CONTAINER_ALIVE_MESSAGE)
+            return None, permanent(CONTAINER_ALIVE_MESSAGE)
         try:
             return so.SafeRoot(ctx.worktree.path), None
         except so.SafeOpenError:

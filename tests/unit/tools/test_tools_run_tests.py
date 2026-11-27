@@ -230,7 +230,8 @@ def test_the_runs_own_test_file_is_compared_with_its_last_written_content(env) -
 @pytest.mark.parametrize("alive", [True, None])
 def test_run_tests_refuses_while_a_container_is_alive_or_unknown(env, alive) -> None:
     kit = Kit(env, health=FakeHealth(alive))
-    assert kit.run(ARGS).result_class is ResultClass.RECOVERABLE_ERROR
+    result = kit.run(ARGS)
+    assert result.result_class is ResultClass.PERMANENT_ERROR and not result.facts
     assert kit.sandbox.requests == []
 
 

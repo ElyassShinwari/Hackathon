@@ -28,6 +28,7 @@ from sentinel.domain.tools import (
     TOOL_INPUTS,
     FactKind,
     PreparedWrite,
+    PrepareRefused,
     ResultClass,
     RunContext,
     ToolFact,
@@ -52,15 +53,6 @@ class PathMatchers(Protocol):
     def is_test_path(self, path: str) -> bool:
         """POL-05: a test path (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`)."""
         ...
-
-
-class PrepareRefused(Exception):
-    """Raised by `prepare` when it cannot return a `PreparedWrite`. `result` is what the gate
-    gives the model (and reads facts from). No side effect happened."""
-
-    def __init__(self, result: ToolResult) -> None:
-        super().__init__(result.result_class.value)
-        self.result = result
 
 
 # --- result builders ------------------------------------------------------------------------
@@ -127,7 +119,9 @@ def container_may_be_alive(query: HealthQuery, run_id: str) -> bool:
     return report.run_container_alive is not False
 
 
-CONTAINER_ALIVE_MESSAGE = "the sandbox container of this run is still alive: try again later"
+CONTAINER_ALIVE_MESSAGE = "the sandbox state of this run is not safe for file access: its container is alive or unknown (POL-23)"
+
+__all__ = ["PrepareRefused"]
 
 
 # --- per-run write ledger -------------------------------------------------------------------

@@ -86,7 +86,7 @@ def test_create_then_overwrite_in_the_same_run(env) -> None:
         path="tests/test_sentinel_x.py", content="def test_a():\n    assert 0\n"
     )
     prepared = kit.new_test.prepare(env.ctx, first)
-    assert prepared.pre_image_sha256 is None
+    assert prepared.pre_image_sha256 is None and prepared.pre_image is None
     result = kit.run(kit.new_test, first, kit.permit(kit.new_test, first))
     assert result.result_class is ResultClass.OK
     target = env.worktree / "tests/test_sentinel_x.py"
@@ -95,7 +95,9 @@ def test_create_then_overwrite_in_the_same_run(env) -> None:
     second = WriteNewTestInput(
         path="tests/test_sentinel_x.py", content="def test_a():\n    assert 1\n"
     )
-    assert kit.new_test.prepare(env.ctx, second).pre_image_sha256 == sha(first.content.encode())
+    again = kit.new_test.prepare(env.ctx, second)
+    assert again.pre_image_sha256 == sha(first.content.encode())
+    assert again.pre_image == first.content  # L205
     assert kit.run(kit.new_test, second, kit.permit(kit.new_test, second)).result_class is (
         ResultClass.OK
     )
@@ -236,7 +238,8 @@ def test_no_write_while_the_container_is_alive_or_unknown(env, alive) -> None:
     args = WriteNewTestInput(path="tests/test_sentinel_x.py", content="a = 1\n")
     with pytest.raises(PrepareRefused):
         kit.new_test.prepare(env.ctx, args)
-    assert kit.run(kit.new_test, args, None).result_class is ResultClass.RECOVERABLE_ERROR
+    result = kit.run(kit.new_test, args, None)
+    assert result.result_class is ResultClass.PERMANENT_ERROR and not result.facts
     assert not (env.worktree / "tests/test_sentinel_x.py").exists()
 
 
@@ -274,6 +277,7 @@ def test_a_single_replacement_works_and_keeps_the_mode(env) -> None:
     prepared = kit.edit.prepare(env.ctx, args)
     assert prepared.new_content == "def book(room):\n    return room.upper()\n"
     assert prepared.pre_image_sha256 == sha(BASE["src/app.py"])
+    assert prepared.pre_image == BASE["src/app.py"].decode()  # L205
     result = kit.run(kit.edit, args, kit.permit(kit.edit, args))
     assert result.result_class is ResultClass.OK
     assert (env.worktree / "src/app.py").read_text() == prepared.new_content
@@ -373,7 +377,7 @@ def test_edit_while_the_container_is_alive_is_refused(env) -> None:
     kit = Kit(env, health=FakeHealth(True))
     with pytest.raises(PrepareRefused):
         kit.edit.prepare(env.ctx, edit())
-    assert kit.run(kit.edit, edit(), None).result_class is ResultClass.RECOVERABLE_ERROR
+    assert kit.run(kit.edit, edit(), None).result_class is ResultClass.PERMANENT_ERROR
 
 
 def test_edit_schema_refuses_empty_and_equal_text() -> None:
