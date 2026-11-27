@@ -79,6 +79,8 @@ LATER_WRITES_BUDGET_S: Final = 1.0
 LEDGER_READ_WAIT_S: Final = 1.0
 #: The label kill is retried once when it raised or reported containers that remain (KS-I2).
 LABEL_KILL_ATTEMPTS: Final = 2
+#: Step 4 keeps sweeping until no labelled container remains or this many seconds pass (L210).
+LABEL_KILL_DEADLINE_S: Final = 3.0
 
 #: The step names of `kill.completed`, in the order of 04 §7.
 STEP_NAMES: Final = (
@@ -636,25 +638,36 @@ class KillPath:
         )
 
     def _step4(self, outcome: KillOutcome) -> None:
+        # Sweep at least LABEL_KILL_ATTEMPTS times, then keep sweeping with a short backoff until
+        # no labelled container remains or LABEL_KILL_DEADLINE_S passes (L210). Under host load
+        # a container that is already being removed can still be listed for a moment, so two
+        # back-to-back sweeps could report a false "remaining".
         report: LabelKillReport | None = None
         error = ""
-        for _ in range(LABEL_KILL_ATTEMPTS):
+        deadline = time.monotonic() + LABEL_KILL_DEADLINE_S
+        sweeps = 0
+        delay = 0.05
+        while True:
+            sweeps += 1
             try:
                 report = self._label_killer.kill_by_label(outcome.request.containers)
                 error = ""
             except Exception as exc:
                 error = f"label kill failed: {type(exc).__name__}"
-                continue
-            if not report.remaining:
+            else:
+                # A non-report answer crashes the step on purpose (reported as "step crashed").
+                if not report.remaining:
+                    break
+            if sweeps >= LABEL_KILL_ATTEMPTS and time.monotonic() >= deadline:
                 break
+            time.sleep(delay)
+            delay = min(delay * 2, 0.5)
         outcome.containers = report
         ok = report is not None and not report.remaining and not error
         if ok and report is not None:
             detail = f"killed {len(report.killed)}, remaining 0 ({report.scope.value})"
         elif report is not None and report.remaining:
-            detail = (
-                f"{len(report.remaining)} container(s) remain after {LABEL_KILL_ATTEMPTS} sweeps"
-            )
+            detail = f"{len(report.remaining)} container(s) remain after {sweeps} sweeps"
         else:
             detail = error or "label kill failed"
         if not ok:

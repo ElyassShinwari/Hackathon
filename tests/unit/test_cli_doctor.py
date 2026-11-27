@@ -313,14 +313,14 @@ def test_unreadable_lifetime_record_blocks(project: Path, monkeypatch) -> None:
     assert result.exit_code == 3 and "live calls refuse" in result.output
 
 
-def test_missing_seams_exit_not_built(project: Path, monkeypatch) -> None:
+def test_missing_builder_is_level_none(project: Path, monkeypatch) -> None:
     _wire_ok(monkeypatch)
     _fresh_env(project)
     make_missing(monkeypatch, "build_image")
     result = runner.invoke(cli.app, ["doctor"])
-    assert result.exit_code == 6
+    assert result.exit_code == 3
+    assert "sandbox level: none" in result.output
     assert "not built yet" in result.output
-    assert "sandbox image builder" in result.output
 
 
 def test_environment_is_not_modified(project: Path, monkeypatch) -> None:

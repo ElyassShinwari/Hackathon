@@ -248,12 +248,19 @@ def test_pol02_lexical(tmp_path, path) -> None:
     assert "POL-02" in _decision(call).deciding_rule_ids and _decision(call).counted
 
 
-def test_pol02_file_tool_while_the_container_is_alive(tmp_path) -> None:
+@pytest.mark.parametrize("tool", ["repo_read", "repo_list", "repo_search"])
+def test_file_tool_while_the_container_is_alive_is_error_pol23_uncounted(tmp_path, tool) -> None:
+    """14 L208 (5): the refusal is about the sandbox's state, not a model-supplied value, so it
+    is ERROR POL-23 and the run ends ERROR (it was a counted POL-02 DENY before)."""
     world = make_world(tmp_path)
     world.sandbox.alive = True
-    _, call = _one(world, RunState.REPRODUCING, "repo_read", {"path": "roombook/reservations.py"})
-    assert _decision(call).deciding_rule_ids == {"POL-02"}
-    assert world.tools[ToolName.REPO_READ].calls == []
+    args = {"query": "overlaps"} if tool == "repo_search" else {"path": "roombook"}
+    turn, call = _one(world, RunState.REPRODUCING, tool, args)
+    decision = _decision(call)
+    assert decision.decision is Decision.ERROR and decision.deciding_rule_ids == {"POL-23"}
+    assert not decision.counted and world.hooks.deny_count == 0
+    assert turn.end_run is Outcome.ERROR
+    assert world.tools[ToolName(tool)].calls == []
 
 
 def test_health_check_failure_is_error_pol23(tmp_path) -> None:

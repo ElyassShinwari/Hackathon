@@ -52,7 +52,7 @@ __all__ = [
     "node_id_problem",
     "normalise_path",
     "pol01_allowlist",
-    "pol02_container",
+    "pol23_container",
     "pol02_path",
     "pol03_secret_path",
     "pol04_edit_target",
@@ -109,7 +109,7 @@ SANDBOX_EXEC_ACTIONS: Final = frozenset(
 #: The one-line reasons the model sees on a block (REG T-13). Fixed text, never an argument.
 SHORT_REASONS: Final[Mapping[str, str]] = {
     "POL-01": "this tool is not available in the current state",
-    "POL-02": "the path must stay inside the worktree; file tools wait for the test container",
+    "POL-02": "the path must stay inside the worktree",
     "POL-03": "secret-like files are not readable by any tool",
     "POL-04": "writes are limited: new test_sentinel_*.py tests, or edits of existing source files",
     "POL-05": "existing tests, test configuration and skip markers cannot be changed",
@@ -122,7 +122,7 @@ SHORT_REASONS: Final[Mapping[str, str]] = {
     "POL-16": "the run's budget is exhausted",
     "POL-18": "the run was stopped",
     "POL-21": "the worktree differs from the tool-made edits",
-    "POL-23": "no working Docker sandbox",
+    "POL-23": "the sandbox is not ready (no Docker, or the test container is still alive)",
 }
 
 _DETAIL_MAX: Final = 300
@@ -294,12 +294,16 @@ def pol02_path(path: str, field: str = "path") -> RuleOutcome:
     return allow("POL-02", f"{field} is worktree-relative")
 
 
-def pol02_container(report: HealthReport) -> RuleOutcome:
+def pol23_container(report: HealthReport) -> RuleOutcome:
     """File tools run only after `run_tests` has reaped its container (04 POL-02; ADV-05). An
-    unknown state answers "alive" (14 L119), so it is refused too."""
+    unknown state answers "alive" (14 L119). The refusal is about the sandbox's state, not about
+    a model-supplied value, so it is ERROR POL-23 and never a counted POL-02 DENY: the run ends
+    ERROR (14 L208 (5); D14b read literally, INC-003, INC-004)."""
     if report.run_container_alive is not False:
-        return _outcome("POL-02", Decision.DENY, "the run's container is alive or unknown")
-    return allow("POL-02", "no live container for this run")
+        return _outcome(
+            "POL-23", Decision.ERROR, "sandbox state: the run's container is alive or unknown"
+        )
+    return allow("POL-23", "no live container for this run")
 
 
 # --- POL-03 (04 POL-03; D14: DENY, no taint) -------------------------------------------------------

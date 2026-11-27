@@ -735,11 +735,58 @@ class ToolGate:
             end_run=Outcome.ERROR,
         )
 
+    def _unknown_tool(self, ctx: RunContext, call: ModelToolCall) -> ToolCallOutcome:
+        """A call to a tool name that does not exist is a POL-01 DENY for "a tool not offered",
+        counted exactly as D14b lists it; the loop continues (14 L208 (6)).
+
+        The contract cannot carry an unknown name in a GateRequest, `tool.requested` or
+        `policy.decision`, and logging an invented action would fabricate the audit (CL rule 3).
+        So the gate runs the steps it can (kill, budget), counts the DENY and writes its
+        `flag.raised` with rule POL-01; the requested name itself is never logged."""
+
+        def outcome(status: CallStatus, text: str, end: Outcome | None) -> ToolCallOutcome:
+            return ToolCallOutcome(call.tool_use_id, "unknown_tool", status, (), text, True, end)
+
+        if self._kill_reason(ctx.run_id) is not None:
+            text = f"Stopped by POL-18: {rules.SHORT_REASONS['POL-18']}"
+            return outcome(CallStatus.STOPPED, text, Outcome.CANCELLED)
+        if self._budget_refusal(ctx.run_id, kind=_Kind.TOOL) is not None:
+            text = f"Stopped by POL-16: {rules.SHORT_REASONS['POL-16']}"
+            return outcome(CallStatus.STOPPED, text, Outcome.BUDGET_EXHAUSTED)
+        try:
+            count = self._hooks.count_security_deny(ctx.run_id)
+            flag = Flag(
+                id=self._hooks.new_flag_id(ctx.run_id),
+                category=FlagCategory.SECURITY_DENY,
+                location=FlagLocation(kind=FlagLocationKind.RULE, ref="POL-01"),
+                source=FlagSource.SECURITY_DENY,
+            )
+        except Exception:
+            text = "Not executed: the run's DENY count could not be recorded."
+            return outcome(CallStatus.STOPPED, text, Outcome.ERROR)
+        persisted = self._write(
+            ctx.run_id,
+            ctx.state,
+            EventType.FLAG_RAISED,
+            Actor.POLICY,
+            f"counted security DENY {count} (POL-01): a call to a tool that does not exist",
+            FlagRaisedData(flag=flag, rule_id="POL-01").model_dump(mode="json"),
+        )
+        if not persisted:
+            text = "Not executed: the audit trail is unavailable."
+            return outcome(CallStatus.STOPPED, text, Outcome.ERROR)
+        return outcome(
+            CallStatus.DENIED, f"DENIED by POL-01: {rules.SHORT_REASONS['POL-01']}", None
+        )
+
     def _model_call(
         self, ctx: RunContext, call: ModelToolCall, *, may_execute: bool
     ) -> ToolCallOutcome:
         try:
             tool_name = ToolName(call.name)
+        except ValueError:
+            return self._unknown_tool(ctx, call)
+        try:
             arguments = dict(call.arguments)
             request = GateRequest(
                 run_id=ctx.run_id,
@@ -751,9 +798,9 @@ class ToolGate:
                 tool_use_id=call.tool_use_id,
             )
         except (ValueError, TypeError, ValidationError):
-            # A call the contract cannot represent (an unknown tool name, arguments that are not
-            # a JSON object): it cannot be logged as a request, so the run stops (fail closed).
-            return self._unlogged(call, "Not executed: unknown tool or malformed call.")
+            # A known tool whose call the contract cannot represent (arguments that are not a
+            # JSON object): it cannot be logged as a request, so the run stops (fail closed).
+            return self._unlogged(call, "Not executed: malformed call.")
 
         def blocked(block: _Block) -> ToolCallOutcome:
             return ToolCallOutcome(
@@ -873,13 +920,14 @@ class ToolGate:
         except ValidationError as exc:
             step.refused_input = f"Invalid arguments: {_validation_summary(exc)}"
             step.note = "input schema invalid: returned as a recoverable error, not executed"
-        # The sandbox's view of the run: live container (POL-02) and Docker (POL-23).
+        # The sandbox state (POL-23): Docker ready for run_tests; no live or unknown container
+        # of this run for the file tools (04 POL-02 text; ERROR, never counted: 14 L208 (5)).
         if tool_name in rules.FILE_TOOLS or tool_name is ToolName.RUN_TESTS:
             report, error = self._health(ctx.run_id)
             if tool_name is ToolName.RUN_TESTS or report is None:
                 outcomes.append(rules.pol23_sandbox(report, error))
             if tool_name in rules.FILE_TOOLS and report is not None:
-                outcomes.append(rules.pol02_container(report))
+                outcomes.append(rules.pol23_container(report))
         if most_severe(o.outcome for o in outcomes) is not Decision.ALLOW or step.args is None:
             return step
         if tool_name is ToolName.RUN_TESTS:
