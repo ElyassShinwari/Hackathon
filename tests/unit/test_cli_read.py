@@ -300,14 +300,15 @@ def test_trace_show_missing_file_and_symlink(project, tmp_path, monkeypatch) -> 
 def test_verify_is_a_thin_call_and_returns_its_code(project, monkeypatch) -> None:
     calls: list = []
 
-    def verify(settings, run_id, *, system):
-        calls.append((run_id, system))
+    def verify(settings, run_id, *, system, no_key=False):
+        calls.append((run_id, system, no_key))
         return 1
 
     fake(monkeypatch, "verify_trace", verify)
     assert runner.invoke(cli.app, ["trace", "verify", ULID]).exit_code == 1
     assert runner.invoke(cli.app, ["trace", "verify", "--system"]).exit_code == 1
-    assert calls == [(ULID, False), (None, True)]
+    assert runner.invoke(cli.app, ["trace", "verify", ULID, "--no-key"]).exit_code == 1
+    assert calls == [(ULID, False, False), (None, True, False), (ULID, False, True)]
 
 
 def test_replay_is_a_thin_call(project, tmp_path, monkeypatch) -> None:
