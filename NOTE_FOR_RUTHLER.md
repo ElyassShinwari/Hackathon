@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 18:23 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-27 18:50 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -101,7 +101,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-06b-1 | Host-git runner `sentinel/hostgit.py` (14 L124, L152), T+0.5 | Person 1 (D18) | claimed 18:23 UTC, branch `p1/P2-06b-1` |
 | P2-06b | Repo tools (part 2) | Person 1 (D18) | planned |
 | P2-06c | Write-policy pack | Person 1 | planned |
-| P2-07 | Fixture repo + S01 seeder | Person 1 (D18) | claimed 18:23 UTC, branch `p1/P2-07` |
+| P2-07 | Fixture repo + S01 seeder | Person 1 (D18) | merged `7e5659f` (CI run 46049766575 green; 80-test base suite, S01 regression fails at the bug commit) |
 | P2-08 | Orchestrator | Person 1 | planned |
 | P2-09 | Local forge | Person 1 (D18) | planned |
 | P2-10 | CLI v1 | Person 1 (D18) | planned |
