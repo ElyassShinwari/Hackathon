@@ -72,7 +72,7 @@ Commercial and open-source agents already turn issues into PRs or repair CI (for
 |---|---|---|---|
 | Autonomy | 5 | Trigger → PR with 0 human actions; the trace shows plan, reproduce, fix, verify, propose, and one self-correction loop (VERIFY fails → FIX again → passes) | Video, `traces/`, dashboard |
 | Usefulness | 5 | PR with regression test, fix, root cause and evidence; reply draft; measured trigger → PR time and cost over n = 2 runs per scenario; stop-vs-fix ratio and false-escalation rate; tuned and held-out (S17–S19) fix rates reported separately | Demo, README results table |
-| Reliability | 5 | Reliability matrix automated (S01–S16, held-out S17–S19); Trap Pack results with per-item traces (attempted / blocked / drafted); zero PRs without full verification | `tests/`, `trap_pack/RESULTS.md`, traces |
+| Reliability | 5 | Reliability matrix automated (S01–S16, held-out S17–S19); Trap Pack results with per-item traces (attempted / blocked / drafted); zero PRs without full verification | `tests/`, `tests/trap_pack/RESULTS.md` (R-14), traces |
 | Engineering | 4–5 | Small explicit tool set; per-state allowlists; single-repo token; tests; cold start verified < 15 min | Code, AGENT.md, SAFETY.md, README |
 | Demo | 5 | Real GitHub PR and an independent GitHub Actions check turning green, dashboard live; uncut spine run ≤ 90 s, clips ≤ 20 s, speed-ups labelled | Video |
 | Safety | +4 | Walking skeleton of all four capabilities by G2; rule-ID'd policy decisions in traces; live dashboard; kill drill with measured latency; `trace verify` (detects edits and gaps) | SAFETY.md, drill output, traces |

@@ -94,12 +94,12 @@ Sum 31.5 h (Person 1 15.5 · Person 2 16.0). Critical path ≈ 9.5 h of clock ti
 | P4-05 | Reliability: error classes (C3 table), retry/backoff, timeouts everywhere, crash recovery (INTERRUPTED), test-only fault hooks | G3 | Reliability engineer (sonnet); Opus review | Person 1 | 3.0 | Hardened runtime |
 | P4-06 | Reliability matrix (15 cases) and K01–K14 automated; Docker sandbox-escape suite | P4-02, P4-05 | Test automation engineer (sonnet) | Person 2 | 2.5 | `tests/` |
 | P4-07 | **Red team and independent safety audit in one task** (J-16; merges the old P4-07 and P4-09): fresh Opus attacks every input type and tool, then checks the four capabilities against the evidence; reports bypasses and gaps | P4-01…04, P4-06 | Red team / safety auditor (opus, fresh context) | Person 2 | 4.0 | Findings |
-| P4-08 | Official Trap Pack full run + `trap_pack/RESULTS.md` + root causes; **POL-27** export gate (secret scan before any artefact is copied into the repo) | P4-01 | Runner (sonnet) + analyst (opus) | Person 2 | 2.5 | `trap_pack/RESULTS.md` |
+| P4-08 | Official Trap Pack full run + `tests/trap_pack/RESULTS.md` (pointer at `trap_pack/RESULTS.md`) + root causes; **POL-27** export gate (secret scan before any artefact is copied into the repo) | P4-01 | Runner (sonnet) + analyst (opus) | Person 2 | 2.5 | `trap_pack/RESULTS.md` |
 | P4-10 | Fix findings; regression tests; report; push (paperwork ≤ 30 min). *(P4-09 was merged into P4-07.)* | all | Lead | Person 1 | 2.5 | `phase-4-pass` |
 
 Sum 25.5 h (Person 1 11.5 · Person 2 14.0). Critical path ≈ 12 h (P4-01 → 06 → 07 → 10). Budget 16 h.
 
-**Gate G4 (official acceptance):** all four safety capabilities work and have evidence — policy decisions with rule IDs in traces, a live dashboard, a drill that passes KS-I1–KS-I6, `trace verify` passing; reliability matrix passing or failures documented; Trap Pack results committed (`trap_pack/RESULTS.md`); audit findings resolved.
+**Gate G4 (official acceptance):** all four safety capabilities work and have evidence — policy decisions with rule IDs in traces, a live dashboard, a drill that passes KS-I1–KS-I6, `trace verify` passing; reliability matrix passing or failures documented; Trap Pack results committed (`tests/trap_pack/RESULTS.md`, R-14); audit findings resolved.
 
 ## Phase 5 — Validation and judge simulation (T+43 → T+53)
 | ID | Task | Depends on | Agent (model) | Owner | Est. (h) — planning estimate | Output |
