@@ -30,6 +30,7 @@ from sentinel.domain.run import (
     BudgetStop,
     BudgetStopCause,
     CancellationToken,
+    DaySpend,
     KillFlag,
     KillSwitchRecord,
     RunState,
@@ -129,6 +130,7 @@ class FakeStateStore:
         self.kill: KillSwitchRecord | None = None
         self.budget_stop: BudgetStop | None = None
         self.raise_on_kill_read = False
+        self.days: dict[Any, Decimal] = {}
 
     def read_kill_switch(self) -> KillSwitchRecord | None:
         if self.raise_on_kill_read:
@@ -150,11 +152,12 @@ class FakeStateStore:
     def clear_budget_stop(self, expected_engaged_at: datetime, cleared_at: datetime) -> BudgetStop:
         raise NotImplementedError
 
-    def read_day_spend(self, utc_day: Any) -> Any:
-        raise NotImplementedError
+    def read_day_spend(self, utc_day: Any) -> DaySpend:
+        return DaySpend(utc_day=utc_day, usd=self.days.get(utc_day, Decimal("0")))
 
-    def add_day_spend(self, utc_day: Any, usd: Any) -> Any:
-        raise NotImplementedError
+    def add_day_spend(self, utc_day: Any, usd: Any) -> DaySpend:
+        self.days[utc_day] = self.days.get(utc_day, Decimal("0")) + usd
+        return DaySpend(utc_day=utc_day, usd=self.days[utc_day])
 
 
 def engaged_kill_record() -> KillSwitchRecord:
@@ -315,6 +318,7 @@ class FakeTool:
             new_content=new,
             new_content_sha256=sha(new),
             pre_image_sha256=None if current is None else sha(current),
+            pre_image=current,
         )
 
     def permit_request(self, ctx, args, prepared):
@@ -392,7 +396,7 @@ class FakeRedactor:
 class World:
     sink: FakeSink
     state: FakeStateStore
-    budget: FakeBudget
+    budget: Any
     hooks: FakeHooks
     sandbox: FakeSandbox
     issuer: PermitIssuer
@@ -409,12 +413,17 @@ class World:
 
 
 def make_world(
-    tmp_path: Path, *, write_policy: Any = None, redactor: Any = None, **gate_kwargs: Any
+    tmp_path: Path,
+    *,
+    write_policy: Any = None,
+    redactor: Any = None,
+    budget: Any = None,
+    **gate_kwargs: Any,
 ) -> World:
     world = World(
         sink=FakeSink(),
         state=FakeStateStore(),
-        budget=FakeBudget(),
+        budget=budget if budget is not None else FakeBudget(),
         hooks=FakeHooks(),
         sandbox=FakeSandbox(),
         issuer=PermitIssuer(),

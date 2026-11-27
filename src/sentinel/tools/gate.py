@@ -936,7 +936,13 @@ class ToolGate:
             not isinstance(prepared, PreparedWrite)
             or rules.normalise_path(prepared.path) != rules.normalise_path(str(path))
             or sha256_hex(prepared.new_content.encode("utf-8")) != prepared.new_content_sha256
+            or (
+                prepared.pre_image is not None
+                and sha256_hex(prepared.pre_image.encode("utf-8")) != prepared.pre_image_sha256
+            )
         ):
+            # What the rules check must be exactly what is written and what it replaces (L19,
+            # L205); a tool that disagrees with itself is a bug: the run ends ERROR.
             step.outcomes.append(
                 rules.rule_outcome(
                     "POL-04",
@@ -954,7 +960,6 @@ class ToolGate:
             args,
             prepared,
             created_by_run=previous is not None,
-            previous_content=previous,
         )
         step.outcomes.extend(outcomes)
         step.prepared = prepared

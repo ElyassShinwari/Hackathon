@@ -20,7 +20,6 @@ L32, L57, L62, L63; 14 L133, L159, L160, L189.
 
 from __future__ import annotations
 
-import hashlib
 import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -62,8 +61,6 @@ COUNTABLE_IF_MODEL_VALUE: Final = frozenset(
 )
 #: The write rules every write is checked against before it lands (REG §7a P1; L32).
 WRITE_RULES_REQUIRED: Final = ("POL-06", "POL-07", "POL-08", "POL-09")
-#: How many occurrences of an edit's new text are tried to rebuild the pre-image.
-_MAX_PRE_IMAGE_CANDIDATES: Final = 64
 _FULL_REASON_MAX: Final = 4000
 
 
@@ -80,8 +77,8 @@ class WriteCheck:
     #: The normalised worktree-relative path (L24).
     path: str
     prepared: PreparedWrite
-    #: The text the new content was built from, when known: None for a new file, or when the
-    #: pre-image of an edit could not be rebuilt from the prepared content.
+    #: The text the new content was built from (`PreparedWrite.pre_image`, L205); None for a new
+    #: file. Never logged and never sent to the model.
     pre_image: str | None
     #: For `edit_source`: the replaced and the replacing text; None for `write_new_test`.
     old_text: str | None
@@ -106,14 +103,19 @@ class ChangeSetWritePolicy:
 
     One `ChangeSet` per run against the base revision: at gate step 5 the candidate (the change
     set as it would be after this write) is checked; it is kept only once the write has landed,
-    as P2-06c's `ChangeSet` asks. The first write to a path records its pre-image as the base;
-    a pre-image the gate could not rebuild counts as a new file, which only makes POL-08 and
-    POL-09 stricter. POL-08 counts every changed path (P2-06c's strictest default)."""
+    as P2-06c's `ChangeSet` asks. The first write to a path records its pre-image
+    (`PreparedWrite.pre_image`, L205) as the base. POL-08 counts every changed path (P2-06c's
+    strictest default; P2-08 may scope it to the evidence paths later, L66)."""
 
     def __init__(self, limits: DiffLimits = DEFAULT_LIMITS) -> None:
         self._limits = limits
         self._lock = threading.Lock()
         self._runs: dict[str, ChangeSet] = {}
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> ChangeSetWritePolicy:
+        """POL-08 limits from `policy.diff_max_files` and `diff_max_changed_lines` (L24)."""
+        return cls(DiffLimits.from_settings(settings))
 
     def _candidate(self, check: WriteCheck) -> ChangeSet:
         with self._lock:
@@ -194,27 +196,6 @@ def decide(
     )
 
 
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def rebuild_edit_pre_image(prepared: PreparedWrite, old_text: str, new_text: str) -> str | None:
-    """The pre-image of an `edit_source` write, rebuilt from the prepared content: the one
-    occurrence of `new_text` whose swap back to `old_text` hashes to the prepared pre-image
-    hash. None when no candidate matches within the cap."""
-    content = prepared.new_content
-    start = 0
-    for _ in range(_MAX_PRE_IMAGE_CANDIDATES):
-        index = content.find(new_text, start)
-        if index < 0:
-            return None
-        candidate = content[:index] + old_text + content[index + len(new_text) :]
-        if _sha256_text(candidate) == prepared.pre_image_sha256:
-            return candidate
-        start = index + 1
-    return None
-
-
 class PolicyEngine:
     """Step 5 of the gate for model tools and code-started actions (13 §4 P2-06a item 4)."""
 
@@ -282,36 +263,25 @@ class PolicyEngine:
         prepared: PreparedWrite,
         *,
         created_by_run: bool,
-        previous_content: str | None,
     ) -> tuple[list[RuleOutcome], WriteCheck]:
         """The would-be content rules of a write (L19): POL-04's prepared part (REG Q7;
-        14 L133), POL-05's skip markers, then the write-policy pack (POL-06...09)."""
+        14 L133), POL-05's skip markers, then the write-policy pack (POL-06...09). The
+        pre-image is the text `prepare` built the content from (L205); the gate has checked it
+        against its hash. It is never logged and never sent to the model."""
         norm = rules.normalise_path(prepared.path) or prepared.path
         old_text = new_text = None
-        pre_image: str | None
         if tool is ToolName.EDIT_SOURCE and isinstance(args, EditSourceInput):
             old_text, new_text = args.old_text, args.new_text
-            pre_image = (
-                rebuild_edit_pre_image(prepared, old_text, new_text)
-                if prepared.pre_image_sha256 is not None
-                else None
-            )
-        else:
-            pre_image = previous_content if prepared.pre_image_sha256 is not None else None
         outcomes = [
-            rules.pol04_prepared_write(tool, norm, prepared.pre_image_sha256, created_by_run)
+            rules.pol04_prepared_write(tool, norm, prepared.pre_image_sha256, created_by_run),
+            rules.pol05_skip_markers(prepared.new_content, prepared.pre_image),
         ]
-        if pre_image is None and old_text is not None and new_text is not None:
-            # The pre-image could not be rebuilt: check what the replacement itself adds.
-            outcomes.append(rules.pol05_skip_markers(new_text, old_text))
-        else:
-            outcomes.append(rules.pol05_skip_markers(prepared.new_content, pre_image))
         check = WriteCheck(
             ctx=ctx,
             action=tool,
             path=norm,
             prepared=prepared,
-            pre_image=pre_image,
+            pre_image=prepared.pre_image,
             old_text=old_text,
             new_text=new_text,
         )

@@ -82,6 +82,9 @@ def test_normalise_path(path, expected) -> None:
         ".git/config",
         "sub/.GIT/HEAD",
         "credentials/notes.txt",
+        "cfg\\.env",  # backslash as a separator (P2-06c's matcher form)
+        ".ｅｎｖ",  # full-width letters fold to `.env` under NFKC
+        ".env.",  # trailing dot stripped
     ],
 )
 def test_pol03_secret_paths(path) -> None:

@@ -16,10 +16,12 @@ from decimal import Decimal
 import pytest
 from gate_fakes import (
     RUN_ID,
+    FakeStateStore,
     ctx,
     engaged_budget_stop,
     engaged_kill_record,
     make_world,
+    sha,
 )
 
 from sentinel.domain.actions import CodeAction, ToolName
@@ -35,7 +37,8 @@ from sentinel.domain.sandbox import (
     SandboxRunRequest,
     SandboxRunResult,
 )
-from sentinel.domain.tools import FactKind, ResultClass, ToolFact, ToolResult
+from sentinel.domain.tools import FactKind, PreparedWrite, ResultClass, ToolFact, ToolResult
+from sentinel.llm.budget import SpendLedger
 from sentinel.tools.gate import CallStatus, GateUsageError, ModelToolCall, cap_text
 
 READ = ModelToolCall("repo_read", {"path": "roombook/reservations.py"}, "tu_1")
@@ -632,3 +635,86 @@ def test_budget_limits_apply_to_the_actions_that_consume_them(tmp_path) -> None:
     assert outcome.end_run is Outcome.BUDGET_EXHAUSTED
     turn = world.gate.run_model_turn(ctx(), [READ])
     assert turn.end_run is Outcome.BUDGET_EXHAUSTED
+
+
+# --- The budget step with P2-04's real ledger (POL-16; BUD-01 gate part; L33, L35, L36) ---------
+
+
+def _real_ledger(tmp_path, store):
+    return SpendLedger(
+        state_store=store,
+        lifetime_cap_usd=Decimal("120"),
+        host_day_cap_usd=Decimal("40"),
+        host_state_dir=tmp_path / "host-state",  # test-owned, never the real record (L194)
+        host_cache_dir=tmp_path / "host-cache",
+    )
+
+
+def test_budget_step_reserves_through_the_real_ledger(tmp_path) -> None:
+    store = FakeStateStore()
+    ledger = _real_ledger(tmp_path, store)
+    world = make_world(tmp_path, budget=ledger)
+    world.state = store  # the gate and the ledger read the same persisted stops
+    ledger.register_run(RUN_ID, run_usd=Decimal("0.10"), day_usd=Decimal("1"))
+    first = world.gate.admit_model_attempt(_attempt(worst_case_usd=Decimal("0.06")))
+    assert first.decision.decision is Decision.ALLOW and first.reservation is not None
+    assert ledger.run_reserved(RUN_ID) == Decimal("0.06")
+    # A second worst case would cross the run cap while the first is open: refused.
+    second = world.gate.admit_model_attempt(_attempt(attempt=2, worst_case_usd=Decimal("0.06")))
+    assert second.decision.decision is Decision.BUDGET_EXHAUSTED and second.reservation is None
+    assert "run_usd" in second.decision.full_reason
+    # Settled at actual usage, the room comes back (L33).
+    ledger.settle(first.reservation, Decimal("0.01"))
+    third = world.gate.admit_model_attempt(_attempt(attempt=3, worst_case_usd=Decimal("0.06")))
+    assert third.decision.decision is Decision.ALLOW
+    assert ledger.run_settled(RUN_ID) == Decimal("0.01")
+
+
+def test_kill_recheck_releases_the_real_reservation(tmp_path) -> None:
+    store = FakeStateStore()
+    ledger = _real_ledger(tmp_path, store)
+    world = make_world(tmp_path, budget=ledger)
+    ledger.register_run(RUN_ID, run_usd=Decimal("0.10"), day_usd=Decimal("1"))
+
+    def engage_on_decision(draft):
+        if draft.type is EventType.POLICY_DECISION:
+            world.kill_flag.engage()
+
+    world.sink.on_write = engage_on_decision
+    admission = world.gate.admit_model_attempt(_attempt(worst_case_usd=Decimal("0.06")))
+    assert admission.reservation is None and admission.decision.stage.value == "kill_recheck"
+    assert ledger.run_reserved(RUN_ID) == Decimal("0")  # released: the request was never sent
+
+
+def test_unregistered_run_cannot_reserve(tmp_path) -> None:
+    """P2-04's ledger refuses a run that was not registered (fail closed)."""
+    world = make_world(tmp_path, budget=_real_ledger(tmp_path, FakeStateStore()))
+    admission = world.gate.admit_model_attempt(_attempt())
+    assert admission.decision.decision is Decision.BUDGET_EXHAUSTED
+    assert admission.reservation is None
+
+
+# --- L205: the pre-image must match its hash ---------------------------------------------------
+
+
+def test_pre_image_that_does_not_match_its_hash_fails_closed(tmp_path) -> None:
+    world = make_world(tmp_path)
+    tool = world.tools[ToolName.EDIT_SOURCE]
+    real_prepare = tool.prepare
+
+    def lying_prepare(ctx_, args):
+        prepared = real_prepare(ctx_, args)
+        return PreparedWrite(
+            path=prepared.path,
+            new_content=prepared.new_content,
+            new_content_sha256=prepared.new_content_sha256,
+            pre_image_sha256=sha("something else"),
+            pre_image=prepared.pre_image,
+        )
+
+    tool.prepare = lying_prepare
+    args = {"path": "roombook/reservations.py", "old_text": ">", "new_text": ">="}
+    turn = world.gate.run_model_turn(ctx(RunState.FIXING), [ModelToolCall("edit_source", args)])
+    assert turn.end_run is Outcome.ERROR
+    assert world.files["roombook/reservations.py"].count(">=") == 0
+    assert tool.calls == []

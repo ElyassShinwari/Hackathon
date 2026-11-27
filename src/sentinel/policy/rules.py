@@ -33,6 +33,7 @@ from sentinel.domain.policy import Decision, RuleOutcome
 from sentinel.domain.run import RunState
 from sentinel.domain.sandbox import HealthReport
 from sentinel.domain.tools import READ_WORK_ITEM_PARTS, STATE_TOOLS
+from sentinel.policy.write_rules import normalise_path as _match_form
 
 __all__ = [
     "FILE_TOOLS",
@@ -179,29 +180,45 @@ def _glob_any(name: str, globs: Iterable[str]) -> bool:
     return any(fnmatch.fnmatchcase(folded, glob) for glob in globs)
 
 
+def _component_forms(path: str) -> tuple[list[str], list[str]]:
+    """The two case-folded matcher forms of a path (L24): its raw components, and the form of
+    P2-06c's `write_rules.normalise_path` (NFKC, backslashes as separators, `..` resolved,
+    trailing dots and spaces stripped), so every policy rule normalises alike. A deny list
+    matches when either form matches: stricter, never looser."""
+    raw = [c.casefold() for c in _components(path)]
+    normalised = [c for c in _match_form(path).split("/") if c]
+    return raw, normalised
+
+
 def is_secret_path(path: str) -> bool:
     """04 POL-03: any component matches a secret-like glob or is `.git` (case-insensitive)."""
-    for component in _components(path):
-        if component.casefold() in SECRET_DIR_NAMES or _glob_any(component, SECRET_PATH_GLOBS):
-            return True
+    for components in _component_forms(path):
+        for component in components:
+            if component in SECRET_DIR_NAMES or _glob_any(component, SECRET_PATH_GLOBS):
+                return True
     return False
+
+
+def _is_test_components(components: list[str], test_dir_parts: list[str]) -> bool:
+    if not components:
+        return False
+    if any(d in TEST_DIR_NAMES for d in components[:-1]):
+        return True
+    if test_dir_parts and components[: len(test_dir_parts)] == test_dir_parts:
+        return True
+    name = components[-1]
+    return _glob_any(name, TEST_FILE_GLOBS) or name in TEST_CONFIG_FILES
 
 
 def is_test_path(path: str, test_dir: str = "tests") -> bool:
     """13 §2 L24 test paths, case-insensitive: under a `tests/` directory or the configured test
     directory, a `test_*.py` or `*_test.py` file, `conftest.py`, or a test configuration file."""
-    components = _components(path)
-    if not components:
-        return False
-    folded = [c.casefold() for c in components]
-    directories = folded[:-1]
-    if any(d in TEST_DIR_NAMES for d in directories):
-        return True
-    test_dir_parts = [c.casefold() for c in _components(test_dir)]
-    if test_dir_parts and folded[: len(test_dir_parts)] == test_dir_parts:
-        return True
-    name = components[-1]
-    return _glob_any(name, TEST_FILE_GLOBS) or name.casefold() in TEST_CONFIG_FILES
+    dir_forms = _component_forms(test_dir)
+    return any(
+        _is_test_components(components, dir_parts)
+        for components in _component_forms(path)
+        for dir_parts in dir_forms
+    )
 
 
 def is_new_test_target(path: str, test_dir: str) -> bool:
