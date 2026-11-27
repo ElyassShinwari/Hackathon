@@ -14,6 +14,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -773,10 +774,25 @@ def test_output_bound_kills_the_call(runner: HostGit, repo: Repo) -> None:
         runner.cat_file_batch(repo.git_dir, [blob], max_output=100)
 
 
-def test_timeout_kills_the_call(runner: HostGit, repo: Repo, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setattr(runner, "_timeout_s", 1e-6)
+def test_timeout_kills_the_call(tmp_path: Path, repo: Repo) -> None:
+    # Deterministic: a stand-in git that answers `--version` and then hangs, so the call must hit
+    # the timeout. (A real git with a 1 us timeout races: if git exits before `wait` starts, no
+    # timeout fires, which is correct behaviour but made the old test flaky under load.)
+    sleep = shutil.which("sleep")
+    assert sleep is not None
+    fake = tmp_path / "hanging-git"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do [ "$a" = "--version" ] && { echo "git version 2.53.0"; exit 0; }; done\n'
+        f"exec {sleep} 30\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o700)
+    hanging = HostGit(tmp_path / "hang-state", git_path=str(fake), timeout_s=0.3)
+    started = time.monotonic()
     with pytest.raises(GitTimeout):
-        runner.log(repo.git_dir, repo.c2, max_count=1)
+        hanging.log(repo.git_dir, repo.c2, max_count=1)
+    assert time.monotonic() - started < 10, "the hanging child was not killed promptly"
 
 
 def test_read_file_at_tree_refuses_non_regular_entries(runner: HostGit, repo: Repo) -> None:
