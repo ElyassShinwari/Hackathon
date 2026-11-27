@@ -1,0 +1,48 @@
+# Review of kit 14, briefs B and D (P2-03, P2-09, P2-10, P2-17, P2-18; P2-07, P2-20)
+
+- **Reviewer:** a fresh Opus 5.5 agent, read-only, given the documents and not the authors' reasoning; 2026-11-26 23:54 → 2026-11-27 00:15 UTC (1,298 s, 402,191 tokens, 50 tool calls, as reported by Claude Code).
+- **Verdict (condensed):** not dispatchable as written; dispatchable once the fixes below are made. 11 high, 18 medium, 11 low. Main cause: the briefs still carry their own provisional answers to open questions that 14 §2 later decided differently, and agents read briefs, not indexes (K2-F1). No fabrication; replay, forge permits and `doctor`'s secret handling were found compliant.
+- **Resolution:** the lead's new decisions L140–L149 (14 §2), then each brief patched to the resolution column by a separate agent, then a re-check by this reviewer.
+
+| ID | Sev | Where | Finding (condensed) | Resolution (apply in the brief) |
+|---|---|---|---|---|
+| K2-F1 | high | B and D open-question sections | Briefs say "follow the safest option until answered"; §2 reversed several (L78, L81, L82, L84/L124, L90, L92/L125, L94, L95, L99, L102). | L149: write every applicable 14 §2 decision into the items; reduce each OQ to "Answered by <ID>: <one line>"; add 14 §2 L69–L149 to every Read-first list. |
+| K2-F2 | high | P2-03 | An "unchained" placeholder writer; P2-03 does not own `audit/chain.py`. | P2-03 owns `audit/chain.py`: hash = HMAC-SHA-256(key from the settings object, prev_hash ‖ canonical JSON of every field except `hash`); first prev_hash = HMAC(key, fixed label ‖ trace ID); no key or a key under 32 bytes → the writer does not construct; no unchained or placeholder chain anywhere, tests included; canonical-JSON vectors are fixed byte strings with no key; HMAC tests use a key generated at runtime (never a literal). New tests: no key → no writer; every stored hash recomputes with stdlib `hmac`. Read first adds L34, L82. |
+| K2-F3 | high | P2-17 | Owns `audit/chain.py`; checks "unchained wiring". | P2-17 owns `audit/verify.py` and its tests only; reuses P2-03's chain and vectors and edits neither; its test (i) moves to P2-03; the unchained-wiring check is deleted. |
+| K2-F4 | high | P2-17 exit rule | No special case for FIXED runs. | L90: if the trace's `run.outcome` is FIXED, an ABSENT PR-record anchor exits 1; new test: a FIXED trace with no PR record exits 1. |
+| K2-F5 | high | P2-09 | Builds its own git runner without L131. | L124: P2-09 builds no git runner and adds no git flags; every host git call goes through `sentinel.hostgit`; depends on P2-02, and on P2-06b-1 for merge; new test: `forge/` starts no git process except through `sentinel.hostgit`. |
+| K2-F6 | high | P2-07 seeder | Writes a bare repo under `mirrors/`; run-time code reads seeder output. | L125, L92: the seeder writes the source repository at `.sentinel/sources/<repo_id>/`, never under `mirrors/`; prints the `[repos.<repo_id>]` entry in the P2-02 shape with the source path; nothing reads seeder output at run time; the lead adds the entry at merge (L25). Tests and item 8 commands point at the source repository. |
+| K2-F7 | high | P2-07 S01 report | December facts from the old 10. | `report.txt` is the plain-text part of the S01 email exactly as the corrected 10 on `main` gives it (November dates, the "On Saturday" body, the quoted thread, the signature, a footer with no request). |
+| K2-F8 | high | P2-07 library rules | Pricing tests derive nights from dates, so the S08 bug commit cannot leave the suite green. | Write 10's three rules: the date-to-nights helper has no existing test and every pricing test passes an explicit night count or subtotal; `reservations` rejects zero nights by comparing dates, not via the helper; time-dependent functions take the time as an argument. New test (n): throwaway local versions of the S02, S03, S04, S08, S09 and S13 bugs (never committed, never described in fixture text) each leave the base suite green; output in the PR. |
+| K2-F9 | high | P2-20 hash file | Covers only `S1x/` files. | L144. |
+| K2-F10 | high | P2-20 isolation | No mechanism. | L146. |
+| K2-F11 | high | P2-10 `doctor` | Does not build the sandbox image. | L118: `doctor` builds the image through P2-05's builder (the one networked step), prints the image ID, and reports level `none` with a reason if the build fails; test with a fake builder: called once by `doctor`, never imported by the run path. |
+| K2-F12 | medium | P2-10, P2-17, P2-18 | P2-17 and P2-18 edit `cli.py`. | L81. |
+| K2-F13 | medium | merge order | Contradicts L79. | L147. |
+| K2-F14 | medium | P2-03, P2-10 | A loose "store API"; `rearm` names no interface. | L78: P2-03 implements StateStore and LedgerReader exactly and adds them to the contract suite; `status` and `rearm` use only these and the event writer; no SQL in `cli.py`. |
+| K2-F15 | medium | P2-10 `ingest` | Seam between run ID, first event and kill thread unclear; no SIGINT test. | L140; new P2-10 test against fakes: `ingest` calls `create_run`, prints the ID, calls `killswitch.arm()` before `start_run`. |
+| K2-F16 | medium | P2-10 `rearm` | L87 only in the OQ section; untested. | L87 in the item text; new test: with stdin not a terminal, `rearm` and `rearm --budget` change nothing and exit non-zero; no option skips the confirmation; `scope` and `rearmed_by` asserted. |
+| K2-F17 | medium | P2-10 `serve` | Host from config; prints a one-time code. | L104, L105: bind 127.0.0.1 from code; only the port from config; refuse any other configured host; print only the URL; test: `localhost`, `0.0.0.0` and `::1` are refused. |
+| K2-F18 | medium | P2-09 | No permit consume. | L120: consume each permit through the P2-02 consume operation immediately before the effect; `forge/` keeps no used-set and compares no permit fields. |
+| K2-F19 | medium | P2-09 remote | Location and seeding undefined. | L141. |
+| K2-F20 | medium | P2-10 `doctor` | A temp file next to `.env` could leak the key on a crash. | Create `.env.tmp.<random>` (covered by the `.env.*` ignore rule) with O_CREAT and O_EXCL, mode 0600, removed on every failure path; test: a crash between write and rename leaves `git status --porcelain` empty; the manual drill runs in a temporary git repository with the project's `.gitignore`. |
+| K2-F21 | medium | event writer for CLI processes | No owner. | L142. |
+| K2-F22 | medium | P2-07 test locations | Default destination the data directory. | L143. |
+| K2-F23 | medium | owners and branches | "Person 2", `p2/` branches for tasks Person 1's session runs. | D18 and L69/L70: owner "Person 1's session (D18)"; branch `p1/<task-id>`, claimed on the board and pushed before dispatch; commits and PRs say D18; Person 1's session fixes the findings. P2-20 stays Ruthler's (`p2/P2-20`). |
+| K2-F24 | medium | D dispatch line | "Person 1 dispatches both under D15." | P2-07: Person 1's session at T+0.5. P2-20: Ruthler's session; Person 1's session only under L72, with a fresh agent, never opening the sealed files or the agent's transcript. |
+| K2-F25 | medium | P2-20 task pack | Brief needs more than L98/L102 allow. | L145. |
+| K2-F26 | medium | P2-20 task text | Omits item 5's agent rules and item 10; asks the agent for branch and commit. | Task text = items 1–4, the agent parts of item 5, and items 6–10; the dispatcher adds the branch name and commit hash. |
+| K2-F27 | medium | P2-20 file names | Free names could leak the bug. | Fixed names only: `S1x/spec.md`, `S1x/report.<ext>`, `S1x/bug.patch`, `S1x/reference/regression_test.ref`, `S1x/reference/fix.patch`; generator scripts outside the hashed folders. |
+| K2-F28 | medium | L96 | Listing touched base files names bug modules. | L144. |
+| K2-F29 | medium | estimates | P2-10 0.5 h too low; P2-03 now builds the chain. | L148. |
+| K2-F30 | low | P2-09 | Token rule not stated. | State "never a token in a URL, argv or git config" (T-10) and add contract tests on the built argv, the remote URL and the push clone's config. |
+| K2-F31 | low | P2-07 requests | Asks for settings already decided. | "Verify P2-01's settings (L94) and record the time-zone result (L95)." |
+| K2-F32 | low | P2-07 | `.env*` exception. | No exception: no `.env*` at any revision (10). |
+| K2-F33 | low | P2-20 path | Person 1's machine path. | L99: `../sentinel-heldout/`, fallback `~/sentinel-heldout/`. |
+| K2-F34 | low | P2-20 tuning rule | Wording assumes the dispatcher is not the tuner. | "Nobody who has read a sealed file tunes prompts; after held-out results are read, changes are made only for documented bugs." |
+| K2-F35 | low | P2-20 checklist | `[x]` on the agent's own claims. | The `[x]` covers only "hash file committed (commit)"; fixability is marked self-reported until P5-01 checks it. |
+| K2-F36 | low | P2-18 labels | "NOT CHECKED (no key)". | L88's exact strings `PROVENANCE UNKNOWN` and `CHAIN NOT CHECKED`, asserted in tests. |
+| K2-F37 | low | P2-03 head | Head anchored only at close. | Update the head in each event's SQLite transaction and mark it final at close (04 §9). |
+| K2-F38 | low | P2-10 ranges | "Ranges in the raw text"; files 15 and 16 on no branch. | Ranges index P2-02's canonical normalised text (15 L-G12); kits 15 and 16 are merged to `main` before kickoff. |
+| K2-F39 | low | P2-10 test (g) | K07 cannot be proven against fakes. | Test only the call shape against a fake; K07 is proven in P2-16's integration and in P2-11. |
+| K2-F40 | low | P2-07 checks | "letters"; weak grep. | "ASCII letters"; check with `git grep -w -i -e bug -e S01 $(git rev-list --all)` and `git log --all --format=%B | grep -w -i -e bug -e S01`; both must print nothing. |
