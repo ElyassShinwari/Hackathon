@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (C) 2026 Elyass Shinwari and Ruthler Louis -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SENTINEL login</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main class="login">
+<h1>SENTINEL</h1>
+<p>Enter the dashboard token (<code>sentinel doctor</code> creates it in <code>.env</code>).</p>
+<form method="post" action="/login" autocomplete="off">
+<label for="token">Dashboard token</label>
+<input id="token" name="token" type="password" required autofocus>
+<button type="submit">Log in</button>
+</form>
+</main>
+</body>
+</html>
