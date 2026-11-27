@@ -1,0 +1,813 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""The lead's configuration layer: one immutable `Settings` object for every component.
+
+Sources: 03 §10, §11; 13 §2 L6, L24, L25, L34, L40, L44, L45; 14 §2 L92, L104, L125, L126,
+L141, L155, L170, L181, L183, L194; 15 L-E8, L-F17; 16 L-I22. Only the lead edits this file and
+`sentinel.toml` (L25); other tasks request keys in their PR descriptions.
+
+Rules this module keeps:
+- `.env` is read from the project root, or from the absolute path in `SENTINEL_ENV_FILE`
+  (L-F17). Either file must be a regular file (not a symlink) owned by this user with mode
+  0600. Values are parsed with `dotenv_values()` from the bytes already read, without
+  interpolation, and never enter `os.environ` (L34). No secret is ever logged, printed or put
+  in an error message; secrets are exposed only as `SecretStr`.
+- `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_PROFILE` are ignored as
+  settings (L34). Their values, like every other `.env` value, are still offered to the
+  redactor through `Settings.redaction_values` (03 §11; 14 L142).
+- `sentinel.toml` is parsed with `tomllib` and fails closed: an unknown key, a wrong type or an
+  out-of-range value fails the load with a message that names the key (L25).
+- Fixed values stay in code: the 127.0.0.1 host (L104), the POL-24 threshold and counted rules
+  (L-E8), the lifetime cap (L194; lowerable, never raisable), the data-directory subpaths.
+
+Numbers marked "planning default" in `sentinel.toml` are initial settings, re-set from
+measurements and never reported as measured (16 L-I22).
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import pwd
+import stat
+import tempfile
+import tomllib
+from collections.abc import Mapping
+from decimal import Decimal
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
+from typing import Annotated, Any, Final, Literal, Self
+
+from dotenv import dotenv_values
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
+
+from sentinel.domain.common import (
+    INSTANCE_ID_FILE,
+    LIFETIME_CAP_USD,
+    POL24_COUNTED_RULES,
+    POL24_THRESHOLD,
+)
+from sentinel.domain.grammars import PROFILE_RE, REPO_ID_RE, matches
+from sentinel.domain.registry import RepoEntry, default_source
+
+__all__ = [
+    "CONFIG_FILE_NAME",
+    "ENV_FILE_NAME",
+    "ENV_FILE_VARIABLE",
+    "MONITOR_HOST",
+    "ConfigError",
+    "Settings",
+    "load_settings",
+]
+
+#: The committed configuration file, at the project root (03 §11).
+CONFIG_FILE_NAME: Final = "sentinel.toml"
+#: The secrets file, at the project root unless `SENTINEL_ENV_FILE` names another (L-F17).
+ENV_FILE_NAME: Final = ".env"
+#: Process-environment variable naming an absolute `.env` path (15 L-F17).
+ENV_FILE_VARIABLE: Final = "SENTINEL_ENV_FILE"
+#: The dashboard host, fixed in code; only the port is configurable (14 L104).
+MONITOR_HOST: Final = "127.0.0.1"
+#: The default data directory, relative to the project root (03 §10; 13 §2 L6).
+DEFAULT_DATA_DIR: Final = ".sentinel"
+
+#: `.env` keys that are settings. Everything else in `.env` is only offered to the redactor.
+_SECRET_KEYS: Final = {
+    "ANTHROPIC_API_KEY": "anthropic_api_key",
+    "GITHUB_TOKEN": "github_token",
+    "SENTINEL_DASHBOARD_TOKEN": "dashboard_token",
+    "SENTINEL_AUDIT_KEY": "audit_key",
+}
+#: Never read as settings (L34): the SDK would otherwise use another endpoint or credential.
+IGNORED_ENV_KEYS: Final = frozenset(
+    {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"}
+)
+#: A `.env` larger than this is refused unread; it holds four short values.
+_MAX_ENV_BYTES: Final = 64 * 1024
+
+#: Model IDs from 12 §1, without a date suffix. A scripted or unknown model never loads.
+ModelId = Literal["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+#: The one client-side fallback per model (13 §2 L41): Haiku → Sonnet; Sonnet ⇄ Opus.
+FALLBACK_OF: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "claude-haiku-5-5": "claude-sonnet-5-5",
+        "claude-sonnet-5-5": "claude-opus-5-5",
+        "claude-opus-5-5": "claude-sonnet-5-5",
+    }
+)
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+#: The P0 model roles (03 §7; 09 §3). Every profile sets each of them.
+ROLES: Final = ("triage", "reproducer", "fixer", "v6a", "v6b")
+#: The two profiles every configuration must define (03 §11; 13 §2 L44, L45).
+REQUIRED_PROFILES: Final = ("default", "judge")
+
+KIB: Final = 1024
+MIB: Final = 1024 * 1024
+
+
+class ConfigError(Exception):
+    """The configuration could not be loaded. The message names the file and key, never a
+    secret value."""
+
+
+def _to_usd(value: Any) -> Any:
+    # TOML gives int or float; floats go through their shortest repr so 1.50 is Decimal("1.5").
+    if isinstance(value, bool):
+        raise ValueError("a USD amount is a number")
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("a USD amount is a finite number")
+        return Decimal(repr(value))
+    if isinstance(value, Decimal):
+        return value
+    raise ValueError("a USD amount is a number")
+
+
+#: A positive USD amount, read from a TOML number.
+PositiveUsd = Annotated[Decimal, BeforeValidator(_to_usd), Field(gt=0)]
+#: Timeouts in seconds; no section allows more than 30 minutes.
+Seconds = Annotated[float, Field(gt=0, le=1800, allow_inf_nan=False)]
+
+
+class _Section(BaseModel):
+    """Closed, immutable and strict: unknown keys, wrong types and booleans-as-numbers fail."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, validate_default=True)
+
+
+# --- Models and profiles (03 §7, §11; 09 §3; 13 §2 L40-L45; 14 L194) --------------------------
+
+
+class RoleSettings(_Section):
+    """Per-role model call settings: model, fallback, effort, `max_tokens`, timeout (03 §11)."""
+
+    model: ModelId
+    #: Must be the L41 partner of `model`.
+    fallback: ModelId
+    effort: Effort
+    #: Thinking counts inside it (12 §1, §4). At most the 128K synchronous output limit.
+    max_tokens: int = Field(ge=1, le=128_000)
+    #: Per-attempt timeout (L40: 600 s, the SDK default). Every call streams (fixed in code).
+    timeout_s: Annotated[float, Field(gt=0, le=600, allow_inf_nan=False)]
+
+    @model_validator(mode="after")
+    def _fallback_pair(self) -> Self:
+        if self.fallback != FALLBACK_OF[self.model]:
+            raise ValueError(
+                f"fallback of {self.model} must be {FALLBACK_OF[self.model]} (13 §2 L41)"
+            )
+        return self
+
+
+class ProfileSettings(_Section):
+    """One profile: per-run and per-day USD caps and every P0 role. All keys are required."""
+
+    run_usd: PositiveUsd
+    day_usd: PositiveUsd
+    triage: RoleSettings
+    reproducer: RoleSettings
+    fixer: RoleSettings
+    v6a: RoleSettings
+    v6b: RoleSettings
+
+    @model_validator(mode="after")
+    def _caps_and_review(self) -> Self:
+        if self.run_usd > self.day_usd:
+            raise ValueError("run_usd must not exceed day_usd")
+        if self.day_usd > LIFETIME_CAP_USD:
+            # 14 L194: no profile cap may exceed the lifetime cap.
+            raise ValueError(f"day_usd must not exceed the ${LIFETIME_CAP_USD} lifetime cap")
+        if self.v6a.model != "claude-opus-5-5" or self.v6b.model != "claude-opus-5-5":
+            # 03 §7; 13 §2 L44: a cheaper model is never used where a safety review is needed.
+            raise ValueError("v6a and v6b use claude-opus-5-5 (03 §7; 13 §2 L44)")
+        return self
+
+    def role(self, name: str) -> RoleSettings:
+        if name not in ROLES:
+            raise ConfigError(f"unknown model role {name!r}; roles are {', '.join(ROLES)}")
+        return getattr(self, name)
+
+
+class BudgetSettings(_Section):
+    #: Host-wide lifetime cap (D19; 14 L194). Lower than $120 is accepted; higher fails load.
+    lifetime_usd: PositiveUsd = LIFETIME_CAP_USD
+
+    @field_validator("lifetime_usd")
+    @classmethod
+    def _not_above_cap(cls, value: Decimal) -> Decimal:
+        if value > LIFETIME_CAP_USD:
+            raise ValueError(
+                f"{value} is above the lifetime cap of ${LIFETIME_CAP_USD} (D19; 14 L194); "
+                "only a lower value is accepted"
+            )
+        return value
+
+
+class LlmSettings(_Section):
+    """Retry layer of the model client (03 §5; 13 §2 L37, L40). SDK `max_retries` stays 0."""
+
+    max_retries: int = Field(default=3, ge=0, le=3)
+    backoff_initial_s: Annotated[float, Field(gt=0, le=30, allow_inf_nan=False)] = 1.0
+    backoff_max_s: Annotated[float, Field(gt=0, le=300, allow_inf_nan=False)] = 30.0
+
+    @model_validator(mode="after")
+    def _order(self) -> Self:
+        if self.backoff_max_s < self.backoff_initial_s:
+            raise ValueError("backoff_max_s must not be below backoff_initial_s")
+        return self
+
+
+class LoopLimits(_Section):
+    """Bounded tool loop (03 §5; 09 §5, §6; REG Q4; 13 §4 P2-08 item 4)."""
+
+    reproduce_turns: int = Field(default=12, ge=1, le=40)
+    fix_turns: int = Field(default=20, ge=1, le=40)
+    #: N: reproduce attempts, each a fresh conversation.
+    reproduce_attempts: int = Field(default=2, ge=1, le=5)
+    #: K: fix attempts across FIXING ⇄ VERIFYING.
+    fix_attempts: int = Field(default=3, ge=1, le=5)
+    consecutive_tool_errors: int = Field(default=3, ge=1, le=10)
+    #: Re-prompts for a missing or schema-invalid `finish_state` (03 §5: at most 2).
+    finish_state_reprompts: int = Field(default=2, ge=0, le=2)
+    #: Guard rejections returned as `finish_state` results per attempt (03 §5: at most 2).
+    guard_rejections: int = Field(default=2, ge=0, le=2)
+
+
+class PolicySettings(_Section):
+    """Policy parameters. A configuration can only make a default stricter (13 §2 L24)."""
+
+    #: POL-08 (04 §4.2): at most 5 files and 120 changed lines; lower values only.
+    diff_max_files: int = Field(default=5, ge=1, le=5)
+    diff_max_changed_lines: int = Field(default=120, ge=1, le=120)
+    #: Shown, not configurable (15 L-E8): any value other than the code constant fails load.
+    pol24_threshold: int = POL24_THRESHOLD
+    pol24_counted_rules: tuple[str, ...] = tuple(sorted(POL24_COUNTED_RULES))
+
+    @field_validator("pol24_threshold")
+    @classmethod
+    def _fixed_threshold(cls, value: int) -> int:
+        if value != POL24_THRESHOLD:
+            raise ValueError(
+                f"the POL-24 threshold is the code constant {POL24_THRESHOLD} and is not "
+                "configurable (REG D14b; 15 L-E8)"
+            )
+        return value
+
+    @field_validator("pol24_counted_rules", mode="before")
+    @classmethod
+    def _fixed_rules(cls, value: Any) -> Any:
+        if not isinstance(value, (list, tuple)) or frozenset(value) != POL24_COUNTED_RULES:
+            raise ValueError(
+                "the POL-24 counted rules are a code constant and are not configurable "
+                "(REG D14b; 15 L-E8)"
+            )
+        return tuple(sorted(value))
+
+
+class SandboxSettings(_Section):
+    """Container limits and timeouts (03 §8; 14 L126; 16 L-I22; brief A P2-05 proposals).
+    The flags themselves are fixed in code (03 §8)."""
+
+    pids_limit: int = Field(default=256, ge=16, le=4096)
+    #: Swap is set equal to memory in code, so the limit is a real bound.
+    memory_mib: int = Field(default=1024, ge=128, le=16_384)
+    cpus: Annotated[float, Field(gt=0, le=16, allow_inf_nan=False)] = 1.0
+    tmp_tmpfs_mib: int = Field(default=256, ge=1, le=4096)
+    home_tmpfs_mib: int = Field(default=64, ge=1, le=4096)
+    #: `run_tests`, the V1 re-run and V2 (03 §6: 120 s).
+    targeted_timeout_s: Seconds = 120.0
+    #: V3, the full suite (L-I22: 300 s).
+    suite_timeout_s: Seconds = 300.0
+    #: V4, lint (L-I22: 120 s).
+    lint_timeout_s: Seconds = 120.0
+    #: Captured output per stream, head and tail (L128: memory bounds, cut at line breaks).
+    capture_head_bytes: int = Field(default=256 * KIB, ge=KIB, le=16 * MIB)
+    capture_tail_bytes: int = Field(default=256 * KIB, ge=KIB, le=16 * MIB)
+    docker_call_timeout_s: Annotated[float, Field(gt=0, le=120, allow_inf_nan=False)] = 10.0
+    container_start_timeout_s: Annotated[float, Field(gt=0, le=300, allow_inf_nan=False)] = 30.0
+    #: Root of the per-run worktrees (L126). Absent: the system temporary directory. Must be an
+    #: absolute path outside the data directory.
+    worktree_root: str | None = Field(default=None, min_length=1, max_length=4096)
+    keep_worktree_on_failure: bool = False
+    #: Cap on the bytes of one materialised tree (REG T-19).
+    max_tree_bytes: int = Field(default=64 * MIB, ge=MIB, le=1024 * MIB)
+
+
+class ToolSettings(_Section):
+    """Repository-tool caps and timeouts (03 §6; brief A P2-06b proposals). `run_tests` uses
+    `sandbox.targeted_timeout_s`."""
+
+    repo_read_max_lines: int = Field(default=400, ge=1, le=10_000)
+    repo_read_max_bytes: int = Field(default=256 * KIB, ge=KIB, le=16 * MIB)
+    repo_list_max_entries: int = Field(default=500, ge=1, le=10_000)
+    repo_search_max_hits: int = Field(default=100, ge=1, le=10_000)
+    repo_search_max_file_bytes: int = Field(default=MIB, ge=KIB, le=64 * MIB)
+    #: Commits per `git_history` list; `HEAD~N` itself stops at 50 (04 §4.4).
+    git_history_max_commits: int = Field(default=20, ge=1, le=50)
+    git_history_max_files: int = Field(default=50, ge=1, le=1000)
+    git_history_max_bytes: int = Field(default=256 * KIB, ge=KIB, le=16 * MIB)
+    write_max_bytes: int = Field(default=64 * KIB, ge=KIB, le=16 * MIB)
+    run_write_max_bytes: int = Field(default=256 * KIB, ge=KIB, le=64 * MIB)
+    read_work_item_timeout_s: Seconds = 5.0
+    repo_list_timeout_s: Seconds = 5.0
+    repo_read_timeout_s: Seconds = 5.0
+    repo_search_timeout_s: Seconds = 10.0
+    git_history_timeout_s: Seconds = 10.0
+    write_new_test_timeout_s: Seconds = 5.0
+    edit_source_timeout_s: Seconds = 5.0
+
+    @model_validator(mode="after")
+    def _write_caps(self) -> Self:
+        if self.write_max_bytes > self.run_write_max_bytes:
+            raise ValueError("write_max_bytes must not exceed run_write_max_bytes")
+        return self
+
+
+class HostGitSettings(_Section):
+    #: Per host-git call (L-I22: 30 s); the runner itself allows at most 600 s.
+    timeout_s: Annotated[float, Field(gt=0, le=600, allow_inf_nan=False)] = 30.0
+
+
+class ForgeSettings(_Section):
+    #: Phase 2 has the local forge only; the GitHub forge comes with P3-04 (03 §9, §11).
+    kind: Literal["local"] = "local"
+    #: Local push (L-I22: 60 s).
+    push_timeout_s: Seconds = 60.0
+
+
+class StorageSettings(_Section):
+    #: SQLite busy timeout (L-I22: 5 s). The kill thread keeps its fixed 200 ms (L29).
+    busy_timeout_s: Annotated[float, Field(gt=0, le=60, allow_inf_nan=False)] = 5.0
+    #: An event line above this is refused (fail closed); large payloads go to blobs.
+    max_event_bytes: int = Field(default=MIB, ge=4 * KIB, le=16 * MIB)
+
+
+class TraceSettings(_Section):
+    """Input caps for reading a trace file (`trace verify`, `replay`; brief B P2-17, P2-18)."""
+
+    max_file_bytes: int = Field(default=256 * MIB, ge=MIB, le=4096 * MIB)
+    max_line_bytes: int = Field(default=MIB, ge=4 * KIB, le=16 * MIB)
+
+
+class IntakeSettings(_Section):
+    """Intake caps (03 §11; P2-10 text adapter; 15 brief G proposals)."""
+
+    max_raw_bytes: int = Field(default=2 * MIB, ge=KIB, le=64 * MIB)
+    max_text_chars: int = Field(default=200_000, ge=1000, le=10_000_000)
+    max_segments: int = Field(default=400, ge=1, le=10_000)
+    max_segment_chars: int = Field(default=500, ge=50, le=100_000)
+
+
+class MonitorSettings(_Section):
+    """The event page (03 §11 "monitor (port only)"; 14 L104, L166)."""
+
+    port: int = Field(default=8765, ge=1024, le=65_535)
+    #: Accepted only as 127.0.0.1, so that a stray value fails load instead of being ignored.
+    host: str = MONITOR_HOST
+
+    @field_validator("host")
+    @classmethod
+    def _loopback_only(cls, value: str) -> str:
+        if value != MONITOR_HOST:
+            raise ValueError(
+                f"the monitor host is fixed to {MONITOR_HOST} in code; only the port is "
+                "configurable (14 L104)"
+            )
+        return value
+
+
+# --- The file shape --------------------------------------------------------------------------
+
+
+class _ConfigFile(_Section):
+    """`sentinel.toml` as written. `repos` and `profiles` are validated separately."""
+
+    data_dir: str = Field(default=DEFAULT_DATA_DIR, min_length=1, max_length=4096)
+    repos: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    profiles: dict[str, ProfileSettings] | None = None
+    budget: BudgetSettings = BudgetSettings()
+    llm: LlmSettings = LlmSettings()
+    limits: LoopLimits = LoopLimits()
+    policy: PolicySettings = PolicySettings()
+    sandbox: SandboxSettings = SandboxSettings()
+    tools: ToolSettings = ToolSettings()
+    hostgit: HostGitSettings = HostGitSettings()
+    forge: ForgeSettings = ForgeSettings()
+    storage: StorageSettings = StorageSettings()
+    trace: TraceSettings = TraceSettings()
+    intake: IntakeSettings = IntakeSettings()
+    monitor: MonitorSettings = MonitorSettings()
+
+
+def _frozen_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
+    return MappingProxyType(dict(value))
+
+
+# --- Settings ----------------------------------------------------------------------------------
+
+
+class Settings(BaseModel):
+    """Everything a component may read. Immutable; built only by `load_settings()`.
+
+    Never print, log or serialise this object outside tests: the secrets are `SecretStr`, and
+    `get_secret_value()` is called only where a value is used (L34).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
+
+    #: Paths, all absolute.
+    project_root: Path
+    config_file: Path
+    env_file: Path
+    env_file_found: bool
+    data_dir: Path
+    #: Per-run worktrees live under it, outside the data directory (L126).
+    worktree_root: Path
+    #: Host-level records outside any data directory: the lifetime total (L194) lives in
+    #: `$XDG_STATE_HOME/sentinel`, the host-wide day total and test lock (L164, L181) in
+    #: `$XDG_CACHE_HOME/sentinel`.
+    host_state_dir: Path
+    host_cache_dir: Path
+
+    #: Secrets from `.env` (03 §11). `None` when absent or empty.
+    anthropic_api_key: SecretStr | None
+    github_token: SecretStr | None
+    dashboard_token: SecretStr | None
+    audit_key: SecretStr | None
+    #: Every non-empty `.env` value, the ignored keys' values included, for the redactor
+    #: (03 §11; 14 L142). Distinct values, longest first.
+    redaction_values: tuple[SecretStr, ...]
+
+    repos: Annotated[Mapping[str, RepoEntry], AfterValidator(_frozen_mapping)]
+    profiles: Annotated[Mapping[str, ProfileSettings], AfterValidator(_frozen_mapping)]
+    budget: BudgetSettings
+    llm: LlmSettings
+    limits: LoopLimits
+    policy: PolicySettings
+    sandbox: SandboxSettings
+    tools: ToolSettings
+    hostgit: HostGitSettings
+    forge: ForgeSettings
+    storage: StorageSettings
+    trace: TraceSettings
+    intake: IntakeSettings
+    monitor: MonitorSettings
+
+    @field_serializer("repos", "profiles", mode="wrap")
+    def _plain_mapping(self, value: Mapping[str, Any], handler: Any) -> Any:
+        return handler(dict(value))
+
+    # Fixed subpaths of the data directory. Not configurable.
+
+    @property
+    def stop_file(self) -> Path:
+        """`.sentinel/STOP`, watched by the kill thread (04 §7; 13 §2 L6, L29)."""
+        return self.data_dir / "STOP"
+
+    @property
+    def instance_id_file(self) -> Path:
+        """`.sentinel/instance_id`, created by `doctor` (14 L139, L183)."""
+        return self.data_dir / INSTANCE_ID_FILE
+
+    @property
+    def sources_dir(self) -> Path:
+        """`.sentinel/sources/`: the seeder's source repositories (14 L125, L170). A
+        repository's own source is `repo_source(repo_id)`."""
+        return self.data_dir / "sources"
+
+    @property
+    def mirrors_dir(self) -> Path:
+        """`.sentinel/mirrors/`: P2-05's mirrors, `<repo_id>/` each (14 L125, L170)."""
+        return self.data_dir / "mirrors"
+
+    @property
+    def forge_dir(self) -> Path:
+        """`.sentinel/forge/`: the local forge's remotes, `<repo_id>.git` each (14 L141)."""
+        return self.data_dir / "forge"
+
+    @property
+    def sandbox_image_id_file(self) -> Path:
+        """`.sentinel/sandbox/image_id`, written by `build_image(settings)` (14 L155)."""
+        return self.data_dir / "sandbox" / "image_id"
+
+    @property
+    def hostgit_state_dir(self) -> Path:
+        """`.sentinel/hostgit/`: the host-git runner's private state (P2-06b-1)."""
+        return self.data_dir / "hostgit"
+
+    # Fixed values, shown for convenience.
+
+    @property
+    def monitor_host(self) -> str:
+        return MONITOR_HOST
+
+    @property
+    def pol24_threshold(self) -> int:
+        return POL24_THRESHOLD
+
+    @property
+    def host_day_usd(self) -> Decimal:
+        """Cap of the host-wide UTC-day total: the highest daily cap of the profiles (L181)."""
+        return max(profile.day_usd for profile in self.profiles.values())
+
+    def profile(self, name: str) -> ProfileSettings:
+        try:
+            return self.profiles[name]
+        except KeyError:
+            raise ConfigError(
+                f"unknown profile {name!r}; configured: {', '.join(sorted(self.profiles))}"
+            ) from None
+
+    def repo(self, repo_id: str) -> RepoEntry:
+        try:
+            return self.repos[repo_id]
+        except KeyError:
+            raise ConfigError(
+                f"repository {repo_id!r} is not registered in sentinel.toml"
+            ) from None
+
+    def repo_source(self, repo_id: str) -> Path:
+        """The registered source repository as an absolute path (relative to the project
+        root when written relative; 14 L170)."""
+        return _join(self.project_root, self.repo(repo_id).source)
+
+
+# --- Loading -----------------------------------------------------------------------------------
+
+
+def _join(base: Path, value: str) -> Path:
+    path = Path(value)
+    return Path(os.path.normpath(path if path.is_absolute() else base / path))
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    return path == parent or parent in path.parents
+
+
+def _default_project_root() -> Path:
+    # src/sentinel/config.py -> the checkout. The installed package's own location, not the
+    # working directory, so `stop` and a run from another directory agree on the data
+    # directory and its STOP file.
+    return Path(__file__).resolve().parents[2]
+
+
+def _read_env_file(path: Path, *, named: bool) -> dict[str, str | None]:
+    """Read `.env` in place, after the L-F17 checks, through one descriptor (no TOCTOU)."""
+    label = f"{ENV_FILE_VARIABLE} file {path}" if named else f".env file {path}"
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        if named:
+            raise ConfigError(f"{label} does not exist") from None
+        return {}
+    except OSError as exc:
+        raise ConfigError(
+            f"{label} cannot be opened ({exc.strerror}); it must be a regular file, not a symlink"
+        ) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ConfigError(f"{label} is not a regular file")
+        if info.st_uid != os.getuid():
+            raise ConfigError(f"{label} is not owned by the current user")
+        mode = stat.S_IMODE(info.st_mode)
+        if mode != 0o600:
+            raise ConfigError(f"{label} has mode {mode:04o}; it must be 0600 (chmod 600)")
+        if info.st_size > _MAX_ENV_BYTES:
+            raise ConfigError(f"{label} is larger than {_MAX_ENV_BYTES} bytes")
+        chunks = []
+        remaining = _MAX_ENV_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if len(raw) > _MAX_ENV_BYTES:
+        raise ConfigError(f"{label} is larger than {_MAX_ENV_BYTES} bytes")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{label} is not valid UTF-8") from None
+    # No interpolation: `${VAR}` must never pull a value from the process environment.
+    return dict(dotenv_values(stream=io.StringIO(text), interpolate=False))
+
+
+def _env_file_path(project_root: Path, environ: Mapping[str, str]) -> tuple[Path, bool]:
+    named = environ.get(ENV_FILE_VARIABLE)
+    if named is None:
+        return project_root / ENV_FILE_NAME, False
+    if not named or not os.path.isabs(named):
+        raise ConfigError(f"{ENV_FILE_VARIABLE} must be an absolute path to an existing .env")
+    return Path(os.path.normpath(named)), True
+
+
+def _secrets(values: Mapping[str, str | None]) -> dict[str, Any]:
+    found: dict[str, Any] = {field: None for field in _SECRET_KEYS.values()}
+    for key, field in _SECRET_KEYS.items():
+        value = values.get(key)
+        if value:
+            found[field] = SecretStr(value)
+    distinct = sorted({value for value in values.values() if value}, key=lambda v: (-len(v), v))
+    found["redaction_values"] = tuple(SecretStr(value) for value in distinct)
+    return found
+
+
+def _home(environ: Mapping[str, str]) -> Path:
+    home = environ.get("HOME")
+    if home and os.path.isabs(home):
+        return Path(home)
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def _xdg_dir(environ: Mapping[str, str], variable: str, default: str) -> Path:
+    # XDG Base Directory spec: an unset, empty or relative value means the default.
+    value = environ.get(variable)
+    base = Path(value) if value and os.path.isabs(value) else _home(environ) / default
+    return Path(os.path.normpath(base / "sentinel"))
+
+
+def _format_validation(error: ValidationError, prefix: str = "") -> str:
+    # Names the key and the rule; never echoes the input (include_input=False).
+    lines = []
+    for item in error.errors(include_url=False, include_input=False):
+        parts = ([prefix] if prefix else []) + [str(part) for part in item["loc"]]
+        message = "unknown key, refused" if item["type"] == "extra_forbidden" else item["msg"]
+        lines.append(f"{'.'.join(parts) or '(top level)'}: {message}")
+    return "; ".join(lines)
+
+
+def _repo_entries(tables: Mapping[str, Any], config_file: Path) -> dict[str, RepoEntry]:
+    entries = {}
+    for repo_id, table in tables.items():
+        if not matches(REPO_ID_RE, repo_id):
+            raise ConfigError(f"{config_file}: repos.{repo_id!r}: not a valid repository ID")
+        if not isinstance(table, dict):
+            raise ConfigError(f"{config_file}: repos.{repo_id}: must be a table")
+        fields = {"source": default_source(repo_id), **table}
+        try:
+            entries[repo_id] = RepoEntry.model_validate(fields)
+        except ValidationError as exc:
+            raise ConfigError(
+                f"{config_file}: {_format_validation(exc, f'repos.{repo_id}')}"
+            ) from None
+    return entries
+
+
+def _builtin_profiles() -> dict[str, ProfileSettings]:
+    # Used only when sentinel.toml has no [profiles] table; mirrors the committed file.
+    def role(model: str, effort: str, max_tokens: int) -> dict[str, Any]:
+        return {
+            "model": model,
+            "fallback": FALLBACK_OF[model],
+            "effort": effort,
+            "max_tokens": max_tokens,
+            "timeout_s": 600.0,
+        }
+
+    def profile(run: int | float, day: int, worker: str) -> ProfileSettings:
+        return ProfileSettings.model_validate(
+            {
+                "run_usd": run,
+                "day_usd": day,
+                "triage": role("claude-haiku-5-5", "low", 4096),
+                "reproducer": role(worker, "medium", 8192),
+                "fixer": role(worker, "medium", 8192),
+                "v6a": role("claude-opus-5-5", "medium", 6144),
+                "v6b": role("claude-opus-5-5", "low", 2048),
+            }
+        )
+
+    return {
+        "default": profile(2, 40, "claude-opus-5-5"),
+        "judge": profile(1.5, 15, "claude-sonnet-5-5"),
+    }
+
+
+def _data_dir(project_root: Path, value: str, config_file: Path) -> Path:
+    data_dir = _join(project_root, value)
+    if _is_within(project_root, data_dir):
+        raise ConfigError(f"{config_file}: data_dir must not be the project root or above it")
+    if _is_within(data_dir, project_root):
+        # Inside the checkout only under the git-ignored `.sentinel/` (13 §2 L6).
+        relative = PurePosixPath(data_dir.relative_to(project_root).as_posix())
+        if relative.parts[0] != DEFAULT_DATA_DIR:
+            raise ConfigError(
+                f"{config_file}: data_dir inside the project must be {DEFAULT_DATA_DIR}/ or "
+                "below it (it is git-ignored there)"
+            )
+    return data_dir
+
+
+def load_settings(
+    project_root: Path | None = None,
+    *,
+    config_file: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Settings:
+    """Build the one Settings object. Fails closed with `ConfigError`.
+
+    `environ` defaults to the process environment and is only read: `SENTINEL_ENV_FILE`,
+    `HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`. Nothing is ever written to `os.environ`.
+    Tests pass their own `project_root`, `config_file` and `environ`.
+    """
+    env = os.environ if environ is None else environ
+    root = _default_project_root() if project_root is None else Path(project_root).absolute()
+    root = Path(os.path.normpath(root))
+    config_path = Path(os.path.normpath((config_file or root / CONFIG_FILE_NAME).absolute()))
+
+    try:
+        with open(config_path, "rb") as handle:
+            raw = tomllib.load(handle)
+    except FileNotFoundError:
+        raise ConfigError(f"{config_path} not found; run SENTINEL from its checkout") from None
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{config_path}: not valid TOML: {exc}") from None
+    except OSError as exc:
+        raise ConfigError(f"{config_path} cannot be read ({exc.strerror})") from None
+
+    try:
+        parsed = _ConfigFile.model_validate(raw)
+    except ValidationError as exc:
+        raise ConfigError(f"{config_path}: {_format_validation(exc)}") from None
+
+    repos = _repo_entries(parsed.repos, config_path)
+    profiles = dict(parsed.profiles) if parsed.profiles is not None else _builtin_profiles()
+    for name in profiles:
+        if not matches(PROFILE_RE, name):
+            raise ConfigError(f"{config_path}: profiles.{name!r}: not a valid profile name")
+    missing = [name for name in REQUIRED_PROFILES if name not in profiles]
+    if missing:
+        raise ConfigError(f"{config_path}: profiles: missing {', '.join(missing)}")
+    if parsed.trace.max_line_bytes < parsed.storage.max_event_bytes:
+        raise ConfigError(
+            f"{config_path}: trace.max_line_bytes must be at least storage.max_event_bytes, "
+            "or a trace could not be read back"
+        )
+
+    data_dir = _data_dir(root, parsed.data_dir, config_path)
+    if parsed.sandbox.worktree_root is None:
+        worktree_root = Path(os.path.normpath(tempfile.gettempdir()))
+    elif os.path.isabs(parsed.sandbox.worktree_root):
+        worktree_root = Path(os.path.normpath(parsed.sandbox.worktree_root))
+    else:
+        raise ConfigError(f"{config_path}: sandbox.worktree_root must be an absolute path")
+    if _is_within(worktree_root, data_dir):
+        raise ConfigError(
+            f"{config_path}: the worktree root must be outside the data directory (14 L126)"
+        )
+    for repo_id, entry in repos.items():
+        source = _join(root, entry.source)
+        for reserved in (data_dir / "mirrors", data_dir / "forge"):
+            if _is_within(source, reserved):
+                raise ConfigError(
+                    f"{config_path}: repos.{repo_id}.source must not be a mirror or a forge "
+                    "remote (14 L141, L170)"
+                )
+
+    env_path, named = _env_file_path(root, env)
+    values = _read_env_file(env_path, named=named)
+    env_found = named or os.path.lexists(env_path)
+
+    return Settings(
+        project_root=root,
+        config_file=config_path,
+        env_file=env_path,
+        env_file_found=env_found,
+        data_dir=data_dir,
+        worktree_root=worktree_root,
+        host_state_dir=_xdg_dir(env, "XDG_STATE_HOME", ".local/state"),
+        host_cache_dir=_xdg_dir(env, "XDG_CACHE_HOME", ".cache"),
+        **_secrets(values),
+        repos=repos,
+        profiles=profiles,
+        budget=parsed.budget,
+        llm=parsed.llm,
+        limits=parsed.limits,
+        policy=parsed.policy,
+        sandbox=parsed.sandbox,
+        tools=parsed.tools,
+        hostgit=parsed.hostgit,
+        forge=parsed.forge,
+        storage=parsed.storage,
+        trace=parsed.trace,
+        intake=parsed.intake,
+        monitor=parsed.monitor,
+    )

@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+
+# SENTINEL configuration (03 §11). Only the lead edits this file (13 §2 L25); other tasks
+# request keys in their PR descriptions. `src/sentinel/config.py` refuses unknown keys and
+# out-of-range values. Secrets never go here: they live only in `.env` (L34).
+#
+# "planning default": an initial setting, re-set from measurements and never reported as a
+# measured value (16 L-I22). "proposal": a value proposed in a brief, set by the lead.
+
+# The data directory, relative to the project root. Inside the checkout it must be
+# `.sentinel` or below it, which `.gitignore` covers (03 §10; 13 §2 L6).
+data_dir = ".sentinel"
+
+# --- Repository registry (14 L92, L125, L170) ---------------------------------------------------
+# `source` defaults to `.sentinel/sources/<repo_id>/`; the mirror path is not configurable.
+
+[repos.roombook-s01]
+source = ".sentinel/sources/roombook-s01"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+# --- Budget (D19; 14 L194) ----------------------------------------------------------------------
+
+[budget]
+# Host-wide lifetime cap in USD. A lower value is accepted; anything above 120 fails load.
+lifetime_usd = 120
+
+# --- Profiles (03 §7, §11; 09 §3; 13 §2 L40-L45) -------------------------------------------------
+# Every profile sets per-run and per-day USD caps and, per role, model, fallback (13 §2 L41),
+# effort, max_tokens (thinking included) and the per-attempt timeout. Every call streams (L40).
+# A profile cap never exceeds the lifetime cap (L194). The reproducer and fixer routing of
+# `default` is decided by P5-01 (13 §2 L42).
+
+[profiles.default]
+run_usd = 2.00
+day_usd = 40.00
+
+[profiles.default.triage]
+model = "claude-haiku-5-5"
+fallback = "claude-sonnet-5-5"
+effort = "low"
+max_tokens = 4096
+timeout_s = 600
+
+[profiles.default.reproducer]
+model = "claude-opus-5-5"
+fallback = "claude-sonnet-5-5"
+effort = "medium"
+max_tokens = 8192
+timeout_s = 600
+
+[profiles.default.fixer]
+model = "claude-opus-5-5"
+fallback = "claude-sonnet-5-5"
+effort = "medium"
+max_tokens = 8192
+timeout_s = 600
+
+[profiles.default.v6a]
+model = "claude-opus-5-5"
+fallback = "claude-sonnet-5-5"
+effort = "medium"
+max_tokens = 6144
+timeout_s = 600
+
+[profiles.default.v6b]
+model = "claude-opus-5-5"
+fallback = "claude-sonnet-5-5"
+effort = "low"
+max_tokens = 2048
+timeout_s = 600
+
+# `judge` (13 §2 L44): initial values, finalised by P2-19 and re-set from Phase 3 measurements.
+[profiles.judge]
+run_usd = 1.50
+day_usd = 15.00
+
+[profiles.judge.triage]
+model = "claude-haiku-5-5"
+fallback = "claude-sonnet-5-5"
+effort = "low"
+max_tokens = 4096
+timeout_s = 600
+
+[profiles.judge.reproducer]
+model = "claude-sonnet-5-5"
+fallback = "claude-opus-5-5"
+effort = "medium"
+max_tokens = 8192
+timeout_s = 600
+
+[profiles.judge.fixer]
+model = "claude-sonnet-5-5"
+fallback = "claude-opus-5-5"
+effort = "medium"
+max_tokens = 8192
+timeout_s = 600
+
+[profiles.judge.v6a]
+model = "claude-opus-5-5"
+fallback = "claude-sonnet-5-5"
+effort = "medium"
+max_tokens = 6144
+timeout_s = 600
+
+[profiles.judge.v6b]
+model = "claude-opus-5-5"
+fallback = "claude-sonnet-5-5"
+effort = "low"
+max_tokens = 2048
+timeout_s = 600
+
+# --- Model client retry layer (03 §5; 13 §2 L37, L40) -------------------------------------------
+
+[llm]
+max_retries = 3            # at most 3 (03 §5)
+backoff_initial_s = 1.0    # planning default; doubles, with jitter; retry-after wins
+backoff_max_s = 30.0       # planning default
+
+# --- Tool loop limits (03 §5; 09 §5, §6) ---------------------------------------------------------
+
+[limits]
+reproduce_turns = 12        # planning default, tuned in Phase 3
+fix_turns = 20              # planning default, tuned in Phase 3
+reproduce_attempts = 2      # N
+fix_attempts = 3            # K
+consecutive_tool_errors = 3
+finish_state_reprompts = 2
+guard_rejections = 2
+
+# --- Policy (04 §4.2; 13 §2 L24: a configuration can only make a default stricter) --------------
+
+[policy]
+diff_max_files = 5             # POL-08; lower values only
+diff_max_changed_lines = 120   # POL-08; lower values only
+# Shown, not configurable (REG D14b; 15 L-E8): any other value fails load.
+pol24_threshold = 3
+pol24_counted_rules = ["POL-01", "POL-02", "POL-03", "POL-04", "POL-05", "POL-06", "POL-11", "POL-12"]
+
+# --- Sandbox (03 §8; 14 L126; 16 L-I22). The container flags are fixed in code. ----------------
+
+[sandbox]
+pids_limit = 256                 # proposal
+memory_mib = 1024                # proposal; swap equals memory
+cpus = 1.0                       # proposal
+tmp_tmpfs_mib = 256              # proposal
+home_tmpfs_mib = 64              # proposal
+targeted_timeout_s = 120         # run_tests, V1 re-run, V2 (03 §6)
+suite_timeout_s = 300            # V3; planning default
+lint_timeout_s = 120             # V4; planning default
+capture_head_bytes = 262144      # proposal; per stream
+capture_tail_bytes = 262144      # proposal; per stream
+docker_call_timeout_s = 10       # planning default
+container_start_timeout_s = 30   # planning default
+# worktree_root: absent means the system temporary directory (14 L126); an absolute path
+# outside the data directory otherwise.
+keep_worktree_on_failure = false # proposal
+max_tree_bytes = 67108864        # proposal; 64 MiB per materialised tree
+
+# --- Repository tools (03 §6; proposals of the P2-06b brief) ------------------------------------
+
+[tools]
+repo_read_max_lines = 400
+repo_read_max_bytes = 262144
+repo_list_max_entries = 500
+repo_search_max_hits = 100
+repo_search_max_file_bytes = 1048576
+git_history_max_commits = 20
+git_history_max_files = 50
+git_history_max_bytes = 262144
+write_max_bytes = 65536
+run_write_max_bytes = 262144
+read_work_item_timeout_s = 5
+repo_list_timeout_s = 5
+repo_read_timeout_s = 5
+repo_search_timeout_s = 10
+git_history_timeout_s = 10
+write_new_test_timeout_s = 5
+edit_source_timeout_s = 5
+
+# --- Host git, forge, storage, traces --------------------------------------------------------
+
+[hostgit]
+timeout_s = 30         # planning default (16 L-I22)
+
+[forge]
+kind = "local"         # the GitHub forge comes with P3-04
+push_timeout_s = 60    # local push; planning default (16 L-I22)
+
+[storage]
+busy_timeout_s = 5.0       # SQLite; planning default (16 L-I22)
+max_event_bytes = 1048576  # proposal; larger payloads go to blobs
+
+[trace]
+max_file_bytes = 268435456   # proposal; input cap for `trace verify` and `replay`
+max_line_bytes = 1048576     # proposal; at least storage.max_event_bytes
+
+# --- Intake (03 §11; 15 brief G proposals) --------------------------------------------------------
+
+[intake]
+max_raw_bytes = 2097152
+max_text_chars = 200000
+max_segments = 400
+max_segment_chars = 500
+
+# --- Monitor (03 §11 "port only"; 14 L104: the host is 127.0.0.1, fixed in code) ---------------
+
+[monitor]
+port = 8765
