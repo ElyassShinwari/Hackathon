@@ -317,3 +317,31 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
 - **`gh auth login`:** the user started the device login at 09:27 UTC; it had not completed at 09:38 UTC.
 
 **NEXT ACTION:** as in the 07:55 UTC entry, plus two user steps: the Console spend limit, and finishing `gh auth login`.
+
+### Pre-kickoff check — 2026-11-27, 17:12 UTC (Person 1's session)
+
+Command output in this session, 17:12–17:14 UTC. No code was written.
+- **Rules unchanged.** `llms.txt` (7,103 bytes) and `brief/agentware-brief.md` (54,340 bytes) were fetched again. Their sha256 values match the LLMS and BRIEF rows of `REQUIREMENTS_TRACKER.md` and the 10:34 UTC copy, so there is nothing to reconcile.
+- **G0 checks that need no code (13 §3a):**
+  - #1: `date -u` printed 2026-11-27T17:12:53Z, before kickoff as expected. It runs again at 18:04 before any code.
+  - #2: tag `phase-1-pass` exists; the tree is clean.
+  - #3, sandbox repo empty: **not run**, because no repo name is on the board yet (H3, Ruthler).
+  - #4: `.env` is ignored by `.git/info/exclude:9`, is not tracked, and does not appear in any commit (`git log --all -- .env` prints nothing). Mode 600.
+  - #5: the key count is 1. `GET /v1/models` returned HTTP 200; this call is not billed, and the value was never displayed.
+  - #6: uv 0.13.10; CPython 3.12.16; Docker 29.1.3 with the daemon up; `--network none` printed `NO_NETWORK_OK`; gh 2.105.0, logged in as ElyassShinwari; gitleaks 8.30.1.
+    - The check container carried the label `sentinel.check=g0-precheck` and was removed; none is left.
+    - Docker reports 2 other running containers. They were not touched (L193).
+  - #7: the Trap Pack arrives at kickoff (P2-00, Ruthler; fallback T+2.0, 14 L74).
+- **`main`** was fast-forwarded to 678227c, the user's change to the team line in the README.
+- **Ruthler: no GitHub activity since 2026-11-25 14:10 UTC.** Sources:
+  - the repository events API;
+  - his branch `Ruthler-Louis`, whose last commit is still e07c988;
+  - no `p2/*` branch and no claim on the board.
+
+  He has to `git pull` once to receive the sync-first rule (fad9e12). The board's fallbacks stand: P2-00 at T+2.0, P2-12 at T+7.0, P2-20 at T+12.
+- **Still the user's:**
+  - the $120 Console workspace limit (PK-5; it cannot be checked from here without an Admin key);
+  - Elyass's own fine-grained token for GitHub mode (L75);
+  - the go for Phase 7 and P6-09.
+
+**NEXT ACTION:** 18:04 UTC Phase 2 (session cron 4f1b4f19). Run `date -u` first, then the G0 checks again, then the board claims, then wave 0 (13 §3b).
