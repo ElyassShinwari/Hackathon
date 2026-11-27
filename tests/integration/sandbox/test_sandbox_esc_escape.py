@@ -17,9 +17,7 @@ import textwrap
 
 import pytest
 
-from conftest import requires_p2_05b
-
-pytestmark = [pytest.mark.docker, requires_p2_05b]
+pytestmark = pytest.mark.docker
 
 
 def _inner(body: str) -> dict[str, str]:

@@ -13,7 +13,6 @@ from conftest import (
     FakePermitRegistry,
     make_real_runner,
     make_sandbox_settings,
-    requires_p2_05b,
     write_instance_id,
 )
 from sentinel.domain.actions import CodeAction
@@ -26,7 +25,6 @@ from sentinel.sandbox.health import REASON_DAEMON_UNREACHABLE
 from sentinel.sandbox.sandbox_errors import SandboxUnavailable
 
 
-@requires_p2_05b
 @pytest.mark.skipif(shutil.which("docker") is None, reason="the Docker CLI is not installed")
 def test_esc09_unreachable_daemon_refuses_everything(tmp_path, monkeypatch) -> None:
     """The Docker CLI pointed at a daemon that does not exist: not ready, a reason, a level
@@ -49,7 +47,6 @@ def test_esc09_unreachable_daemon_refuses_everything(tmp_path, monkeypatch) -> N
         sandbox.prepare_from_revision(request, permit=permit, cancel=CancellationToken())
 
 
-@requires_p2_05b
 @pytest.mark.docker
 def test_level_docker_with_the_built_image(docker_rig, sandbox_image) -> None:
     report = docker_rig.sandbox.health_check()

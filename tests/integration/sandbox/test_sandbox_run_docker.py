@@ -14,7 +14,6 @@ import time
 
 import pytest
 
-from conftest import requires_p2_05b
 from sentinel.domain.common import new_ulid
 from sentinel.domain.policy import binding_for
 from sentinel.domain.sandbox import (
@@ -26,7 +25,7 @@ from sentinel.domain.sandbox import (
 )
 from sentinel.sandbox.launch import CONTAINER_ENV
 
-pytestmark = [pytest.mark.docker, requires_p2_05b]
+pytestmark = pytest.mark.docker
 
 
 def test_timeout_kills_by_label_and_returns_after_reaping(docker_session, sandbox_image) -> None:

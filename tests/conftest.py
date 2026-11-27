@@ -3,9 +3,9 @@
 """Shared pytest hooks and fixtures (P2-01; the Docker parts are P2-05a's, 14 L154, L164).
 
 - The `docker` skip hook (05 §1a; 14 L136, L154): a `docker`-marked test is skipped, with the
-  printed reason "Docker daemon not available", only when no daemon is reachable. A missing or
-  stale image never skips a test: the image fixture builds it, and a failure fails the test.
-  The hook only reads: it starts, stops and removes nothing.
+  printed reason "Docker daemon not available", only when the sandbox's read-only health check
+  reports the daemon unreachable. A missing or stale image never skips a test: the image
+  fixture builds it, and a failure fails the test. The hook starts, stops and removes nothing.
 - One host-wide file lock for `docker` tests, in the user's cache directory and shared across
   worktrees, so parallel agents and reviewers never run Docker tests at the same time (L164).
 - Each test session uses its own temporary data directory with its own instance ID in its
@@ -22,7 +22,7 @@ import json
 import os
 import secrets
 import shutil
-import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -52,53 +52,40 @@ from sentinel.domain.sandbox import (
     WorktreeHandle,
 )
 from sentinel.sandbox.collaborators import DockerCallResult, DockerRunner
-from sentinel.sandbox.docker_sandbox import DockerSandbox
+from sentinel.sandbox.docker_sandbox import DockerSandbox, make_exempt_sandbox
+from sentinel.sandbox.health import docker_skip_reason
 
 DOCKER_SKIP_REASON = "Docker daemon not available"
-
-# The Docker CLI gets these variables only, copied when present (14 §2 L129); never a `.env` name.
-_DOCKER_ENV_ALLOWLIST = (
-    "PATH",
-    "HOME",
-    "DOCKER_HOST",
-    "DOCKER_CONTEXT",
-    "DOCKER_CONFIG",
-    "DOCKER_CERT_PATH",
-    "DOCKER_TLS_VERIFY",
-)
-_DOCKER_INFO_TIMEOUT_S = 15
 #: The host-wide Docker test lock, below the user's cache directory (L164).
 DOCKER_LOCK_NAME = "docker-tests.lock"
 
 
 @functools.cache
-def docker_daemon_available() -> bool:
-    """Return True when `docker info` reaches a daemon. Cached for the test session."""
-    env = {name: os.environ[name] for name in _DOCKER_ENV_ALLOWLIST if name in os.environ}
-    docker = shutil.which("docker", path=env.get("PATH"))
-    if docker is None:
-        return False
+def docker_skip_decision() -> str | None:
+    """The skip reason for `docker` tests, or None to run them, decided by the sandbox's
+    read-only health check (14 L154): skip only when the daemon is unreachable. A missing or
+    stale image is not a reason; the image fixture builds it and a failure fails the test.
+
+    The hook's Sandbox holds the refuse-all registry (L189 N7, L191) and a throwaway data
+    directory; it starts, stops and removes nothing. Cached for the test session."""
+    base = Path(tempfile.mkdtemp(prefix="sentinel-skip-hook-"))
     try:
-        result = subprocess.run(
-            [docker, "info", "--format", "{{.ServerVersion}}"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=_DOCKER_INFO_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0 and bool(result.stdout.strip())
+        report = make_exempt_sandbox(make_sandbox_settings(base)).health_check()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    return docker_skip_reason(report)
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     # trylast: runs after `-m` deselection, so Docker is asked only if a docker test is selected.
     docker_items = [item for item in items if item.get_closest_marker("docker") is not None]
-    if not docker_items or docker_daemon_available():
+    if not docker_items:
         return
-    skip = pytest.mark.skip(reason=DOCKER_SKIP_REASON)
+    reason = docker_skip_decision()
+    if reason is None:
+        return
+    skip = pytest.mark.skip(reason=reason)
     for item in docker_items:
         item.add_marker(skip)
 
@@ -248,24 +235,6 @@ class FakePermitRegistry:
 @pytest.fixture
 def permit_registry() -> FakePermitRegistry:
     return FakePermitRegistry()
-
-
-# --- Until this branch merges P2-05b (brief A shared section) ---------------------------------
-
-
-def _p2_05b_merged() -> bool:
-    try:
-        import sentinel.sandbox.builder  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-#: Removed when this branch merges P2-05b: until then the real runner, manager and builder are
-#: not on the branch, and the integration tests say so instead of failing.
-requires_p2_05b = pytest.mark.skipif(
-    not _p2_05b_merged(), reason="P2-05b (runner, manager, builder) not merged yet"
-)
 
 
 # --- The docker test session (14 L164) ---------------------------------------------------------

@@ -306,6 +306,8 @@ class FakeWorktrees:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.calls: list[str] = []
+        self.released: list[tuple[WorktreeHandle, bool]] = []
+        self.prepared: list[object] = []
 
     def handle(self, run_id: str = RUN_ID) -> WorktreeHandle:
         path = Path(self.settings.worktree_root) / f"run-{run_id.lower()}"
@@ -324,6 +326,7 @@ class FakeWorktrees:
         self, request: PrepareFromRevisionRequest, *, cancel: CancellationToken
     ) -> WorktreeHandle:
         self.calls.append("prepare_from_revision")
+        self.prepared.append(request)
         return self.handle(request.run_id)
 
     def prepare_from_tree(
@@ -332,8 +335,9 @@ class FakeWorktrees:
         self.calls.append("prepare_from_tree")
         return self.handle(request.run_id)
 
-    def release(self, handle: WorktreeHandle) -> None:
+    def release(self, handle: WorktreeHandle, *, failed: bool = False) -> None:
         self.calls.append("release")
+        self.released.append((handle, failed))
 
 
 def run_request(

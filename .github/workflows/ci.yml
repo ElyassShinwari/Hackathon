@@ -87,9 +87,6 @@ jobs:
           set -euo pipefail
           if ! docker version >/dev/null 2>&1; then
             echo "Docker daemon not available: no image built"
-          elif ! uv run python -c "import sentinel.sandbox.builder" 2>/dev/null; then
-            # Removed when P2-05a merges P2-05b (brief A shared section).
-            echo "P2-05b's builder is not merged into this branch yet: no image built"
           else
             uv run python -c "from sentinel.config import load_settings; from sentinel.sandbox.builder import build_image; print('sandbox image ID:', build_image(load_settings()))"
           fi

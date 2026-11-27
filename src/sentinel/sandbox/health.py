@@ -6,7 +6,9 @@ Sources: 03 §3 (CLI row: `doctor` prints the sandbox level), §8 "No Docker"; 0
 ST-14; 13 §2 L18, L68; 14 L80, L119, L136, L154, L155; brief A shared section (c).
 
 - It never starts, execs or writes (L18): it asks the daemon for its version, inspects the
-  image by the ID recorded in `.sentinel/sandbox/image_id`, and lists containers by label.
+  image by the ID recorded in `.sentinel/sandbox/image_id` (read with P2-05b's
+  `image_id.read_image_id`, the one format of writer and reader), and lists containers by
+  label.
 - Its duration is bounded: at most three Docker calls, each with the call timeout.
 - Level `docker` only when the daemon answers and the image exists under exactly the recorded
   ID; otherwise "not ready" with a reason, for `doctor` to print.
@@ -17,8 +19,6 @@ ST-14; 13 §2 L18, L68; 14 L80, L119, L136, L154, L155; brief A shared section (
 
 from __future__ import annotations
 
-import os
-import stat
 from pathlib import Path
 from typing import Final
 
@@ -26,8 +26,8 @@ from sentinel.domain.grammars import ULID_RE, matches
 from sentinel.domain.run import SandboxLevel
 from sentinel.domain.sandbox import ContainerScope, HealthReport
 from sentinel.sandbox.collaborators import DockerRunner
+from sentinel.sandbox.image_id import read_image_id
 from sentinel.sandbox.labels import LabelSweeper, label_filters
-from sentinel.sandbox.launch import IMAGE_ID_RE
 
 __all__ = [
     "DOCKER_SKIP_REASON",
@@ -35,7 +35,6 @@ __all__ = [
     "REASON_IMAGE_MISSING",
     "HealthChecker",
     "docker_skip_reason",
-    "read_image_id",
 ]
 
 #: Reason texts. Tests and the skip hook compare the prefix before any ": detail".
@@ -43,33 +42,6 @@ REASON_DAEMON_UNREACHABLE: Final = "Docker daemon not reachable"
 REASON_IMAGE_MISSING: Final = "sandbox image missing"
 #: The one printed reason for a skipped `docker` test (05 §1a; 14 L136, L154).
 DOCKER_SKIP_REASON: Final = "Docker daemon not available"
-
-_IMAGE_ID_MAX_BYTES: Final = 256
-
-
-def read_image_id(path: Path) -> str | None:
-    """The image ID that `build_image(settings)` recorded (shared section (c); L155), or None
-    when the file is missing, not a regular file, too long or malformed. Never follows a
-    link at the final component."""
-    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        raw = os.read(fd, _IMAGE_ID_MAX_BYTES + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    if len(raw) > _IMAGE_ID_MAX_BYTES:
-        return None
-    text = raw.decode("ascii", errors="replace")
-    if text.endswith("\n"):
-        text = text[:-1]
-    return text if IMAGE_ID_RE.fullmatch(text) else None
 
 
 def docker_skip_reason(report: HealthReport) -> str | None:

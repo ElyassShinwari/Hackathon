@@ -14,11 +14,8 @@ from sentinel.domain.actions import ToolName
 from sentinel.domain.policy import RefuseAllPermitRegistry
 from sentinel.domain.run import CancellationToken, KillFlag, SandboxLevel
 from sentinel.sandbox.docker_sandbox import DockerSandbox
-from sentinel.sandbox.health import (
-    REASON_DAEMON_UNREACHABLE,
-    REASON_IMAGE_MISSING,
-    read_image_id,
-)
+from sentinel.sandbox.health import REASON_DAEMON_UNREACHABLE, REASON_IMAGE_MISSING
+from sentinel.sandbox.image_id import read_image_id
 
 READ_ONLY_VERBS = {"version", "image", "ps"}
 

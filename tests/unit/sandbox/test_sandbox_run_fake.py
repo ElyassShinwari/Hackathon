@@ -406,3 +406,27 @@ def test_exempt_only_sandbox_never_builds_the_manager_and_refuses_actions(
     with pytest.raises(PermitRefused):
         sandbox.release(request, permit=permit, cancel=CancellationToken())
     assert {call[0] for call in docker.calls} <= {"version", "image", "ps", "rm"}
+
+
+# --- L205: release on failure, the default branch ----------------------------------------------
+
+
+def test_release_passes_the_failure_flag_bound_by_the_permit(rig: Rig) -> None:
+    handle = rig.worktrees.handle()
+    for failed in (False, True):
+        request = ReleaseRequest(run_id=RUN_ID, worktree=handle, failed=failed)
+        permit = rig.registry.issue_for(CodeAction.RELEASE, request)
+        rig.sandbox.release(request, permit=permit, cancel=rig.cancel)
+    assert [flag for _, flag in rig.worktrees.released] == [False, True]
+    # The flag is part of the permit hash: a permit for failed=False cannot release with True.
+    kept = ReleaseRequest(run_id=RUN_ID, worktree=handle, failed=True)
+    other = rig.registry.issue_for(CodeAction.RELEASE, kept.model_copy(update={"failed": False}))
+    with pytest.raises(PermitRefused):
+        rig.sandbox.release(kept, permit=other, cancel=rig.cancel)
+
+
+def test_prepare_from_revision_without_a_revision_means_the_default_branch(rig: Rig) -> None:
+    request = PrepareFromRevisionRequest(run_id=RUN_ID, repo_id="demo")
+    permit = rig.registry.issue_for(CodeAction.PREPARE_FROM_REVISION, request)
+    rig.sandbox.prepare_from_revision(request, permit=permit, cancel=rig.cancel)
+    assert rig.worktrees.prepared[-1].revision is None  # resolved by the manager (L205)

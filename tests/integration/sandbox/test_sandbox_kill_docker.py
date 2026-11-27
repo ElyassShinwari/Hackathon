@@ -15,11 +15,10 @@ import time
 
 import pytest
 
-from conftest import requires_p2_05b
 from sentinel.domain.common import new_instance_id, new_ulid
 from sentinel.domain.sandbox import ContainerScope
 
-pytestmark = [pytest.mark.docker, requires_p2_05b]
+pytestmark = pytest.mark.docker
 
 
 SLEEPER = {

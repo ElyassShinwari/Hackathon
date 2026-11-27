@@ -199,7 +199,8 @@ class DockerSandbox:
         request = _validated(ReleaseRequest, request)
         self._admit(SandboxAction.RELEASE, request, permit, cancel)
         self._refuse_if_stopping(cancel)
-        self._manager().release(request.worktree)
+        # L205: a failed run keeps its worktree when `keep_worktree_on_failure` is set.
+        self._manager().release(request.worktree, failed=request.failed)
 
     def run(
         self, request: SandboxRunRequest, *, permit: Permit, cancel: CancellationToken
