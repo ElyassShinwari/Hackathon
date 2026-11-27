@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 19:58 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-27 20:02 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -90,7 +90,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 
 | ID | Task | Owner now | Status |
 |---|---|---|---|
-| P2-00 | Trap Pack triage | **Ruthler** | planned |
+| P2-00 | Trap Pack triage | **Ruthler** | planned. T+2.0 fallback check at 20:02 UTC (14 L74): no catalogue on this board or a `p2/` branch; no public copy on agentwarehack.com; the email and Discord copies are not readable from Person 1's session, so the pack is not reachable there. Still Ruthler's. If Elyass saves the pack outside the repository and names its path, Person 1's session runs the L167 script catalogue (question list). Needed by P3-10 (T+26) |
 | P2-01 | Bootstrap | Person 1 | merged `7eb4827` (CI run 46048673092 green) |
 | P2-02 | Contracts | Person 1 | merged `26f8283` after a fresh Opus review and fixes (L197) |
 | P2-03 | Storage, event bus, audit writer | Person 1 (D18) | merged `70e4773` (CI run 46057518552 green) |
@@ -117,7 +117,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-16 | Kill switch v0 | Person 1 | claimed 19:19 UTC, branch `p1/P2-16` |
 | P2-17 | Hash chain + `trace verify` | Person 1 (D18) | merged `c855a36` (CI run 46058526799 green; review in P2-12b pass 2) |
 | P2-18 | Labelled replay | Person 1 (D18) | merged `2925786` (CI run 46059497451 green; added to P2-12b pass 2, L203) |
-| P2-19 | `judge` profile | Person 1 | planned |
+| P2-19 | `judge` profile | Person 1 | claimed 20:02 UTC, branch `p1/P2-19` (the P2-04 agent, continued) |
 | P2-20 | Held-out S17–S19 | **Ruthler** | planned (fallback T+12) |
 
 **Phases 3–6:** owners as in `docs/plan/11_TEAM_SPLIT.md` until this board says otherwise. Person 1's session reviews the split at each phase start and updates this table before any work begins.

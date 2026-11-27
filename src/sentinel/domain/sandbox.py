@@ -70,11 +70,12 @@ class WorktreeHandle(ContractModel):
 
 class PrepareFromRevisionRequest(ContractModel):
     """Check out a revision from the local mirror (14 L125). The revision is a code-chosen
-    full object ID or a triage value that passed the 04 §4.4 grammar."""
+    full object ID or a triage value that passed the 04 §4.4 grammar. None means the
+    repository's configured default branch, resolved by code (L205)."""
 
     run_id: Ulid
     repo_id: RepoId
-    revision: GitObjectId | TriageRevision
+    revision: GitObjectId | TriageRevision | None = None
 
 
 class PrepareFromTreeRequest(ContractModel):
@@ -118,6 +119,9 @@ class SandboxRunRequest(ContractModel):
 class ReleaseRequest(ContractModel):
     run_id: Ulid
     worktree: WorktreeHandle
+    #: The run failed: keep the worktree when `sandbox.keep_worktree_on_failure` is set (03 §8;
+    #: L205). Release still drops write access; it never deletes a kept worktree later.
+    failed: bool = False
 
     @model_validator(mode="after")
     def _same_run(self) -> Self:
