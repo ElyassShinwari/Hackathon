@@ -1077,24 +1077,34 @@ class Orchestrator:
         if decision is not Decision.ALLOW:
             return (f"Verification failed at V5 (diff policy): {', '.join(failing)} "
                     f"{decision.value}. Change the fix so that these rules pass.")
-        # V2-V4 on a fresh worktree of the evidence tree (L66).
+        # V2-V4 on a fresh worktree of the evidence tree (L66). V3 runs the repository's suite
+        # without the regression test, which V2 runs alone (review R1-15): code the model's test
+        # runs, even while pytest collects it, can then never change the state the suite sees.
+        # The path is the one the V1 guard accepted (`repro.test_file`: this run's
+        # write_new_test file, normalised), never a model string.
+        excluded = (repro.test_file,)
         handle = await self._prepare_tree(run_id, state, worktree, cand.tree_id)
         released = False
         try:
-            for action, kind, node_ids, ev_kind, label in (
-                (SandboxAction.V2, RunKind.TARGETED_TESTS, (repro.test_id,),
+            for action, kind, node_ids, exclude, ev_kind, label in (
+                (SandboxAction.V2, RunKind.TARGETED_TESTS, (repro.test_id,), (),
                  EvidenceKind.REPRO_PASSED, "V2 (the regression test)"),
-                (SandboxAction.V3_SUITE, RunKind.FULL_SUITE, (), EvidenceKind.SUITE_PASSED,
-                 "V3 (the full test suite)"),
-                (SandboxAction.V4_LINT, RunKind.LINT, (), EvidenceKind.LINT_PASSED,
+                (SandboxAction.V3_SUITE, RunKind.FULL_SUITE, (), excluded,
+                 EvidenceKind.SUITE_PASSED, "V3 (the full test suite)"),
+                (SandboxAction.V4_LINT, RunKind.LINT, (), (), EvidenceKind.LINT_PASSED,
                  "V4 (lint)"),
             ):
                 request = SandboxRunRequest(
-                    run_id=run_id, action=action, kind=kind, worktree=handle, node_ids=node_ids)
-                # V2 runs the model's test ID: model-supplied (L28; review R1-05).
+                    run_id=run_id, action=action, kind=kind, worktree=handle, node_ids=node_ids,
+                    exclude_paths=exclude)
+                arguments: dict[str, Any] = {"tree_id": cand.tree_id, "node_ids": list(node_ids)}
+                if exclude:
+                    arguments["exclude_paths"] = list(exclude)
+                # V2 runs the model's test ID: model-supplied (L28; review R1-05). V3's excluded
+                # path is code-held: no rule decides on it, and a DENY of V3 stays code-derived.
                 outcome = await self._code(
                     run_id, state, CodeAction(action.value),
-                    {"tree_id": cand.tree_id, "node_ids": list(node_ids)},
+                    arguments,
                     lambda permit, r=request: self._sandbox.run(
                         r, permit=permit, cancel=self._table.cancellation_token(run_id)),
                     typed=request,

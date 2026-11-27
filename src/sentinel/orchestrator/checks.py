@@ -372,7 +372,10 @@ REGRESSION_TEST_SHAPE: Final = (
     "and of the file's own helpers, literals, comparisons and arithmetic; and from pytest only "
     "pytest.raises (as a context manager), pytest.approx (inside an expression) and "
     "pytest.mark.parametrize (as a decorator). It must not print, open files, use fixtures, "
-    "classes, global statements or private and dunder attributes."
+    "classes, global statements or private and dunder attributes. Parametrize values and "
+    "default values are built only from literals, the file's literal constants, builtins and "
+    "the allowed standard-library names (no call of the repository's code or of the file's "
+    "own functions), and type annotations hold no calls."
 )
 
 
@@ -415,19 +418,24 @@ class _Vetter:
         self._package_names: set[str] = set()  # names bound by `from pkg[.mod] import n`
         self._excinfo: set[str] = set()  # names bound by `with pytest.raises(...) as name`
         self._bound: set[str] = set()  # every name the file binds
+        #: What binds each module-level name: "stdlib" (an allowed standard-library import),
+        #: "constant" (a literal module constant) or "other" (pytest, the package, a function).
+        self._module_kinds: dict[str, set[str]] = {}
 
     def vet(self, tree: ast.Module) -> None:
         for stmt in tree.body:
             if isinstance(stmt, ast.Import | ast.ImportFrom):
                 self._import(stmt)
+                self._record_import(stmt)
             elif isinstance(stmt, ast.Assign | ast.AnnAssign):
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 for target in targets:
                     if not isinstance(target, ast.Name):
                         raise _Refused("a module-level assignment binds only plain names")
                     self._constant_name(target.id)
+                    self._module_kinds.setdefault(target.id, set()).add("constant")
             elif isinstance(stmt, ast.FunctionDef):
-                pass
+                self._module_kinds.setdefault(stmt.name, set()).add("other")
             elif not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
                       and isinstance(stmt.value.value, str)):
                 raise _Refused(
@@ -456,6 +464,7 @@ class _Vetter:
                 if stmt.value is None:
                     raise _Refused("a module-level annotation without a value is not allowed")
                 self._expr(stmt.annotation)
+                self._annotation(stmt.annotation)
                 self._literal(stmt.value)
             elif isinstance(stmt, ast.Expr):
                 self._expr(stmt.value)
@@ -509,6 +518,19 @@ class _Vetter:
                 raise _Refused(f"the test imports from {module}, which is neither pytest, an "
                                "allowed standard-library module nor the repository's package")
             self._bound.add(local)
+
+    def _record_import(self, node: ast.Import | ast.ImportFrom) -> None:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                kind = "stdlib" if alias.name in TEST_STDLIB_NAMES else "other"
+                self._module_kinds.setdefault(local, set()).add(kind)
+            return
+        if node.module == "__future__":
+            return
+        kind = "stdlib" if node.module in TEST_STDLIB_NAMES else "other"
+        for alias in node.names:
+            self._module_kinds.setdefault(alias.asname or alias.name, set()).add(kind)
 
     def _is_package(self, module: str) -> bool:
         parts = module.split(".")
@@ -588,9 +610,10 @@ class _Vetter:
                     raise _Refused(f"the test function {node.name} takes {arg.arg}, which is "
                                    "not a @pytest.mark.parametrize argument (fixtures are not "
                                    "allowed)")
-        self._arguments(args)
+        self._arguments(args, on_import=top_level)
         if node.returns is not None:
             self._expr(node.returns)
+            self._annotation(node.returns)
         for stmt in node.body:
             self._stmt(stmt)
 
@@ -615,6 +638,7 @@ class _Vetter:
                 raise _Refused(f"the parametrize argument {name!r} is not a plain name")
             self._name(name)
         self._expr(node.args[1])
+        self._value(node.args[1], "@pytest.mark.parametrize's argvalues")
         for keyword in node.keywords:
             ids = keyword.value
             if not (isinstance(ids, ast.Constant) and ids.value is None) and not (
@@ -624,16 +648,96 @@ class _Vetter:
                 raise _Refused("@pytest.mark.parametrize's ids= is a list of strings")
         return set(names)
 
-    def _arguments(self, args: ast.arguments) -> None:
+    def _arguments(self, args: ast.arguments, *, on_import: bool = False) -> None:
         for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg):
             if arg is None:
                 continue
             self._name(arg.arg)
             if arg.annotation is not None:
                 self._expr(arg.annotation)
+                self._annotation(arg.annotation)
         for default in (*args.defaults, *args.kw_defaults):
             if default is not None:
                 self._expr(default)
+                if on_import:
+                    self._value(default, "the default values of a module-level function")
+
+    # -- values Python evaluates while pytest imports the test (review R1-15) ---------------
+
+    def _value(self, node: ast.expr, what: str) -> None:
+        """A value evaluated when pytest imports the test: parametrize argvalues and the default
+        values of module-level functions. Only literals, containers, operators and subscripts
+        of values, the file's literal module constants, the allowed standard-library names,
+        builtins the file does not rebind, their attributes and calls of those on values. So
+        no code of the repository and none of the file's own functions run while pytest
+        collects the test. Called after `_expr`, which checks every name and attribute."""
+        if isinstance(node, ast.Constant):
+            return
+        if isinstance(node, ast.Name | ast.Attribute):
+            root: ast.expr = node
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if isinstance(root, ast.Constant) or (
+                isinstance(root, ast.Name) and self._value_name(root.id)
+            ):
+                return
+            if isinstance(root, ast.Name | ast.Constant):
+                shown = root.id if isinstance(root, ast.Name) else "a literal"
+                raise _Refused(
+                    f"{what} use {shown}; values pytest reads while it collects the test are "
+                    "built only from literals, the file's literal constants, builtins and the "
+                    "allowed standard-library names (no repository code and none of the "
+                    "file's own functions)"
+                )
+            self._value(root, what)
+            return
+        if isinstance(node, ast.Call):
+            self._value(node.func, what)
+            for argument in node.args:
+                self._value(argument, what)
+            for keyword in node.keywords:
+                self._value(keyword.value, what)
+            return
+        if isinstance(node, ast.Tuple | ast.List | ast.Set | ast.Dict | ast.BinOp | ast.UnaryOp
+                      | ast.BoolOp | ast.Compare | ast.IfExp | ast.Subscript | ast.Slice
+                      | ast.Starred | ast.JoinedStr | ast.FormattedValue):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.expr):
+                    self._value(child, what)
+            return
+        raise _Refused(f"{what} hold a {type(node).__name__} expression; they are built only "
+                       "from literals, the file's literal constants, builtins and the allowed "
+                       "standard-library names")
+
+    def _value_name(self, name: str) -> bool:
+        """A name a collection-time value may use: bound at module level only by literal
+        constants or only by allowed standard-library imports, or a safe builtin the file does
+        not bind at module level (a module-level def could otherwise shadow it)."""
+        kinds = self._module_kinds.get(name)
+        if kinds is None:
+            return name in SAFE_TEST_BUILTINS
+        return kinds in ({"constant"}, {"stdlib"})
+
+    def _annotation(self, node: ast.expr) -> None:
+        """A type annotation: Python evaluates those of module-level functions and constants
+        when pytest imports the test, so they hold only names, attributes, subscripts, tuples,
+        lists, `|` and literals; no call, lambda, comprehension or assignment expression."""
+        if isinstance(node, ast.Constant | ast.Name):
+            return
+        if isinstance(node, ast.Attribute):
+            self._annotation(node.value)
+        elif isinstance(node, ast.Subscript):
+            self._annotation(node.value)
+            self._annotation(node.slice)
+        elif isinstance(node, ast.Tuple | ast.List):
+            for element in node.elts:
+                self._annotation(element)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            self._annotation(node.left)
+            self._annotation(node.right)
+        else:
+            raise _Refused(f"a type annotation holds a {type(node).__name__} expression; "
+                           "annotations hold only names, attributes, subscripts and |")
 
     def _stmt(self, node: ast.stmt) -> None:  # noqa: C901 - one branch per allowed statement
         if isinstance(node, ast.FunctionDef):
@@ -648,6 +752,7 @@ class _Vetter:
         elif isinstance(node, ast.AnnAssign):
             self._target(node.target)
             self._expr(node.annotation)
+            self._annotation(node.annotation)
             if node.value is not None:
                 self._expr(node.value)
         elif isinstance(node, ast.Delete):
