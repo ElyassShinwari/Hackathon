@@ -35,6 +35,7 @@ from sentinel.domain.events import EventSink
 from sentinel.domain.evidence import LedgerReader
 from sentinel.domain.run import KillChannel, KillFlag, StateStore
 from sentinel.domain.sandbox import ContainerScope
+from sentinel.killswitch.children import ProcessGroupRegistry, parse_children
 from sentinel.killswitch.kill_path import (
     KillOutcome,
     KillPath,
@@ -95,6 +96,8 @@ class KillSwitch:
         flag_poll_s: float = FLAG_POLL_S,
         signal_exit_grace_s: float = SIGNAL_EXIT_GRACE_S,
         exit_fn: Callable[[int], object] = os._exit,
+        children: ProcessGroupRegistry | None = None,
+        worktree_root: Path | None = None,
     ) -> None:
         if not 0 < poll_s <= _MAX_POLL_S:
             raise ValueError("the STOP-file poll must be at most 250 ms (04 §7)")
@@ -116,6 +119,10 @@ class KillSwitch:
             ledger_reader=ledger_reader,
             report_dir=report_dir,
             writer=self._writer,
+            # A private registry unless `arm()` passes the process-wide one (P2-16b), so a
+            # kill switch built in a test never closes the process's registry.
+            children=children if children is not None else ProcessGroupRegistry(),
+            worktree_root=worktree_root,
         )
         self._lock = threading.Lock()
         self._runs: dict[str, RunRegistration] = {}
@@ -370,6 +377,8 @@ def arm(*, settings: Any = None) -> None:
             ledger_reader=deps.ledger_reader,
             report_dir=settings.data_dir / "reports",
             flag=flag,
+            children=parse_children(),
+            worktree_root=settings.worktree_root,
         )
         switch.start()
         try:

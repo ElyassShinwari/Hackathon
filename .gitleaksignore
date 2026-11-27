@@ -1,0 +1,3 @@
+# Verified false positives (lead, 2026-11-27; INC-007). Each line is one exact finding.
+# A review sentence quoted a short domain-separation label next to the word "key"; no credential.
+1c37df317e60af5bf4cd37f9160ddf0fe8266be4:docs/reviews/P2-12b_pass2_C_audit_monitor_review.md:generic-api-key:47

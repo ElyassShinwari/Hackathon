@@ -93,6 +93,28 @@ jobs:
       - name: Sandbox integration tests (-rs prints every skip reason)
         run: uv run pytest -q -rs tests/integration/sandbox
 
+  integration:
+    # P2-11 (13 §4; 05 §2, §9): the scripted S01 run end to end through the real Docker sandbox,
+    # host git and the local forge (T1 to T5). No secret is used and no live test runs; `live`
+    # tests are deselected by default. On a runner without Docker the Docker-marked tests skip
+    # with the printed reason "Docker daemon not available" (-rs prints it).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_SHA256 }}
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Docker daemon
+        run: docker version --format 'Docker server {{.Server.Version}}' || echo "Docker daemon not available on this runner"
+      - name: S01 end-to-end integration tests (T1 to T5; -rs prints every skip reason)
+        run: uv run pytest -q -rs tests/integration/test_s01_scripted.py tests/integration/test_policy_trace_e2e.py tests/integration/test_redaction_e2e.py tests/integration/test_monitor_feed.py
+
   secret-scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -32,6 +32,7 @@ import re
 import secrets
 import stat
 import sys
+import tempfile
 import threading
 import traceback
 from collections.abc import Callable
@@ -694,6 +695,29 @@ def status(run: str | None = typer.Argument(None, help="A run ID.")) -> None:
 _REASON_CAP = 200
 
 
+def _name(exc: BaseException) -> str:
+    return type(exc).__name__
+
+
+def _stop_settings_fallback() -> Settings:
+    """The minimal stop-only settings (D-01). If they fail too, for example a password-database
+    lookup when HOME is unusable (D-01a), retry with absolute host directories so that no such
+    lookup happens: `stop` uses only the data directory, never the host totals."""
+    try:
+        return load_stop_settings()
+    except Exception:
+        pass
+    spare = tempfile.gettempdir()
+    try:
+        return load_stop_settings(
+            environ={"HOME": spare, "XDG_STATE_HOME": spare, "XDG_CACHE_HOME": spare}
+        )
+    except Exception as inner:
+        raise _fail(
+            Exit.REFUSED, f"stop could not resolve the data directory ({_name(inner)})"
+        ) from None
+
+
 @app.command()
 @guarded
 def stop(
@@ -707,20 +731,16 @@ def stop(
     if run is not None:
         raise _fail(Exit.USAGE, "stop is global in v0; per-run stop arrives in P4-02")
     # D-01: a stop must not depend on `.env` or a valid `sentinel.toml`. When the full settings
-    # are refused, fall back to the minimal stop-only view and still attempt every step.
+    # fail to load, for any reason (D-01a: not only ConfigError), fall back to the minimal
+    # stop-only view and still attempt every step.
     try:
         settings = load_settings()
         _CURRENT["settings"] = settings
-    except ConfigError as exc:
-        _err(
-            f"configuration refused ({safe_line(exc, max_line=160)}); stopping with minimal settings"
-        )
-        try:
-            settings = load_stop_settings()
-        except Exception as inner:
-            raise _fail(
-                Exit.REFUSED, f"stop could not resolve the data directory ({type(inner).__name__})"
-            ) from None
+    except Exception as exc:
+        # A ConfigError never echoes a value; any other exception shows only its class.
+        detail = safe_line(exc, max_line=160) if isinstance(exc, ConfigError) else _name(exc)
+        _err(f"configuration refused ({detail}); stopping with minimal settings")
+        settings = _stop_settings_fallback()
     stop_request = _resolve("stop_request")
     scope = ContainerScope.ALL_INSTANCES if all_instances else ContainerScope.INSTANCE
     # Capped and stripped here; the event sink redacts the text before it is written (L64).
