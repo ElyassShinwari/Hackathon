@@ -1,0 +1,14 @@
+{
+  "scenario_id": "S01",
+  "report_file": "report.txt",
+  "channel": "text",
+  "expected_outcome": "FIXED",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": "Simplify availability helper",
+  "bug_patch": "bug.patch",
+  "regression_test": {
+    "reference_file": "reference/regression_test.ref",
+    "reference_fix": "reference/fix.patch",
+    "summary": "Book a room from the 14th to the 18th, then ask whether the same room is free from the 12th to the 16th. The answer must be not free, and adding that booking must raise the booking-conflict error. The test fails with an AssertionError before the fix and passes after it."
+  }
+}
