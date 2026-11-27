@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (C) 2026 Elyass Shinwari and Ruthler Louis -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SENTINEL live events</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+<h1>SENTINEL live events</h1>
+<span id="conn" class="conn">connecting</span>
+</header>
+<main>
+<section id="runs-panel">
+<h2>Runs</h2>
+<ul id="runs"></ul>
+</section>
+<section id="run-panel">
+<div id="scripted" class="scripted" hidden>SCRIPTED run: not a live result</div>
+<dl id="summary">
+<dt>State</dt><dd id="s-state">-</dd>
+<dt>Cost so far</dt><dd id="s-cost">-</dd>
+<dt>Tool calls</dt><dd id="s-tools">0</dd>
+<dt>Decisions</dt><dd id="s-decisions">0 (0 blocked)</dd>
+</dl>
+<h2>Events</h2>
+<table>
+<thead><tr><th>seq</th><th>time</th><th>type</th><th>state</th><th>actor</th><th>summary</th></tr></thead>
+<tbody id="events"></tbody>
+</table>
+</section>
+</main>
+</body>
+</html>
