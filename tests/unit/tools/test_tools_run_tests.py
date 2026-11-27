@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -243,3 +244,16 @@ def test_cancelled_before_the_run_never_reaches_the_sandbox(env) -> None:
     result = kit.tool.execute(env.ctx, ARGS, permit=permit, cancel=token)
     assert result.content == "cancelled" and kit.sandbox.requests == []
     assert kit.registry.consumed == []
+
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "control"])
+def test_irregular_entries_are_rehash_mismatches_not_skipped(env, kind: str) -> None:
+    if kind == "symlink":
+        (env.worktree / "tests/test_link.py").symlink_to(env.tmp)
+    elif kind == "fifo":
+        os.mkfifo(env.worktree / "tests/test_fifo.py")
+    else:
+        (env.worktree / "tests/test_\x1b.py").write_text("x = 1\n")
+    result = Kit(env).run(ARGS)
+    mismatches = [f for f in result.facts if f.kind is FactKind.REHASH_MISMATCH]
+    assert len(mismatches) >= 1

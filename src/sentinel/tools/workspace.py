@@ -15,6 +15,8 @@ Host git is reached only through `sentinel.hostgit`, built with `settings.hostgi
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -60,6 +62,44 @@ def walk_worktree(
             continue
 
 
+def _unaddressable(name: str) -> bool:
+    """A name `safe_open` would refuse: C0, DEL or a surrogate (undecodable bytes)."""
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F or 0xD800 <= ord(ch) <= 0xDFFF for ch in name)
+
+
+def scan_irregular(root_path: str | os.PathLike[str]) -> list[str]:
+    """Every entry the snapshot walk would skip, found by a separate fail-closed walk (D-04;
+    POL-21): a symlink, a FIFO, socket or device, a regular file with `st_nlink > 1`, an entry
+    on another device, and any entry with an unaddressable name. Nothing is followed. The paths
+    are returned as found (control characters included), so the policy check, which refuses
+    such a path, sees them. Raises `WorkspaceError` when the tree is too large to scan."""
+    base = os.fspath(root_path)
+    root_dev = os.lstat(base).st_dev
+    found: list[str] = []
+    count = 0
+    stack: list[tuple[str, str]] = [(base, "")]
+    while stack:
+        directory, prefix = stack.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                count += 1
+                if count > MAX_WORKSPACE_FILES:
+                    raise WorkspaceError("the worktree has too many entries")
+                rel = f"{prefix}{entry.name}"
+                info = entry.stat(follow_symlinks=False)
+                mode = info.st_mode
+                bad = _unaddressable(entry.name) or info.st_dev != root_dev
+                if stat.S_ISDIR(mode):
+                    if bad:
+                        found.append(rel)
+                    if info.st_dev == root_dev:
+                        stack.append((entry.path, rel + "/"))
+                    continue
+                if bad or not stat.S_ISREG(mode) or info.st_nlink != 1:
+                    found.append(rel)
+    return sorted(found)
+
+
 class GitWorkspace:
     """The `Workspace` of the P2-02 contract, over host git."""
 
@@ -99,6 +139,10 @@ class GitWorkspace:
                     delta.append(path)
                 if path in named:
                     named_files[path] = read
+        # Entries the walk above skips are never silent: each one is in the delta, so POL-21
+        # sees an extra file it cannot match to a tool edit and escalates (D-04).
+        irregular = scan_irregular(wt.path)
+        delta.extend(p for p in irregular if p not in delta)
         for path, entry in base.items():
             # Only regular files are materialised (L123): others cannot be "deleted".
             if path not in seen and entry.type == "blob" and entry.mode in _REGULAR_MODES:
