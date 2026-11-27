@@ -136,7 +136,23 @@ V1_FAIL_OUTPUT = (
     f"FAILED {TEST_ID} - assert True is False\n"
     "============================== 1 failed in 0.01s ===============================\n"
 )
-PASS_OUTPUT = "1 passed in 0.01s\n"
+
+
+def pytest_pass_report(collected: int, summary: str | None = None) -> str:
+    """pytest's default report of a passing run (the sandbox's fixed argv): the header's
+    collection line and the bordered final summary, which V2 and V3 read (review R1-12)."""
+    items = "item" if collected == 1 else "items"
+    final = summary or f"{collected} passed"
+    return (
+        "============================= test session starts ==============================\n"
+        f"collected {collected} {items}\n\n"
+        f"tests/test_core.py {'.' * collected}                                   [100%]\n\n"
+        f"============================== {final} in 0.01s ===============================\n"
+    )
+
+
+PASS_OUTPUT = pytest_pass_report(1)
+SUITE_PASS_OUTPUT = pytest_pass_report(3)
 
 
 def pytest_report(test_id: str, body: str, *, captured: dict[str, str] | None = None,
@@ -362,7 +378,7 @@ class FakeSandbox:
             SandboxAction.RUN_TESTS: [(1, V1_FAIL_OUTPUT)],
             SandboxAction.V1_RERUN: [(1, V1_FAIL_OUTPUT)],
             SandboxAction.V2: [(0, PASS_OUTPUT)],
-            SandboxAction.V3_SUITE: [(0, "3 passed in 0.02s\n")],
+            SandboxAction.V3_SUITE: [(0, SUITE_PASS_OUTPUT)],
             SandboxAction.V4_LINT: [(0, "All checks passed!\n")],
         }
         self.runs: list[SandboxRunRequest] = []

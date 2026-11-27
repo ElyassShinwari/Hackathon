@@ -154,7 +154,7 @@ def test_r1_01_the_reviewers_spoof_does_not_reproduce():
     assert verdict.reproduced is False
     assert "wrote output" in verdict.reason
     # Before code runs it, the guard refuses the test itself: it can write output.
-    assert "print" in checks.runner_reach_problem(SPOOF_SOURCE)
+    assert "print" in checks.regression_test_problem(SPOOF_SOURCE)
 
 
 @pytest.mark.parametrize("kind", ["stdout call", "stderr call", "log call", "stdout setup"])
@@ -207,17 +207,20 @@ def test_r1_01_message_substring_is_matched_on_e_lines_only():
         ("from _pytest import fixtures\n", "_pytest"),
         ("import atexit\n", "atexit"),
         ("import logging\n", "logging"),
-        ("from pytest import _x\n", "pytest internals"),
+        ("from pytest import _x\n", "_x from pytest"),
         ("import pytest.mark\n", "pytest.mark"),
         ("def test_x():\n    print(1)\n", "print"),
-        ("def test_x(tmp_path):\n    (tmp_path / '/proc/self/fd/1').write_text('x')\n", "/proc"),
-        ("class AssertionError(Exception):\n    pass\n", "builtin exception"),
-        ("class X:\n    def __del__(self):\n        pass\n", "__del__"),
+        ("def test_x(tmp_path):\n    (tmp_path / '/proc/self/fd/1').write_text('x')\n",
+         "fixtures are not allowed"),
+        ("from roombook.export import save\n\n\ndef test_x():\n    save('/proc/self/fd/1')\n",
+         "/proc"),
+        ("class AssertionError(Exception):\n    pass\n", "ClassDef"),
+        ("class X:\n    def __del__(self):\n        pass\n", "ClassDef"),
         ("def test_x():\n    assert f.__globals__\n", "__globals__"),
     ],
 )
 def test_r1_01_tests_that_reach_output_or_the_runner_are_refused(source, why):
-    assert why in (checks.runner_reach_problem(source) or "")
+    assert why in (checks.regression_test_problem(source) or "")
 
 
 def test_r1_01_an_ordinary_regression_test_passes_the_static_rules():
@@ -225,7 +228,7 @@ def test_r1_01_an_ordinary_regression_test_passes_the_static_rules():
               "from roombook.reservations import BookingConflictError, Calendar\n\n\n"
               "def test_x():\n    calendar = Calendar()\n    assert calendar.is_free(1) is False\n"
               "    with pytest.raises(BookingConflictError):\n        calendar.book(1)\n")
-    assert checks.runner_reach_problem(source) is None
+    assert checks.regression_test_problem(source) is None
 
 
 @pytest.mark.parametrize(
