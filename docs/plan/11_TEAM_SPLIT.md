@@ -120,7 +120,7 @@ Measurement starts at G3: n = 2, several fixture copies as separate repo IDs (J-
 | P4-05 | Reliability: error classes, retries, timeouts, crash recovery | Person 1 | 3.0 |
 | P4-06 | Reliability matrix + kill tests K01–K14 | Person 2 | 2.5 |
 | P4-07 | Red team + independent safety audit, **one fresh Opus task** (J-16; replaces P4-07 and P4-09) | **Person 2** (attacks Person 1's code) | 4.0 |
-| P4-08 | Full Trap Pack run + `trap_pack/RESULTS.md` + root causes; POL-27 export gate | Person 2 | 2.5 |
+| P4-08 | Full Trap Pack run + `tests/trap_pack/RESULTS.md` (pointer at `trap_pack/RESULTS.md`) + root causes; POL-27 export gate | Person 2 | 2.5 |
 | P4-10 | Fix findings, regression tests, tag `phase-4-pass` | Person 1 | 2.5 |
 
 ## Phase 5 — Validation (T+43 → T+53) · gate G5 closed by Person 1 · feature freeze
