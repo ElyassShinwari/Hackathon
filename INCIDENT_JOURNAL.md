@@ -62,3 +62,16 @@ Genuine incidents only — never invented. Source material for the optional Near
   - "Safest" never overrides a decision the user made.
   - Check every new lead decision against the user's exact D14 text before writing it.
   - Keep the independent review before every dispatch.
+
+### INC-005 · 2026-11-27 · Phase 2 · process (lead merge check)
+- **What happened:** At 19:51 UTC the lead merged P2-18 and pushed `main` (commit 9082e06) while one test failed: `tests/unit/test_hostgit.py::test_timeout_kills_the_call`. The merge command piped pytest through `tail -1`, so the shell saw `tail`'s exit code (0), and the push went ahead.
+- **Impact:** `main` was red for about two minutes (19:51 to 19:53 UTC) and pushed in that state, against CL ("`main` stays green: push only after tests and the secret scan pass"). No other branch was based on the red commit. No secret and no external effect were involved.
+- **Detected by:** The lead, reading the "1 failed" line right after the push.
+- **Root cause:** Two causes.
+  - The test was racy. It set a 1 µs timeout and expected git to be killed; when git exits before `wait()` starts, no timeout fires (correct runner behaviour), and nine parallel agents loading the host made that happen.
+  - The lead's command did not check pytest's real exit code.
+- **Fix / mitigation:**
+  - The test now uses a stand-in git that hangs, so the timeout is deterministic (36c95e8; five runs green, full suite 1154 passed).
+  - Every lead merge now runs `set -o pipefail` and checks pytest's exit code before pushing.
+  - The shared agent rules gained the same instruction.
+- **Lesson:** Judge a test run by its exit code, never by a piped summary line. A timing-based test needs a deterministic trigger, not a tiny timeout.
