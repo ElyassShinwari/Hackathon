@@ -454,3 +454,21 @@ def test_a_short_token_refuses_to_start(tmp_path) -> None:
 def test_a_non_loopback_host_cannot_be_configured() -> None:
     with pytest.raises(ValueError):
         MonitorSettings(host="0.0.0.0")  # noqa: S104  (the settings must refuse it)
+
+
+def test_c10_internal_error_500_carries_the_security_headers(env: Env, monkeypatch) -> None:
+    reader = open_trace_reader(env.settings)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("forced internal error")
+
+    monkeypatch.setattr(reader, "list_runs", boom)
+    app = create_app(env.settings, reader=reader)
+    with TestClient(
+        app, base_url=f"http://127.0.0.1:{PORT}", raise_server_exceptions=False
+    ) as c:
+        login(c, env)
+        response = c.get("/api/runs")
+    assert response.status_code == 500
+    assert "forced internal error" not in response.text
+    assert_headers(response)

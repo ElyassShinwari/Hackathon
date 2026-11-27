@@ -50,9 +50,9 @@ _KEEP = frozenset("\n\t")
 def _clean_char(ch: str) -> str:
     if ch in _KEEP:
         return ch
-    if ch in _BIDI_AND_INVISIBLE:
-        return ""
     category = unicodedata.category(ch)
+    if ch in _BIDI_AND_INVISIBLE or category == "Cf":  # shown escaped, never raw (D-08)
+        return f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}"
     if category == "Cc":  # C0, DEL and C1
         return ""
     if category == "Cs":  # a lone surrogate cannot be encoded

@@ -154,7 +154,34 @@ class SecurityMiddleware:
             )
             await guarded_send({"type": "http.response.body", "body": body})
             return
-        await self.app(scope, receive, guarded_send)
+        started = False
+
+        async def tracking_send(message: MutableMapping[str, Any]) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await guarded_send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception as exc:
+            # C-10: the server's own 500 page sits outside this layer and has no security
+            # headers, so an internal error is answered here. Class name only, never request data.
+            logger.error("event page request failed: %s", type(exc).__name__)
+            if started:
+                raise
+            body = b"internal error"
+            await guarded_send(
+                {
+                    "type": "http.response.start",
+                    "status": 500,
+                    "headers": [
+                        (b"content-type", b"text/plain; charset=utf-8"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                }
+            )
+            await guarded_send({"type": "http.response.body", "body": body})
 
     # -- the checks ---------------------------------------------------------------------------
 
