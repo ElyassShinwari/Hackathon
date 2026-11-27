@@ -18,6 +18,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -27,7 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from sentinel.audit.writer import EventWriter
-from sentinel.config import Settings, load_settings
+from sentinel.config import Settings, load_settings, load_stop_settings
 from sentinel.domain.actions import ToolName
 from sentinel.domain.common import Actor, Provenance, Requester, new_ulid, utc_now
 from sentinel.domain.events import (
@@ -54,24 +55,28 @@ from sentinel.domain.run import (
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
 from sentinel.killswitch import (
     KILL_RECORD_WAIT_S,
+    KILLABLE_POPEN_KWARGS,
     STOP_FILE_POLL_S,
     KillEngaged,
     KillSwitch,
     KillSwitchUnavailable,
+    ProcessGroupRegistry,
     RunRegistration,
     arm,
     current,
     refuse_if_stopped,
 )
-from sentinel.killswitch.kill_path import STEP_NAMES, Dependencies
+from sentinel.killswitch.kill_path import KEPT_WORKTREE_PREFIX, STEP_NAMES, Dependencies
 from sentinel.killswitch.reconciler import reconcile_startup
 from sentinel.killswitch.stop_request import (
+    REASON_WITHHELD,
     STOP_FILE_MAX_BYTES,
     execute_stop,
     read_stop_file,
     stop_file_present,
     stop_request,
 )
+from sentinel.sandbox.worktree import RUN_DIR_PREFIX
 from sentinel.storage.layout import StorageLayout
 from sentinel.wiring import open_state_store
 
@@ -224,7 +229,7 @@ def ledger_intent(run_id: str) -> LedgerEntry:
 
 
 class Harness:
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, worktree_root: Path | None = None) -> None:
         self.data_dir = tmp_path / "data"
         self.data_dir.mkdir(mode=0o700)
         self.stop_file = self.data_dir / "STOP"
@@ -243,6 +248,7 @@ class Harness:
             report_dir=self.report_dir,
             signal_exit_grace_s=0.05,
             exit_fn=self.exits.append,
+            worktree_root=worktree_root,
         )
         self.run_id = new_ulid()
         self.token = CancellationToken()
@@ -292,6 +298,15 @@ class Harness:
         timings = KillCompletedData.model_validate(completed.data).steps
         assert tuple(t.step for t in timings) == STEP_NAMES
         assert all(t.ok for t in timings), timings
+
+
+@pytest.fixture(autouse=True)
+def _short_label_kill_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The L210 bounded retry keeps sweeping for 3 s when the real label kill refuses (no
+    instance ID in a test data directory); 0.2 s keeps these unit tests fast."""
+    from sentinel.killswitch import kill_path
+
+    monkeypatch.setattr(kill_path, "LABEL_KILL_DEADLINE_S", 0.2)
 
 
 @pytest.fixture
@@ -868,3 +883,132 @@ def test_reconcile_startup_reaps_reports_and_fails_closed() -> None:
     assert len(result.in_doubt) == 1 and result.in_doubt[0].status is LedgerStatus.IN_DOUBT
     assert sink.types("system") == [EventType.LEDGER_IN_DOUBT, EventType.STARTUP_RECONCILED]
     assert not result.ok and any("kill record" in e for e in result.errors)
+
+
+# --- P2-16 integration items (D18): L207 item 4, R1b-07, P2-16b ------------------------------------
+
+
+def test_stop_request_redacts_the_reason_before_the_kill_record(tmp_path: Path) -> None:
+    """14 L207 item 4: the reason passes through `Redactor.from_settings` before the SQLite
+    record is built; no file of the data directory holds the registered value."""
+    root = tmp_path / "project"
+    real_settings(tmp_path)  # creates the project
+    secret = "s-" + secrets.token_hex(16)
+    env = root / ".env"
+    env.write_text(
+        f"ANTHROPIC_API_KEY={secret}\nSENTINEL_AUDIT_KEY={secrets.token_hex(32)}\n",
+        encoding="utf-8",
+    )
+    env.chmod(0o600)
+    settings = load_settings(root, environ={"HOME": str(tmp_path / "home")})
+    stop_request(f"stop: leaked {secret}", Actor.OPERATOR, settings=settings)
+    record = open_state_store(settings).read_kill_switch()
+    assert record is not None and record.engaged
+    assert secret not in record.reason and record.reason != REASON_WITHHELD
+    assert record.reason.startswith("stop: leaked ")
+    for path in settings.data_dir.rglob("*"):
+        if path.is_file():
+            assert secret.encode() not in path.read_bytes(), path
+
+
+def test_minimal_settings_withhold_the_reason(tmp_path: Path) -> None:
+    """With the stop-only settings (D-01) no `.env` value is known: the record keeps nothing."""
+    settings = real_settings(tmp_path)
+    minimal = load_stop_settings(settings.project_root, environ={"HOME": str(tmp_path / "home")})
+    stop_request("operator stop", Actor.OPERATOR, settings=minimal)
+    record = open_state_store(minimal).read_kill_switch()
+    assert record is not None and record.reason == REASON_WITHHELD
+
+
+def test_kill_report_lists_kept_worktrees_with_a_warning(tmp_path: Path) -> None:
+    """R1b-07 (14 L130): the kill report names the run's kept worktree, with a warning."""
+    assert KEPT_WORKTREE_PREFIX == RUN_DIR_PREFIX  # the mirrored name stays the sandbox's
+    root = tmp_path / "worktrees"
+    h = Harness(tmp_path, worktree_root=root)
+    kept = root / f"{RUN_DIR_PREFIX}{h.run_id}"
+    kept.mkdir(parents=True)
+    try:
+        h.register()
+        h.switch.start()
+        h.switch.request(KillChannel.CLI, Actor.OPERATOR, "test stop")
+        outcome = h.switch.wait_done(DONE_TIMEOUT_S)
+    finally:
+        h.switch.shutdown()
+    assert outcome is not None and outcome.kept_worktrees == (str(kept),)
+    assert str(kept) in outcome.report_text
+    assert "WARNING: do not run" in outcome.report_text
+
+
+def _alive(pid: int) -> bool:
+    """False once the process is gone or a zombie (read-only /proc check)."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except OSError:
+        return False
+    return fields[0] not in ("Z", "X")
+
+
+def _parse_child() -> tuple[subprocess.Popen[str], int]:
+    """A stand-in parse child in its own process group, with a grandchild in that group."""
+    script = (
+        "import subprocess, sys, time\n"
+        "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print(g.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-c", script],
+        stdout=subprocess.PIPE,
+        text=True,
+        **KILLABLE_POPEN_KWARGS,
+    )
+    assert child.stdout is not None
+    return child, int(child.stdout.readline())
+
+
+def test_p2_16b_parse_child_group_is_killed_by_the_kill_path(h: Harness) -> None:
+    """15 L-G6: a registered parse child and its descendants die at step 4; a later
+    registration is refused and its group killed at once (fail closed)."""
+    child, grandchild = _parse_child()
+    late: subprocess.Popen[str] | None = None
+    try:
+        registry = h.switch._path._children
+        assert registry is not None
+        registry.register(child, "pdf parser (test)")
+        h.switch.start()
+        h.switch.request(KillChannel.CLI, Actor.OPERATOR, "test stop")
+        outcome = h.switch.wait_done(DONE_TIMEOUT_S)
+        assert outcome is not None
+        assert child.wait(DONE_TIMEOUT_S) == -signal.SIGKILL
+        deadline = time.monotonic() + DONE_TIMEOUT_S
+        while _alive(grandchild) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not _alive(grandchild), "a descendant in the child's group survived"
+        assert outcome.children_killed == (f"pdf parser (test) (process group {child.pid})",)
+        assert "parse process groups killed 1" in outcome.steps["containers_killed"].detail
+        late = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], **KILLABLE_POPEN_KWARGS
+        )
+        with pytest.raises(KillEngaged):
+            registry.register(late, "late parser")
+        assert late.wait(DONE_TIMEOUT_S) == -signal.SIGKILL
+    finally:
+        for process in (child, late):  # only the processes this test started
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(DONE_TIMEOUT_S)
+
+
+def test_p2_16b_a_child_outside_its_own_group_is_refused() -> None:
+    """A child in this process's group cannot be killed by group without killing us: refused."""
+    registry = ProcessGroupRegistry()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        with pytest.raises(ValueError, match="own process group"):
+            registry.register(child, "parser without its own group")
+        assert registry.kill_all() == ()
+    finally:
+        child.kill()
+        child.wait(DONE_TIMEOUT_S)
+    with pytest.raises(ValueError, match="already exited"):
+        registry.register(child, "exited parser")

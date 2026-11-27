@@ -36,7 +36,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Generic, Protocol, TypeVar
 
 from sentinel.domain.common import Actor, Provenance, is_ulid, sha256_hex
 from sentinel.domain.events import (
@@ -67,6 +67,9 @@ from sentinel.domain.run import (
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
 from sentinel.killswitch.reconciler import in_doubt_draft, open_intents_as_in_doubt
 
+if TYPE_CHECKING:
+    from sentinel.killswitch.children import ProcessGroupRegistry
+
 #: The longest the kill path waits for the kill record before it goes on (04 §7 step 2;
 #: 13 §2 L29). A fixed constant, enforced by the ordered writer thread; not configurable.
 KILL_RECORD_WAIT_S: Final = 0.200
@@ -81,6 +84,11 @@ LEDGER_READ_WAIT_S: Final = 1.0
 LABEL_KILL_ATTEMPTS: Final = 2
 #: Step 4 keeps sweeping until no labelled container remains or this many seconds pass (L210).
 LABEL_KILL_DEADLINE_S: Final = 3.0
+
+#: A run's directory under the worktree root, `sentinel-run-<run_id>/` (P2-05b). Mirrored
+#: here because only the Sandbox class module may import the worktree manager (14 L187,
+#: L189 N8); a unit test pins it to `sandbox.worktree.RUN_DIR_PREFIX`.
+KEPT_WORKTREE_PREFIX: Final = "sentinel-run-"
 
 #: The step names of `kill.completed`, in the order of 04 §7.
 STEP_NAMES: Final = (
@@ -217,6 +225,10 @@ class KillOutcome:
     report_text: str = ""
     failures: list[str] = field(default_factory=list)
     completed_event_written: bool = False
+    #: Parse-child process groups killed at step 4 (P2-16b; 15 L-G6).
+    children_killed: tuple[str, ...] = ()
+    #: Worktrees of the affected runs that remain on disk (14 L130; R1b-07).
+    kept_worktrees: tuple[str, ...] = ()
 
     def ms_after_request(self, mono_ns: int | None) -> int | None:
         """Milliseconds from the request to a monotonic mark: the wall clock covers request ->
@@ -493,6 +505,8 @@ class KillPath:
         report_dir: Path,
         writer: OrderedWriter,
         origin: str = "kill thread",
+        children: ProcessGroupRegistry | None = None,
+        worktree_root: Path | None = None,
     ) -> None:
         self._flag = flag
         self._state_store = state_store
@@ -502,6 +516,8 @@ class KillPath:
         self._report_dir = report_dir
         self._writer = writer
         self._origin = origin
+        self._children = children
+        self._worktree_root = worktree_root
 
     # Step 1 ------------------------------------------------------------------------------------
 
@@ -509,6 +525,8 @@ class KillPath:
         """Step 1: engage the flag, cancel every run's token. No I/O (04 §7); the token's
         callbacks only signal (P2-02 CancellationToken). Returns the monotonic time."""
         self._flag.engage()
+        if self._children is not None:
+            self._children.close()  # later parse children are refused (04 §7 step 4)
         for run in runs:
             run.token.cancel(reason)
         return time.monotonic_ns()
@@ -642,6 +660,11 @@ class KillPath:
         # no labelled container remains or LABEL_KILL_DEADLINE_S passes (L210). Under host load
         # a container that is already being removed can still be listed for a moment, so two
         # back-to-back sweeps could report a false "remaining".
+        if self._children is not None:
+            try:
+                outcome.children_killed = self._children.kill_all()
+            except Exception as exc:
+                outcome.failures.append(f"step 4: parse children not killed: {type(exc).__name__}")
         report: LabelKillReport | None = None
         error = ""
         deadline = time.monotonic() + LABEL_KILL_DEADLINE_S
@@ -665,7 +688,10 @@ class KillPath:
         outcome.containers = report
         ok = report is not None and not report.remaining and not error
         if ok and report is not None:
-            detail = f"killed {len(report.killed)}, remaining 0 ({report.scope.value})"
+            detail = (
+                f"killed {len(report.killed)}, remaining 0 ({report.scope.value}); "
+                f"parse process groups killed {len(outcome.children_killed)}"
+            )
         elif report is not None and report.remaining:
             detail = f"{len(report.remaining)} container(s) remain after {sweeps} sweeps"
         else:
@@ -778,6 +804,19 @@ class KillPath:
             "runs_cancelled", time.monotonic_ns() if ok else None, ok, detail
         )
 
+    def _kept_worktrees(self, runs: Sequence[RunRegistration]) -> tuple[str, ...]:
+        """The affected runs' worktree directories that still exist. A killed run's worktree
+        is kept (14 L130: `release` needs a permit and the gate is closed); computed from the
+        settings' worktree root, with no new exempt method (R1b-07)."""
+        if self._worktree_root is None:
+            return ()
+        kept = []
+        for run in runs:
+            path = self._worktree_root / f"{KEPT_WORKTREE_PREFIX}{run.run_id}"
+            if os.path.lexists(path):
+                kept.append(str(path))
+        return tuple(kept)
+
     def _step7(
         self,
         outcome: KillOutcome,
@@ -796,6 +835,7 @@ class KillPath:
                 outcome.record_persisted = True
                 at = outcome.ms_after_request(late.persisted_mono_ns)
                 outcome.steps["record_persisted"].detail += f"; record persisted late, at {at} ms"
+        outcome.kept_worktrees = self._kept_worktrees(runs)
         text = render_report(outcome)
         path: Path | None = None
         try:
@@ -919,6 +959,17 @@ def render_report(outcome: KillOutcome) -> str:
             f"  {entry.run_id} {entry.action.value} {clean_text(entry.target, 200)} "
             f"key {clean_text(entry.idempotency_key, 120)}"
         )
+    lines += ["", "parse children killed (process groups, 04 §7 step 4):"]
+    lines += [f"  {clean_text(c, 200)}" for c in outcome.children_killed] or ["  none"]
+    lines += ["", "kept worktrees (inert files, kept after the kill; 14 L130):"]
+    for path in outcome.kept_worktrees:
+        lines.append(f"  {clean_text(path, 400)}")
+        lines.append(
+            "    WARNING: do not run git, or a git-aware shell prompt or tool, inside it: the "
+            "files came from the repository and may carry git configuration (R1b-01, R1b-07)"
+        )
+    if not outcome.kept_worktrees:
+        lines.append("  none")
     lines += ["", "failures:"]
     lines += [f"  {clean_text(f, 300)}" for f in outcome.failures] or ["  none"]
     lines.append("")
