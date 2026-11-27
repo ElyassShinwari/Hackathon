@@ -209,6 +209,7 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
    - Only the Phase 2 dependencies of L5 (from 03 §13, plus `python-dotenv`); any other needs a written justification (07 §4 step 3; L5).
    - Every source file starts with `SPDX-License-Identifier: Apache-2.0` and the copyright line from CL, exact text, within the L2 scope (L1, L2).
    - Our own checks never touch the fixtures (14 §2 L94): pytest `testpaths = ["tests"]`; ruff excludes `fixtures/`; the SPDX test skips `fixtures/`, `traces/` and `trap_pack/`.
+   - A `sandbox` dependency group (pytest, ruff) in `pyproject.toml` and `uv.lock`, and its hash-pinned export committed at `src/sentinel/sandbox/image/requirements.txt` with a test that it equals `uv export --frozen --only-group sandbox` (14 §2 L156).
 5. **`.gitignore` covers.**
    - `.env` and `.env.*`, but not `.env.example`; virtualenv and tool caches.
    - The data directory `.sentinel/` and its SQLite files (L6).
@@ -241,7 +242,7 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 - **Goal and why.** `src/sentinel/domain/` is the one interface between the two halves (11, "Why this split"). When it lands, Person 2 starts P2-05, then P2-06b, with P2-03, P2-09 and P2-10 in parallel (HO §5 step 3). Person 1's P2-04, P2-06a, P2-08 and P2-16 use it too, and P2-16 starts early against fakes of it (L30). Every later change costs both people a sync (11 rule 2), so this checklist aims to get it right the first time.
 - **Read.** 03 §3, §3.1, §3.2, §4, §6, §8, §9, §10, §13 (pydantic v2), §14 · 04 §4.1, §4.2, §4.4, §4.5, §7, §9 · 09 §2, §4–§6, §8 · 02 §5–§7 · REG §3 (ToolGate order), §7a (O1, O3, O4, D14a, D14b, P1, TA) · 05 §2, §5a (GATE-02, ID-01, REPLAY-01) · 13 §2 L18–L22, L27–L29, L35, L36, L41, L46, L48.
 - **Owns.** `src/sentinel/domain/` (the lead chooses the module split) and `tests/unit/domain/` (L26). Everything else is read-only.
-- **Additions from 14 §2 (2026-11-27).** Also define: the StateStore and LedgerReader interfaces (L78); the seam signatures `stop_request`, `create_app`, `Sandbox.health_check` and `ingest_text`, and what `start_run` returns (L80); the scripted marker as a field of `run.created` (L88); the repo-registry shape `[repos.<repo_id>]` (L92, L125); Permit verify and consume operations (L120); the typed sandbox request (L121) and the health check with an optional run ID (L119); the Workspace `diff()` signature (L134); the POL-11 grammars beside the tool schemas, full-match and ASCII (L135); the V6 result type and outcome statuses (15 L-E18); one canonical normalised text per WorkItem with ranges taken before redaction and structured parse warnings (15 L-G12).
+- **Additions from 14 §2 (2026-11-27).** Also define: the StateStore and LedgerReader interfaces (L78); the seam signatures `stop_request`, `create_app`, `Sandbox.health_check` and `ingest_text`, and what `start_run` returns (L80); the scripted marker as a field of `run.created` (L88); the repo-registry shape `[repos.<repo_id>]` (L92, L125); Permit verify and consume operations (L120); the typed sandbox request (L121) and the health check with an optional run ID (L119); the Workspace `diff()` signature (L134); the POL-11 grammars beside the tool schemas, full-match and ASCII (L135); the V6 result type and outcome statuses (15 L-E18); one canonical normalised text per WorkItem with ranges taken before redaction and structured parse warnings (15 L-G12); `create_run` and `start_run(handle)` replacing the single `start_run` (L140) and `run.created` as seq 1 with actor `operator` (L168); the Sandbox methods `prepare_from_revision`, `prepare_from_tree`, `run`, `release` with permits, the three exempt methods and a `WorktreeHandle` (run ID, path, git directory, base commit, base tree) (L158; read L66 too); the sandbox action vocabulary and the permit hash over the canonical typed request, with the registry a required constructor argument (L157); the Tool operation `prepare(args)` (L159); `[repos.<id>].source` (L170); the test-only seam for the scripted model adapter (L178); the signature of `wiring.make_event_sink(settings)` (L142).
 
 **Models: the fields the plan requires**
 
@@ -331,6 +332,8 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 ---
 
 ### P2-06a — ToolGate + policy engine v1
+
+> **Additions from 14 §2 (2026-11-27):** gate step 5 runs each write tool's `prepare(args)` after steps 1–4 to build the full new content (L159); permits are consumed through the registry's one atomic operation by the component that performs the effect, and the registry is a required constructor argument (L120, L157); only an explicit request with a forbidden target is a countable DENY (POL-02 at open, POL-03 on `repo_read`, POL-04/05/06 on a write), while `hunk_withheld` is a taint fact only and `rehash_mismatch` maps to V2 or POL-21 (L160); `edit_source` on a missing path is a counted POL-04 DENY (L133).
 
 **Agent** Security engineer, tier `opus` (06 P2-06a; CL tiers: policy engine; 07 §2) · **Owner** Person 1 (11) · **Est.** 2.0 h, planning estimate (06) · **Depends on** P2-02 (06): wave 2, beside P2-04, P2-06c and Person 2's P2-03, P2-05, P2-09, P2-10 · **Review** P2-12, fresh Opus launched by Person 2 (06; CL) · **Then** the same agent continues into P2-14 (06 "continued").
 
@@ -427,6 +430,8 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 ---
 
 ### P2-08 — Orchestrator: state machine, bounded loops, verification V1–V5
+
+> **Additions from 14 §2 (2026-11-27):** implement `create_run(work_item, profile)` (creates the Run, writes `run.created` as seq 1 with actor `operator` and channel `cli` for `ingest`, carrying the scripted marker, returns a handle) and `start_run(handle)` (foreground, returns the terminal outcome) (L140, L168); refusals escalate only per L41 (L180); the scripted model adapter is injected only through the P2-02 test seam (L178); the production event sink comes from `wiring.make_event_sink(settings)`, which the lead writes when P2-03 and P2-06c have merged (L142).
 
 - **Owner, tier, estimate.** Person 1. The lead with the AI runtime engineer: `opus` (Opus 5.5), the P2-04 agent continued by SendMessage (06 P2-08; 07 §2, §5). Estimate 2.0 h. It starts once P2-03, P2-04, P2-05, P2-06a, P2-06b and P2-06c are merged, and merges only when P2-07 and P2-09 are in too (06; 13 §2 L12); it builds on the sandbox only after the critical P2-12b findings are fixed (L11). Review: P2-12, a fresh Opus agent that Person 2 launches as soon as P2-08 is merged (06; L9, L10; CL). **Answered in §5:** A-OQ 1, 2, 3, 4, 6, 7, 8, 9, 16, 17.
 - **Goal and why.** Build the deterministic run state machine: a bounded model tool loop in REPRODUCING and FIXING, evidence-bound guards, and V1–V5. With it, S01 goes from a plain-text report to a local PR with no human action after the trigger (06 P2-08, G2; 05 §8 row 2; 00 D4); 13 §2 L15 defines the trigger and "no human action". It is the critical-path task of Phase 2 (06) and the core of the 30 % Autonomy score (00 §2).
@@ -538,6 +543,8 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 ---
 
 ### P2-16 — Skeleton 3: `stop` + STOP file, measured latency
+
+> **Additions from 14 §2 (2026-11-27):** provide `killswitch.arm()`, which starts the kill thread and installs the SIGINT and SIGTERM handlers; `ingest` calls it before `start_run` (L140). Kill by label and the global `stop` act on this data directory's instance (`sentinel.instance` beside `sentinel.run`); `stop --all-instances` stops every SENTINEL container on the host (L139).
 
 **Agent** Reliability engineer, tier `opus` (06 P2-16; 07 §2: kill switch; CL) · **Owner** Person 1; the CLI `stop` wrapper is Person 2's, in P2-10 (11) · **Est.** 1.0 h, planning estimate (06) · **Depends on** P2-02, P2-08 (06): starts early against fakes of the P2-02 interfaces (L30) and is integrated after P2-08 is merged, beside P2-14 · **Review** P2-12 covers P2-16 once merged (06 P2-12; 13 §2 L10).
 
