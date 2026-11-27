@@ -1,0 +1,930 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""Kill path v0: the seven steps of 04 §7, in order, each one timed (P2-16).
+
+Sources: 04 §7 (sequence, "why this order", KS-I1-KS-I6, latency targets), §9; 03 §3.2, §4,
+§10; 02 §5; 05 §5 (K14); 13 §2 L18, L29, L58, L61; 14 L139; REG T-07, T-23.
+
+1. Close the gate: engage the in-memory kill flag and cancel every run's token. No I/O.
+2. Persist the kill record (StateStore) and write `kill.requested` and `kill.acknowledged`,
+   on one ordered writer thread, waiting at most `KILL_RECORD_WAIT_S` (200 ms, a fixed
+   constant, L29). On failure or timeout the flag stays set and the kill continues.
+3. Signal each run's tasks to cancel (in-flight model streams close with them); never awaited.
+4. Kill this instance's labelled containers through the permit-exempt label kill (L18, L139).
+5. Report every ledger INTENT without COMMITTED as IN_DOUBT (minimal in v0, L29).
+6. Mark the runs CANCELLED: `state.transition` to ENDED and `run.outcome` CANCELLED (ST-12).
+7. Write the plain-text kill report, then `kill.completed` with each step's latency, then
+   `report.written` and the closing of each run's trace (L58).
+
+The kill thread never awaits the event loop, and each of its writes is bounded, so a stuck
+writer delays neither the container sweep nor the end of the kill path (K14). Latencies are
+measured here, never assumed: the request time comes from the channel (the `stop` call, the
+STOP file, the signal handler or the persisted record), the time it was seen from the wall
+clock, and every later step from the monotonic clock (04 §7 step 7; KS-I6).
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import queue
+import secrets
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final, Generic, Protocol, TypeVar
+
+from sentinel.domain.common import Actor, Provenance, is_ulid, sha256_hex
+from sentinel.domain.events import (
+    EventDraft,
+    EventScope,
+    EventSink,
+    EventType,
+    KillAcknowledgedData,
+    KillCompletedData,
+    KillRequestedData,
+    KillStepTiming,
+    RunOutcomeData,
+    StateTransitionData,
+    WriteResult,
+)
+from sentinel.domain.evidence import LedgerEntry, LedgerReader
+from sentinel.domain.run import (
+    CancellationToken,
+    KillChannel,
+    KillFlag,
+    KillScope,
+    KillSwitchRecord,
+    Outcome,
+    ReasonCode,
+    RunState,
+    StateStore,
+)
+from sentinel.domain.sandbox import ContainerScope, LabelKillReport
+from sentinel.killswitch.reconciler import in_doubt_draft, open_intents_as_in_doubt
+
+#: The longest the kill path waits for the kill record before it goes on (04 §7 step 2;
+#: 13 §2 L29). A fixed constant, enforced by the ordered writer thread; not configurable.
+KILL_RECORD_WAIT_S: Final = 0.200
+#: The longest the kill path waits for any one later write (steps 5-7).
+LATER_WRITE_WAIT_S: Final = 0.200
+#: The most the kill path waits for all later writes together, so a stuck writer ends the
+#: kill path in bounded time; unconfirmed writes stay queued in order and are reported.
+LATER_WRITES_BUDGET_S: Final = 1.0
+#: The longest the kill path waits for the ledger read of step 5.
+LEDGER_READ_WAIT_S: Final = 1.0
+#: The label kill is retried once when it raised or reported containers that remain (KS-I2).
+LABEL_KILL_ATTEMPTS: Final = 2
+
+#: The step names of `kill.completed`, in the order of 04 §7.
+STEP_NAMES: Final = (
+    "gate_closed",
+    "record_persisted",
+    "tasks_cancelled",
+    "containers_killed",
+    "in_doubt_reported",
+    "runs_cancelled",
+    "report_written",
+)
+
+_REASON_MAX = 500
+_DETAIL_MAX = 300
+_MEASURED_HOW_MAX = 300
+
+T = TypeVar("T")
+
+
+# --- Small helpers ------------------------------------------------------------------------------
+
+
+def clean_text(value: str, limit: int) -> str:
+    """One line of printable text, capped: control characters become `?` (TERM-01), so a
+    reason cannot break a summary line or a terminal that prints the report."""
+    cleaned = "".join("?" if (ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F) else ch for ch in value)
+    return cleaned[:limit]
+
+
+def ns_to_datetime(epoch_ns: int) -> datetime:
+    """Epoch nanoseconds as an aware UTC datetime (microsecond precision)."""
+    seconds, rest = divmod(epoch_ns, 1_000_000_000)
+    return datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=rest // 1000)
+
+
+def datetime_to_ns(value: datetime) -> int:
+    value = value.astimezone(UTC)
+    whole = int(value.replace(microsecond=0).timestamp())
+    return whole * 1_000_000_000 + value.microsecond * 1000
+
+
+# --- Interfaces the kill path uses ----------------------------------------------------------------
+
+
+class LabelKiller(Protocol):
+    """The permit-exempt label kill of the Sandbox (13 §2 L18; P2-05a). Idempotent,
+    synchronous, thread-safe and bounded; it needs neither the event loop nor the EventSink."""
+
+    def kill_by_label(
+        self, scope: ContainerScope, run_id: str | None = None
+    ) -> LabelKillReport: ...
+
+
+@dataclass(frozen=True)
+class KillRequest:
+    """One kill request as the kill thread or `stop` received it."""
+
+    channel: KillChannel
+    actor: Actor
+    reason: str
+    #: Wall clock (ns since the epoch) of the request: the `stop` call, the STOP file's
+    #: creation, the signal handler, or the persisted record's `engaged_at`.
+    requested_at_ns: int
+    #: Where `requested_at_ns` came from, for the report (CL rule 3).
+    time_source: str
+    #: v0 kills are global (13 §2 L29); a per-run kill is P4-02.
+    scope: KillScope = KillScope.GLOBAL
+    #: The container sweep this request asks for (14 L139).
+    containers: ContainerScope = ContainerScope.INSTANCE
+
+    def __post_init__(self) -> None:
+        if self.scope is not KillScope.GLOBAL:
+            raise ValueError("v0 kills are global; per-run stop arrives in P4-02 (13 §2 L29)")
+        if self.containers is ContainerScope.RUN:
+            raise ValueError("a global kill sweeps an instance or every instance (14 L139)")
+        object.__setattr__(self, "reason", clean_text(self.reason, _REASON_MAX))
+
+
+@dataclass(frozen=True)
+class RunRegistration:
+    """What a run registers with the kill switch before its first gate call (P2-08).
+
+    `cancel_tasks` is step 3: it only signals, for example
+    `loop.call_soon_threadsafe(main_task.cancel)`, and must not block; it is never awaited.
+    `current_state` is a thread-safe read of the run's state, for the CANCELLED transition.
+    """
+
+    run_id: str
+    token: CancellationToken
+    current_state: Callable[[], RunState]
+    cancel_tasks: Callable[[], object] | None
+    provenance: Provenance
+
+    def __post_init__(self) -> None:
+        if not is_ulid(self.run_id):
+            raise ValueError("a run registers with its ULID")
+
+
+@dataclass
+class StepResult:
+    step: str
+    #: Monotonic time when the step completed; None when it did not complete.
+    mono_ns: int | None
+    ok: bool
+    detail: str = ""
+
+
+@dataclass
+class RunCancelResult:
+    run_id: str
+    provenance: Provenance
+    from_state: RunState | None
+    #: True when `run.outcome` CANCELLED was confirmed persisted.
+    outcome_written: bool
+    detail: str
+
+
+@dataclass
+class KillOutcome:
+    """Everything the kill path did, with raw clock marks (for the report and the tests)."""
+
+    request: KillRequest
+    detected_wall_ns: int
+    detected_mono_ns: int
+    gate_closed_mono_ns: int
+    step2_started_mono_ns: int = 0
+    step3_started_mono_ns: int = 0
+    steps: dict[str, StepResult] = field(default_factory=dict)
+    record_persisted: bool = False
+    containers: LabelKillReport | None = None
+    in_doubt: tuple[LedgerEntry, ...] = ()
+    runs: tuple[RunCancelResult, ...] = ()
+    report_path: Path | None = None
+    report_text: str = ""
+    failures: list[str] = field(default_factory=list)
+    completed_event_written: bool = False
+
+    def ms_after_request(self, mono_ns: int | None) -> int | None:
+        """Milliseconds from the request to a monotonic mark: the wall clock covers request ->
+        seen (it may span two processes), the monotonic clock everything after."""
+        if mono_ns is None:
+            return None
+        delta = (self.detected_wall_ns - self.request.requested_at_ns) + (
+            mono_ns - self.detected_mono_ns
+        )
+        return max(0, round(delta / 1_000_000))
+
+    @property
+    def seen_ms(self) -> int:
+        """Request -> seen by the kill thread (the STOP-file target is <= 250 ms, 04 §7)."""
+        return max(0, round((self.detected_wall_ns - self.request.requested_at_ns) / 1_000_000))
+
+    def timings(self) -> tuple[KillStepTiming, ...]:
+        result = []
+        for name in STEP_NAMES:
+            step = self.steps.get(name) or StepResult(name, None, False, "not reached")
+            result.append(
+                KillStepTiming(
+                    step=name,  # type: ignore[arg-type]
+                    at_ms=self.ms_after_request(step.mono_ns),
+                    ok=step.ok,
+                    detail=clean_text(step.detail, _DETAIL_MAX),
+                )
+            )
+        return tuple(result)
+
+    @property
+    def ok(self) -> bool:
+        return all(s.ok for s in self.steps.values()) and len(self.steps) == len(STEP_NAMES)
+
+
+# --- The ordered writer -----------------------------------------------------------------------------
+
+
+class Job(Generic[T]):
+    """One unit of work on a helper thread; the caller waits with a bound."""
+
+    __slots__ = ("_done", "_fn", "error", "finished_mono_ns", "result")
+
+    def __init__(self, fn: Callable[[], T]) -> None:
+        self._fn = fn
+        self._done = threading.Event()
+        self.result: T | None = None
+        self.error: BaseException | None = None
+        self.finished_mono_ns: int | None = None
+
+    def run(self) -> None:
+        try:
+            self.result = self._fn()
+        except BaseException as exc:  # a failing job never kills its thread
+            self.error = exc
+        finally:
+            self.finished_mono_ns = time.monotonic_ns()
+            self._done.set()
+
+    def wait(self, timeout: float) -> bool:
+        return self._done.wait(max(0.0, timeout))
+
+    @property
+    def done(self) -> bool:
+        return self._done.is_set()
+
+
+class OrderedWriter:
+    """One daemon thread that performs the kill path's writes in submission order (13 §2 L29:
+    "a helper thread around the P2-03 writer"). The kill thread submits and waits with a
+    bound; a write it gave up on still runs, in order, when the writer frees up."""
+
+    def __init__(self, name: str = "sentinel-kill-writer") -> None:
+        self._queue: queue.SimpleQueue[Job[Any] | None] = queue.SimpleQueue()
+        self._thread = threading.Thread(target=self._loop, name=name, daemon=True)
+        self._started = False
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        with self._lock:
+            if not self._started:
+                self._thread.start()
+                self._started = True
+
+    def submit(self, fn: Callable[[], T]) -> Job[T]:
+        self.start()
+        job: Job[T] = Job(fn)
+        self._queue.put(job)
+        return job
+
+    def close(self) -> None:
+        """Let the thread finish the queued jobs and exit; never blocks the caller."""
+        self._queue.put(None)
+
+    def _loop(self) -> None:
+        while True:
+            job = self._queue.get()
+            if job is None:
+                return
+            job.run()
+
+
+def call_bounded(fn: Callable[[], T], name: str) -> Job[T]:
+    """Run one call on its own daemon thread (for reads that must not queue behind writes)."""
+    job: Job[T] = Job(fn)
+    threading.Thread(target=job.run, name=name, daemon=True).start()
+    return job
+
+
+# --- Production dependencies (14 L80: a missing one is never a silent no-op) ----------------------
+
+
+@dataclass(frozen=True)
+class Dependencies:
+    """What the kill path and `stop` use. A None field is missing; `missing` says why."""
+
+    state_store: StateStore | None
+    event_sink: EventSink | None
+    label_killer: LabelKiller | None
+    ledger_reader: LedgerReader | None
+    missing: tuple[str, ...] = ()
+
+
+#: The production factories this package calls in the lead's `sentinel.wiring` (14 L142, L200):
+#: (dependency, factory). `open_trace_reader` returns P2-03's SqliteIndex, which serves the
+#: LedgerReader (14 L78). `make_label_killer(settings, kill_flag=...)` is requested from the
+#: lead: a P2-05a Sandbox built with the refuse-all permit registry (14 L189 N7, L191).
+WIRING_FACTORIES: Final = (
+    ("state_store", "open_state_store"),
+    ("ledger_reader", "open_trace_reader"),
+    ("event_sink", "make_event_sink"),
+    ("label_killer", "make_label_killer"),
+)
+
+
+def load_dependencies(settings: Any, *, kill_flag: KillFlag) -> Dependencies:
+    """Build the production dependencies from the lead's factories. Each missing or failing
+    factory is listed in `missing`; nothing is replaced by a fake or a no-op (14 L80)."""
+    built: dict[str, Any] = {}
+    missing: list[str] = []
+    try:
+        wiring = importlib.import_module("sentinel.wiring")
+    except Exception as exc:
+        wiring = None
+        missing.append(f"sentinel.wiring not importable: {type(exc).__name__}")
+    for part, name in WIRING_FACTORIES:
+        factory = getattr(wiring, name, None) if wiring is not None else None
+        if factory is None:
+            missing.append(f"sentinel.wiring.{name} is not built yet")
+            continue
+        try:
+            if part == "label_killer":
+                built[part] = factory(settings, kill_flag=kill_flag)
+            else:
+                built[part] = factory(settings)
+        except Exception as exc:
+            missing.append(f"{name}: {type(exc).__name__}: {clean_text(str(exc), 200)}")
+    return Dependencies(
+        state_store=built.get("state_store"),
+        event_sink=built.get("event_sink"),
+        label_killer=built.get("label_killer"),
+        ledger_reader=built.get("ledger_reader"),
+        missing=tuple(missing),
+    )
+
+
+# --- Event drafts -----------------------------------------------------------------------------------
+
+
+def kill_record_for(request: KillRequest) -> KillSwitchRecord:
+    """The persisted kill record (scope, reason, actor, channel, time; 04 §7 step 2)."""
+    return KillSwitchRecord(
+        scope=request.scope,
+        engaged=True,
+        reason=request.reason,
+        actor=request.actor,
+        channel=request.channel,
+        engaged_at=ns_to_datetime(request.requested_at_ns),
+    )
+
+
+def kill_requested_draft(request: KillRequest, *, origin: str) -> EventDraft:
+    payload = KillRequestedData(
+        channel=request.channel,
+        scope=request.scope,
+        containers=request.containers,
+        actor=request.actor,
+        reason=request.reason,
+        requested_at=ns_to_datetime(request.requested_at_ns),
+    )
+    return EventDraft(
+        scope=EventScope.SYSTEM,
+        type=EventType.KILL_REQUESTED,
+        actor=request.actor,
+        summary=f"kill requested via {request.channel.value} ({origin})",
+        data=payload.model_dump(mode="json"),
+    )
+
+
+def kill_acknowledged_draft(*, persisted: bool, latency_ms: int, origin: str) -> EventDraft:
+    payload = KillAcknowledgedData(record_persisted=persisted, latency_ms=latency_ms)
+    state = "persisted" if persisted else "NOT persisted"
+    return EventDraft(
+        scope=EventScope.SYSTEM,
+        type=EventType.KILL_ACKNOWLEDGED,
+        actor=Actor.SYSTEM,
+        summary=f"kill acknowledged ({origin}): kill record {state}",
+        data=payload.model_dump(mode="json"),
+    )
+
+
+def kill_completed_draft(
+    *,
+    steps: tuple[KillStepTiming, ...],
+    containers: LabelKillReport | None,
+    measured_how: str,
+    origin: str,
+) -> EventDraft:
+    payload = KillCompletedData(
+        backend="docker",
+        steps=steps,
+        containers_killed=containers.killed if containers else (),
+        containers_remaining=containers.remaining if containers else (),
+        measured_how=clean_text(measured_how, _MEASURED_HOW_MAX),
+    )
+    failed = [s.step for s in steps if not s.ok]
+    summary = f"kill completed ({origin})" + (
+        f"; failed steps: {', '.join(failed)}" if failed else ""
+    )
+    return EventDraft(
+        scope=EventScope.SYSTEM,
+        type=EventType.KILL_COMPLETED,
+        actor=Actor.SYSTEM,
+        summary=clean_text(summary, 300),
+        data=payload.model_dump(mode="json"),
+    )
+
+
+def write_event(event_sink: EventSink, draft: EventDraft) -> WriteResult | None:
+    """The sink never raises by contract; a raising sink counts as not persisted."""
+    try:
+        return event_sink.write(draft)
+    except Exception:
+        return None
+
+
+def _persisted(result: WriteResult | None) -> bool:
+    return result is not None and result.persisted
+
+
+# --- The kill path ------------------------------------------------------------------------------------
+
+
+@dataclass
+class _RecordStep:
+    persisted: bool = False
+    error: str = ""
+    persisted_mono_ns: int | None = None
+    requested_written: bool = False
+    acknowledged_written: bool = False
+
+
+class KillPath:
+    """The seven steps, run on the kill thread (04 §7; 03 §3.2). One instance per kill switch."""
+
+    def __init__(
+        self,
+        *,
+        flag: KillFlag,
+        state_store: StateStore,
+        event_sink: EventSink,
+        label_killer: LabelKiller,
+        ledger_reader: LedgerReader,
+        report_dir: Path,
+        writer: OrderedWriter,
+        origin: str = "kill thread",
+    ) -> None:
+        self._flag = flag
+        self._state_store = state_store
+        self._event_sink = event_sink
+        self._label_killer = label_killer
+        self._ledger_reader = ledger_reader
+        self._report_dir = report_dir
+        self._writer = writer
+        self._origin = origin
+
+    # Step 1 ------------------------------------------------------------------------------------
+
+    def close_gate(self, runs: Sequence[RunRegistration], reason: str) -> int:
+        """Step 1: engage the flag, cancel every run's token. No I/O (04 §7); the token's
+        callbacks only signal (P2-02 CancellationToken). Returns the monotonic time."""
+        self._flag.engage()
+        for run in runs:
+            run.token.cancel(reason)
+        return time.monotonic_ns()
+
+    # Steps 2-7 ---------------------------------------------------------------------------------
+
+    def execute(
+        self,
+        request: KillRequest,
+        runs: Sequence[RunRegistration],
+        *,
+        detected_wall_ns: int,
+        detected_mono_ns: int,
+        gate_closed_mono_ns: int | None = None,
+    ) -> KillOutcome:
+        if gate_closed_mono_ns is None:
+            gate_closed_mono_ns = self.close_gate(runs, f"kill switch: {request.channel.value}")
+        outcome = KillOutcome(
+            request=request,
+            detected_wall_ns=detected_wall_ns,
+            detected_mono_ns=detected_mono_ns,
+            gate_closed_mono_ns=gate_closed_mono_ns,
+        )
+        outcome.steps["gate_closed"] = StepResult(
+            "gate_closed",
+            gate_closed_mono_ns,
+            True,
+            f"request seen at {outcome.seen_ms} ms via {request.channel.value}",
+        )
+        record_job = self._guarded(outcome, "record_persisted", self._step2, outcome, runs)
+        self._guarded(outcome, "tasks_cancelled", self._step3, outcome, runs)
+        self._guarded(outcome, "containers_killed", self._step4, outcome)
+        budget_end = time.monotonic_ns() + int(LATER_WRITES_BUDGET_S * 1e9)
+        self._guarded(outcome, "in_doubt_reported", self._step5, outcome, budget_end)
+        self._guarded(outcome, "runs_cancelled", self._step6, outcome, runs, budget_end)
+        self._guarded(outcome, "report_written", self._step7, outcome, runs, record_job, budget_end)
+        return outcome
+
+    @staticmethod
+    def _guarded(outcome: KillOutcome, step: str, fn: Callable[..., T], *args: Any) -> T | None:
+        """Run one step; an unexpected error is recorded and the kill goes on (fail closed: the
+        gate stays closed from step 1, 03 §3.2)."""
+        try:
+            return fn(*args)
+        except Exception as exc:
+            detail = f"step crashed: {type(exc).__name__}"
+            outcome.failures.append(f"{step}: {detail}")
+            outcome.steps[step] = StepResult(step, None, False, detail)
+            return None
+
+    def _wait(self, job: Job[Any], budget_end: int) -> bool:
+        remaining = (budget_end - time.monotonic_ns()) / 1e9
+        return job.wait(min(LATER_WRITE_WAIT_S, remaining))
+
+    def _step2(self, outcome: KillOutcome, runs: Sequence[RunRegistration]) -> Job[_RecordStep]:
+        request = outcome.request
+        record = kill_record_for(request)
+        requested = kill_requested_draft(request, origin=self._origin)
+
+        def persist() -> _RecordStep:
+            result = _RecordStep()
+            try:
+                self._state_store.engage_kill(record)
+                result.persisted = True
+            except Exception as exc:
+                result.error = f"kill record not persisted: {type(exc).__name__}"
+            result.persisted_mono_ns = time.monotonic_ns()
+            result.requested_written = _persisted(write_event(self._event_sink, requested))
+            latency = outcome.ms_after_request(result.persisted_mono_ns) or 0
+            ack = kill_acknowledged_draft(
+                persisted=result.persisted, latency_ms=latency, origin=self._origin
+            )
+            result.acknowledged_written = _persisted(write_event(self._event_sink, ack))
+            return result
+
+        outcome.step2_started_mono_ns = time.monotonic_ns()
+        job = self._writer.submit(persist)
+        finished = job.wait(KILL_RECORD_WAIT_S)
+        step = job.result if finished else None
+        if (
+            step is not None
+            and step.persisted
+            and step.requested_written
+            and step.acknowledged_written
+        ):
+            outcome.record_persisted = True
+            outcome.steps["record_persisted"] = StepResult(
+                "record_persisted", job.finished_mono_ns, True, "kill record and events persisted"
+            )
+        else:
+            if not finished:
+                detail = (
+                    f"not confirmed within {int(KILL_RECORD_WAIT_S * 1000)} ms; the kill went on"
+                )
+            elif step is None:
+                detail = f"kill record step failed: {type(job.error).__name__}"
+            else:
+                outcome.record_persisted = step.persisted
+                parts = [step.error] if step.error else []
+                if not step.requested_written:
+                    parts.append("kill.requested not persisted")
+                if not step.acknowledged_written:
+                    parts.append("kill.acknowledged not persisted")
+                detail = "; ".join(parts) or "failed"
+            outcome.steps["record_persisted"] = StepResult("record_persisted", None, False, detail)
+            outcome.failures.append(f"step 2: {detail}")
+        return job
+
+    def _step3(self, outcome: KillOutcome, runs: Sequence[RunRegistration]) -> None:
+        outcome.step3_started_mono_ns = time.monotonic_ns()
+        errors = []
+        signalled = 0
+        for run in runs:
+            if run.cancel_tasks is None:
+                continue
+            try:
+                run.cancel_tasks()
+                signalled += 1
+            except Exception as exc:
+                errors.append(f"{run.run_id}: {type(exc).__name__}")
+        detail = f"{signalled} run(s) signalled; never awaited"
+        if errors:
+            detail = f"cancel signal failed for {', '.join(errors)}"
+            outcome.failures.append(f"step 3: {detail}")
+        outcome.steps["tasks_cancelled"] = StepResult(
+            "tasks_cancelled", time.monotonic_ns(), not errors, detail
+        )
+
+    def _step4(self, outcome: KillOutcome) -> None:
+        report: LabelKillReport | None = None
+        error = ""
+        for _ in range(LABEL_KILL_ATTEMPTS):
+            try:
+                report = self._label_killer.kill_by_label(outcome.request.containers)
+                error = ""
+            except Exception as exc:
+                error = f"label kill failed: {type(exc).__name__}"
+                continue
+            if not report.remaining:
+                break
+        outcome.containers = report
+        ok = report is not None and not report.remaining and not error
+        if ok and report is not None:
+            detail = f"killed {len(report.killed)}, remaining 0 ({report.scope.value})"
+        elif report is not None and report.remaining:
+            detail = (
+                f"{len(report.remaining)} container(s) remain after {LABEL_KILL_ATTEMPTS} sweeps"
+            )
+        else:
+            detail = error or "label kill failed"
+        if not ok:
+            outcome.failures.append(f"step 4: {detail}")
+        outcome.steps["containers_killed"] = StepResult(
+            "containers_killed", time.monotonic_ns() if ok else None, ok, detail
+        )
+
+    def _step5(self, outcome: KillOutcome, budget_end: int) -> None:
+        read = call_bounded(
+            lambda: open_intents_as_in_doubt(self._ledger_reader), "sentinel-kill-ledger-read"
+        )
+        if not read.wait(LEDGER_READ_WAIT_S) or read.error is not None or read.result is None:
+            why = "timed out" if not read.done else type(read.error).__name__
+            detail = f"ledger not read ({why}); open intents unknown"
+            outcome.failures.append(f"step 5: {detail}")
+            outcome.steps["in_doubt_reported"] = StepResult(
+                "in_doubt_reported", None, False, detail
+            )
+            return
+        outcome.in_doubt = read.result
+        drafts = [in_doubt_draft(entry) for entry in outcome.in_doubt]
+        jobs = [
+            self._writer.submit(lambda d=draft: write_event(self._event_sink, d))
+            for draft in drafts
+        ]
+        confirmed = sum(1 for job in jobs if self._wait(job, budget_end) and _persisted(job.result))
+        ok = confirmed == len(jobs)
+        detail = f"{len(jobs)} entr(ies) reported IN_DOUBT"
+        if not ok:
+            detail += f"; {len(jobs) - confirmed} ledger.in_doubt event(s) not confirmed"
+            outcome.failures.append(f"step 5: {detail}")
+        outcome.steps["in_doubt_reported"] = StepResult(
+            "in_doubt_reported", time.monotonic_ns() if ok else None, ok, detail
+        )
+
+    def _step6(
+        self, outcome: KillOutcome, runs: Sequence[RunRegistration], budget_end: int
+    ) -> None:
+        results = []
+        for run in runs:
+            try:
+                state: RunState | None = run.current_state()
+            except Exception:
+                state = None
+            if state is RunState.ENDED:
+                results.append(
+                    RunCancelResult(run.run_id, run.provenance, state, False, "already ended")
+                )
+                continue
+            drafts = []
+            if state is not None:
+                drafts.append(
+                    EventDraft(
+                        scope=EventScope.RUN,
+                        run_id=run.run_id,
+                        state=state,
+                        type=EventType.STATE_TRANSITION,
+                        actor=Actor.SYSTEM,
+                        summary=f"{state.value} -> ENDED: kill switch",
+                        data=StateTransitionData(
+                            from_state=state, to_state=RunState.ENDED, guard="kill switch (ST-12)"
+                        ).model_dump(mode="json"),
+                    )
+                )
+            drafts.append(
+                EventDraft(
+                    scope=EventScope.RUN,
+                    run_id=run.run_id,
+                    state=RunState.ENDED,
+                    type=EventType.RUN_OUTCOME,
+                    actor=Actor.SYSTEM,
+                    summary="run CANCELLED by the kill switch (ST-12)",
+                    data=RunOutcomeData(
+                        outcome=Outcome.CANCELLED, reason=ReasonCode.ST_12, rule_ids=("POL-18",)
+                    ).model_dump(mode="json"),
+                )
+            )
+            jobs = [
+                self._writer.submit(lambda d=draft: write_event(self._event_sink, d))
+                for draft in drafts
+            ]
+            for job in jobs:
+                self._wait(job, budget_end)
+            last = jobs[-1].result if jobs[-1].done else None
+            if _persisted(last):
+                results.append(
+                    RunCancelResult(run.run_id, run.provenance, state, True, "CANCELLED")
+                )
+            elif last is not None and last.error_class == "trace_closed":
+                # The run reached another terminal outcome first; CANCELLED never overwrites it.
+                results.append(
+                    RunCancelResult(run.run_id, run.provenance, state, False, "already ended")
+                )
+            else:
+                why = "not confirmed" if last is None else f"failed ({last.error_class})"
+                results.append(
+                    RunCancelResult(run.run_id, run.provenance, state, False, f"run.outcome {why}")
+                )
+        outcome.runs = tuple(results)
+        failed = [r for r in results if not r.outcome_written and r.detail != "already ended"]
+        ok = not failed
+        detail = f"{sum(r.outcome_written for r in results)} run(s) CANCELLED"
+        if failed:
+            detail += "; " + ", ".join(f"{r.run_id}: {r.detail}" for r in failed)
+            outcome.failures.append(f"step 6: {detail}")
+        outcome.steps["runs_cancelled"] = StepResult(
+            "runs_cancelled", time.monotonic_ns() if ok else None, ok, detail
+        )
+
+    def _step7(
+        self,
+        outcome: KillOutcome,
+        runs: Sequence[RunRegistration],
+        record_job: Job[_RecordStep] | None,
+        budget_end: int,
+    ) -> None:
+        if (
+            not outcome.record_persisted
+            and record_job is not None
+            and record_job.done
+            and record_job.result is not None
+        ):
+            late = record_job.result
+            if late.persisted:
+                outcome.record_persisted = True
+                at = outcome.ms_after_request(late.persisted_mono_ns)
+                outcome.steps["record_persisted"].detail += f"; record persisted late, at {at} ms"
+        text = render_report(outcome)
+        path: Path | None = None
+        try:
+            path = write_report_file(self._report_dir, text)
+            report_mono: int | None = time.monotonic_ns()
+            detail = f"plain-text report {path.name}"
+        except OSError as exc:
+            report_mono = None
+            detail = f"report file not written: {type(exc).__name__}"
+            outcome.failures.append(f"step 7: {detail}")
+        outcome.report_path, outcome.report_text = path, text
+        outcome.steps["report_written"] = StepResult(
+            "report_written", report_mono, report_mono is not None, detail
+        )
+        completed = kill_completed_draft(
+            steps=outcome.timings(),
+            containers=outcome.containers,
+            measured_how=measured_how(outcome),
+            origin=self._origin,
+        )
+        job = self._writer.submit(lambda: write_event(self._event_sink, completed))
+        outcome.completed_event_written = self._wait(job, budget_end) and _persisted(job.result)
+        if not outcome.completed_event_written:
+            outcome.failures.append("step 7: kill.completed not confirmed")
+        digest = sha256_hex(text.encode("utf-8"))
+        for run in runs:
+            result = next((r for r in outcome.runs if r.run_id == run.run_id), None)
+            if result is None or result.detail == "already ended":
+                continue  # a run that ended on its own keeps its outcome and its closed trace
+            if not result.outcome_written and not result.detail.endswith("not confirmed"):
+                continue  # run.outcome was refused: the trace is not closed over it
+            # Persisted, or still queued behind a slow writer: these follow it in order.
+            written = EventDraft(
+                scope=EventScope.RUN,
+                run_id=run.run_id,
+                state=RunState.ENDED,
+                type=EventType.REPORT_WRITTEN,
+                actor=Actor.SYSTEM,
+                summary="CANCELLED kill report written",
+                data={
+                    "kind": "kill_report",
+                    "file": path.name if path else None,
+                    "sha256": digest,
+                },
+            )
+            jobs = [
+                self._writer.submit(lambda d=written: write_event(self._event_sink, d)),
+                self._writer.submit(
+                    lambda r=run.run_id: self._event_sink.close_run(r, Outcome.CANCELLED)
+                ),
+            ]
+            for item in jobs:
+                if not (self._wait(item, budget_end) and _persisted(item.result)):
+                    outcome.failures.append(f"step 7: {run.run_id}: trace write not confirmed")
+
+
+# --- Report -------------------------------------------------------------------------------------------
+
+
+def measured_how(outcome: KillOutcome) -> str:
+    provenances = sorted({r.provenance.value for r in outcome.runs}) or ["no run"]
+    return (
+        f"request time from {outcome.request.time_source}; seen on the wall clock; later steps on "
+        f"the monotonic clock; ms after the request; runs: {'/'.join(provenances)}"
+    )
+
+
+def render_report(outcome: KillOutcome) -> str:
+    """The plain-text CANCELLED kill report (02 §5: latency, interrupted work, side effects)."""
+    request = outcome.request
+    lines = [
+        "SENTINEL kill report (v0)",
+        "outcome: CANCELLED (ST-12)",
+        f"channel: {request.channel.value}; actor: {request.actor.value}; scope: "
+        f"{request.scope.value}; containers: {request.containers.value}",
+        "reason: in kill.requested in the system trace (redacted by the event sink, L64)",
+        f"requested at: {ns_to_datetime(request.requested_at_ns).isoformat()} "
+        f"(from {request.time_source})",
+        f"measured how: {measured_how(outcome)}",
+        "",
+        "runs:",
+    ]
+    if not outcome.runs:
+        lines.append("  none registered in this process")
+    for run in outcome.runs:
+        state = run.from_state.value if run.from_state else "unknown"
+        lines.append(f"  {run.run_id} [{run.provenance.value}] from {state}: {run.detail}")
+    lines += ["", "latency per step (ms after the request; '-' = not completed):"]
+    lines.append(f"  {'request seen':<20} {outcome.seen_ms}")
+    for timing in outcome.timings():
+        if timing.step == "report_written":
+            lines.append(f"  {'report_written':<20} (this file; see kill.completed)")
+            continue
+        at = "-" if timing.at_ms is None else str(timing.at_ms)
+        mark = "ok" if timing.ok else "FAILED"
+        lines.append(f"  {timing.step:<20} {at:<6} {mark}  {timing.detail}")
+    containers = outcome.containers
+    lines += [
+        "",
+        "containers killed: "
+        + (", ".join(containers.killed) if containers and containers.killed else "none"),
+        "containers remaining: "
+        + (
+            ", ".join(containers.remaining)
+            if containers and containers.remaining
+            else ("unknown (label kill failed)" if containers is None else "none")
+        ),
+        "",
+        "side effects (ledger INTENT without COMMITTED, reported IN_DOUBT; not checked against the forge, D12):",
+    ]
+    if (
+        outcome.steps.get("in_doubt_reported")
+        and not outcome.steps["in_doubt_reported"].ok
+        and not outcome.in_doubt
+    ):
+        lines.append("  unknown: the ledger could not be read")
+    elif not outcome.in_doubt:
+        lines.append("  none")
+    for entry in outcome.in_doubt:
+        lines.append(
+            f"  {entry.run_id} {entry.action.value} {clean_text(entry.target, 200)} "
+            f"key {clean_text(entry.idempotency_key, 120)}"
+        )
+    lines += ["", "failures:"]
+    lines += [f"  {clean_text(f, 300)}" for f in outcome.failures] or ["  none"]
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_report_file(report_dir: Path, text: str) -> Path:
+    """Write the report atomically, owner-only (03 §10 data directory rules)."""
+    report_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    final = report_dir / f"kill-{stamp}-{secrets.token_hex(4)}.txt"
+    fd, tmp = tempfile.mkstemp(dir=report_dir, prefix=".kill-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, final)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return final
