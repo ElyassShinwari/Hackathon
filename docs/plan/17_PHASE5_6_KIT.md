@@ -36,3 +36,33 @@
 | L-L18 | OQ-L18 a secret in history | Stop P6-09; the user rotates the credential at once; any history rewrite or new repository is the user's decision. | CL rule 2; irreversible actions are the user's. |
 | L-L19 | OQ-L19 private data in traces | Runs meant for curation use a neutral working directory and data directory (decided before the P5-02 runs); traces are never edited after the fact; a trace that exposes more than the team accepts is left out. | `trace verify` stays valid; nothing private ships. |
 | L-L20 | OQ-L20 the master prompt's 15 questions | P6-07 uses the official rubric and the four safety items now; the user is asked for the master prompt's Section 8 at the end of the run. Never reconstructed. | No invented specification. |
+
+## 3. Independent review of this kit (2026-11-27 ≈ 00:03 → 00:06 UTC; fresh Sonnet 5.5, read-only, 179 s, 12 tool calls as reported) and the lead's resolutions
+
+The review found 3 high, 11 medium and 9 low items (P56-F1…F23) and confirmed that nothing irreversible is delegated to an agent and that the held-out protocol is correct. Each finding is resolved below and patched into the brief file.
+
+| ID | Finding (condensed) | Decision |
+|---|---|---|
+| L-L21 | F1 (high): the routing choice could follow the held-out reveal | P5-01 runs in this order: (1) the tuned suite S01–S16 and the routing comparison on the tuned set only; (2) the lead records the shipped routing and freezes the configuration (hash); (3) only then the held-out set is revealed, hash-checked and run with that frozen, shipped configuration. If a later fix changes the configuration, L-L22 applies. |
+| L-L22 | F2 (high): shipped code may differ from the measured code | Every rate states the commit and configuration hash it was measured on. If the shipped commit differs, the README says so and lists the fix commits; post-fix runs are a separate, labelled row with n. Held-out rows are never re-run after a fix (L-L6). |
+| L-L23 | F3 (high): aggregate rates on traces a judge cannot open | One rule for P6-02 and P6-06: the per-run results data (`results/`: run ID, scenario, outcome, cost, trace hash, commit) is committed through POL-27; aggregate numbers are labelled "from the results data; N curated traces are in `traces/`". Full traces of further runs are committed only if size permits, through POL-27. |
+| L-L24 | F4: inconsistent counts | Main configuration S01–S16, n = 2 = 32 runs (30 without S05); held-out S17–S19, n = 2 = 6 runs, reported only in their own table. |
+| L-L25 | F5: "clean" environment | Exactly L-L11. No account, VM or group change by an agent; only the project image tag is removed (`docker rmi <tag>`), never `prune` or other workloads. Reports say "fresh-HOME clone, weaker than a VM". |
+| L-L26 | F6: the judge and the key | The key reaches live runs only through `SENTINEL_ENV_FILE` (15 L-F17), set by the lead; the judge's brief forbids opening `.env` or printing the environment; the lead runs the L-L27 exact-value scan over the judge's transcript and reports the count (expected 0). P6-07 states whether it ran with a key or replay and static checks only. |
+| L-L27 | F7: exact-value scan without exposing secrets | The lead runs a fixed script, committed and reviewed first, that reads `.env` and prints only `name: count`. No agent opens `.env`. |
+| L-L28 | F8: neutral directories before the first run | A shared rule in P5-01…P5-04: all runs meant for curation use the neutral working and data directories fixed by the lead before the first run, recorded in the frozen configuration (L-L19). |
+| L-L29 | F9: private-data scan | P6-04 adds a private-data scan of everything in `git ls-files` (machine paths, `/home/`, email addresses, Discord text, logins), reported as counts and paths; the banner (L-L17) is applied in P6-02; acceptance: no unreviewed hit. |
+| L-L30 | F10: the final evaluator's inputs | P6-07 receives an export of HEAD without `docs/reviews/P5-05*`, `PHASE_REPORTS.md` and `COMPETITION_CHECKLIST.md` (`git archive HEAD` into a temporary directory, then those paths removed), and the brief names the command. |
+| L-L31 | F11: re-running live numbers | The claims audit recomputes numbers from the raw results and ledger files; safety claims are re-run with the named test. No new paid run just to audit. |
+| L-L32 | F12: the 15-minute figure | Two figures: clone to demo including key entry, and excluding key entry; the "under 15 minutes" claim uses the first. The project image is not cached. |
+| L-L33 | F13: G6 closer and results location | G6: the lead, unless the board says otherwise (L-L16). The Trap Pack results location is decided: `tests/trap_pack/` (L-L8, 16 L-J1). |
+| L-L34 | F14: P5-05's inputs | P5-05 depends on the DRAFT README (L-L9) and on at least one committed, scanned trace for the replay path; if none exists yet, the lead exports one earlier through POL-27. |
+| L-L35 | F15: `trace verify` sample | `trace verify` runs on every row's trace; results listed pass or fail. |
+| L-L36 | F16: `gh` writes under a person's login | Any write on GitHub under a person's login (creating the demo issue, applying the label, closing a PR, deleting a branch) is done by that person (15 L-H5), never by an agent. Agents use `gh` read-only, always with a fixed `--repo <sandbox>`. |
+| L-L37 | F17: drill-cancelled runs | Listed as "cancelled by drill" with the reason, excluded from rates, never dropped. |
+| L-L38 | F18: wording grep | The wording check also greps `zero.risk`, `tamper.proof`, `provabl`, `always` and `never` (case-insensitive), and every hit is reviewed by hand. |
+| L-L39 | F19: pre-flight list for P6-09 | Adds AGENT.md, SAFETY.md, `tests/trap_pack/` results, README keys, tier and cost (R-08), and the partner-challenge opt-in (on the user's question list); the scanned commit equals the HEAD to be published. |
+| L-L40 | F20: which refs are scanned | All local refs and all refs on `origin`: `gitleaks git --redact --log-opts="--all" .` |
+| L-L41 | F21: the video check | The user pastes the logged-out URL; an agent checks only the HTTP status; duration and content are a human check, recorded. |
+| L-L42 | F22: hostile text in the PR body | Flags in the PR body name category and segment only (15 L-G16; P1-06R F6); acceptance is a 0-hit grep of the flagged spans over the PR body, drafts and report. |
+| L-L43 | F23: when the freeze starts | From G5 closing, whether tagged or recorded BLOCKED. |
