@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 
 import pytest
 
@@ -24,8 +25,20 @@ def test_c0_and_c1_controls_are_stripped_but_newline_and_tab_stay() -> None:
     assert safe_text(raw) == "a[31mbcdef\ng\th"
 
 
-def test_bidi_and_invisible_characters_are_stripped() -> None:
-    assert safe_text("a‮b​c⁦d﻿e f") == "abcdef"
+def test_d08_cf_characters_are_shown_escaped_never_raw() -> None:
+    raw = "a\u202eb\u200bc\u2066d\u2067e\u2068f\u2069g\ufeffh"
+    out = safe_text(raw)
+    assert out == "a\\u202eb\\u200bc\\u2066d\\u2067e\\u2068f\\u2069g\\ufeffh"
+    assert not any(unicodedata.category(c) == "Cf" for c in out)
+
+
+def test_d08_cf_characters_in_event_text_are_escaped() -> None:
+    (line,) = parse_trace_lines(
+        [_line(summary="x\u202ey\u200bz\u2067\u2069\ufeff")], max_line_bytes=40_000
+    )
+    text = render_event(line.event)
+    assert not any(unicodedata.category(c) == "Cf" for c in text)
+    assert "\\u202e" in text and "\\u200b" in text
 
 
 def test_lone_surrogate_is_replaced() -> None:

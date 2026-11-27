@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 from orch_harness import (
     SOURCE_PATH,
+    SUITE_PASS_OUTPUT,
     Script,
     contract_read_at_tree_in_reproducing,
     finish_fix,
@@ -71,7 +72,7 @@ def test_g_three_calls_second_denied_first_runs_third_not_executed_one_message(t
 def test_h_self_correction_v3_fails_once_feedback_then_attempt_2_passes(tmp_path):
     h = make_harness(tmp_path)
     h.sandbox.plays[SandboxAction.V3_SUITE] = [(1, "FAILED tests/test_core.py::test_x\n"),
-                                               (0, "3 passed\n")]
+                                               (0, SUITE_PASS_OUTPUT)]
     script = fix_turns(reproduce_turns(Script()))
     script.turn(("finish_state", finish_fix()))  # attempt 2 continues the conversation
     run_id, outcome = h.run(script)
