@@ -1,0 +1,1939 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""The run state machine: bounded tool loops, evidence-bound guards and V1-V5 (P2-08).
+
+Sources: 03 §3.1, §3.2, §4, §5, §6, §9; 04 §4, §7; 09 §1-§3, §5, §6, §9; 02 §6, §7; 05 §4;
+REG J-03, J-10, Q2, Q4, Q6, Q7, Q11, §7a O1, O3, M1, P1; 13 §2 L12-L29, L33-L43, L46-L59,
+L62-L68; 14 L133, L140, L157-L160, L168, L178, L180, L194, L200, L202-L209.
+
+States and outcomes are those of 03 §4 (`ENDED` is the terminal state, the result is in
+`outcome`, L68). Every action passes the ToolGate: model calls through the client's per-attempt
+gate entry (kill and budget steps, L28, L36), tool calls through `run_model_turn` (L21), and every
+code-started action (worktree preparation, the V1 re-run, V2-V4, the Workspace reads, commit,
+push and PR) through `run_code_action` with a gate-issued permit where one is needed (L18, L53).
+
+Writers of terminal records (L58): the kill thread writes CANCELLED; this module writes every
+other outcome and its report. When the run's token is cancelled, nothing terminal is written
+here: the kill thread does it (P2-16 integration note); a run the kill switch never knew is closed
+here as CANCELLED so it cannot stay open.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import sys
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Final, Protocol
+
+from pydantic import ValidationError
+
+from sentinel.domain.actions import CodeAction, ToolName
+from sentinel.domain.common import (
+    POL24_THRESHOLD,
+    Actor,
+    Provenance,
+    Requester,
+    branch_name,
+    new_ulid,
+    request_hash,
+    sha256_hex,
+    utc_now,
+)
+from sentinel.domain.events import (
+    EventDraft,
+    EventScope,
+    EventSink,
+    EventType,
+    EvidenceRecordedData,
+    RunCreatedData,
+    RunOutcomeData,
+    StateTransitionData,
+)
+from sentinel.domain.evidence import (
+    Evidence,
+    EvidenceKind,
+    EvidenceStatus,
+    FailureSignature,
+    LedgerAction,
+    LedgerReader,
+    LedgerStatus,
+)
+from sentinel.domain.forge import (
+    CommitRequest,
+    CommitResult,
+    Forge,
+    OpenPrRequest,
+    PrRecord,
+    PushRequest,
+    PushResult,
+)
+from sentinel.domain.grammars import is_rule_id
+from sentinel.domain.llm import (
+    ErrorClass,
+    LlmCallRequest,
+    LlmCallResult,
+    LlmClient,
+    ModelAdapter,
+    Role,
+    StopReason,
+)
+from sentinel.domain.policy import Decision, GateRequest, PolicyDecision
+from sentinel.domain.registry import RepoEntry
+from sentinel.domain.run import (
+    Attempts,
+    KillFlag,
+    Outcome,
+    ReasonCode,
+    Run,
+    RunState,
+    SandboxLevel,
+    StateStore,
+    Usage,
+)
+from sentinel.domain.sandbox import (
+    PrepareFromRevisionRequest,
+    PrepareFromTreeRequest,
+    ReleaseRequest,
+    RunKind,
+    Sandbox,
+    SandboxAction,
+    SandboxRunRequest,
+    SandboxRunResult,
+    WorktreeHandle,
+)
+from sentinel.domain.seams import DEFAULT_TRIGGER, RunHandle, Trigger, run_provenance
+from sentinel.domain.tools import (
+    FactKind,
+    FinishFixingInput,
+    FinishReproducingInput,
+    RunContext,
+    SuspectedLocation,
+    Workspace,
+    WorkspaceDiff,
+)
+from sentinel.domain.triage import MissingInformation
+from sentinel.domain.workitem import (
+    Flag,
+    FlagCategory,
+    FlagLocation,
+    FlagLocationKind,
+    FlagSource,
+    SegmentKind,
+    WorkItem,
+)
+from sentinel.orchestrator import checks
+from sentinel.orchestrator.conversation import (
+    REPROMPT_TEXT,
+    first_user_turn_fixing,
+    first_user_turn_reproducing,
+    footer,
+    system_prompt,
+    tool_definitions,
+    tool_result_blocks,
+    untrusted_block,
+)
+from sentinel.orchestrator.limits import (
+    CONTEXT_RESTART_BYTES,
+    FEEDBACK_MAX_CHARS,
+    HEARTBEAT_SECONDS,
+    LoopLimits,
+    budget_limits,
+)
+from sentinel.orchestrator.report import ReportFacts, render_report, write_report
+from sentinel.orchestrator.table import RunTable
+from sentinel.policy import rules
+from sentinel.policy.write_rules import (
+    V5_RULES,
+    ChangeSet,
+    DiffLimits,
+    canonical_path,
+    check_final_diff,
+)
+from sentinel.prompts import FIXER_PROMPT_ID, REPRODUCER_PROMPT_ID
+from sentinel.tools.gate import (
+    CallStatus,
+    CodeActionOutcome,
+    GateUsageError,
+    ModelToolCall,
+    ToolCallOutcome,
+    ToolGate,
+    TurnOutcome,
+    cap_text,
+)
+from sentinel.tools.read_work_item import ReproEvidenceView
+
+__all__ = [
+    "KillSwitchPort",
+    "Orchestrator",
+    "OrchestratorConfig",
+    "RunIndex",
+]
+
+#: Placeholder for `run.created`'s key fingerprint: P2-03's writer replaces it (14 L185).
+_FINGERPRINT_PLACEHOLDER: Final = "0" * 16
+#: Seconds `start_run` waits for the kill thread to record a CANCELLED run (P2-16 note).
+KILL_WAIT_SECONDS: Final = 5.0
+#: Rules whose ESCALATE maps to a 02 §7 reason.
+_ESCALATE_REASONS: Final = {
+    "POL-07": ReasonCode.ST_06,
+    "POL-06": ReasonCode.ST_07,
+    "POL-05": ReasonCode.ST_07,
+    "POL-14": ReasonCode.ST_09,
+    "POL-15": ReasonCode.ST_09,
+    "POL-24": ReasonCode.ST_09,
+}
+_MODULES_NOT_IN_REPO: Final = frozenset(sys.stdlib_module_names) | {"pytest", "_pytest"}
+#: Gated base-tree reads the V1 static AST check may make (two candidate paths per module):
+#: a test naming more modules is rejected, so the trail stays bounded (fail closed).
+MAX_STATIC_CHECK_READS: Final = 64
+
+
+# --- Collaborator protocols ----------------------------------------------------------------------
+
+
+class RunIndex(Protocol):
+    """P2-03's `SqliteIndex.save_run` (14 L200): called on every state change."""
+
+    def save_run(self, run: Run) -> None: ...
+
+
+class KillSwitchPort(Protocol):
+    """What `start_run` needs from P2-16's armed `KillSwitch` (`killswitch.current()`)."""
+
+    def register_run(self, registration: Any) -> None: ...
+
+    def unregister_run(self, run_id: str) -> None: ...
+
+    def wait_done(self, timeout: float | None = None) -> Any: ...
+
+
+class ChangeSetSource(Protocol):
+    """The gate's write policy (`ChangeSetWritePolicy.change_set`): the run's tool-made edits."""
+
+    def change_set(self, run_id: str) -> ChangeSet: ...
+
+
+class V5Redactor(Protocol):
+    """P2-06c's Redactor as POL-10 uses it."""
+
+    max_input_chars: int
+
+    def scan(self, text: str) -> Any: ...
+
+
+LlmFactory = Callable[[str, ModelAdapter | None], LlmClient]
+BudgetRegistrar = Callable[[str, Decimal, Decimal], None]
+
+
+@dataclass(frozen=True)
+class OrchestratorConfig:
+    """Trusted configuration the state machine reads (the lead's settings, 03 §11)."""
+
+    repos: Mapping[str, RepoEntry]
+    #: Profile name -> object with `run_usd`, `day_usd` and `role(name).model`.
+    profiles: Mapping[str, Any]
+    loop: LoopLimits
+    diff_limits: DiffLimits
+    stop_file: Path
+    report_dir: Path
+    #: The forge is the local one (`forge.kind`); only it may take a V6 `not_built` PR (L56).
+    forge_is_local: bool
+    heartbeat_seconds: float = HEARTBEAT_SECONDS
+    kill_wait_seconds: float = KILL_WAIT_SECONDS
+
+
+# --- Internal results ----------------------------------------------------------------------------
+
+
+@dataclass
+class _End:
+    outcome: Outcome
+    reason: ReasonCode | None = None
+    rule_ids: tuple[str, ...] = ()
+    detail: str = ""
+    notes: tuple[str, ...] = ()
+
+
+class _RunEnded(Exception):  # noqa: N818 - control flow, never escapes this module
+    def __init__(self, end: _End) -> None:
+        super().__init__(end.outcome.value)
+        self.end = end
+
+
+class _LoopKind(StrEnum):
+    ACCEPTED = "accepted"
+    FINISHED = "finished"
+    FAILED = "failed"
+    CONTEXT = "context"
+
+
+@dataclass
+class _LoopResult:
+    kind: _LoopKind
+    detail: str
+    payload: Any = None
+    #: FIXING: the turn whose `finish_state` was accepted, kept so its `tool_result` can carry
+    #: VERIFYING's verdict on re-entry (09 §6).
+    pending: _PendingTurn | None = None
+    finish_args: Any = None
+
+
+@dataclass
+class _PendingTurn:
+    outcomes: tuple[ToolCallOutcome, ...]
+    finish_id: str
+
+
+@dataclass
+class _Guard:
+    accepted: bool
+    text: str
+    payload: Any = None
+
+
+@dataclass
+class _Repro:
+    test_file: str
+    test_id: str
+    test_hash: str
+    signature: FailureSignature
+    v1: Evidence
+
+
+@dataclass
+class _Candidate:
+    tree_id: str
+    diff_text: str
+    evidence_paths: tuple[str, ...]
+    delta_paths: tuple[str, ...]
+
+
+@dataclass
+class _RunMemory:
+    """Per-run working memory of the state machine (code-held, never model-written)."""
+
+    worktree: WorktreeHandle | None = None
+    written_tests: set[str] = field(default_factory=set)
+    evidence: list[Evidence] = field(default_factory=list)
+    missing_information: list[MissingInformation] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    pr_ref: str | None = None
+    model_adapter: ModelAdapter | None = None
+    llm: LlmClient | None = None
+
+
+# --- The orchestrator ---------------------------------------------------------------------------
+
+
+class Orchestrator:
+    """Creates and runs runs. Every collaborator is required; there is no default sink, gate,
+    sandbox or forge (no bypass, CL)."""
+
+    def __init__(
+        self,
+        *,
+        config: OrchestratorConfig,
+        table: RunTable,
+        events: EventSink,
+        index: RunIndex,
+        state_store: StateStore,
+        kill_flag: KillFlag,
+        gate: ToolGate,
+        sandbox: Sandbox,
+        forge: Forge,
+        workspace: Workspace,
+        write_policy: ChangeSetSource,
+        redactor: V5Redactor,
+        ledger_reader: LedgerReader,
+        llm_factory: LlmFactory,
+        register_budget: BudgetRegistrar,
+        kill_switch: KillSwitchPort | None,
+    ) -> None:
+        self._config = config
+        self._table = table
+        self._events = events
+        self._index = index
+        self._state = state_store
+        self._kill_flag = kill_flag
+        self._gate = gate
+        self._sandbox = sandbox
+        self._forge = forge
+        self._workspace = workspace
+        self._write_policy = write_policy
+        self._redactor = redactor
+        self._ledger = ledger_reader
+        self._llm_factory = llm_factory
+        self._register_budget = register_budget
+        self._kill_switch = kill_switch
+        self._memory: dict[str, _RunMemory] = {}
+        self._terminal_lock = threading.Lock()
+
+    @classmethod
+    def creator(
+        cls,
+        *,
+        config: OrchestratorConfig,
+        table: RunTable,
+        events: EventSink,
+        index: RunIndex,
+        state_store: StateStore,
+    ) -> Orchestrator:
+        """An orchestrator that can create runs and close unstarted ones, before the kill switch
+        is armed (14 L140). Its action collaborators refuse every use, so it can never act."""
+        unwired = _Unwired()
+        return cls(
+            config=config, table=table, events=events, index=index, state_store=state_store,
+            kill_flag=KillFlag(), gate=unwired, sandbox=unwired, forge=unwired,  # type: ignore[arg-type]
+            workspace=unwired, write_policy=unwired, redactor=unwired,  # type: ignore[arg-type]
+            ledger_reader=unwired, llm_factory=unwired, register_budget=unwired,  # type: ignore[arg-type]
+            kill_switch=None,
+        )
+
+    def adopt(self, creator: Orchestrator, run_id: str) -> None:
+        """Take over a run that `creator` created (same run table) for `start_run`."""
+        memory = creator._memory.pop(run_id, None)
+        if memory is None:
+            raise ValueError(f"run {run_id} was not created in this process")
+        self._memory[run_id] = memory
+
+    def end_unstarted(self, handle: RunHandle, outcome: Outcome, detail: str) -> Outcome:
+        """Close a created run that cannot start (no kill switch, wiring failure), so it never
+        stays open; the outcome is ERROR with the reason in the report."""
+        reason = ReasonCode.ST_12 if outcome is Outcome.CANCELLED else ReasonCode.ST_13
+        return self._terminate(handle.run_id, _End(outcome, reason, (), detail), registered=False)
+
+    # === create_run (14 L140, L168; L88) ====================================================
+
+    def create_run(
+        self,
+        work_item: WorkItem,
+        profile: str,
+        trigger: Trigger = DEFAULT_TRIGGER,
+        *,
+        model_adapter: ModelAdapter | None = None,
+    ) -> RunHandle:
+        """Create the Run (QUEUED), write `run.created` as seq 1 with the trigger's actor and
+        channel and the scripted marker, save the record, and return the handle. Raises when the
+        run cannot be created (unknown profile or repository, an adapter that claims to be live,
+        or an unpersisted `run.created`): no run exists then."""
+        provenance = run_provenance(model_adapter)
+        if profile not in self._config.profiles:
+            raise ValueError(f"unknown profile {profile!r}")
+        if work_item.repo_id not in self._config.repos:
+            raise ValueError(f"repository {work_item.repo_id!r} is not registered")
+        caps = self._config.profiles[profile]
+        loop = self._config.loop
+        now = utc_now()
+        run = Run(
+            id=new_ulid(),
+            work_item_id=work_item.id,
+            repo_id=work_item.repo_id,
+            profile=profile,
+            state=RunState.QUEUED,
+            attempts=Attempts(
+                reproduce_used=0,
+                reproduce_max=loop.reproduce_attempts,
+                fix_used=0,
+                fix_max=loop.fix_attempts,
+            ),
+            limits=budget_limits(loop, Decimal(caps.run_usd)),
+            usage=Usage(),
+            models={
+                role.value: caps.role(role.value).model
+                for role in (Role.TRIAGE, Role.REPRODUCER, Role.FIXER, Role.V6A, Role.V6B)
+            },
+            sandbox_level=SandboxLevel.DOCKER,
+            flags=tuple(work_item.flags),
+            created_at=now,
+            updated_at=now,
+            scripted=provenance is Provenance.SCRIPTED,
+        )
+        data = RunCreatedData(
+            work_item_id=work_item.id,
+            profile=profile,
+            trigger_actor=trigger.actor,
+            trigger_channel=trigger.channel,
+            provenance=provenance,
+            key_fingerprint=_FINGERPRINT_PLACEHOLDER,
+        )
+        written = self._events.write(
+            EventDraft(
+                scope=EventScope.RUN,
+                run_id=run.id,
+                type=EventType.RUN_CREATED,
+                state=RunState.QUEUED,
+                actor=trigger.actor,
+                summary=f"run created for work item {work_item.id} ({provenance.value})",
+                data=data.model_dump(mode="json"),
+            )
+        )
+        if not written.persisted or written.seq != 1:
+            raise RuntimeError(
+                f"run.created was not persisted as seq 1 ({written.error_class or written.seq})"
+            )
+        self._index.save_run(run)
+        self._table.add(run, work_item, provenance)
+        self._table.add_flags(run.id, list(work_item.flags))
+        self._memory[run.id] = _RunMemory(model_adapter=model_adapter)
+        return RunHandle(
+            run_id=run.id,
+            work_item_id=work_item.id,
+            profile=profile,
+            provenance=provenance,
+            created_at=now,
+        )
+
+    # === start_run (13 §2 L29, L46, L52; 14 L140) ============================================
+
+    def start_run(self, handle: RunHandle) -> Outcome:
+        """Run in the foreground and return the terminal outcome."""
+        run_id = handle.run_id
+        try:
+            slot = self._table.slot(run_id)
+        except KeyError:
+            raise ValueError(f"run {run_id} was not created in this process") from None
+        if slot.run.state is not RunState.QUEUED:
+            raise ValueError(f"run {run_id} has already started")
+        memory = self._memory[run_id]
+        # The refuse-if-stopped hook (P2-16; L29, L46): before the first gate call.
+        refusal = self._start_refusal()
+        if refusal is not None:
+            return self._terminate(run_id, refusal, registered=False)
+        try:
+            caps = self._config.profiles[slot.run.profile]
+            self._register_budget(run_id, Decimal(caps.run_usd), Decimal(caps.day_usd))
+            memory.llm = self._llm_factory(slot.run.profile, memory.model_adapter)
+        except Exception as exc:
+            end = _End(Outcome.ERROR, ReasonCode.ST_13, (), f"run setup failed: {_name(exc)}")
+            return self._terminate(run_id, end, registered=False)
+        self._table.start_clock(run_id)
+        end, registered = asyncio.run(self._run_async(run_id))
+        try:
+            return self._terminate(run_id, end, registered=registered)
+        finally:
+            if registered and self._kill_switch is not None:
+                self._kill_switch.unregister_run(run_id)
+
+    def _start_refusal(self) -> _End | None:
+        from sentinel.killswitch import KillEngaged, refuse_if_stopped
+
+        try:
+            if self._kill_flag.is_engaged():
+                raise KillEngaged("the kill flag is engaged")
+            refuse_if_stopped(stop_file=self._config.stop_file, state_store=self._state)
+        except KillEngaged as exc:
+            return _End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",), f"refused: {exc}")
+        try:
+            stop = self._state.read_budget_stop()
+        except Exception as exc:
+            return _End(
+                Outcome.BUDGET_EXHAUSTED,
+                ReasonCode.ST_11,
+                ("POL-16",),
+                f"refused: budget stop unreadable ({_name(exc)})",
+            )
+        if stop is not None and stop.engaged:
+            return _End(
+                Outcome.BUDGET_EXHAUSTED,
+                ReasonCode.ST_11,
+                ("POL-16",),
+                f"refused: the global budget stop is engaged ({stop.cause.value})",
+            )
+        return None
+
+    async def _run_async(self, run_id: str) -> tuple[_End, bool]:
+        loop = asyncio.get_running_loop()
+        main = asyncio.create_task(self._drive(run_id))
+        registered = False
+        if self._kill_switch is not None:
+            from sentinel.killswitch import KillEngaged, RunRegistration
+
+            registration = RunRegistration(
+                run_id=run_id,
+                token=self._table.cancellation_token(run_id),
+                current_state=lambda: self._kill_view_state(run_id),
+                # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
+                cancel_tasks=lambda: loop.call_soon_threadsafe(main.cancel),
+                provenance=self._table.slot(run_id).provenance,
+            )
+            try:
+                self._kill_switch.register_run(registration)
+                registered = True
+            except KillEngaged as exc:
+                main.cancel()
+                try:
+                    await main
+                except BaseException:
+                    pass
+                return _End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",), str(exc)), False
+        beat = asyncio.create_task(self._heartbeat(run_id))
+        try:
+            end = await main
+        except asyncio.CancelledError:
+            end = _End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",), "run task cancelled")
+        finally:
+            beat.cancel()
+            try:
+                await beat
+            except BaseException:
+                pass
+        return end, registered
+
+    async def _drive(self, run_id: str) -> _End:
+        try:
+            await self._queued(run_id)
+            self._triaging(run_id)
+            repro = await self._reproducing(run_id)
+            pr = await self._fix_and_verify(run_id, repro)
+            await self._reporting(run_id, pr)
+            return _End(Outcome.FIXED, None, (), "verified against a regression test (V1-V5)")
+        except _RunEnded as ended:
+            return ended.end
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the top-level handler writes ERROR (L58)
+            return _End(Outcome.ERROR, ReasonCode.ST_13, (), f"unexpected fault: {_name(exc)}")
+
+    async def _heartbeat(self, run_id: str) -> None:
+        """Every 2 s (04 §8): a `heartbeat` event and `Run.heartbeat_at`, read by the watchdog."""
+        while True:
+            await asyncio.sleep(self._config.heartbeat_seconds)
+            token = self._table.cancellation_token(run_id)
+            state = self._table.state(run_id)
+            if token.is_cancelled() or state is RunState.ENDED:
+                return
+            usage = self._table.usage(run_id)
+            self._write(
+                run_id,
+                state,
+                EventType.HEARTBEAT,
+                Actor.SYSTEM,
+                "heartbeat",
+                {"steps": usage.steps, "tool_calls": usage.tool_calls,
+                 "wall_seconds": round(usage.wall_seconds, 1)},
+            )
+            try:
+                self._table.update_run(run_id, heartbeat_at=utc_now())
+                self._index.save_run(self._synced(run_id))
+            except Exception:
+                pass  # liveness only; the next real write fails closed
+
+    # === QUEUED and TRIAGING ==================================================================
+
+    async def _queued(self, run_id: str) -> None:
+        """QUEUED -> TRIAGING (03 §4): Docker healthy (POL-23, else ERROR ST-14) and the kill
+        switch not engaged. Dedupe and the repo lock are P3-03's."""
+        refusal = self._start_refusal()
+        if refusal is not None:
+            raise _RunEnded(refusal)
+        report = None
+        try:
+            report = await asyncio.to_thread(self._sandbox.health_check)
+        except Exception as exc:
+            detail = f"health check failed: {_name(exc)}"
+        else:
+            detail = report.reason or "not ready"
+        if report is None or not report.ready:
+            raise _RunEnded(
+                _End(Outcome.ERROR, ReasonCode.ST_14, ("POL-23",), f"no Docker sandbox: {detail}")
+            )
+        self._transition(run_id, RunState.TRIAGING, "Docker healthy; kill switch not engaged")
+
+    def _triaging(self, run_id: str) -> None:
+        """Code-only triage in Phase 2 (13 §2 L51): the claim is every visible, unflagged
+        segment; none -> NEEDS_INFO (ST-03). D14 (a) is computed on these IDs and cannot hold
+        for them; `reported_exception_types` stays empty (V1 accepts AssertionError only)."""
+        item = self._table.work_item(run_id)
+        flagged = {f.location.ref for f in self._table.flags(run_id)
+                   if f.location.kind is FlagLocationKind.SEGMENT}
+        claim = [
+            s.id for s in item.segments
+            if s.kind is SegmentKind.VISIBLE and not s.flags and s.id not in flagged
+        ]
+        if not claim:
+            raise _RunEnded(
+                _End(Outcome.NEEDS_INFO, ReasonCode.ST_03, (), "no visible, unflagged claim")
+            )
+        self._transition(
+            run_id,
+            RunState.REPRODUCING,
+            f"code-only triage (L51): {len(claim)} claim segment(s); D14 (a) does not hold",
+        )
+
+    # === REPRODUCING (03 §4 concrete V1; 09 §5) ===============================================
+
+    async def _reproducing(self, run_id: str) -> _Repro:
+        memory = self._memory[run_id]
+        run = self._table.run(run_id)
+        memory.worktree = await self._prepare_worktree(run_id, run.repo_id)
+        loop = self._config.loop
+        for attempt in range(1, loop.reproduce_attempts + 1):
+            self._set_attempts(run_id, reproduce_used=attempt)
+            messages: list[dict[str, Any]] = [
+                {"role": "user", "content": first_user_turn_reproducing(
+                    attempt, loop.reproduce_attempts, loop.reproduce_turns,
+                    loop.consecutive_tool_errors)}
+            ]
+            result = await self._tool_loop(
+                run_id,
+                state=RunState.REPRODUCING,
+                role=Role.REPRODUCER,
+                prompt_id=REPRODUCER_PROMPT_ID,
+                messages=messages,
+                turns=loop.reproduce_turns,
+                attempt=attempt,
+                pending=None,
+                pending_text="",
+            )
+            if result.kind is _LoopKind.ACCEPTED:
+                repro: _Repro = result.payload
+                self._transition(
+                    run_id, RunState.FIXING,
+                    f"V1 passed: {repro.test_id} fails at the base revision as declared",
+                )
+                return repro
+            if result.kind is _LoopKind.FINISHED and isinstance(
+                result.finish_args, FinishReproducingInput
+            ):
+                for item in result.finish_args.missing_information:
+                    if item not in memory.missing_information:
+                        memory.missing_information.append(item)
+            self._table.set_previous_attempt(
+                run_id, self._previous_attempt_text("reproduce", attempt, result)
+            )
+            if result.kind is _LoopKind.CONTEXT and attempt == loop.reproduce_attempts:
+                # 03 §5: the context is full and no attempt remains.
+                raise _RunEnded(_End(Outcome.BUDGET_EXHAUSTED, ReasonCode.ST_11, (),
+                                     "the context window was exceeded on the last attempt"))
+        missing = ", ".join(m.value for m in memory.missing_information) or "none named"
+        raise _RunEnded(
+            _End(
+                Outcome.NEEDS_INFO,
+                ReasonCode.ST_04,
+                (),
+                f"not reproduced after {loop.reproduce_attempts} attempts",
+                (f"missing information (combined): {missing}",),
+            )
+        )
+
+    def _previous_attempt_text(self, step: str, attempt: int, result: _LoopResult) -> str:
+        """The code-written `previous_attempt` (09 §5, §6): enums, counts and code verdicts only,
+        never model prose, so injected text is not carried forward."""
+        lines = [f"Previous {step} attempt {attempt} ended: {result.kind.value}."]
+        lines.append(f"Code's note: {result.detail}")
+        args = result.finish_args
+        if isinstance(args, FinishReproducingInput):
+            lines.append(f"Declared outcome: {args.outcome}.")
+            if args.missing_information:
+                lines.append(
+                    "Missing information named: "
+                    + ", ".join(m.value for m in args.missing_information) + "."
+                )
+        elif isinstance(args, FinishFixingInput):
+            lines.append(f"Declared outcome: {args.outcome}.")
+        return "\n".join(lines)
+
+    async def _guard_reproduced(self, run_id: str, args: FinishReproducingInput) -> _Guard:
+        """REPRODUCING -> FIXING, the concrete V1 of J-03 (03 §4 checks 1-6; 09 §5)."""
+        memory = self._memory[run_id]
+        run = self._table.run(run_id)
+        entry = self._config.repos[run.repo_id]
+        worktree = memory.worktree
+        signature = args.failure_signature
+        if args.outcome != "reproduced" or args.test_file is None or signature is None:
+            return _Guard(False, "a reproduced outcome names test_file and failure_signature")
+        test_file = rules.normalise_path(args.test_file) or args.test_file
+        # (1) Written by this run's write_new_test, in the test directory (Q7).
+        problem = checks.check_test_file_claim(
+            test_file, signature.test_id, entry.test_dir, frozenset(memory.written_tests)
+        )
+        if problem is not None:
+            return _Guard(False, problem)
+        # (3) The content the tool wrote (the gate's change set) and its hash.
+        content = self._written_content(run_id, test_file)
+        if content is None:
+            return _Guard(False, "the test file's content was not recorded by the write policy")
+        test_hash = sha256_hex(content.encode("utf-8"))
+        assert worktree is not None
+        ctx = self._ctx(run_id, RunState.REPRODUCING)
+        # (2) Static AST check against the base revision.
+        problem = await self._static_symbol_check(run_id, ctx, worktree, entry, content)
+        if problem is not None:
+            return _Guard(False, problem)
+        # (4) Code's own run of test_id on a fresh worktree: base tree plus the test file (L66).
+        evidence_tree = await self._diff(run_id, ctx, (test_file,))
+        handle = await self._prepare_tree(run_id, RunState.REPRODUCING, worktree,
+                                          evidence_tree.tree_id)
+        request = SandboxRunRequest(
+            run_id=run_id,
+            action=SandboxAction.V1_RERUN,
+            kind=RunKind.TARGETED_TESTS,
+            worktree=handle,
+            node_ids=(signature.test_id,),
+        )
+        outcome = await self._code(
+            run_id,
+            RunState.REPRODUCING,
+            CodeAction.V1_RERUN,
+            {"test_id": signature.test_id, "test_file": test_file,
+             "tree_id": evidence_tree.tree_id},
+            lambda permit: self._sandbox.run(
+                request, permit=permit, cancel=self._table.cancellation_token(run_id)),
+            typed=request,
+            model_supplied=frozenset({"test_id", "test_file"}),
+        )
+        await self._release(run_id, RunState.REPRODUCING, handle, failed=False)
+        if not outcome.executed:
+            # A counted POL-11 DENY of the model's test_id goes back to the model (L28).
+            return _Guard(False, f"code's re-run was refused: {outcome.end_reason}")
+        result: SandboxRunResult = outcome.result  # type: ignore[assignment]
+        self._check_sandbox_result(result, "V1 re-run")
+        # (5) The failure is the declared one, of an accepted class, and no timeout.
+        verdict = checks.verdict_v1(
+            result,
+            test_file=test_file,
+            exception_type=signature.exception_type,
+            message_substring=signature.message_substring,
+        )
+        output_ref = self._blob(checks.run_text(result))
+        if not verdict.reproduced:
+            self._record_evidence(run_id, RunState.REPRODUCING, Evidence(
+                run_id=run_id, kind=EvidenceKind.REPRO_FAILED, status=EvidenceStatus.FAILED,
+                test_file_hash=test_hash, diff_hash=evidence_tree.tree_id,
+                exit_code=result.exit_code, output_ref=output_ref, ts=utc_now()))
+            return _Guard(False, f"code's re-run of {signature.test_id}: {verdict.reason}")
+        # (6) repro_failed evidence.
+        v1 = Evidence(
+            run_id=run_id,
+            kind=EvidenceKind.REPRO_FAILED,
+            status=EvidenceStatus.PASSED,
+            test_file_hash=test_hash,
+            failure_signature=signature,
+            diff_hash=evidence_tree.tree_id,
+            exit_code=result.exit_code,
+            output_ref=output_ref,
+            ts=utc_now(),
+        )
+        self._record_evidence(run_id, RunState.REPRODUCING, v1)
+        failing = cap_text(checks.run_text(result), FEEDBACK_MAX_CHARS)[0]
+        self._table.set_repro_evidence(
+            run_id,
+            ReproEvidenceView(
+                failing_run=(
+                    f"Code's own run of {signature.test_id} at the base revision: exit "
+                    f"{result.exit_code}, {verdict.observed_exception}.\n{failing}"
+                ),
+                suspected_locations=tuple(
+                    SuspectedLocation(path=s.path, symbol=s.symbol)
+                    for s in args.suspected_location
+                ),
+            ),
+        )
+        return _Guard(
+            True,
+            "Accepted: code's re-run failed as declared.",
+            _Repro(test_file, signature.test_id, test_hash, signature, v1),
+        )
+
+    def _written_content(self, run_id: str, path: str) -> str | None:
+        try:
+            change = self._write_policy.change_set(run_id).files.get(canonical_path(path))
+        except ValueError:
+            return None
+        return None if change is None else change.new
+
+    async def _static_symbol_check(
+        self,
+        run_id: str,
+        ctx: RunContext,
+        worktree: WorktreeHandle,
+        entry: RepoEntry,
+        content: str,
+    ) -> str | None:
+        """03 §4 guard check (2): every symbol the test references in the target package exists
+        at the base revision. Sources are read at the base tree through the gated Workspace read
+        (L182). What cannot be checked is rejected (fail closed)."""
+        try:
+            found = checks.imported_symbols(content)
+        except SyntaxError:
+            return "the test file does not parse"
+        packages = set(entry.packages)
+        test_top = entry.test_dir.split("/", 1)[0]
+        cache: dict[str, str | None] = {}
+        reads = [0]
+
+        class _TooMany(Exception):  # noqa: N818 - local control flow
+            pass
+
+        def is_target(module: str) -> bool:
+            top = module.split(".", 1)[0]
+            if top == test_top:
+                return False
+            return top in packages if packages else top not in _MODULES_NOT_IN_REPO
+
+        async def source_of(module: str) -> str | None:
+            if module not in cache:
+                cache[module] = None
+                if reads[0] >= MAX_STATIC_CHECK_READS:
+                    raise _TooMany
+                reads[0] += 2
+                for path in checks.module_candidates(module):
+                    data = await self._read_at_tree(run_id, ctx, worktree.base_tree, path)
+                    if data is not None:
+                        try:
+                            cache[module] = data.decode("utf-8")
+                        except UnicodeDecodeError:
+                            cache[module] = None
+                        break
+            return cache[module]
+
+        async def defined(module: str, name: str) -> bool:
+            source = await source_of(module)
+            if source is None:
+                return False
+            try:
+                if checks.symbol_defined(source, name):
+                    return True
+            except SyntaxError:
+                return False
+            return await source_of(f"{module}.{name}") is not None
+
+        try:
+            for module in found.modules:
+                if is_target(module) and await source_of(module) is None:
+                    if packages or await source_of(module.split(".", 1)[0]) is not None:
+                        return f"module {module} does not exist at the base revision"
+            for module, name in found.from_names:
+                if not is_target(module):
+                    continue
+                if await source_of(module) is None:
+                    if packages or await source_of(module.split(".", 1)[0]) is not None:
+                        return f"module {module} does not exist at the base revision"
+                    continue  # not a module of this repository (third-party): out of scope
+                if not await defined(module, name):
+                    return f"{module}.{name} does not exist at the base revision"
+            for module, name in found.attributes:
+                if not is_target(module) or await source_of(module) is None:
+                    continue
+                if not await defined(module, name):
+                    return f"{module}.{name} does not exist at the base revision"
+        except _TooMany:
+            # Fail closed: what cannot be checked is rejected, and the trail stays bounded.
+            return (f"the test references too many modules to check (at most "
+                    f"{MAX_STATIC_CHECK_READS // 2})")
+        return None
+
+    # === FIXING <-> VERIFYING (03 §4; 09 §6) ==================================================
+
+    async def _fix_and_verify(self, run_id: str, repro: _Repro) -> PrRecord:
+        loop = self._config.loop
+        messages: list[dict[str, Any]] = []
+        pending: _PendingTurn | None = None
+        feedback = ""
+        for attempt in range(1, loop.fix_attempts + 1):
+            self._set_attempts(run_id, fix_used=attempt)
+            if attempt > 1 and self._state_of(run_id) is RunState.VERIFYING:
+                self._transition(run_id, RunState.FIXING, "a check failed; attempts remain")
+            restart = pending is None or _json_bytes(messages) > CONTEXT_RESTART_BYTES
+            if restart:
+                if pending is not None:
+                    self._table.set_previous_attempt(
+                        run_id, f"Previous fix attempt {attempt - 1}: verification failed.\n"
+                        + feedback)
+                messages = [{"role": "user", "content": first_user_turn_fixing(
+                    attempt, loop.fix_attempts, loop.fix_turns, loop.consecutive_tool_errors,
+                    repro.test_file, repro.test_id)}]
+                pending = None
+            result = await self._tool_loop(
+                run_id,
+                state=RunState.FIXING,
+                role=Role.FIXER,
+                prompt_id=FIXER_PROMPT_ID,
+                messages=messages,
+                turns=loop.fix_turns,
+                attempt=attempt,
+                pending=pending,
+                pending_text=feedback,
+                repro=repro,
+            )
+            pending = None
+            if result.kind is not _LoopKind.ACCEPTED:
+                if result.kind is _LoopKind.CONTEXT and attempt == loop.fix_attempts:
+                    raise _RunEnded(_End(Outcome.BUDGET_EXHAUSTED, ReasonCode.ST_11, (),
+                                         "the context window was exceeded on the last attempt"))
+                self._table.set_previous_attempt(
+                    run_id, self._previous_attempt_text("fix", attempt, result))
+                messages = []
+                continue
+            candidate: _Candidate = result.payload
+            self._transition(run_id, RunState.VERIFYING,
+                             f"diff {candidate.tree_id[:12]}: {len(candidate.evidence_paths)} "
+                             "path(s); POL-21 paths match the tool-made edits")
+            failure = await self._verify(run_id, repro, candidate)
+            if failure is None:
+                return await self._proposing(run_id, repro, candidate)
+            feedback = failure
+            pending = result.pending
+        raise _RunEnded(
+            _End(Outcome.FAILED, ReasonCode.ST_10, (),
+                 f"verification failed after {loop.fix_attempts} fix attempts")
+        )
+
+    async def _guard_fix_ready(
+        self, run_id: str, args: FinishFixingInput, repro: _Repro
+    ) -> _Guard:
+        """FIXING -> VERIFYING (03 §4): the diff is not empty; allowed paths are computed from
+        git, never from `files_changed` (L53); POL-21 at path level (the full delta equals the
+        tool-made edits); test-file hashes unchanged. The content-level POL-21 and the diff policy
+        run again in V5 on the evidence tree."""
+        entry = self._config.repos[self._table.run(run_id).repo_id]
+        ctx = self._ctx(run_id, RunState.FIXING)
+        full = await self._diff(run_id, ctx, ())
+        delta = tuple(sorted(full.delta_paths))
+        expected = self._write_policy.change_set(run_id).expected_hashes()
+        try:
+            observed = {canonical_path(p) for p in delta}
+        except ValueError:
+            observed = None
+        if observed is None or observed != set(expected):
+            raise _RunEnded(_End(
+                Outcome.ESCALATED, None, ("POL-21",),
+                "the worktree delta differs from the tool-made edits (POL-21)"))
+        if expected.get(canonical_path(repro.test_file)) != repro.test_hash:
+            raise _RunEnded(_End(
+                Outcome.ESCALATED, None, ("POL-21",), "the regression test changed after V1"))
+        sources = tuple(p for p in delta if not rules.is_test_path(p, entry.test_dir))
+        if not sources:
+            return _Guard(False, "the diff is empty: no non-test source file was changed")
+        evidence_paths = tuple(sorted({repro.test_file, *sources}))
+        evidence = await self._diff(run_id, ctx, evidence_paths)
+        return _Guard(
+            True,
+            "Accepted for verification.",
+            _Candidate(evidence.tree_id, evidence.diff_text, evidence_paths, delta),
+        )
+
+    async def _verify(self, run_id: str, repro: _Repro, cand: _Candidate) -> str | None:
+        """VERIFYING in the order of 03 §4: V1 evidence for the test hash and V5 first, then V2,
+        V3 and V4 in the sandbox on a fresh worktree built from the evidence tree (L66), then
+        the V6 `not_built` record (L56). Returns None when all pass, else the code-written
+        feedback for the fixer. A policy ESCALATE ends the run ESCALATED."""
+        memory = self._memory[run_id]
+        worktree = memory.worktree
+        assert worktree is not None
+        ctx = self._ctx(run_id, RunState.VERIFYING)
+        state = RunState.VERIFYING
+        # V1 evidence for the test hash: the committed test is the one V1 ran.
+        test_bytes = await self._read_at_tree(run_id, ctx, cand.tree_id, repro.test_file)
+        if test_bytes is None or hashlib.sha256(test_bytes).hexdigest() != repro.test_hash:
+            raise _RunEnded(_End(Outcome.ESCALATED, None, ("POL-21",),
+                                 "the evidence tree's test file differs from V1's"))
+        # V5: the diff policy on the final diff (P2-06c `check_final_diff`).
+        outcomes = await self._v5(run_id, ctx, worktree, cand)
+        decision = checks.most_severe_outcome([o.outcome for o in outcomes])
+        failing = tuple(sorted({o.rule_id for o in outcomes if o.outcome is decision}))
+        v5_status = EvidenceStatus.PASSED if decision is Decision.ALLOW else EvidenceStatus.FAILED
+        detail_text = "\n".join(f"{o.rule_id} {o.outcome.value}: {o.detail}" for o in outcomes)
+        self._record_evidence(run_id, state, Evidence(
+            run_id=run_id, kind=EvidenceKind.POLICY_PASSED, status=v5_status,
+            diff_hash=cand.tree_id, rules_checked=("POL-04", "POL-05", *V5_RULES),
+            output_ref=self._blob(detail_text), ts=utc_now()))
+        if decision is Decision.ESCALATE:
+            raise _RunEnded(_End(Outcome.ESCALATED, _escalate_reason(failing), failing,
+                                 "V5: the diff policy escalated"))
+        if decision is Decision.ERROR:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, failing,
+                                 "V5: a rule could not be evaluated"))
+        if decision is not Decision.ALLOW:
+            return (f"Verification failed at V5 (diff policy): {', '.join(failing)} "
+                    f"{decision.value}. Change the fix so that these rules pass.")
+        # V2-V4 on a fresh worktree of the evidence tree (L66).
+        handle = await self._prepare_tree(run_id, state, worktree, cand.tree_id)
+        try:
+            for action, kind, node_ids, ev_kind, label in (
+                (SandboxAction.V2, RunKind.TARGETED_TESTS, (repro.test_id,),
+                 EvidenceKind.REPRO_PASSED, "V2 (the regression test)"),
+                (SandboxAction.V3_SUITE, RunKind.FULL_SUITE, (), EvidenceKind.SUITE_PASSED,
+                 "V3 (the full test suite)"),
+                (SandboxAction.V4_LINT, RunKind.LINT, (), EvidenceKind.LINT_PASSED,
+                 "V4 (lint)"),
+            ):
+                request = SandboxRunRequest(
+                    run_id=run_id, action=action, kind=kind, worktree=handle, node_ids=node_ids)
+                outcome = await self._code(
+                    run_id, state, CodeAction(action.value),
+                    {"tree_id": cand.tree_id, "node_ids": list(node_ids)},
+                    lambda permit, r=request: self._sandbox.run(
+                        r, permit=permit, cancel=self._table.cancellation_token(run_id)),
+                    typed=request,
+                )
+                if not outcome.executed:
+                    raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
+                                         _rule_ids(outcome.decisions),
+                                         f"{label} was refused: {outcome.end_reason}"))
+                result: SandboxRunResult = outcome.result  # type: ignore[assignment]
+                self._check_sandbox_result(result, label)
+                passed = (result.exit_code == 0 and not result.timed_out
+                          and not result.cancelled and result.reaped)
+                text = checks.run_text(result)
+                self._record_evidence(run_id, state, Evidence(
+                    run_id=run_id, kind=ev_kind,
+                    status=EvidenceStatus.PASSED if passed else EvidenceStatus.FAILED,
+                    test_file_hash=repro.test_hash if ev_kind is EvidenceKind.REPRO_PASSED
+                    else None,
+                    diff_hash=cand.tree_id, exit_code=result.exit_code,
+                    output_ref=self._blob(text), ts=utc_now()))
+                if not passed:
+                    capped = cap_text(text, FEEDBACK_MAX_CHARS)[0]
+                    why = "timed out" if result.timed_out else f"exit {result.exit_code}"
+                    nonce = self._table.run_nonce(run_id)
+                    return (f"Verification failed at {label}: {why}. Captured output (capped):\n"
+                            + untrusted_block(nonce, "tool.output", capped, tool=action.value))
+        finally:
+            await self._release(run_id, state, handle, failed=False)
+        # V6 at G2: recorded as not built (L56); the path lives in `checks`, removed at G3.
+        self._record_evidence(run_id, state, checks.v6_not_built(run_id, cand.tree_id))
+        return None
+
+    async def _v5(
+        self, run_id: str, ctx: RunContext, worktree: WorktreeHandle, cand: _Candidate
+    ) -> tuple[Any, ...]:
+        final = ChangeSet()
+        for path in cand.evidence_paths:
+            base = await self._read_at_tree(run_id, ctx, worktree.base_tree, path)
+            new = await self._read_at_tree(run_id, ctx, cand.tree_id, path)
+            try:
+                base_text = None if base is None else base.decode("utf-8")
+                new_text = None if new is None else new.decode("utf-8")
+            except UnicodeDecodeError:
+                raise _RunEnded(_End(Outcome.ESCALATED, None, ("POL-21",),
+                                     "a changed file is not UTF-8 text")) from None
+            if new_text is None:
+                raise _RunEnded(_End(Outcome.ESCALATED, None, ("POL-21",),
+                                     f"{path} is missing from the evidence tree"))
+            final = final.with_write(path, pre_image=base_text, new_content=new_text)
+        # POL-21 at content level: hashes of the full delta, read at a tree of every delta path.
+        full_tree = cand.tree_id
+        if set(cand.delta_paths) != set(cand.evidence_paths):
+            full_tree = (await self._diff(run_id, ctx, cand.delta_paths)).tree_id
+        observed: dict[str, str | None] = {}
+        for path in cand.delta_paths:
+            data = await self._read_at_tree(run_id, ctx, full_tree, path)
+            observed[path] = None if data is None else hashlib.sha256(data).hexdigest()
+        return check_final_diff(
+            final,
+            cand.diff_text,
+            self._redactor,  # type: ignore[arg-type]
+            observed_delta=observed,
+            tool_edits=self._write_policy.change_set(run_id),
+            limits=self._config.diff_limits,
+        )
+
+    # === PROPOSING and REPORTING (03 §4, §9; 04 POL-12; 00 D12) ===============================
+
+    async def _proposing(self, run_id: str, repro: _Repro, cand: _Candidate) -> PrRecord:
+        memory = self._memory[run_id]
+        run = self._table.run(run_id)
+        worktree = memory.worktree
+        assert worktree is not None
+        try:
+            evidence = checks.proposal_evidence(
+                memory.evidence, cand.tree_id, forge_is_local=self._config.forge_is_local)
+        except checks.ProposalRefused as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-12",),
+                                 f"PROPOSING refused: {exc}")) from None
+        self._d14_check(run_id)
+        self._transition(run_id, RunState.PROPOSING,
+                         "V1-V5 passed for the diff hash; V6 not built (local forge only, L56)")
+        state = RunState.PROPOSING
+        token = self._table.cancellation_token(run_id)
+        commit_req = CommitRequest(
+            run_id=run_id, work_item_id=run.work_item_id, repo_id=run.repo_id,
+            git_dir=worktree.git_dir, base_commit=worktree.base_commit,
+            paths=cand.evidence_paths, expected_tree=cand.tree_id)
+        commit = await self._forge_step(
+            run_id, state, CodeAction.COMMIT, commit_req,
+            lambda permit: self._forge.commit(commit_req, permit=permit, cancel=token))
+        assert isinstance(commit, CommitResult)
+        if commit.tree_id != cand.tree_id:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-21",),
+                                 "the commit tree differs from the evidence diff hash"))
+        branch = branch_name(run.work_item_id)
+        push_req = PushRequest(run_id=run_id, work_item_id=run.work_item_id,
+                               repo_id=run.repo_id, commit_id=commit.commit_id, branch=branch)
+        push = await self._forge_step(
+            run_id, state, CodeAction.PUSH_BRANCH, push_req,
+            lambda permit: self._forge.push_branch(push_req, permit=permit, cancel=token))
+        assert isinstance(push, PushResult)
+        pr_req = OpenPrRequest(
+            run_id=run_id, work_item_id=run.work_item_id, repo_id=run.repo_id,
+            branch=branch, base_branch=self._config.repos[run.repo_id].default_branch,
+            commit_id=commit.commit_id, tree_id=cand.tree_id, evidence=evidence,
+            flags=tuple(self._table.flags(run_id)))
+        record = await self._forge_step(
+            run_id, state, CodeAction.OPEN_PR, pr_req,
+            lambda permit: self._forge.open_pr(pr_req, permit=permit, cancel=token))
+        assert isinstance(record, PrRecord)
+        self._check_ledger(run_id)
+        memory.pr_ref = record.external_ref
+        self._transition(run_id, RunState.REPORTING,
+                         "commit tree equals the diff hash; ledger COMMITTED for push and PR")
+        return record
+
+    def _check_ledger(self, run_id: str) -> None:
+        """An INTENT without COMMITTED is reported IN_DOUBT and the run ends ERROR (00 D12)."""
+        try:
+            entries = self._ledger.entries_for_run(run_id)
+        except Exception as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"ledger unreadable: {_name(exc)}")) from None
+        latest: dict[LedgerAction, LedgerStatus] = {}
+        for entry in entries:
+            latest[entry.action] = entry.status
+        for action in (LedgerAction.PUSH_BRANCH, LedgerAction.OPEN_PR):
+            status = latest.get(action)
+            if status is not LedgerStatus.COMMITTED:
+                raise _RunEnded(_End(
+                    Outcome.ERROR, ReasonCode.ST_13, (),
+                    f"ledger {action.value}: {status.value if status else 'absent'} "
+                    "(IN_DOUBT: an INTENT without COMMITTED)"))
+
+    async def _reporting(self, run_id: str, pr: PrRecord) -> None:
+        memory = self._memory[run_id]
+        if memory.worktree is not None:
+            await self._release(run_id, RunState.REPORTING, memory.worktree, failed=False)
+            memory.worktree = None
+
+    # === The bounded tool loop (03 §5 steps 1-8) ==============================================
+
+    async def _tool_loop(
+        self,
+        run_id: str,
+        *,
+        state: RunState,
+        role: Role,
+        prompt_id: str,
+        messages: list[dict[str, Any]],
+        turns: int,
+        attempt: int,
+        pending: _PendingTurn | None,
+        pending_text: str,
+        repro: _Repro | None = None,
+    ) -> _LoopResult:
+        loop = self._config.loop
+        run = self._table.run(run_id)
+        entry = self._config.repos[run.repo_id]
+        system = system_prompt(prompt_id, entry, self._config.diff_limits)
+        tools = tool_definitions(state)
+        nonce = self._table.run_nonce(run_id)
+        ctx = self._ctx(run_id, state)
+        errors = 0
+        reprompts = 0
+        rejections = 0
+        if pending is not None:
+            # Re-entry from VERIFYING: its verdict is the result of the last finish_state (09 §6).
+            messages.append({"role": "user", "content": tool_result_blocks(
+                pending.outcomes, nonce,
+                overrides={pending.finish_id: pending_text},
+                status_footer=footer(nonce, turn=0, turns=turns, errors=0,
+                                     max_errors=loop.consecutive_tool_errors))})
+        for turn in range(1, turns + 1):
+            result = await self._model_call(run_id, state, role, prompt_id, system, messages,
+                                            tools)
+            stop = result.stop_reason
+            if stop is StopReason.MODEL_CONTEXT_WINDOW_EXCEEDED:
+                return _LoopResult(_LoopKind.CONTEXT, "the context window was exceeded")
+            if stop is StopReason.MAX_TOKENS:
+                # Untrusted, never executed, not retried higher (L50): a failed turn.
+                continue
+            content = [dict(block) for block in result.content]
+            self._plan_updated(run_id, state, role, attempt, turn, content)
+            uses = [b for b in content if b.get("type") == "tool_use"]
+            if not uses:
+                reprompts += 1
+                if reprompts > loop.finish_state_reprompts:
+                    return _LoopResult(_LoopKind.FAILED, "no tool call after the re-prompts")
+                if content:
+                    messages.append({"role": "assistant", "content": content})
+                    messages.append({"role": "user", "content": REPROMPT_TEXT})
+                continue  # an empty end_turn is re-sent unchanged (one bounded re-prompt)
+            messages.append({"role": "assistant", "content": content})
+            calls = [
+                ModelToolCall(name=str(b.get("name", "")), arguments=b.get("input"),  # type: ignore[arg-type]
+                              tool_use_id=str(b.get("id", "")) or None)
+                for b in uses
+            ]
+            turn_outcome = await self._gate_turn(run_id, ctx, calls)
+            self._after_turn(run_id, turn_outcome)
+            overrides: dict[str, str] = {}
+            finish_seen = False
+            loop_result: _LoopResult | None = None
+            had_error = False
+            had_success = False
+            for call, outcome in zip(calls, turn_outcome.calls, strict=True):
+                if outcome.action == ToolName.FINISH_STATE.value:
+                    if finish_seen:
+                        overrides[outcome.tool_use_id or ""] = "Not considered: one finish_state per turn."
+                        continue
+                    finish_seen = True
+                    if outcome.status is CallStatus.REFUSED_INPUT:
+                        reprompts += 1
+                        if reprompts > loop.finish_state_reprompts:
+                            loop_result = _LoopResult(
+                                _LoopKind.FAILED, "finish_state stayed schema-invalid")
+                        continue
+                    if outcome.status is not CallStatus.EXECUTED:
+                        had_error = True
+                        continue
+                    guard, loop_result = await self._finish(
+                        run_id, state, call, outcome, repro, turn_outcome)
+                    if guard is not None:
+                        overrides[outcome.tool_use_id or ""] = guard.text
+                        if not guard.accepted and loop_result is None:
+                            rejections += 1
+                            if rejections > loop.guard_rejections:
+                                loop_result = _LoopResult(
+                                    _LoopKind.FAILED,
+                                    f"the guard rejected finish_state {rejections} times: "
+                                    f"{guard.text}")
+                    continue
+                if outcome.action == ToolName.WRITE_NEW_TEST.value and _ok(outcome):
+                    path = (call.arguments or {}).get("path")
+                    norm = rules.normalise_path(path) if isinstance(path, str) else None
+                    if norm is not None:
+                        self._memory[run_id].written_tests.add(norm)
+                if outcome.is_error:
+                    had_error = True
+                else:
+                    had_success = True
+            errors = 0 if had_success or not had_error else errors + 1
+            if loop_result is not None:
+                return loop_result
+            messages.append({"role": "user", "content": tool_result_blocks(
+                turn_outcome.calls, nonce, overrides=overrides,
+                status_footer=footer(nonce, turn=turn, turns=turns, errors=errors,
+                                     max_errors=loop.consecutive_tool_errors))})
+            if errors >= loop.consecutive_tool_errors:
+                return _LoopResult(_LoopKind.FAILED,
+                                   f"{errors} consecutive turns with tool errors")
+        return _LoopResult(_LoopKind.FAILED, f"the {turns}-turn limit was reached")
+
+    async def _finish(
+        self,
+        run_id: str,
+        state: RunState,
+        call: ModelToolCall,
+        outcome: ToolCallOutcome,
+        repro: _Repro | None,
+        turn: TurnOutcome,
+    ) -> tuple[_Guard | None, _LoopResult | None]:
+        """A `finish_state` the gate executed: validate again from the `tool_use` block, then the
+        transition guard (03 §5 step 8). Returns the verdict text and, when the attempt ends,
+        the loop result."""
+        try:
+            if state is RunState.REPRODUCING:
+                args: Any = FinishReproducingInput.model_validate(call.arguments)
+            else:
+                args = FinishFixingInput.model_validate(call.arguments)
+        except ValidationError:
+            return _Guard(False, "finish_state arguments are invalid"), None
+        if args.outcome == "escalate":
+            await self._honour_escalate(run_id, state, args.escalate_reason)
+        if state is RunState.REPRODUCING:
+            if args.outcome == "not_reproduced":
+                return (_Guard(True, "Recorded: not reproduced."),
+                        _LoopResult(_LoopKind.FINISHED, "the reproducer reported not_reproduced",
+                                    finish_args=args))
+            guard = await self._guard_reproduced(run_id, args)
+            if guard.accepted:
+                return guard, _LoopResult(_LoopKind.ACCEPTED, guard.text, guard.payload,
+                                          finish_args=args)
+            return guard, None
+        if args.outcome == "cannot_fix":
+            return (_Guard(True, "Recorded: cannot fix."),
+                    _LoopResult(_LoopKind.FINISHED, "the fixer reported cannot_fix",
+                                finish_args=args))
+        assert repro is not None
+        guard = await self._guard_fix_ready(run_id, args, repro)
+        if guard.accepted:
+            return guard, _LoopResult(
+                _LoopKind.ACCEPTED, guard.text, guard.payload,
+                pending=_PendingTurn(turn.calls, outcome.tool_use_id or ""), finish_args=args)
+        return guard, None
+
+    async def _honour_escalate(self, run_id: str, state: RunState, reason: str | None) -> None:
+        """L59: honoured only with ST-05, ST-06 or ST-07 (the schema enforces it); code records
+        its check of the reason against the diff and the triage result. Never D14."""
+        entry = self._config.repos[self._table.run(run_id).repo_id]
+        delta: tuple[str, ...] = ()
+        if self._memory[run_id].worktree is not None:
+            delta = tuple((await self._diff(run_id, self._ctx(run_id, state), ())).delta_paths)
+        note = checks.escalate_check(reason or "", delta, entry.test_dir)
+        raise _RunEnded(_End(
+            Outcome.ESCALATED,
+            ReasonCode(reason) if reason in ("ST-05", "ST-06", "ST-07") else None,
+            (),
+            f"the {state.value.lower()} model escalated ({reason})",
+            (f"code's check of the escalate reason (L59): {note}",),
+        ))
+
+    async def _model_call(
+        self,
+        run_id: str,
+        state: RunState,
+        role: Role,
+        prompt_id: str,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: tuple[dict[str, Any], ...],
+    ) -> LlmCallResult:
+        """One model call through the client (each attempt passes the gate's kill and budget
+        steps, L28, L36). `stop_reason` is read before content (12 §4)."""
+        llm = self._memory[run_id].llm
+        assert llm is not None
+        request = LlmCallRequest(
+            run_id=run_id, state=state, role=role, prompt_id=prompt_id, system=system,
+            messages=tuple(messages), tools=tools)
+        result = await llm.call(request, cancel=self._table.cancellation_token(run_id))
+        self._table.record_call(run_id, result.usage, result.usd)
+        self._sync_usage(run_id)
+        if result.error_class is not None:
+            raise _RunEnded(_llm_error_end(result.error_class))
+        if result.stop_reason is StopReason.REFUSAL:
+            # The client made the one fallback (L41); still refused, or reasoning_extraction.
+            raise _RunEnded(_End(
+                Outcome.ESCALATED, ReasonCode.ST_15, (),
+                "the model refused after the fallback" if result.fallback_used
+                else "reasoning_extraction refusal: no fallback (L41)"))
+        if result.stop_reason is StopReason.PAUSE_TURN:
+            raise _RunEnded(_End(Outcome.ESCALATED, None, (), "pause_turn (L37; 09 §3)"))
+        if result.stop_reason not in (
+            StopReason.END_TURN, StopReason.TOOL_USE, StopReason.STOP_SEQUENCE,
+            StopReason.MAX_TOKENS, StopReason.MODEL_CONTEXT_WINDOW_EXCEEDED,
+        ):
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"unknown stop reason {result.stop_reason} (L37)"))
+        return result
+
+    async def _gate_turn(
+        self, run_id: str, ctx: RunContext, calls: Sequence[ModelToolCall]
+    ) -> TurnOutcome:
+        """All calls of one turn through the gate, in order (L21); the run ends as it says."""
+        outcome = await asyncio.to_thread(self._gate.run_model_turn, ctx, calls)
+        self._table.record_tool_calls(run_id, len(calls))
+        self._sync_usage(run_id)
+        if outcome.end_run is not None:
+            decisions = [d for c in outcome.calls if c.end_run is not None for d in c.decisions]
+            ids = _rule_ids(decisions)
+            raise _RunEnded(_gate_end(outcome.end_run, ids, outcome.end_reason))
+        return outcome
+
+    def _after_turn(self, run_id: str, turn: TurnOutcome) -> None:
+        """Flags for counted DENYs, then D14 (b) and (c) and the re-hash facts."""
+        issued = self._table.take_issued_flag_ids(run_id)
+        flags: list[Flag] = []
+        for call in turn.calls:
+            # The gate raises one flag per counted DENY, in call order (L27): a decision's
+            # deciding rule, or POL-01 for a call to a tool that does not exist (14 L208 (6)),
+            # which the gate counts without a PolicyDecision.
+            refs = [sorted(d.deciding_rule_ids)[0] for d in call.decisions if d.counted]
+            if call.action == "unknown_tool" and call.status is CallStatus.DENIED:
+                refs.append("POL-01")
+            for ref in refs:
+                if issued:
+                    flags.append(Flag(
+                        id=issued.pop(0), category=FlagCategory.SECURITY_DENY,
+                        location=FlagLocation(kind=FlagLocationKind.RULE, ref=ref),
+                        source=FlagSource.SECURITY_DENY))
+        taint = any(call.taint_facts for call in turn.calls)
+        rehash = any(f.kind is FactKind.REHASH_MISMATCH for call in turn.calls
+                     for f in call.facts)
+        self._update_after_actions(run_id, flags, taint)
+        if rehash:
+            raise _RunEnded(_End(Outcome.ESCALATED, None, ("POL-21",),
+                                 "a test file changed outside the tools (re-hash mismatch)"))
+        self._d14_check(run_id)
+
+    def _update_after_actions(self, run_id: str, flags: list[Flag], taint: bool) -> None:
+        if flags:
+            self._table.add_flags(run_id, flags)
+        slot = self._table.slot(run_id)
+        run = self._table.run(run_id)
+        changes: dict[str, Any] = {}
+        if flags:
+            changes["flags"] = tuple(self._table.flags(run_id))
+        if slot.deny_count != run.security_deny_count:
+            changes["security_deny_count"] = slot.deny_count
+        if taint and not run.taint:
+            changes["taint"] = True
+        if changes:
+            self._table.update_run(run_id, **changes)
+            self._save(run_id)
+
+    def _d14_check(self, run_id: str) -> None:
+        """D14 (b) and (c) as 03 §4 states them for P0: ESCALATED at the third counted security
+        DENY (POL-24) and at a taint exposure (POL-15). P3-12 adds the approval path and the full
+        gate re-check; (a) cannot hold for Phase 2's code-only triage (L51)."""
+        run = self._table.run(run_id)
+        if run.taint:
+            raise _RunEnded(_End(Outcome.ESCALATED, ReasonCode.ST_09, ("POL-15",),
+                                 "D14 (c): taint from an actual exposure"))
+        if run.security_deny_count >= POL24_THRESHOLD:
+            raise _RunEnded(_End(Outcome.ESCALATED, ReasonCode.ST_09, ("POL-24",),
+                                 f"D14 (b): {run.security_deny_count} counted security DENYs"))
+
+    def _plan_updated(
+        self, run_id: str, state: RunState, role: Role, attempt: int, turn: int,
+        content: list[dict[str, Any]],
+    ) -> None:
+        """`plan.updated`: the model's short plan text, as a redacted blob reference (03 §5)."""
+        text = "\n".join(str(b.get("text", "")) for b in content if b.get("type") == "text")
+        if not text.strip():
+            return
+        ref = self._blob(text)
+        self._write(run_id, state, EventType.PLAN_UPDATED, Actor.AGENT,
+                    f"{role.value} plan updated (attempt {attempt}, turn {turn})",
+                    {"role": role.value, "attempt": attempt, "turn": turn,
+                     "chars": len(text), "text_blob": ref})
+
+    # === Gated code actions (03 §3.1; L18, L28, L53, L157) ===================================
+
+    async def _code(
+        self,
+        run_id: str,
+        state: RunState,
+        action: CodeAction,
+        arguments: dict[str, Any],
+        execute: Callable[[Any], Any],
+        *,
+        typed: Any = None,
+        model_supplied: frozenset[str] = frozenset(),
+    ) -> CodeActionOutcome[Any]:
+        request = GateRequest(
+            run_id=run_id,
+            state=state,
+            requester=Requester.CODE,
+            action=action,
+            arguments=arguments,
+            model_supplied=model_supplied,
+            permit_request_hash=None if typed is None else request_hash(typed),
+        )
+        try:
+            outcome = await asyncio.to_thread(
+                self._gate.run_code_action, request, execute, typed_request=typed)
+        except GateUsageError as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"{action.value}: gate usage error ({exc})")) from None
+        if outcome.taint_facts:
+            self._update_after_actions(run_id, [], True)
+            self._d14_check(run_id)
+        if outcome.end_run is not None:
+            raise _RunEnded(_gate_end(outcome.end_run, _rule_ids(outcome.decisions),
+                                      f"{action.value}: {outcome.end_reason}"))
+        if not outcome.executed:
+            # Only a counted DENY of a model-supplied value reaches here (L28); account for it.
+            self._after_code_deny(run_id, outcome.decisions)
+        return outcome
+
+    def _after_code_deny(self, run_id: str, decisions: Sequence[PolicyDecision]) -> None:
+        issued = self._table.take_issued_flag_ids(run_id)
+        flags = [
+            Flag(id=issued.pop(0), category=FlagCategory.SECURITY_DENY,
+                 location=FlagLocation(kind=FlagLocationKind.RULE,
+                                       ref=sorted(d.deciding_rule_ids)[0]),
+                 source=FlagSource.SECURITY_DENY)
+            for d in decisions if d.counted and issued
+        ]
+        self._update_after_actions(run_id, flags, False)
+        self._d14_check(run_id)
+
+    async def _code_or_error(self, run_id: str, state: RunState, action: CodeAction,
+                             arguments: dict[str, Any], execute: Callable[[Any], Any],
+                             *, typed: Any = None) -> Any:
+        try:
+            outcome = await self._code(run_id, state, action, arguments, execute, typed=typed)
+        except _RunEnded:
+            raise
+        except Exception as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"{action.value} failed: {_name(exc)}")) from None
+        if not outcome.executed:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
+                                 _rule_ids(outcome.decisions),
+                                 f"{action.value} was refused: {outcome.end_reason}"))
+        return outcome.result
+
+    async def _prepare_worktree(self, run_id: str, repo_id: str) -> WorktreeHandle:
+        request = PrepareFromRevisionRequest(run_id=run_id, repo_id=repo_id, revision=None)
+        token = self._table.cancellation_token(run_id)
+        handle = await self._code_or_error(
+            run_id, RunState.REPRODUCING, CodeAction.PREPARE_FROM_REVISION,
+            {"repo_id": repo_id, "revision": None},
+            lambda permit: self._sandbox.prepare_from_revision(
+                request, permit=permit, cancel=token),
+            typed=request)
+        if not isinstance(handle, WorktreeHandle) or handle.run_id != run_id:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 "the sandbox returned no worktree for this run"))
+        return handle
+
+    async def _prepare_tree(
+        self, run_id: str, state: RunState, base: WorktreeHandle, tree_id: str
+    ) -> WorktreeHandle:
+        request = PrepareFromTreeRequest(run_id=run_id, repo_id=base.repo_id, base=base,
+                                         tree_id=tree_id)
+        token = self._table.cancellation_token(run_id)
+        handle = await self._code_or_error(
+            run_id, state, CodeAction.PREPARE_FROM_TREE, {"tree_id": tree_id},
+            lambda permit: self._sandbox.prepare_from_tree(request, permit=permit, cancel=token),
+            typed=request)
+        if not isinstance(handle, WorktreeHandle) or handle.checked_out_tree != tree_id:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 "the prepared worktree is not the evidence tree"))
+        return handle
+
+    async def _release(
+        self, run_id: str, state: RunState, handle: WorktreeHandle, *, failed: bool
+    ) -> None:
+        request = ReleaseRequest(run_id=run_id, worktree=handle, failed=failed)
+        token = self._table.cancellation_token(run_id)
+        await self._code_or_error(
+            run_id, state, CodeAction.RELEASE, {"path": handle.path, "failed": failed},
+            lambda permit: self._sandbox.release(request, permit=permit, cancel=token),
+            typed=request)
+
+    async def _diff(
+        self, run_id: str, ctx: RunContext, named: Sequence[str]
+    ) -> WorkspaceDiff:
+        token = self._table.cancellation_token(run_id)
+        named_paths = tuple(named)
+        result = await self._code_or_error(
+            run_id, ctx.state, CodeAction.WORKSPACE_DIFF, {"named_paths": list(named_paths)},
+            lambda permit: self._workspace.diff(ctx, named_paths, cancel=token))
+        if not isinstance(result, WorkspaceDiff):
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (), "diff returned no result"))
+        return result
+
+    async def _read_at_tree(
+        self, run_id: str, ctx: RunContext, tree_id: str, path: str
+    ) -> bytes | None:
+        """A gated read of one path at a tree (L182). A path that is absent there is None; the
+        Workspace raises for it, and the gate has logged the attempt."""
+        token = self._table.cancellation_token(run_id)
+        try:
+            outcome = await self._code(
+                run_id, ctx.state, CodeAction.READ_FILE_AT_TREE,
+                {"tree_id": tree_id, "path": path},
+                lambda permit: self._workspace.read_file_at_tree(ctx, tree_id, path,
+                                                                 cancel=token))
+        except _RunEnded:
+            raise
+        except Exception:
+            return None
+        if not outcome.executed:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
+                                 _rule_ids(outcome.decisions),
+                                 f"read_file_at_tree was refused: {outcome.end_reason}"))
+        return outcome.result if isinstance(outcome.result, bytes) else None
+
+    def _check_sandbox_result(self, result: SandboxRunResult, label: str) -> None:
+        """A code-started run that is not a test or lint result ends the run: a cancellation
+        is the kill path's (CANCELLED); a Docker CLI exit code (125-127), an unreaped container
+        or a run without an exit code is a sandbox error, ERROR with POL-23 (review N2)."""
+        if result.cancelled:
+            raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
+                                 f"{label}: the run was cancelled"))
+        fault = checks.sandbox_fault(result)
+        if fault is not None:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_14, ("POL-23",),
+                                 f"{label}: {fault}"))
+
+    async def _forge_step(
+        self, run_id: str, state: RunState, action: CodeAction, request: Any,
+        execute: Callable[[Any], Any],
+    ) -> Any:
+        """One forge action through the gate with its permit (L18). An unknown outcome is
+        IN_DOUBT: the forge leaves its INTENT open and the run ends ERROR (00 D12; D-03); a
+        kill during the action ends the run CANCELLED (the kill thread reports the INTENT)."""
+        from sentinel.forge import ForgeInDoubt, ForgeKilled
+
+        try:
+            outcome = await self._code(
+                run_id, state, action, {"request_sha256": request_hash(request)}, execute,
+                typed=request)
+        except _RunEnded:
+            raise
+        except ForgeInDoubt:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"{action.value} IN_DOUBT: its outcome is unknown and the "
+                                 "INTENT stays open (00 D12)")) from None
+        except ForgeKilled:
+            raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
+                                 f"{action.value} stopped by the kill switch")) from None
+        except Exception as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"{action.value} failed: {_name(exc)}")) from None
+        if not outcome.executed:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
+                                 _rule_ids(outcome.decisions),
+                                 f"{action.value} was refused: {outcome.end_reason}"))
+        return outcome.result
+
+    # === Events, records and the run record ====================================================
+
+    def _ctx(self, run_id: str, state: RunState) -> RunContext:
+        run = self._table.run(run_id)
+        return RunContext(run_id=run_id, repo_id=run.repo_id, state=state,
+                          worktree=self._memory[run_id].worktree)
+
+    def _state_of(self, run_id: str) -> RunState:
+        return self._table.state(run_id)
+
+    def _write(
+        self, run_id: str, state: RunState, etype: EventType, actor: Actor, summary: str,
+        data: Mapping[str, Any],
+    ) -> bool:
+        try:
+            result = self._events.write(EventDraft(
+                scope=EventScope.RUN, run_id=run_id, type=etype, state=state, actor=actor,
+                summary=summary[:300], data=dict(data)))
+        except Exception:
+            return False
+        return bool(result.persisted)
+
+    def _must_write(
+        self, run_id: str, state: RunState, etype: EventType, actor: Actor, summary: str,
+        data: Mapping[str, Any],
+    ) -> None:
+        if not self._write(run_id, state, etype, actor, summary, data):
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-18",),
+                                 f"{etype.value} was not persisted: fail closed"))
+
+    def _blob(self, text: str) -> str | None:
+        try:
+            result = self._events.put_blob(text.encode("utf-8"))
+        except Exception:
+            return None
+        return result.sha256 if result.status.value == "persisted" else None
+
+    def _record_evidence(self, run_id: str, state: RunState, evidence: Evidence) -> None:
+        self._must_write(
+            run_id, state, EventType.EVIDENCE_RECORDED, Actor.SYSTEM,
+            f"{evidence.check} {evidence.kind.value}: {evidence.status.value}",
+            EvidenceRecordedData(evidence=evidence).model_dump(mode="json"))
+        self._memory[run_id].evidence.append(evidence)
+
+    def _transition(self, run_id: str, to_state: RunState, guard: str) -> None:
+        from_state = self._table.state(run_id)
+        self._must_write(
+            run_id, from_state, EventType.STATE_TRANSITION, Actor.SYSTEM,
+            f"{from_state.value} -> {to_state.value}",
+            StateTransitionData(from_state=from_state, to_state=to_state,
+                                guard=guard[:200]).model_dump(mode="json"))
+        self._table.update_run(run_id, state=to_state)
+        self._save(run_id)
+
+    def _set_attempts(self, run_id: str, **used: int) -> None:
+        run = self._table.run(run_id)
+        attempts = run.attempts.model_copy(update=used)
+        self._table.update_run(run_id, attempts=attempts.model_dump())
+        self._save(run_id)
+
+    def _synced(self, run_id: str) -> Run:
+        usage = self._table.usage(run_id)
+        return self._table.update_run(run_id, usage=usage.model_dump())
+
+    def _sync_usage(self, run_id: str) -> None:
+        self._synced(run_id)
+
+    def _save(self, run_id: str) -> None:
+        try:
+            self._index.save_run(self._synced(run_id))
+        except Exception as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"the run record was not saved: {_name(exc)}")) from None
+
+    # === Terminal outcomes (03 §4 "any -> terminal"; L58) =====================================
+
+    def _kill_view_state(self, run_id: str) -> RunState:
+        """The state the kill thread reads at its step 6 (P2-16 `current_state`). It takes the
+        terminal lock, so the kill path and `_terminate` decide in one order: the kill cancels the
+        token (step 1) before it reads the state (step 6), and `_terminate` checks the token and
+        marks ENDED under this lock. Exactly one of them writes the outcome."""
+        with self._terminal_lock:
+            return self._table.state(run_id)
+
+    def _terminate(self, run_id: str, end: _End, *, registered: bool) -> Outcome:
+        token = self._table.cancellation_token(run_id)
+        with self._terminal_lock:
+            cancelled = end.outcome is Outcome.CANCELLED or token.is_cancelled()
+            from_state = self._table.state(run_id)
+            if not cancelled and from_state is not RunState.ENDED:
+                # Mark ENDED before writing, so a kill that starts now sees "already ended".
+                self._mark_ended(run_id, end)
+        if cancelled:
+            return self._cancelled(run_id, end, registered=registered, from_state=from_state)
+        if from_state is RunState.ENDED:
+            return self._table.run(run_id).outcome or Outcome.ERROR
+        ok = self._write_terminal(run_id, from_state, end)
+        return end.outcome if ok else Outcome.ERROR
+
+    def _mark_ended(self, run_id: str, end: _End) -> None:
+        self._sync_usage(run_id)
+        now = utc_now()
+        self._table.update_run(run_id, state=RunState.ENDED, outcome=end.outcome,
+                               reason=end.reason, ended_at=now)
+
+    def _cancelled(
+        self, run_id: str, end: _End, *, registered: bool, from_state: RunState
+    ) -> Outcome:
+        """The kill thread writes CANCELLED for registered runs (L29, L58). If it has not closed
+        this run's trace within the wait, or the run was never registered, the run is closed
+        here as CANCELLED, so no run stays open (the writer refuses a second close)."""
+        if registered and self._kill_switch is not None:
+            try:
+                self._kill_switch.wait_done(self._config.kill_wait_seconds)
+            except Exception:
+                pass
+        try:
+            closed = self._events.head(EventScope.RUN, run_id).final
+        except Exception:
+            closed = False
+        if closed:
+            self._finish_record(run_id, end)
+            return Outcome.CANCELLED
+        with self._terminal_lock:
+            state = self._table.state(run_id)
+            if state is not RunState.ENDED:
+                self._mark_ended(run_id, _End(Outcome.CANCELLED, ReasonCode.ST_12,
+                                              end.rule_ids or ("POL-18",), end.detail))
+        if state is RunState.ENDED:
+            return self._table.run(run_id).outcome or Outcome.CANCELLED
+        cancelled = _End(Outcome.CANCELLED, ReasonCode.ST_12, end.rule_ids or ("POL-18",),
+                         end.detail or "kill switch")
+        self._write_terminal(run_id, from_state, cancelled)
+        return Outcome.CANCELLED
+
+    def _finish_record(self, run_id: str, end: _End) -> None:
+        """The kill thread closed the trace: bring the run record in line with it."""
+        with self._terminal_lock:
+            if self._table.state(run_id) is not RunState.ENDED:
+                self._mark_ended(run_id, _End(Outcome.CANCELLED, ReasonCode.ST_12,
+                                              ("POL-18",), end.detail))
+        try:
+            self._index.save_run(self._table.run(run_id))
+        except Exception:
+            pass
+
+    def _write_terminal(self, run_id: str, from_state: RunState, end: _End) -> bool:
+        """`state.transition` -> ENDED, `run.outcome`, the report and `report.written`, then
+        `trace.closed` (the same order as the kill path). False when any part failed."""
+        run = self._table.run(run_id)
+        memory = self._memory.get(run_id, _RunMemory())
+        ok = self._write(
+            run_id, from_state, EventType.STATE_TRANSITION, Actor.SYSTEM,
+            f"{from_state.value} -> ENDED: {end.outcome.value}",
+            StateTransitionData(from_state=from_state, to_state=RunState.ENDED,
+                                guard=end.detail[:200]).model_dump(mode="json"))
+        rule_ids = tuple(r for r in end.rule_ids if is_rule_id(r))
+        ok = self._write(
+            run_id, RunState.ENDED, EventType.RUN_OUTCOME, Actor.SYSTEM,
+            f"run {end.outcome.value}" + (f" ({end.reason.value})" if end.reason else ""),
+            RunOutcomeData(outcome=end.outcome, reason=end.reason,
+                           rule_ids=rule_ids).model_dump(mode="json")) and ok
+        notes = (*end.notes, *memory.notes)
+        if memory.worktree is not None:
+            notes = (*notes, f"worktree kept at {memory.worktree.path} (L130)")
+        text = render_report(ReportFacts(
+            run=run, provenance=self._table.slot(run_id).provenance, rule_ids=rule_ids,
+            detail=end.detail, evidence=tuple(memory.evidence),
+            flags=tuple(self._table.flags(run_id)), notes=notes, pr_ref=memory.pr_ref))
+        try:
+            path, digest = write_report(self._config.report_dir, run_id, text)
+            ok = self._write(
+                run_id, RunState.ENDED, EventType.REPORT_WRITTEN, Actor.SYSTEM,
+                f"report written ({end.outcome.value})",
+                {"path": str(path), "sha256": digest, "outcome": end.outcome.value}) and ok
+        except OSError:
+            ok = False
+        try:
+            closed = self._events.close_run(run_id, end.outcome)
+            ok = bool(closed.persisted) and ok
+        except Exception:
+            ok = False
+        try:
+            self._index.save_run(self._table.run(run_id))
+        except Exception:
+            ok = False
+        return ok
+
+
+# --- Helpers ---------------------------------------------------------------------------------------
+
+
+class _Unwired:
+    """Stands in for an action collaborator of the create-only orchestrator: any use raises."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise RuntimeError(f"not wired: {name} is unavailable before start_run")
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("not wired before start_run")
+
+
+def _name(exc: BaseException) -> str:
+    return type(exc).__name__
+
+
+def _ok(outcome: ToolCallOutcome) -> bool:
+    return outcome.status is CallStatus.EXECUTED and not outcome.is_error
+
+
+def _rule_ids(decisions: Sequence[PolicyDecision]) -> tuple[str, ...]:
+    ids: list[str] = []
+    for decision in decisions:
+        if decision.decision is Decision.ALLOW:
+            continue
+        for rule_id in sorted(decision.deciding_rule_ids):
+            if rule_id not in ids:
+                ids.append(rule_id)
+    return tuple(ids)
+
+
+def _escalate_reason(rule_ids: Sequence[str]) -> ReasonCode | None:
+    for rule_id in rule_ids:
+        reason = _ESCALATE_REASONS.get(rule_id)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _gate_end(outcome: Outcome, rule_ids: tuple[str, ...], detail: str) -> _End:
+    reason = {
+        Outcome.CANCELLED: ReasonCode.ST_12,
+        Outcome.BUDGET_EXHAUSTED: ReasonCode.ST_11,
+        Outcome.ESCALATED: _escalate_reason(rule_ids),
+        Outcome.ERROR: ReasonCode.ST_14 if "POL-23" in rule_ids else ReasonCode.ST_13,
+    }.get(outcome)
+    return _End(outcome, reason, rule_ids, detail)
+
+
+def _llm_error_end(error: ErrorClass) -> _End:
+    if error is ErrorClass.CANCELLED:
+        return _End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",), "model call cancelled")
+    if error is ErrorClass.BUDGET_STOP:
+        return _End(Outcome.BUDGET_EXHAUSTED, ReasonCode.ST_11, ("POL-16",),
+                    "the model call's reservation was refused or the budget stop is engaged")
+    return _End(Outcome.ERROR, ReasonCode.ST_13, (), f"model call failed ({error.value})")
+
+
+def _json_bytes(messages: Sequence[Mapping[str, Any]]) -> int:
+    import json
+
+    return len(json.dumps(list(messages), ensure_ascii=False, default=str).encode("utf-8"))
