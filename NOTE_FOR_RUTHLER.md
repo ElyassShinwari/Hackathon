@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 01:07 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
+> **Last updated:** 2026-11-27 07:53 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
 > **Before every task:** run `git pull`, read this file, and claim the task here before you start it (§2).
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -22,7 +22,8 @@
   - P1-06: `docs/plan/10_SCENARIOS.md`, S01–S16. **S17–S19 are not in it** and stay yours (P2-20).
 
   You are welcome to review them and propose changes in a PR.
-- **Kits are on `main` (2026-11-27, each independently reviewed and patched):** `docs/plan/14_PHASE2_PERSON2_KIT.md` (Phase 2 tasks of Person 2; decisions L69–L188), `15_PHASE3_KIT.md`, `16_PHASE4_KIT.md`, `17_PHASE5_6_KIT.md`. Briefs are under `docs/plan/kits/`. **Your Phase 2 briefs:** P2-00 and P2-12 in `kits/P2_person2_briefs_C.md`, P2-20 in `kits/P2_person2_briefs_D.md`. Each index wins over its briefs where they differ.
+- **Kits are on `main` (2026-11-27, each independently reviewed and patched):** `docs/plan/14_PHASE2_PERSON2_KIT.md` (Phase 2 tasks of Person 2; decisions L69–L193), `15_PHASE3_KIT.md`, `16_PHASE4_KIT.md`, `17_PHASE5_6_KIT.md`. Briefs are under `docs/plan/kits/`. **Your Phase 2 briefs:** P2-00 and P2-12 in `kits/P2_person2_briefs_C.md`, P2-20 in `kits/P2_person2_briefs_D.md`. Each index wins over its briefs where they differ.
+- **Latest decisions (2026-11-27, before kickoff):** L189–L190 re-check fixes; L191 the refuse-all permit registry is a `domain/` contract (P2-02, lead); L192 what a model may read from the Trap Pack catalogue; L193 never touch Docker objects or processes that are not SENTINEL's (a shared rule in 13 §4). No owner changed.
 
 ## 2. How claiming works (both sessions)
 

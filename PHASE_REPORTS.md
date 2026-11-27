@@ -245,3 +245,56 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
   - the Trap Pack files from the kickoff email or Discord, or Ruthler passes them on;
   - Ruthler's personal registration.
 - **Ruthler:** start at `NOTE_FOR_RUTHLER.md`: H3 (the sandbox repo, empty until T+0), P2-00, P2-12 and P2-20 briefs in kit 14.
+
+### Pre-kickoff status — 2026-11-27, 07:55 UTC (Person 1's session)
+
+**STATUS:** Phase 1 PASSED (G1). Phase 2 waits for the kickoff at 2026-11-27 18:00 UTC (CL rule 1). No code exists.
+
+**Since the closing entry**
+- **Re-check of briefs A and C finished** (the resumed reviewer from the closing entry). It found that the 13 note on P2-06a narrowed D14b (N1), plus smaller items.
+  - L189 fixed N1 and the other items; L190 covers the Trap Pack cataloguer.
+  - A patch agent applied L189–L190 to briefs A–D and 13 (commit 299a16c, merge 4590183).
+- **New lead decisions** (commit 661885a and this commit):
+  - **L191:** the refuse-all permit registry is a `domain/` contract owned by P2-02, so no merge waits on P2-06a. The L147 merge order is unchanged.
+  - **L192:** L190 is read together with L167. A model may also read the pack's index-file categories, sanitised to plain text by the script.
+  - **L193:** a shared rule in 13 §4 for other workloads on the host (see below).
+- **Early readiness check, 07:49 UTC** (command output in this session):
+  - Ready: Python 3.12.16; uv 0.13.10; Docker 29.1.3 with the daemon up; the base image `python:3.12-slim` (191083cd) present; gitleaks 8.30.1; local git identity set; 360 GB disk free; 22 GiB RAM available.
+  - Not ready: `gh` is not logged in (question list).
+  - `ruff` is not installed system-wide; it comes from the dev dependency group (P2-01).
+- **Two running containers on the host are not SENTINEL's** (`codedevcrm-pg`, `n8n`). L193 adds a shared rule to every brief:
+  - an agent touches only Docker objects with a `sentinel.*` label, or objects its own test created;
+  - no prune, no blanket `docker rm`, no `pkill` by name, no dockerd restart.
+- **`.env`** contains the name `ANTHROPIC_API_KEY` but no `sk-ant-` value (count 0 at 07:49 UTC). H2 is still open; the deadline is T+7.5 = 2026-11-28 01:30 UTC.
+- **Cross-reference sweep** of the plans, kits, reviews and board (script output in this session):
+  - 475 decision IDs defined (L1–L192 and L-E1…L-L47 at the time of the sweep; L193 came later), with 0 undefined references, 0 duplicates and no numbering gaps.
+  - All 33 task IDs on the board occur in the plans.
+  - The only document paths that do not exist yet are outputs of later tasks (results, runbooks, reviews).
+
+**AGENTS USED** (finished after the closing entry; numbers as reported by Claude Code)
+- Opus 5.5: 2 runs, 1,794.6 s, 1,036,618 tokens, 158 tool calls in total:
+  - the resumed re-check of briefs A and C (511.9 s, 662,115 tokens, 20 tool calls; a resumed run reports its own part);
+  - the L189–L190 patch (1,282.8 s, 374,503 tokens, 138 tool calls).
+
+**TEST RESULTS:** n/a; no code exists, by rule.
+
+**SAFETY FINDINGS:** No change to D14 or D14b. N1 would have narrowed D14b; L189 restored the written rule.
+
+**EVIDENCE**
+- Commits 299a16c, 4590183, 661885a and this one.
+- Secret scans: `gitleaks git --redact .` found no leaks before each push.
+- The tracker artifact was refreshed at 07:51 UTC (tasks, agents, phases and machine datasets).
+
+**NEXT ACTION**
+- **Lead (automatic):**
+  - 17:12 UTC: pre-kickoff checks (session cron 44ff1895).
+  - 18:04 UTC: Phase 2 (session cron 4f1b4f19). First `date -u` must show 18:00 or later; then board claims; then the 13 §3 waves with kit 14; then Phases 3–6 in order (D17).
+  - Both crons live only in this Claude Code session: they fire only while it stays open and the computer is awake. If the session was closed, start from this NEXT ACTION by hand.
+- **User, before kickoff:**
+  - the H2 key in `.env`;
+  - `gh auth login`;
+  - Elyass's own fine-grained token for the sandbox repo (L75);
+  - the Trap Pack files;
+  - Ruthler's registration;
+  - then the rest of the question list (13 §7).
+- **Ruthler:** as in the closing entry: H3, P2-00, P2-12 and P2-20.
