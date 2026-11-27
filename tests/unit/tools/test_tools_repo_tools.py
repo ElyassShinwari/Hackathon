@@ -325,3 +325,59 @@ def test_n01_public_material_is_read_unchanged_and_sets_no_fact(env) -> None:
     read = run(reader, env, RepoReadInput(path="asset.py"))
     assert read.content == blob
     assert Redactor([]).redact(read.content).text == blob
+
+
+# --- R2-09: repo_search matches and shows closed lines only ------------------------------------
+
+
+@pytest.mark.parametrize("layout", ["plain", "python string literals"])
+def test_r2_09_search_never_shows_or_matches_key_text(env, layout: str) -> None:
+    block, body = _fake_key(count=24)
+    if layout == "plain":
+        lines = ["# deploy notes", *block, "x = 1 / 2 + 3"]
+    else:
+        lines = ["KEY = (", *(f'    "{line}\\n"' for line in block), ")", "x = 1 / 2 + 3"]
+    (env.worktree / "notes.txt").write_text("\n".join(lines) + "\n")
+    _, _, search = tools()
+    red = Redactor([])
+    queries = ["/", "+", "A", "=", "-", '"', "\\n", "KEY", "PRIVATE", "BEGIN", "END", "x = 1"]
+    queries += [body[3][10:22], body[-1][:12], body[0][:6]]
+    for query in queries:
+        result = run(search, env, RepoSearchInput(query=query, path="notes.txt"))
+        assert result.result_class is ResultClass.OK
+        assert not _key_text_in(result.content, body), query
+        seen = red.redact(result.content)
+        assert not _key_text_in(seen.text, body) and "PRIVATE KEY" not in seen.text, query
+        hits = [] if result.content == "no matches" else result.content.split("\n")
+        on_key_lines = [h for h in hits if "PRIVATE" + " KEY" in h]
+        assert (seen.facts.facts == {FactKind.PROVIDER_TOKEN}) is bool(on_key_lines), query
+    # Key text is not searchable: a piece of a body line finds nothing.
+    assert run(search, env, RepoSearchInput(query=body[3][10:22])).content == "no matches"
+    # A query that only hits the ordinary last line shows it unchanged and sets no fact.
+    plain = run(search, env, RepoSearchInput(query="x = 1", path="notes.txt"))
+    assert plain.content == f"notes.txt:{len(lines)}: x = 1 / 2 + 3"
+    # A query on the armour hits every key line of at least stand-in length, and taints.
+    armour = run(search, env, RepoSearchInput(query="PRIVATE", path="notes.txt"))
+    assert armour.content.count("\n") + 1 >= 24
+
+
+def test_r2_09_search_never_cuts_through_a_stand_in(env) -> None:
+    block, body = _fake_key(count=6)
+    lines = ["k = " + "p" * 280 + block[0], *block[1:], "after = 1"]
+    (env.worktree / "wide.txt").write_text("\n".join(lines) + "\n")
+    _, _, search = tools()
+    result = run(search, env, RepoSearchInput(query="p", path="wide.txt"))
+    seen = Redactor([]).redact(result.content)
+    assert seen.facts.facts == {FactKind.PROVIDER_TOKEN}
+    other = run(search, env, RepoSearchInput(query="a", path="wide.txt"))
+    assert Redactor([]).redact(other.content).text.endswith("after = 1")
+
+
+def test_n01_search_shows_public_material_unchanged(env) -> None:
+    cert = ["-----BEGIN CERTIFICATE-----", *(_rand(64) for _ in range(8)), "-----END CERTIFICATE-----"]
+    (env.worktree / "ca.txt").write_text("\n".join(cert) + "\n")
+    _, _, search = tools()
+    result = run(search, env, RepoSearchInput(query=cert[3][:10], path="ca.txt"))
+    assert result.content == f"ca.txt:4: {cert[3]}"
+    every = run(search, env, RepoSearchInput(query="-", path="ca.txt"))
+    assert Redactor([]).redact(every.content).facts.facts == frozenset()
