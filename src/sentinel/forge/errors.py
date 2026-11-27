@@ -30,3 +30,8 @@ class ForgeFailed(ForgeError):
 
 class ForgeUnsupported(ForgeError):
     """The operation has no hardened implementation yet (see the P2-09 report)."""
+
+
+class ForgeInDoubt(ForgeError):
+    """The effect may or may not have happened and could not be checked. The ledger keeps the
+    INTENT, which the reconciler reports as IN_DOUBT (D12). Never retry as if nothing happened."""

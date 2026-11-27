@@ -5,6 +5,7 @@
 from sentinel.forge.errors import (
     ForgeError,
     ForgeFailed,
+    ForgeInDoubt,
     ForgeKilled,
     ForgeLedgerFailed,
     ForgeRefused,
@@ -15,6 +16,7 @@ from sentinel.forge.local import LocalForge, make_local_forge
 __all__ = [
     "ForgeError",
     "ForgeFailed",
+    "ForgeInDoubt",
     "ForgeKilled",
     "ForgeLedgerFailed",
     "ForgeRefused",
