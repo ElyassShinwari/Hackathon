@@ -57,6 +57,7 @@ from sentinel.domain.common import (
     LIFETIME_CAP_USD,
     POL24_COUNTED_RULES,
     POL24_THRESHOLD,
+    STOP_FILE,
 )
 from sentinel.domain.grammars import PROFILE_RE, REPO_ID_RE, matches
 from sentinel.domain.registry import RepoEntry, default_source
@@ -475,7 +476,7 @@ class Settings(BaseModel):
     @property
     def stop_file(self) -> Path:
         """`.sentinel/STOP`, watched by the kill thread (04 §7; 13 §2 L6, L29)."""
-        return self.data_dir / "STOP"
+        return self.data_dir / STOP_FILE
 
     @property
     def instance_id_file(self) -> Path:
