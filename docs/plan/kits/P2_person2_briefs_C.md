@@ -8,7 +8,7 @@
 
 ## 0. How to use these drafts
 
-- **Authority.** As in 13 §1: D1–D18 (00 §3), REG §1 and §7a, the lead decisions L1–L68 (13 §2) and the decisions in all of 14 §1–§2 come first, then the plan files. A brief here that disagrees with any of them is corrected, not followed.
+- **Authority.** As in 13 §1: D1–D19 (00 §3), REG §1 and §7a, the lead decisions L1–L68 (13 §2) and the decisions in all of 14 §1–§2 come first, then the plan files. A brief here that disagrees with any of them is corrected, not followed.
 - **Source tags.** As in 13 §1 (00–12 = `docs/plan/` files; REG; HO; CL; INC; Ln = a decision in 13 §2). Also used here:
   - R-nn = a row of `REQUIREMENTS_TRACKER.md`;
   - "13 §4 P2-xx" = Person 1's brief for that task;

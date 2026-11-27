@@ -298,3 +298,22 @@ The plan now fits 72 h (thin P0; Phase 2 critical path ≈ 11.5 h of 12 h), all 
   - Ruthler's registration;
   - then the rest of the question list (13 §7).
 - **Ruthler:** as in the closing entry: H3, P2-00, P2-12 and P2-20.
+
+### Pre-kickoff update — 2026-11-27, 09:40 UTC (Person 1's session)
+
+- **H2 done: the API key is verified.** The user put the key in `.env` (mode 600, not exported; the value was never displayed). Checks at 09:33 UTC (command output in this session):
+  - `GET /v1/models` returned HTTP 200 with 15 models, including `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`.
+  - The response names a workspace, so the key is workspace-scoped.
+  - One `claude-haiku-5-5` call returned HTTP 200 (`end_turn`; 18 input and 4 output tokens, about $0.000004 at list price).
+- **D19, the user's decision: API spend at most €150 in total, tax included.** The Console counts US dollars before tax, so the binding figure is $120. L194 builds it:
+  - a lifetime cap in code: a $120 constant in `domain/` that configuration can lower but never raise;
+  - the Console's documented spend-limit errors set the persisted budget stop;
+  - phase envelopes: Phase 2 $8, Phase 3 $35, Phase 4 $15, Phase 5 $50, reserve $12;
+  - `doctor` prints the lifetime total.
+
+  The briefs of P2-04, P2-06a, P2-10 and P2-19 carry it. 03 §7, 04, 12 §8 and 16 L-J26 are updated, and the authority ranges now read D1–D19.
+- **Still the user's step:** a $120 monthly spend limit on SENTINEL's workspace in the Console (Spend limits page, "Workspace limits"). The monthly limit resets on 2026-12-01; the in-code lifetime cap carries the total past that.
+- **Ruthler's registration:** reported by Elyass Shinwari on 2026-11-27 (13 §7 item 8; R-03).
+- **`gh auth login`:** the user started the device login at 09:27 UTC; it had not completed at 09:38 UTC.
+
+**NEXT ACTION:** as in the 07:55 UTC entry, plus two user steps: the Console spend limit, and finishing `gh auth login`.

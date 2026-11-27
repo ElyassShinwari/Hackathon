@@ -4,7 +4,7 @@
 >
 > **Why now.** These briefs are prepared early, so Phase 3 can be dispatched as soon as G2 closes, or is recorded BLOCKED under L8. At dispatch the lead refreshes every "re-check at dispatch" item against the merged Phase 2 code. Every open question of the first draft is answered by a lead decision of 15 §3–§4, and each decision is written into the items below (14 L149; 15 L-F34). §4 is an index only.
 >
-> **Authority** (as in 15): D1–D18 (00 §3), REG §1 and §7a, 13 §2 (L1–L68), 14 §1–§2 (L69–L183), then 15 §3–§5. A brief that disagrees with any of them is corrected, not followed. Where this file and 15 §3–§5 differ, 15 §3–§5 win (15 §5).
+> **Authority** (as in 15): D1–D19 (00 §3), REG §1 and §7a, 13 §2 (L1–L68), 14 §1–§2 (L69–L183), then 15 §3–§5. A brief that disagrees with any of them is corrected, not followed. Where this file and 15 §3–§5 differ, 15 §3–§5 win (15 §5).
 >
 > **Source tags.** As in 13 §1:
 > - 00–12 = `docs/plan/` files;

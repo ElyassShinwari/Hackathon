@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 07:53 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
+> **Last updated:** 2026-11-27 09:38 UTC, by Person 1's session (Elyass Shinwari's Claude Code).
 > **Before every task:** run `git pull`, read this file, and claim the task here before you start it (§2).
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -14,7 +14,7 @@
 
   Your own sign-off line in `HANDOFF_RUTHLER.md` §10 is still open. Tick it when you can.
 - **The brief is out and reconciled** (P1-08, 2026-11-26): see `REQUIREMENTS_TRACKER.md`, rows marked "P1-08" and R-34…R-39. Two points concern you directly:
-  - **Every person registers individually** on the form (https://tally.so/r/zEjvlg). Discord alone does not count, and prizes go only to registered builders. Please make sure you registered yourself.
+  - **Every person registers individually** on the form (https://tally.so/r/zEjvlg). Discord alone does not count, and prizes go only to registered builders. Please make sure you registered yourself. (Elyass reported on 2026-11-27 that you have; recorded in 13 §7 item 8 and R-03.)
   - The kill switch must be shown inside the 3-minute video (02 §10).
 - **Done by Person 1's session, because they were due on 11-26. Do not redo them:**
   - P1-01: covered by the P1-08 re-check of llms.txt and the brief.
@@ -24,6 +24,7 @@
   You are welcome to review them and propose changes in a PR.
 - **Kits are on `main` (2026-11-27, each independently reviewed and patched):** `docs/plan/14_PHASE2_PERSON2_KIT.md` (Phase 2 tasks of Person 2; decisions L69–L193), `15_PHASE3_KIT.md`, `16_PHASE4_KIT.md`, `17_PHASE5_6_KIT.md`. Briefs are under `docs/plan/kits/`. **Your Phase 2 briefs:** P2-00 and P2-12 in `kits/P2_person2_briefs_C.md`, P2-20 in `kits/P2_person2_briefs_D.md`. Each index wins over its briefs where they differ.
 - **Latest decisions (2026-11-27, before kickoff):** L189–L190 re-check fixes; L191 the refuse-all permit registry is a `domain/` contract (P2-02, lead); L192 what a model may read from the Trap Pack catalogue; L193 never touch Docker objects or processes that are not SENTINEL's (a shared rule in 13 §4). No owner changed.
+- **API spend cap (D19, the user's decision, 2026-11-27):** SENTINEL's API spend stays at or below €150 in total including tax, so $120. The code gets a lifetime cap of $120 that configuration can lower but never raise (14 L194); phase envelopes: Phase 2 $8, Phase 3 $35, Phase 4 $15, Phase 5 $50, reserve $12. If your key belongs to Elyass's Console organization, its spend counts toward the same $120 workspace limit; the in-code cap applies on your machine too. Elyass's key is verified (HTTP 200, 2026-11-27 09:33 UTC).
 
 ## 2. How claiming works (both sessions)
 

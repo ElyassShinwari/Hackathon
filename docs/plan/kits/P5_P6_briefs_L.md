@@ -6,7 +6,7 @@
 
 ## 0. How to use this file
 
-- **Authority.** D1–D18 (00 §3), REG §1 and §7a, and L1–L68 (13 §2) win over any brief line. D14 and D14b are never widened or narrowed. L-L1…L-L43 (17 §2–§3) win over any brief line, and an OQ-L item marked "Decided" is settled. A brief that disagrees is corrected, not followed.
+- **Authority.** D1–D19 (00 §3), REG §1 and §7a, and L1–L68 (13 §2) win over any brief line. D14 and D14b are never widened or narrowed. L-L1…L-L43 (17 §2–§3) win over any brief line, and an OQ-L item marked "Decided" is settled. A brief that disagrees is corrected, not followed.
 - **Owners.** The task board (NB §5, D18) overrides the owner columns of 06 and 11. For Phases 3–6 the board says "owners as in 11 until this board says otherwise"; the lead confirms them at each phase start and updates NB first.
 - **Phase 5 sleep window (11 rule 5; NB option (a)).** Ruthler sleeps T+44 → T+50 (2026-11-29 14:00 → 20:00 UTC). Person 1's session runs Person 2's **prepared** P5-02 and P5-03 commands and launches the P5-05 judge in that window, so G5 stays at T+53. Person 2 therefore finishes the P5-02 and P5-03 runbooks **before** T+44. Person 1 is awake T+38 → T+72 (34 h; P1-07V G-c): the lead plans a rest window in Phase 6 if the work allows.
 - **Times (00 §4).** T+43 = 11-29 13:00 (G4) · T+53 = 11-29 23:00 (G5, feature freeze) · T+60 = 11-30 06:00 (G6) · T+70 = 11-30 16:00 (submit target) · T+72 = 11-30 18:00 (official freeze).

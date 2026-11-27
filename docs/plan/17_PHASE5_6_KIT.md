@@ -2,7 +2,7 @@
 
 > **Planning text only, no code.** Prepared on 2026-11-26/27 (UTC), before kickoff, by Person 1's session. At dispatch the lead refreshes the briefs against the real code and the board. Nothing here is built or measured.
 
-**Authority** as in 13 §1, 14 and 15: D1–D18, the P1-07 register §1 and §7a, the lead decisions in 13–16, then the decisions below. Where a brief and §2 differ, §2 wins. **Owners** are set on the board (`NOTE_FOR_RUTHLER.md`, D18) at each phase start.
+**Authority** as in 13 §1, 14 and 15: D1–D19, the P1-07 register §1 and §7a, the lead decisions in 13–16, then the decisions below. Where a brief and §2 differ, §2 wins. **Owners** are set on the board (`NOTE_FOR_RUTHLER.md`, D18) at each phase start.
 
 **Always the user's decision, never an agent's:** P6-09 (making the repository public and submitting) and Phase 7 (the video) need the user's explicit go (CLAUDE.md rule 8; irreversible actions). Raising any spend cap is the user's decision.
 

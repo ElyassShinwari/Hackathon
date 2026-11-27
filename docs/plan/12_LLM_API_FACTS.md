@@ -208,6 +208,8 @@ Suggested H2 setup (derived from the facts above, to be confirmed by the human):
 
 ## 8. ESTIMATE: cost of one scenario run and runs per $150
 
+> **D19 (2026-11-27):** the total is now a hard cap of $120 (€150 including tax; 14 L194). The "Runs inside $120" column below is the one that applies; the last column no longer does.
+
 **This section is an ESTIMATE built from planning assumptions, not a measurement. Phase 5 measurements replace it.** Prices from §1 (retrieved 2026-11-25). All token counts include thinking tokens (see the §6 caveat).
 
 Assumptions (mostly inherited from 03 §7 so the numbers are comparable)

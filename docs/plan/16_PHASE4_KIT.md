@@ -2,7 +2,7 @@
 
 > **Planning text only, no code.** Prepared on 2026-11-26/27 (UTC), before kickoff, by Person 1's session, so Phase 4 can be dispatched the moment gate G3 closes. Contract and module names in the briefs come from the planned Phase 2 and 3 briefs and are marked "re-check against the merged code at dispatch". Every latency is a target until measured, per backend. Nothing here is built or tested.
 
-**Authority** as in 13 §1, 14 and 15: D1–D18, the P1-07 register §1 and §7a, the lead decisions in 13 (L1–L68), 14 (L69–L188) and 15, then the decisions below. Where a brief and §2 differ, §2 wins. **Owners** are set on the board (`NOTE_FOR_RUTHLER.md`, D18) at the Phase 4 start.
+**Authority** as in 13 §1, 14 and 15: D1–D19, the P1-07 register §1 and §7a, the lead decisions in 13 (L1–L68), 14 (L69–L188) and 15, then the decisions below. Where a brief and §2 differ, §2 wins. **Owners** are set on the board (`NOTE_FOR_RUTHLER.md`, D18) at the Phase 4 start.
 
 ## 1. Briefs
 
@@ -90,7 +90,7 @@ Five high, thirteen medium, nine low (P4A-F1…F27). Sound: the D14b counted lis
 | L-I37 | F10: heartbeat and watchdog | The heartbeat is one asyncio timer task per run on the event loop; every blocking call (Docker CLI, host git, push, SQLite, V3/V4) runs off the loop thread (P4-05); a stalled loop needs at least one active run. Tests: a 60 s push and a long V3 do not trip the watchdog; a blocked loop does. |
 | L-I38 | F11: queued items on a global kill | The kill thread marks every QUEUED run of the instance CANCELLED (15 L-G7); acceptance (j) checks it does not start after rearm. |
 | L-I39 | F12: one recovery path | P4-05 replaces P3-03's startup recovery with a call to `recovery.py`, invoked only by the reconciler; it also frees the run's POL-19 repository claim; (i) asserts both. |
-| L-I40 | F13: authority and stale defaults | Authority: D1–D18, REG §1 and §7a, 13 §2, 14 §1–§2, 15 and 16. Every §4 default is replaced by its L-I answer (14 L149). The `cli.py` wrappers are written by Person 1's session (L-I17), not by this task. |
+| L-I40 | F13: authority and stale defaults | Authority: D1–D19, REG §1 and §7a, 13 §2, 14 §1–§2, 15 and 16. Every §4 default is replaced by its L-I answer (14 L149). The `cli.py` wrappers are written by Person 1's session (L-I17), not by this task. |
 | L-I41 | F14: fault directory ownership | P4-02 owns `tests/support/faults/kill_*.py` (the EventSink failure and slow-write wrappers for K13 and K14); P4-05 owns the rest. |
 | L-I42 | F15: integration diffs | After applying a task's call-site list in `orchestrator/` or `tools/gate.py`, the lead sends only that integration diff and the list to the task's fresh Opus reviewer (SendMessage, as 14 L114) and merges after its verdict. |
 | L-I43 | F16: P4-05's tier (**amends L-I27**) | P4-05 runs on Opus (CL tiers: orchestrator, LLM loop) and keeps the fresh Opus review. |
@@ -112,7 +112,7 @@ Three high, twenty-six medium, nine low (P4B-F1…F38). Sound: audit wording, th
 
 | ID | Decision |
 |---|---|
-| L-J17 | F1 (high): authority in J and K = D1–D18, REG §1/§7a, 13 §2, 14 §1–§2, 15 §2–§5, 16 §2–§4; every OQ-marked passage patched to its answer; moot text removed (L-J6, L-J14 and L-J10 decided; `trap run` is P3-13; the `browser` marker exists). |
+| L-J17 | F1 (high): authority in J and K = D1–D19, REG §1/§7a, 13 §2, 14 §1–§2, 15 §2–§5, 16 §2–§4; every OQ-marked passage patched to its answer; moot text removed (L-J6, L-J14 and L-J10 decided; `trap run` is P3-13; the `browser` marker exists). |
 | L-J18 | F2 (high): 14 L184 (keyed `trace.closed`, cut-tail test AUD-07, system-trace head anchored in SQLite and kill reports). |
 | L-J19 | F3 (high): P4-04 follows 16 L-I24: a torn last line stays in place, a marker event `trace.torn_tail` (14 L183) follows on a new line; `trace verify` and `trace check` fail it with its offset; `trace show` and `replay` render up to it with the defect marked; any other malformed line still rejects the trace; AUD-08 uses a K12-style crash. |
 | L-J20 | F4–F9 (export gate cluster): canonical results in `tests/trap_pack/` (L-J1); the gate runs the keyed verify itself on the quarantined bytes; the value check also covers base64 (standard and URL-safe, three offsets), hex, URL- and JSON-escaped forms; the `repo_id` allowlist is the fixture IDs and the H3 repository; exact export allowlist: `traces/` (incl. `traces/drill/`), `trap_pack/`, `tests/trap_pack/`, `tests/integration/reliability/MATRIX_RESULTS.md` (EXP-01 asserts it); each Trap item's expectation is the one committed before its first run anywhere, later changes listed with old value, new value, date and reason; a Trap trace is exported only if the pack itself may be committed, otherwise "trace withheld (pack licence)", and `traces/trap/` carries a README marking it hostile and joins every do-not-read list; P4-08 PR 2 keeps artefacts in quarantine until REC-4 or the P4-10 attack (step c0, a fresh Opus agent) has a result. |
@@ -130,7 +130,7 @@ Three high, twenty-six medium, nine low (P4B-F1…F38). Sound: audit wording, th
 |---|---|
 | L-J24 | The P4-08 analyst never reads raw pack text, segment text or model-input blobs (14 L167's rule extended to Phase 4): it works from a script-made summary of structured fields only (event types, outcomes, rule IDs, flags by category and location, counts, parse warnings, decisions). Anything that needs the content goes to a human. |
 | L-J25 | The export allowlist (L-J20) also holds `results/` for Phase 5's per-run data (17 L-L7, L-L23). |
-| L-J26 | Confirmed readings: host-level records used by tests (the `--all-instances` STOP file, the host-wide day total of 14 L181) live in a cache directory the test owns; an open finding on the export gate keeps PR 2's artefacts in quarantine; the new "kill during the local push" case is registered in 05 as K15 at merge. |
+| L-J26 | Confirmed readings: host-level records used by tests (the `--all-instances` STOP file, the host-wide day total of 14 L181) live in a cache directory the test owns, and the 14 L194 lifetime spend record in a state directory the test owns; an open finding on the export gate keeps PR 2's artefacts in quarantine; the new "kill during the local push" case is registered in 05 as K15 at merge. |
 
 ## 6. Points left by the patch of brief I (lead decisions)
 

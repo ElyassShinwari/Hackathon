@@ -202,7 +202,7 @@ Detection is an extra layer: safety does not depend on catching every injection,
 - **IDs are not entropy hits.** The entropy detector runs on untrusted text only and never redacts git object IDs and other hex digests (7–64 hex characters), UUIDs, ULIDs or other ID formats SENTINEL generates (run and item IDs, nonces, evidence hashes, chain values): the model needs the commit IDs that `git_history` returns, and events carry hashes. Code-generated fields skip it. Exact secret values and provider patterns are still masked everywhere. Tests: SEC-01, TAINT-01 (ID cases).
 - **GitHub token.** Fine-grained, the one sandbox repository only, with exactly the canonical list of 00 §7 H3: Contents read/write, Pull requests read/write, Issues read (intake only; SENTINEL never writes to issues — replies stay local drafts), Actions read, Metadata read; **no** Workflows, Administration, Secrets or any other permission; expiry ≤ 7 days. `doctor` prints permission names only.
 - **Sandbox repository (H3).** Default workflow permissions read-only; every workflow declares `permissions: contents: read`; no repository or organisation secrets; a ruleset on `main` with no bypass actors (admins included) that blocks force-push and deletion. The agent's own PR runs CI, so CI must hold nothing worth stealing. Evidence: GH-01 plus an API dump or screenshot of the settings.
-- **Anthropic spend.** $150 monthly Console spend limit (backstop); the in-code POL-16 budget is the primary guard; re-set the Console limit on 2026-12-01 if live runs continue. SENTINEL uses its own workspace and a workspace-scoped key.
+- **Anthropic spend (D19).** At most €150 in total including tax, so $120: a lifetime cap in code (14 L194), primary; a $120 monthly spend limit on the workspace, backstop. SENTINEL uses its own workspace and a workspace-scoped key.
 - **Our repository.** Secret scan before every push; full-history scan in Phase 6; test secrets generated at runtime, never committed; fixtures contain no credential-shaped strings; POL-27 export gate (§9).
 
 ## 7. Kill switch
@@ -296,7 +296,7 @@ Commands: `sentinel trace show <run>` (human-readable timeline) and `sentinel tr
 - **The audit detects edits and gaps;** someone with the HMAC key and write access to every host anchor can rewrite a run undetected, except against the GitHub PR body.
 - **The kill switch cannot recall** a PR or branch that GitHub has accepted; it reports it and offers compensation. In P0 an IN_DOUBT entry is checked against the forge by a human. No Docker kill latency is claimed until K03 measures it.
 - **Cancelled model requests** may still be billed for tokens generated before cancellation.
-- **The Console spend limit is monthly** and only a backstop; the in-code POL-16 budget is the primary guard.
+- **The Console spend limit is monthly** and only a backstop; the in-code POL-16 budget with its lifetime cap (L194) is the primary guard and carries the total past the monthly reset.
 - v1 supports Python/pytest projects only.
 
 ## Changes in P1-07 (2026-11-25)

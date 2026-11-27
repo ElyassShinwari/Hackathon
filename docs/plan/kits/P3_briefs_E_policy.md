@@ -6,7 +6,7 @@
 >
 > **Owners.** Per the board (D18): Person 1's session runs all three tasks, each on branch `p1/<task-id>` (`p1/P3-02`, `p1/P3-12`, `p1/P3-06a`). The board sets the Phase 3 owners at the Phase 3 start, before any work begins (15, header). The lead merges each task after its review (11 rule 3).
 >
-> **Authority.** As in 13 §1 and 15: D1–D18 (00 §3), REG §1 and §7a, 13 §2 L1–L68, 14 §1–§2 (L69–L183), 15 §2–§5 (L-E…, L-F…, L-G…, L-H…), then the plan files. A brief that disagrees with them is corrected, not followed; where an item here and 15 §3–§5 differ, 15 wins.
+> **Authority.** As in 13 §1 and 15: D1–D19 (00 §3), REG §1 and §7a, 13 §2 L1–L68, 14 §1–§2 (L69–L183), 15 §2–§5 (L-E…, L-F…, L-G…, L-H…), then the plan files. A brief that disagrees with them is corrected, not followed; where an item here and 15 §3–§5 differ, 15 wins.
 >
 > **Source tags.** As in 13 §1 (00–12 = `docs/plan/` files; REG = `docs/reviews/P1-07_resolutions.md`; HO; CL; INC; Ln = 13 §2 for L1–L68 and 14 §1–§2 for L69–L183). Also: **10** = `docs/plan/10_SCENARIOS.md`; **14** = `docs/plan/14_PHASE2_PERSON2_KIT.md`; **15** = `docs/plan/15_PHASE3_KIT.md` (L-E…, L-F…, L-G…, L-H… are its §3–§5 decisions); **16** = `docs/plan/16_PHASE4_KIT.md`, cited only through 15; **board** = `NOTE_FOR_RUTHLER.md`; **P1-03** = `docs/reviews/P1-03_threat_model_review.md`; **P1-07V** = `docs/reviews/P1-07V_verification.md`.
 >

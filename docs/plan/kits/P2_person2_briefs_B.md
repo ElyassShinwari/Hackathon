@@ -170,6 +170,8 @@ Branch `p1/P2-09`, claimed on the board and pushed before dispatch (L70). Agent:
 
 ### P2-10 — CLI v1: `doctor`, `ingest --profile`, `serve` (minimal), `status`, `stop`, `rearm`, `rearm --budget`, `trace show`, and the registration of `trace verify` and `replay` (Person 1's session (D18), sonnet; est. 1.5 h; depends on P2-02; P2-03 for merge)
 
+> **Addition from 14 §2 (D19, L194):** `doctor` also prints the host-wide lifetime spend total and the cap (for example "lifetime spend $3.40 of $120.00"), read-only, from the P2-04 record.
+
 Branch `p1/P2-10`, claimed on the board and pushed before dispatch (L70). Agent: integration engineer, a **fresh** agent, not continued from P2-09 (06 P2-10; L148). It starts after P2-02 with the parts that need no storage (`doctor`, the `serve` shell, the renderer, the text adapter) and codes the rest against fakes of the L78 interfaces; it merges after P2-03, and nothing merges against a fake (L79).
 
 1. **Goal and why.**

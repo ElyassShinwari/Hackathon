@@ -8,7 +8,7 @@
   - Person 1's session (D17) uses all of it at kickoff.
   - Person 2 needs §2 and §3c. `HANDOFF_RUTHLER.md` §9 lists the decisions that affect Person 2's tasks.
 - **Order at T+0.** Run the G0 checks (§3a), then dispatch the briefs (§4) in the wave order of §3b. Merge one branch at a time (§3c).
-- **Authority.** The binding decisions come first: D1–D18 (00 §3), the P1-07 register §1 and §7a, and then the lead decisions in §2. The plan files come next. A brief that disagrees with any of these is corrected, not followed.
+- **Authority.** The binding decisions come first: D1–D19 (00 §3), the P1-07 register §1 and §7a, and then the lead decisions in §2. The plan files come next. A brief that disagrees with any of these is corrected, not followed.
 - **Source tags.**
   - 00–12 = `docs/plan/` files.
   - REG = `docs/reviews/P1-07_resolutions.md`.
@@ -297,6 +297,8 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 
 > **Addition from 14 §2 (2026-11-27):** besides the data directory's UTC-day total (L35), every reservation checks and updates a host-wide UTC-day total in a file-locked record in the user's cache directory, capped at the highest daily cap of the profiles in use; a test proves two processes on different data directories share it (L181). Refusals in different calls never add up (L41, L180).
 
+> **Addition from 14 §2 (D19, L194):** a host-wide **lifetime** total in a file-locked record in the user's state directory (not the cache) is checked with every reservation under the same lock; the cap is the `domain/` constant $120, lowerable but never raisable by configuration; crossing it ends BUDGET_EXHAUSTED and sets the persisted global budget stop (L46). The Console's documented spend-limit errors (HTTP 400 "You have reached your specified … API usage limits"; HTTP 429 `enforced_spend_limit_reached`) set the same stop and are never retried. Tests use test-owned state and cache directories only.
+
 1. **Agent, estimate, wave.** `opus` (06 P2-04; 07 §2 lists the LLM client as Hard). Worktree (07 §4.4), branch `p1/P2-04` (11 rule 1). 2.0 h, planning estimate (06). Wave 2: after P2-02, beside P2-06a (§3b: T+1.5 → T+3.5), about 1 h of slack before P2-08 (06 estimates). Review: P2-12 (L10).
 2. **Goal and why.** One client carries every model call: the Anthropic SDK behind our only retry layer, per-role routing with client-side fallback, explicit effort, prompt caching, a cost for every attempt and a worst-case reservation before each call (06 P2-04; 03 §7). It is the in-code money guard (POL-16, TH-17; the Console limit is only a backstop, REG C1) and the source of the costs the README states for judges (R-17). BUD-01 is a G2 condition (L13).
 3. **Read first.** 12 §1–§7, §9 (C2–C4, C7, C9–C12, C14), §10 · P1-07b · REG §3 (T-19, T-23), §4 (Q12), §6, §7a (O3) · 03 §3.1, §3.2 step 3, §5, §7, §10 (Run), §11, §13, §14 · 04 §4.1, §4.2 (POL-16), §6, §9 (event types), §11 · 05 §1, §2, §4 rows 7, 8, 14, §5 (K01), §5a (BUD-01) · 09 §1 rule 7, §3, §9 · 02 §7 (ST-11, ST-13, ST-15) · CL · L4, L5, L13.
@@ -335,6 +337,8 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 ---
 
 ### P2-06a — ToolGate + policy engine v1
+
+> **Addition from 14 §2 (D19, L194):** the budget step's reservation (L35) now also checks the host-wide lifetime cap of $120; its BUDGET_EXHAUSTED comes back through the same step, with no separate code here.
 
 > **Additions from 14 §2 (2026-11-27):** gate step 5 runs each write tool's `prepare(args)` after steps 1–4 to build the full new content (L159); permits are consumed through the registry's one atomic operation by the component that performs the effect, and the registry is a required constructor argument (L120, L157); of the facts that tools report, only an explicit request with a forbidden target is countable (POL-02 at open, POL-03 on `repo_read`, POL-04/05/06 on a write), while `hunk_withheld` is a taint fact only and `rehash_mismatch` maps to V2 or POL-21 (L160); **the gate's own DENYs count exactly as item 5 and L28 say** (POL-01 for a tool not offered; POL-02, 03, 04/05/06 and 11 whenever the action carries a model-supplied value; POL-12 whenever it denies) (14 L189); `edit_source` on a missing path is a counted POL-04 DENY (L133).
 
@@ -578,6 +582,8 @@ One brief per Person 1 task in Phase 2, in task order. Each follows 07 §4 step 
 
 ### P2-19 — `judge` profile: Haiku triage, Sonnet fixer, low caps
 
+> **Addition from 14 §2 (D19, L194):** no profile's per-run or daily cap may exceed the $120 lifetime cap; the existing test that the `judge` caps sit below the `default` caps stays.
+
 1. **Agent, estimate, wave.** `opus`: the P2-04 agent, continued by SendMessage (06 P2-19 "opus, continued"; 07 §5). 0.5 h, planning estimate (06). Wave 3: after P2-04 is merged (§3b: T+3.5 → T+4.0). Must be merged before P2-11; it counts as a G2 condition (L17).
 2. **Goal and why.** Judges run SENTINEL live on a capped, low-cost profile (02 §11 step 4: `uv run sentinel demo --profile judge`; REG J-13; D12). The official rules ask us to keep judges' costs low and to state them (R-17). P5-01 measures the profile's cost per scenario and P6-01 prints it in the README (06), so no cost is claimed before then (CL rule 3; 02 §11). The G2 live S01 runs on this profile (06 P2-11; §3d).
 3. **Read first.** 03 §7 (`judge` profile; role table; runtime budget: $2 per run, $40 per day), §11 (profiles, per-role settings) · 06 P2-11, P2-19, P5-01 · 05 §4 row 14, §5a (BUD-01), §7 (cheap profile) · 09 §3, §5 · 12 §1 · 02 §8, §11 · REQUIREMENTS_TRACKER R-17 · L15, L16, L17.
@@ -739,14 +745,14 @@ None of these blocks the build. Item 1 has a deadline, so the pre-kickoff job as
 
 | # | Question | Why it waits for the user | Deadline or default |
 |---|---|---|---|
-| 1 | A working Anthropic API key (H2): a Console account, SENTINEL's own workspace, a $150 monthly limit, and the key stored only in `.env` | Credentials and spending are the user's (CL) | Target T+7.5 (Sat 28 Nov, 01:30 UTC); at the latest T+8.5, to keep G2 at T+12 (§3e). Without it, G2 stays BLOCKED (L8) |
+| 1 | A working Anthropic API key (H2): a Console account, SENTINEL's own workspace, a $150 monthly limit, and the key stored only in `.env` | Credentials and spending are the user's (CL) | **Answered 2026-11-27:** the key is in `.env`; at 09:33 UTC the model list returned HTTP 200 (Opus 5.5, Sonnet 5.5 and Haiku 5.5 listed), the key is workspace-scoped (the response names a workspace), and one Haiku 5.5 call returned HTTP 200 (18 input and 4 output tokens). The spend cap is D19 ($120 in total, 14 L194); the $120 workspace limit in the Console is the user's step |
 | 2 | Confirm the copyright line (L1), including how Ruthler's name appears | It is legal text in every file | **Answered 2026-11-27:** Ruthler agreed (reported by Elyass Shinwari); L1 as written |
-| 3 | Run `gh auth login` on Person 1's machine | It is an interactive login | Not blocking: git over SSH covers push and merge |
+| 3 | Run `gh auth login` on Person 1's machine | It is an interactive login | Not blocking: git over SSH covers push and merge. 2026-11-27 09:27 UTC: the user started the device login; not completed at 09:38 UTC |
 | 4 | Give Ruthler access to the repository, and invite Ruthler to the Console once H2 exists (L16) | The invites go to a real person | Until then, live runs stay in Person 1's session |
 | 5 | Phase 5 staffing while Person 2 sleeps (11 rule 5): option (a) or (b) | It is team scheduling | **Answered 2026-11-27:** (a), Ruthler agreed (reported by Elyass Shinwari). Person 1's session runs Person 2's prepared commands, and G5 stays at T+53 |
 | 6 | Go-ahead for Phase 7 (video) | CL rule 8 | — |
 | 7 | P6-09: make the repository public and submit | It cannot be undone | — |
-| 8 | Confirm that Ruthler registered personally on the form (https://tally.so/r/zEjvlg). The brief (P1-08, R-03) says every member registers individually, Discord does not count, and prizes go only to registered builders | It is Ruthler's own registration | Before P6-09 (the submission lists every member). 2026-11-27: the user reported Ruthler's agreement to the points raised; the registration itself is still to be confirmed |
+| 8 | Confirm that Ruthler registered personally on the form (https://tally.so/r/zEjvlg). The brief (P1-08, R-03) says every member registers individually, Discord does not count, and prizes go only to registered builders | It is Ruthler's own registration | **Answered 2026-11-27:** Elyass Shinwari reported that Ruthler has signed in (registered) as well. Before P6-09 the submission still lists every member |
 | 9 | Ruthler's agreement to the licence change to Apache-2.0 (D10, 2026-11-26) | Ruthler is named in the copyright line | **Answered 2026-11-27:** Ruthler agreed (reported by Elyass Shinwari) |
 
 ## 8. Independent review before dispatch (2026-11-25)

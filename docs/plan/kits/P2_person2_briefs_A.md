@@ -12,7 +12,7 @@
 
 - **Format.** One brief per task, with the eleven items of the P2-01 brief in 13 §4. Item 4 holds the general requirements; items 5 and 6 hold the task-specific groups. P2-05a and P2-05b also share one section, which comes before them and is part of each of the two briefs (L151).
 - **Authority.** The order of 13 §1 applies:
-  - first D1–D18 (00 §3), REG §1 and §7a, 13 §2 L1–L68 and all of 14 §1–§2;
+  - first D1–D19 (00 §3), REG §1 and §7a, 13 §2 L1–L68 and all of 14 §1–§2;
   - then the plan files.
 
   Where this draft disagrees with them, the draft is corrected, not followed. Where a brief and 14 §2 differ, 14 §2 wins.
@@ -878,7 +878,7 @@ Both agents receive this section with their own brief. P2-05 was one 2.0 h task;
    - **Reviewers receive** (L153):
      - the commit to review (the `main` hash after the merges) and the paths in scope;
      - the primary specs, from the reading lists in item 5;
-     - the binding decisions: D1–D18 (00 §3; D18 included), REG §1 and §7a, 13 §2 L1–L68, and all of 14 §1–§2 (L189 N2);
+     - the binding decisions: D1–D19 (00 §3; D18 included), REG §1 and §7a, 13 §2 L1–L68, and all of 14 §1–§2 (L189 N2);
      - the checklist (item 5), the severity scale and the findings format (item 6).
    - **Withheld** (07 §4 step 5; L138): PR descriptions; the authors' summaries; their reports of how they read decisions; their test output; implementation transcripts; earlier verdicts.
      - Reviewers skip `COMPETITION_CHECKLIST.md` and `PHASE_REPORTS.md`, which hold the authors' conclusions. The board in `NOTE_FOR_RUTHLER.md` may be read for task status only (L138).
