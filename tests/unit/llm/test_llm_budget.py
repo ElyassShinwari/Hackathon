@@ -26,8 +26,14 @@ from sentinel.domain.budget import BudgetRefusal, Reservation
 from sentinel.domain.common import new_ulid
 from sentinel.domain.events import EventType
 from sentinel.domain.run import BudgetStop, BudgetStopCause
-from sentinel.llm.budget import SpendLedger, UnknownReservation, clear_budget_stop
-from sentinel.llm.records import HOST_DAY_RECORD_NAME, LIFETIME_RECORD_NAME
+from sentinel.llm.budget import (
+    SpendLedger,
+    UnknownReservation,
+    clear_budget_stop,
+    read_lifetime_total,
+)
+from sentinel.llm.records import HOST_DAY_RECORD_NAME, LIFETIME_RECORD_NAME, HostRecordError
+from sentinel.wiring import open_state_store
 
 D = Decimal
 SONNET = "claude-sonnet-5-5"
@@ -251,6 +257,42 @@ def test_unreadable_host_day_record_refuses(tmp_path: Path) -> None:
     settings.host_cache_dir.mkdir(parents=True, exist_ok=True)
     (settings.host_cache_dir / HOST_DAY_RECORD_NAME).write_text("[]", encoding="utf-8")
     assert ledger.reserve(run_id, "fixer", SONNET, 1, D("0.01")) is BudgetRefusal.HOST_DAY
+
+
+def test_read_lifetime_total_for_doctor_is_read_only(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    assert read_lifetime_total(settings) == 0
+    assert not settings.host_state_dir.exists()  # nothing created by a read
+    ledger = make_ledger(settings)
+    run_id = _run(ledger)
+    held = ledger.reserve(run_id, "fixer", SONNET, 1, D("0.25"))
+    assert isinstance(held, Reservation)
+    assert read_lifetime_total(settings) == D("0.25")  # open reservations count
+    ledger.settle(held, D("0.10"))
+    assert read_lifetime_total(settings) == D("0.10")
+    (settings.host_state_dir / LIFETIME_RECORD_NAME).write_text("garbage", encoding="utf-8")
+    with pytest.raises(HostRecordError):
+        read_lifetime_total(settings)
+
+
+def test_ledger_with_the_p2_03_sqlite_state_store(tmp_path: Path) -> None:
+    # The real StateStore (P2-03) behind the ledger: day spend and the budget stop persist.
+    settings = make_settings(tmp_path)
+    store = open_state_store(settings)
+    ledger = make_ledger(settings, store)
+    run_id = _run(ledger)
+    held = ledger.reserve(run_id, "fixer", SONNET, 1, D("0.30"))
+    assert isinstance(held, Reservation)
+    ledger.settle(held, D("0.20"))
+    reopened = open_state_store(settings)
+    assert reopened.read_day_spend(held.created_at.date()).usd == D("0.20")
+    ledger.engage_budget_stop(BudgetStopCause.SPEND_LIMIT_429, "provider spend limit: HTTP 429")
+    stop = open_state_store(settings).read_budget_stop()
+    assert stop is not None and stop.engaged and stop.cause is BudgetStopCause.SPEND_LIMIT_429
+    assert ledger.reserve(run_id, "fixer", SONNET, 2, D("0.01")) is BudgetRefusal.BUDGET_STOP
+    cleared = clear_budget_stop(reopened, expected_engaged_at=stop.engaged_at)
+    assert not cleared.engaged
+    assert isinstance(ledger.reserve(run_id, "fixer", SONNET, 3, D("0.01")), Reservation)
 
 
 # --- Two processes on different data directories (14 L181, L194) -------------------------------

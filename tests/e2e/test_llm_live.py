@@ -10,9 +10,11 @@ main checkout, after the merge (a worktree has no `.env`):
 
 It needs `ANTHROPIC_API_KEY` in `.env` and skips with a printed reason otherwise. Test budget:
 $0.01 per run (C-LQ-19); the worst case is about $0.0025 per call. The spend is real, so it is
-recorded in the real host records (`$XDG_STATE_HOME/sentinel`, `$XDG_CACHE_HOME/sentinel`): the
-$120 lifetime total must count every real dollar (14 L194). It never triggers a refusal, a rate
-limit or a spend limit on purpose.
+recorded where real spend belongs: the host records (`$XDG_STATE_HOME/sentinel`,
+`$XDG_CACHE_HOME/sentinel`) and the data directory's StateStore (P2-03), whose persisted budget
+stop it also honours. The $120 lifetime total must count every real dollar (14 L194). It never
+triggers a refusal, a rate limit or a spend limit on purpose. The gate and event sink are the test
+doubles of `tests/unit/llm/llm_fakes.py` until P2-06a and the production sink are on `main`.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit" / "llm"))
 
-from llm_fakes import FakeGate, MemoryStateStore, RecordingSink  # noqa: E402
+from llm_fakes import FakeGate, RecordingSink  # noqa: E402
 
 from sentinel.config import ConfigError, ProfileSettings, load_settings  # noqa: E402
 from sentinel.domain.common import Provenance, new_ulid  # noqa: E402
@@ -36,6 +38,7 @@ from sentinel.llm.adapter import AnthropicAdapter  # noqa: E402
 from sentinel.llm.budget import SpendLedger  # noqa: E402
 from sentinel.llm.client import ModelClient  # noqa: E402
 from sentinel.llm.pricing import UsageCounts, cost_usd  # noqa: E402
+from sentinel.wiring import open_state_store  # noqa: E402
 
 pytestmark = [pytest.mark.live, pytest.mark.asyncio]
 
@@ -80,8 +83,8 @@ def live_settings():  # noqa: ANN201
 async def test_live01_two_haiku_calls_cache_write_then_read(live_settings) -> None:  # noqa: ANN001
     settings = live_settings
     sink = RecordingSink()
-    # The real host records: real spend counts toward the lifetime cap (14 L194).
-    ledger = SpendLedger.from_settings(settings, state_store=MemoryStateStore(), sink=sink)
+    # The real host records and the real StateStore: real spend is counted (14 L194; L35).
+    ledger = SpendLedger.from_settings(settings, state_store=open_state_store(settings), sink=sink)
     token = CancellationToken()
     gate = FakeGate(ledger, sink, token=token)
     run_id = new_ulid()

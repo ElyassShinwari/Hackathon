@@ -415,3 +415,13 @@ def clear_budget_stop(
     """The clear call behind the CLI-only `rearm --budget` (13 §2 L46; 14 L87). A compare-and-set
     on the engaged stop; it never raises a cap or lifts the in-code daily cap (L194)."""
     return state_store.clear_budget_stop(expected_engaged_at, cleared_at or utc_now())
+
+
+def read_lifetime_total(settings: Any) -> Decimal:
+    """The host-wide lifetime total, settled spend plus open reservations, for `doctor` (P2-10
+    seam `sentinel.llm.budget:read_lifetime_total`; 14 L194 item 4).
+
+    Read-only: it takes no lock and creates nothing, which is safe because every write replaces
+    the record atomically. A missing record is $0; an unreadable one raises `HostRecordError`
+    (the caller reports that live calls refuse)."""
+    return LifetimeRecord(settings.host_state_dir).load().total
