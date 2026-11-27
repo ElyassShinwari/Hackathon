@@ -9,7 +9,6 @@ from __future__ import annotations
 import itertools
 import json
 import os
-import subprocess
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -53,6 +52,7 @@ class FakeProcess:
         self.stderr = os.fdopen(err_r, "rb")
         self.returncode: int | None = None
         self.cli_killed = False
+        self.closed = False
         self._killed = threading.Event()
         self._done = threading.Event()
         self._on_exit = on_exit
@@ -82,15 +82,20 @@ class FakeProcess:
     def poll(self) -> int | None:
         return self.returncode if self._done.is_set() else None
 
-    def wait(self, timeout: float | None = None) -> int:
+    def wait(self, timeout: float | None = None) -> int | None:
+        """Like P2-05b's DockerProcess: None while still running after `timeout`."""
         if not self._done.wait(timeout):
-            raise subprocess.TimeoutExpired("docker", timeout or 0)
-        assert self.returncode is not None
+            return None
         return self.returncode
 
     def kill(self) -> None:
         self.cli_killed = True
         self._killed.set()
+
+    def close(self) -> None:
+        self.closed = True
+        for stream in (self.stdout, self.stderr):
+            stream.close()
 
 
 @dataclass
@@ -215,7 +220,8 @@ class FakeDocker:
             return self._inspect(args[2])
         return DockerCallResult(1, b"", b"unknown fake command")
 
-    def start(self, args: Sequence[str]):
+    def start(self, args: Sequence[str], *, timeout_s: float):
+        assert timeout_s > 0
         args = list(args)
         with self._lock:
             self.calls.append(args)
@@ -315,13 +321,13 @@ class FakeWorktrees:
         )
 
     def prepare_from_revision(
-        self, request: PrepareFromRevisionRequest, cancel: CancellationToken
+        self, request: PrepareFromRevisionRequest, *, cancel: CancellationToken
     ) -> WorktreeHandle:
         self.calls.append("prepare_from_revision")
         return self.handle(request.run_id)
 
     def prepare_from_tree(
-        self, request: PrepareFromTreeRequest, cancel: CancellationToken
+        self, request: PrepareFromTreeRequest, *, cancel: CancellationToken
     ) -> WorktreeHandle:
         self.calls.append("prepare_from_tree")
         return self.handle(request.run_id)

@@ -58,7 +58,7 @@ from sentinel.domain.sandbox import (
     SandboxRunResult,
     WorktreeHandle,
 )
-from sentinel.sandbox.collaborators import DockerRunner, WorktreeManager
+from sentinel.sandbox.collaborators import CliRunner, DockerRunner, WorktreeManager
 from sentinel.sandbox.health import HealthChecker
 from sentinel.sandbox.labels import LabelSweeper, label_filters
 from sentinel.sandbox.launch import (
@@ -103,14 +103,24 @@ def _gated_action(action: SandboxAction) -> GatedAction:
     return CodeAction(action.value)
 
 
-def _p2_05b_runner(settings: Settings) -> DockerRunner:
-    # P2-05b's Docker CLI runner (shared section (a)); wired when this branch merges P2-05b.
-    raise NotImplementedError("the Docker CLI runner (P2-05b) is not merged yet")
+def _default_runner(settings: Settings) -> DockerRunner:
+    """P2-05b's Docker CLI runner (shared section (a)). Without a Docker CLI on the host every
+    call fails closed: the health check reports the daemon unreachable (POL-23)."""
+    from sentinel.sandbox.dockercli import DockerCli  # P2-05b
+
+    try:
+        cli = DockerCli()
+    except Exception:  # DockerNotFound: no CLI, so no reachable daemon
+        cli = None
+    return CliRunner(cli)
 
 
-def _p2_05b_worktrees(settings: Settings, runner: DockerRunner) -> WorktreeManager:
-    # P2-05b's worktree manager (shared section (b)); wired when this branch merges P2-05b.
-    raise NotImplementedError("the worktree manager (P2-05b) is not merged yet")
+def _default_worktrees(settings: Settings) -> WorktreeManager:
+    """P2-05b's worktree manager (shared section (b)); only this module imports it (L187,
+    L189 N8)."""
+    from sentinel.sandbox.worktree import WorktreeManager as Manager  # P2-05b
+
+    return Manager(settings)
 
 
 class DockerSandbox:
@@ -125,7 +135,8 @@ class DockerSandbox:
     - `kill_flag`: the process's in-memory kill flag (04 §7 step 1).
     - `runner`, `worktrees`, `test_delay_hook`: test seams, reachable only by constructor
       injection in tests, never through configuration or the environment (05 §2). In
-      production the real runner and manager are built here from P2-05b's modules.
+      production the real runner and manager are built here from P2-05b's modules
+      (`dockercli.DockerCli` through `CliRunner`, and `worktree.WorktreeManager`).
     """
 
     def __init__(
@@ -145,7 +156,7 @@ class DockerSandbox:
         self._settings = settings
         self._permits = permits
         self._kill_flag = kill_flag
-        self._runner = runner if runner is not None else _p2_05b_runner(settings)
+        self._runner = runner if runner is not None else _default_runner(settings)
         # Built on first use, after a preamble: an exempt-only sandbox (doctor, stop, the
         # reconciler, the skip hook) never builds the manager.
         self._worktrees_given = worktrees
@@ -172,7 +183,7 @@ class DockerSandbox:
         request = _validated(PrepareFromRevisionRequest, request)
         self._admit(SandboxAction.PREPARE_FROM_REVISION, request, permit, cancel)
         self._refuse_if_stopping(cancel)
-        return self._manager().prepare_from_revision(request, cancel)
+        return self._manager().prepare_from_revision(request, cancel=cancel)
 
     def prepare_from_tree(
         self, request: PrepareFromTreeRequest, *, permit: Permit, cancel: CancellationToken
@@ -180,7 +191,7 @@ class DockerSandbox:
         request = _validated(PrepareFromTreeRequest, request)
         self._admit(SandboxAction.PREPARE_FROM_TREE, request, permit, cancel)
         self._refuse_if_stopping(cancel)
-        return self._manager().prepare_from_tree(request, cancel)
+        return self._manager().prepare_from_tree(request, cancel=cancel)
 
     def release(
         self, request: ReleaseRequest, *, permit: Permit, cancel: CancellationToken
@@ -280,10 +291,13 @@ class DockerSandbox:
             return self._result(request, name, started, cancelled=True, reaped=reaped)
         # Step 6: start, attached. Step 7 is the supervisor's first check, right after
         # the start: a set flag or token kills the container by this run's label.
-        process = self._runner.start(["start", "--attach", name])
+        timeout_s = self._timeout_for(request.kind)
+        process = self._runner.start(
+            ["start", "--attach", name], timeout_s=timeout_s + 3 * self._call_timeout
+        )
         outcome = supervise(
             process,
-            timeout_s=self._timeout_for(request.kind),
+            timeout_s=timeout_s,
             head_bytes=self._settings.sandbox.capture_head_bytes,
             tail_bytes=self._settings.sandbox.capture_tail_bytes,
             should_stop=lambda: self._stopping(cancel),
@@ -347,7 +361,7 @@ class DockerSandbox:
                 self._worktrees_built = (
                     self._worktrees_given
                     if self._worktrees_given is not None
-                    else _p2_05b_worktrees(self._settings, self._runner)
+                    else _default_worktrees(self._settings)
                 )
             return self._worktrees_built
 

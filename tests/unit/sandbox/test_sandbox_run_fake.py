@@ -283,8 +283,8 @@ def test_flag_set_right_after_start_kills_the_container(rig: Rig) -> None:
     rig.docker.behaviour = Behaviour(hang=True)
     original = rig.docker.start
 
-    def start_then_flag(args):
-        process = original(args)
+    def start_then_flag(args, *, timeout_s):
+        process = original(args, timeout_s=timeout_s)
         rig.flag.engage()
         return process
 
@@ -392,8 +392,8 @@ def test_exempt_only_sandbox_never_builds_the_manager_and_refuses_actions(
     def no_manager(*args, **kwargs):
         raise AssertionError("an exempt-only call built the worktree manager")
 
-    monkeypatch.setattr(docker_sandbox, "_p2_05b_runner", lambda settings: docker)
-    monkeypatch.setattr(docker_sandbox, "_p2_05b_worktrees", no_manager)
+    monkeypatch.setattr(docker_sandbox, "_default_runner", lambda settings: docker)
+    monkeypatch.setattr(docker_sandbox, "_default_worktrees", no_manager)
     sandbox = docker_sandbox.make_exempt_sandbox(settings)
     assert public_surface(sandbox) == SANDBOX_ACTION_METHODS | SANDBOX_PERMIT_EXEMPT_METHODS
     assert sandbox.health_check(RUN_ID).ready

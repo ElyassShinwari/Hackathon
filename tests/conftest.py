@@ -283,7 +283,7 @@ def make_real_runner(settings: Settings) -> DockerRunner:
     """P2-05b's Docker CLI runner, built exactly as the Sandbox class builds it."""
     from sentinel.sandbox import docker_sandbox
 
-    return docker_sandbox._p2_05b_runner(settings)
+    return docker_sandbox._default_runner(settings)
 
 
 def _session_sweep(session: DockerSession) -> LabelKillReport:
@@ -363,9 +363,9 @@ class RecordingRunner:
         self.verbs.append(args[0])
         return self.inner.call(args, timeout=timeout)
 
-    def start(self, args):  # noqa: ANN001
+    def start(self, args, *, timeout_s):  # noqa: ANN001
         self.verbs.append(args[0])
-        process = self.inner.start(args)
+        process = self.inner.start(args, timeout_s=timeout_s)
         if self.after_start is not None:
             self.after_start()
         return process

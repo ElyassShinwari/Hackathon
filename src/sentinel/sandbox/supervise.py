@@ -58,6 +58,15 @@ def _reader(stream: IO[bytes], capture: StreamCapture) -> None:
         return  # the pipe was closed under us: the capture keeps what arrived
 
 
+def _wait(process: AttachedProcess, timeout: float) -> int | None:
+    """The exit code, or None when the process still runs after `timeout` (P2-05b's process
+    returns None; a `subprocess.Popen` raises TimeoutExpired)."""
+    try:
+        return process.wait(timeout=timeout)
+    except Exception:
+        return None
+
+
 def supervise(
     process: AttachedProcess,
     *,
@@ -108,17 +117,15 @@ def supervise(
             kill()
         except Exception:  # reaping is confirmed by the caller
             pass
-        try:
-            process.wait(timeout=exit_grace_s)
-        except Exception:  # subprocess.TimeoutExpired, or a fake's equivalent
+        if _wait(process, exit_grace_s) is None:
             cli_exited = False
             process.kill()  # our own Docker CLI process, never anything else
-            try:
-                process.wait(timeout=exit_grace_s)
-            except Exception:
-                pass
+            _wait(process, exit_grace_s)
     for reader in readers:
         reader.join(timeout=exit_grace_s)
+    close = getattr(process, "close", None)
+    if close is not None:
+        close()  # reap the CLI process and close its pipes
     return SupervisionOutcome(
         exit_code=None if killed else returncode,
         timed_out=timed_out,
