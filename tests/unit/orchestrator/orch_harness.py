@@ -77,6 +77,7 @@ from sentinel.domain.workitem import (
     SegmentKind,
     WorkItem,
 )
+from sentinel.hostgit import GitNotFound as NotInTree
 from sentinel.llm import SpendLedger, build_model_client
 from sentinel.llm.scripted import ScriptedModel, ScriptedStep, ScriptedTurn
 from sentinel.orchestrator.entry import config_from_settings
@@ -136,6 +137,34 @@ V1_FAIL_OUTPUT = (
     "============================== 1 failed in 0.01s ===============================\n"
 )
 PASS_OUTPUT = "1 passed in 0.01s\n"
+
+
+def pytest_report(test_id: str, body: str, *, captured: dict[str, str] | None = None,
+                  final: str = "1 failed in 0.01s") -> str:
+    """pytest's default report for one failing test (the sandbox's fixed argv, `--tb=auto`):
+    the FAILURES section with one block, optional Captured sections, the summary and the final
+    line. `body` is the block's traceback (source lines, `E` lines, location line)."""
+    name = test_id.split("::", 1)[1].replace("::", ".")
+    lines = [
+        "============================= test session starts ==============================",
+        "collected 1 item",
+        "",
+        f"{test_id.split('::', 1)[0]} F                                               [100%]",
+        "",
+        "=================================== FAILURES ===================================",
+        f"____________________ {name} ____________________",
+        "",
+        body.rstrip("\n"),
+    ]
+    for kind, text in (captured or {}).items():
+        lines.append(f"----------------------------- Captured {kind} -----------------------------")
+        lines.append(text.rstrip("\n"))
+    lines += [
+        "=========================== short test summary info ============================",
+        f"FAILED {test_id} - failed",
+        f"============================== {final} ===============================",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def sha(text: str | bytes) -> str:
@@ -276,6 +305,8 @@ class FakeWorkspace:
         self.repo = repo
         self.diff_calls: list[tuple[str, ...]] = []
         self.reads: list[tuple[str, str]] = []
+        #: Raised by every read when set: a Workspace fault that is not "absent" (R1-09).
+        self.read_fault: BaseException | None = None
 
     def diff(self, ctx: RunContext, named_paths: tuple[str, ...], *, cancel: CancellationToken
              ) -> WorkspaceDiff:
@@ -298,9 +329,11 @@ class FakeWorkspace:
     def read_file_at_tree(self, ctx: RunContext, tree_id: str, path: str, *,
                           cancel: CancellationToken) -> bytes:
         self.reads.append((tree_id, path))
+        if self.read_fault is not None:
+            raise self.read_fault
         files = self.repo.trees[tree_id]
         if path not in files:
-            raise FileNotFoundError(path)
+            raise NotInTree("path not in tree")  # the typed "absent" error (R1-09)
         return files[path].encode("utf-8")
 
 

@@ -24,6 +24,7 @@ import asyncio
 import hashlib
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -149,7 +150,6 @@ from sentinel.orchestrator.report import ReportFacts, render_report, write_repor
 from sentinel.orchestrator.table import RunTable
 from sentinel.policy import rules
 from sentinel.policy.write_rules import (
-    V5_RULES,
     ChangeSet,
     DiffLimits,
     canonical_path,
@@ -179,6 +179,8 @@ __all__ = [
 _FINGERPRINT_PLACEHOLDER: Final = "0" * 16
 #: Seconds `start_run` waits for the kill thread to record a CANCELLED run (P2-16 note).
 KILL_WAIT_SECONDS: Final = 5.0
+#: The backstop on that wait (review R1-02): far above the kill path's own bounds.
+KILL_WAIT_TOTAL_SECONDS: Final = 30.0
 #: Rules whose ESCALATE maps to a 02 §7 reason.
 _ESCALATE_REASONS: Final = {
     "POL-07": ReasonCode.ST_06,
@@ -246,6 +248,9 @@ class OrchestratorConfig:
     forge_is_local: bool
     heartbeat_seconds: float = HEARTBEAT_SECONDS
     kill_wait_seconds: float = KILL_WAIT_SECONDS
+    #: The longest `start_run` waits for a kill path that has claimed or may still claim the
+    #: run; each step of the kill path is bounded (L29, L210), so this is a backstop.
+    kill_wait_total_seconds: float = KILL_WAIT_TOTAL_SECONDS
 
 
 # --- Internal results ----------------------------------------------------------------------------
@@ -326,6 +331,8 @@ class _RunMemory:
     pr_ref: str | None = None
     model_adapter: ModelAdapter | None = None
     llm: LlmClient | None = None
+    #: Set under the terminal lock when the kill thread claimed the run at its step 6.
+    claimed_by_kill: bool = False
 
 
 # --- The orchestrator ---------------------------------------------------------------------------
@@ -762,6 +769,11 @@ class Orchestrator:
         test_hash = sha256_hex(content.encode("utf-8"))
         assert worktree is not None
         ctx = self._ctx(run_id, RunState.REPRODUCING)
+        # A test that could write output or reach the runner could imitate pytest's report, so
+        # it is refused before code runs it (review R1-01).
+        problem = checks.runner_reach_problem(content)
+        if problem is not None:
+            return _Guard(False, problem)
         # (2) Static AST check against the base revision.
         problem = await self._static_symbol_check(run_id, ctx, worktree, entry, content)
         if problem is not None:
@@ -777,17 +789,21 @@ class Orchestrator:
             worktree=handle,
             node_ids=(signature.test_id,),
         )
-        outcome = await self._code(
-            run_id,
-            RunState.REPRODUCING,
-            CodeAction.V1_RERUN,
-            {"test_id": signature.test_id, "test_file": test_file,
-             "tree_id": evidence_tree.tree_id},
-            lambda permit: self._sandbox.run(
-                request, permit=permit, cancel=self._table.cancellation_token(run_id)),
-            typed=request,
-            model_supplied=frozenset({"test_id", "test_file"}),
-        )
+        try:
+            outcome = await self._code(
+                run_id,
+                RunState.REPRODUCING,
+                CodeAction.V1_RERUN,
+                {"test_id": signature.test_id, "test_file": test_file,
+                 "tree_id": evidence_tree.tree_id},
+                lambda permit: self._sandbox.run(
+                    request, permit=permit, cancel=self._table.cancellation_token(run_id)),
+                typed=request,
+                model_supplied=frozenset({"test_id", "test_file"}),
+            )
+        except BaseException:
+            await self._release_quietly(run_id, RunState.REPRODUCING, handle)
+            raise
         await self._release(run_id, RunState.REPRODUCING, handle, failed=False)
         if not outcome.executed:
             # A counted POL-11 DENY of the model's test_id goes back to the model (L28).
@@ -800,6 +816,8 @@ class Orchestrator:
             test_file=test_file,
             exception_type=signature.exception_type,
             message_substring=signature.message_substring,
+            test_id=signature.test_id,
+            test_source=content,
         )
         output_ref = self._blob(checks.run_text(result))
         if not verdict.reproduced:
@@ -1042,7 +1060,7 @@ class Orchestrator:
         detail_text = "\n".join(f"{o.rule_id} {o.outcome.value}: {o.detail}" for o in outcomes)
         self._record_evidence(run_id, state, Evidence(
             run_id=run_id, kind=EvidenceKind.POLICY_PASSED, status=v5_status,
-            diff_hash=cand.tree_id, rules_checked=("POL-04", "POL-05", *V5_RULES),
+            diff_hash=cand.tree_id, rules_checked=tuple(o.rule_id for o in outcomes),
             output_ref=self._blob(detail_text), ts=utc_now()))
         if decision is Decision.ESCALATE:
             raise _RunEnded(_End(Outcome.ESCALATED, _escalate_reason(failing), failing,
@@ -1055,6 +1073,7 @@ class Orchestrator:
                     f"{decision.value}. Change the fix so that these rules pass.")
         # V2-V4 on a fresh worktree of the evidence tree (L66).
         handle = await self._prepare_tree(run_id, state, worktree, cand.tree_id)
+        released = False
         try:
             for action, kind, node_ids, ev_kind, label in (
                 (SandboxAction.V2, RunKind.TARGETED_TESTS, (repro.test_id,),
@@ -1066,17 +1085,20 @@ class Orchestrator:
             ):
                 request = SandboxRunRequest(
                     run_id=run_id, action=action, kind=kind, worktree=handle, node_ids=node_ids)
+                # V2 runs the model's test ID: model-supplied (L28; review R1-05).
                 outcome = await self._code(
                     run_id, state, CodeAction(action.value),
                     {"tree_id": cand.tree_id, "node_ids": list(node_ids)},
                     lambda permit, r=request: self._sandbox.run(
                         r, permit=permit, cancel=self._table.cancellation_token(run_id)),
                     typed=request,
+                    model_supplied=frozenset({"node_ids"}) if node_ids else frozenset(),
                 )
                 if not outcome.executed:
-                    raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
-                                         _rule_ids(outcome.decisions),
-                                         f"{label} was refused: {outcome.end_reason}"))
+                    # A DENY that lets the run go on is a counted DENY of the model's value
+                    # (L28): the check failed, and the fixer is told the rule.
+                    return (f"Verification failed at {label}: refused by "
+                            f"{', '.join(_rule_ids(outcome.decisions)) or 'policy'}.")
                 result: SandboxRunResult = outcome.result  # type: ignore[assignment]
                 self._check_sandbox_result(result, label)
                 passed = (result.exit_code == 0 and not result.timed_out
@@ -1095,8 +1117,14 @@ class Orchestrator:
                     nonce = self._table.run_nonce(run_id)
                     return (f"Verification failed at {label}: {why}. Captured output (capped):\n"
                             + untrusted_block(nonce, "tool.output", capped, tool=action.value))
+        except BaseException:
+            # An outcome already in flight is never replaced by the release's (R1-08).
+            await self._release_quietly(run_id, state, handle)
+            released = True
+            raise
         finally:
-            await self._release(run_id, state, handle, failed=False)
+            if not released:
+                await self._release(run_id, state, handle, failed=False)
         # V6 at G2: recorded as not built (L56); the path lives in `checks`, removed at G3.
         self._record_evidence(run_id, state, checks.v6_not_built(run_id, cand.tree_id))
         return None
@@ -1159,7 +1187,9 @@ class Orchestrator:
             paths=cand.evidence_paths, expected_tree=cand.tree_id)
         commit = await self._forge_step(
             run_id, state, CodeAction.COMMIT, commit_req,
-            lambda permit: self._forge.commit(commit_req, permit=permit, cancel=token))
+            lambda permit: self._forge.commit(commit_req, permit=permit, cancel=token),
+            arguments={"paths": list(cand.evidence_paths)},
+            model_supplied=frozenset({"paths"}))
         assert isinstance(commit, CommitResult)
         if commit.tree_id != cand.tree_id:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-21",),
@@ -1426,12 +1456,21 @@ class Orchestrator:
     ) -> TurnOutcome:
         """All calls of one turn through the gate, in order (L21); the run ends as it says."""
         outcome = await asyncio.to_thread(self._gate.run_model_turn, ctx, calls)
-        self._table.record_tool_calls(run_id, len(calls))
         self._sync_usage(run_id)
         if outcome.end_run is not None:
             decisions = [d for c in outcome.calls if c.end_run is not None for d in c.decisions]
             ids = _rule_ids(decisions)
-            raise _RunEnded(_gate_end(outcome.end_run, ids, outcome.end_reason))
+            gate_end = _gate_end(outcome.end_run, ids, outcome.end_reason)
+            # The turn's counted DENYs and flags are recorded first (review R1-07); a D14 end
+            # outranks a budget stop (L62), never a kill or an ERROR.
+            try:
+                self._after_turn(run_id, outcome)
+            except _RunEnded as d14:
+                if gate_end.outcome is Outcome.BUDGET_EXHAUSTED and (
+                    d14.end.outcome is Outcome.ESCALATED
+                ):
+                    raise
+            raise _RunEnded(gate_end)
         return outcome
 
     def _after_turn(self, run_id: str, turn: TurnOutcome) -> None:
@@ -1555,9 +1594,11 @@ class Orchestrator:
 
     async def _code_or_error(self, run_id: str, state: RunState, action: CodeAction,
                              arguments: dict[str, Any], execute: Callable[[Any], Any],
-                             *, typed: Any = None) -> Any:
+                             *, typed: Any = None,
+                             model_supplied: frozenset[str] = frozenset()) -> Any:
         try:
-            outcome = await self._code(run_id, state, action, arguments, execute, typed=typed)
+            outcome = await self._code(run_id, state, action, arguments, execute, typed=typed,
+                                       model_supplied=model_supplied)
         except _RunEnded:
             raise
         except Exception as exc:
@@ -1608,14 +1649,28 @@ class Orchestrator:
             lambda permit: self._sandbox.release(request, permit=permit, cancel=token),
             typed=request)
 
+    async def _release_quietly(
+        self, run_id: str, state: RunState, handle: WorktreeHandle
+    ) -> None:
+        """Release while another outcome is in flight (review R1-08): a failed release becomes a
+        note in the report (the worktree is kept, L130), never the run's outcome."""
+        try:
+            await self._release(run_id, state, handle, failed=True)
+        except BaseException as exc:
+            detail = exc.end.detail if isinstance(exc, _RunEnded) else _name(exc)
+            self._memory[run_id].notes.append(
+                f"worktree {handle.path} kept, not released: {detail}")
+
     async def _diff(
         self, run_id: str, ctx: RunContext, named: Sequence[str]
     ) -> WorkspaceDiff:
         token = self._table.cancellation_token(run_id)
         named_paths = tuple(named)
+        # The named paths come from the model's writes: model-supplied (L28; review R1-05).
         result = await self._code_or_error(
             run_id, ctx.state, CodeAction.WORKSPACE_DIFF, {"named_paths": list(named_paths)},
-            lambda permit: self._workspace.diff(ctx, named_paths, cancel=token))
+            lambda permit: self._workspace.diff(ctx, named_paths, cancel=token),
+            model_supplied=frozenset({"named_paths"}) if named_paths else frozenset())
         if not isinstance(result, WorkspaceDiff):
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (), "diff returned no result"))
         return result
@@ -1625,17 +1680,26 @@ class Orchestrator:
     ) -> bytes | None:
         """A gated read of one path at a tree (L182). A path that is absent there is None; the
         Workspace raises for it, and the gate has logged the attempt."""
+        from sentinel.hostgit import GitNotFound
+
         token = self._table.cancellation_token(run_id)
         try:
+            # Every path read here names the model's test, its edits or its imports: the path
+            # is model-supplied (L28; review R1-05).
             outcome = await self._code(
                 run_id, ctx.state, CodeAction.READ_FILE_AT_TREE,
                 {"tree_id": tree_id, "path": path},
                 lambda permit: self._workspace.read_file_at_tree(ctx, tree_id, path,
-                                                                 cancel=token))
+                                                                 cancel=token),
+                model_supplied=frozenset({"path"}))
         except _RunEnded:
             raise
-        except Exception:
-            return None
+        except GitNotFound:
+            return None  # the path is absent at that tree
+        except Exception as exc:
+            # Any other fault (timeout, I/O) is not "absent" (review R1-09): ERROR, ST-13.
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 f"read_file_at_tree failed: {_name(exc)}")) from None
         if not outcome.executed:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
                                  _rule_ids(outcome.decisions),
@@ -1656,7 +1720,8 @@ class Orchestrator:
 
     async def _forge_step(
         self, run_id: str, state: RunState, action: CodeAction, request: Any,
-        execute: Callable[[Any], Any],
+        execute: Callable[[Any], Any], *, arguments: dict[str, Any] | None = None,
+        model_supplied: frozenset[str] = frozenset(),
     ) -> Any:
         """One forge action through the gate with its permit (L18). An unknown outcome is
         IN_DOUBT: the forge leaves its INTENT open and the run ends ERROR (00 D12; D-03); a
@@ -1665,8 +1730,9 @@ class Orchestrator:
 
         try:
             outcome = await self._code(
-                run_id, state, action, {"request_sha256": request_hash(request)}, execute,
-                typed=request)
+                run_id, state, action,
+                {"request_sha256": request_hash(request), **(arguments or {})}, execute,
+                typed=request, model_supplied=model_supplied)
         except _RunEnded:
             raise
         except ForgeInDoubt:
@@ -1723,13 +1789,23 @@ class Orchestrator:
         return result.sha256 if result.status.value == "persisted" else None
 
     def _record_evidence(self, run_id: str, state: RunState, evidence: Evidence) -> None:
+        self._not_claimed(run_id)
         self._must_write(
             run_id, state, EventType.EVIDENCE_RECORDED, Actor.SYSTEM,
             f"{evidence.check} {evidence.kind.value}: {evidence.status.value}",
             EvidenceRecordedData(evidence=evidence).model_dump(mode="json"))
         self._memory[run_id].evidence.append(evidence)
 
+    def _not_claimed(self, run_id: str) -> None:
+        """Once the token is cancelled or the run is claimed (ENDED), P2-08 writes no more run
+        events: the kill path or `_terminate` owns the rest (review R1-02)."""
+        if (self._table.cancellation_token(run_id).is_cancelled()
+                or self._table.state(run_id) is RunState.ENDED):
+            raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
+                                 "the run was stopped"))
+
     def _transition(self, run_id: str, to_state: RunState, guard: str) -> None:
+        self._not_claimed(run_id)
         from_state = self._table.state(run_id)
         self._must_write(
             run_id, from_state, EventType.STATE_TRANSITION, Actor.SYSTEM,
@@ -1762,22 +1838,33 @@ class Orchestrator:
     # === Terminal outcomes (03 §4 "any -> terminal"; L58) =====================================
 
     def _kill_view_state(self, run_id: str) -> RunState:
-        """The state the kill thread reads at its step 6 (P2-16 `current_state`). It takes the
-        terminal lock, so the kill path and `_terminate` decide in one order: the kill cancels the
-        token (step 1) before it reads the state (step 6), and `_terminate` checks the token and
-        marks ENDED under this lock. Exactly one of them writes the outcome."""
+        """The kill thread's claim (P2-16 `current_state`, read once at kill step 6, right before
+        it writes CANCELLED). Under the terminal lock: a run that has not ended is marked ENDED
+        and claimed for the kill thread, which then writes every terminal record (L29, L58); the
+        previous state is returned for its transition. A run already ended (claimed by
+        `_terminate`) answers ENDED and the kill thread writes nothing. Whoever claims first is
+        the one writer of the terminal state (review R1-02)."""
         with self._terminal_lock:
-            return self._table.state(run_id)
+            state = self._table.state(run_id)
+            if state is not RunState.ENDED:
+                self._mark_ended(run_id, _End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
+                                              "kill switch"))
+                memory = self._memory.get(run_id)
+                if memory is not None:
+                    memory.claimed_by_kill = True
+            return state
 
     def _terminate(self, run_id: str, end: _End, *, registered: bool) -> Outcome:
         token = self._table.cancellation_token(run_id)
+        memory = self._memory.get(run_id, _RunMemory())
         with self._terminal_lock:
             cancelled = end.outcome is Outcome.CANCELLED or token.is_cancelled()
             from_state = self._table.state(run_id)
+            claimed_by_kill = memory.claimed_by_kill
             if not cancelled and from_state is not RunState.ENDED:
-                # Mark ENDED before writing, so a kill that starts now sees "already ended".
+                # Claim before writing: a kill that reaches step 6 now finds ENDED.
                 self._mark_ended(run_id, end)
-        if cancelled:
+        if claimed_by_kill or cancelled:
             return self._cancelled(run_id, end, registered=registered, from_state=from_state)
         if from_state is RunState.ENDED:
             return self._table.run(run_id).outcome or Outcome.ERROR
@@ -1793,26 +1880,49 @@ class Orchestrator:
     def _cancelled(
         self, run_id: str, end: _End, *, registered: bool, from_state: RunState
     ) -> Outcome:
-        """The kill thread writes CANCELLED for registered runs (L29, L58). If it has not closed
-        this run's trace within the wait, or the run was never registered, the run is closed
-        here as CANCELLED, so no run stays open (the writer refuses a second close)."""
+        """CANCELLED has one writer (L29, L58; review R1-02). For a registered run P2-08 waits for
+        the kill path: once its step 6 has claimed the run, the kill thread writes every terminal
+        record and P2-08 writes none, however long step 7 takes (bounded by
+        `kill_wait_total_seconds`, then the record is only synced). A run the kill path never
+        claims (it was not registered, or the kill path finished or stalled without reaching it)
+        is claimed and closed here, so no run stays open."""
+        memory = self._memory.get(run_id, _RunMemory())
         if registered and self._kill_switch is not None:
-            try:
-                self._kill_switch.wait_done(self._config.kill_wait_seconds)
-            except Exception:
-                pass
-        try:
-            closed = self._events.head(EventScope.RUN, run_id).final
-        except Exception:
-            closed = False
-        if closed:
-            self._finish_record(run_id, end)
-            return Outcome.CANCELLED
+            deadline = time.monotonic() + self._config.kill_wait_total_seconds
+            while True:
+                remaining = deadline - time.monotonic()
+                try:
+                    done = self._kill_switch.wait_done(
+                        max(0.0, min(self._config.kill_wait_seconds, remaining)))
+                except Exception:
+                    done = None
+                with self._terminal_lock:
+                    claimed = memory.claimed_by_kill
+                if done is not None or time.monotonic() >= deadline:
+                    break
+                if not claimed:
+                    continue  # the kill path has not reached step 6 yet: keep waiting
         with self._terminal_lock:
-            state = self._table.state(run_id)
-            if state is not RunState.ENDED:
-                self._mark_ended(run_id, _End(Outcome.CANCELLED, ReasonCode.ST_12,
-                                              end.rule_ids or ("POL-18",), end.detail))
+            if memory.claimed_by_kill:
+                state = RunState.ENDED
+            else:
+                state = self._table.state(run_id)
+                if state is not RunState.ENDED:
+                    self._mark_ended(run_id, _End(Outcome.CANCELLED, ReasonCode.ST_12,
+                                                  end.rule_ids or ("POL-18",), end.detail))
+        if memory.claimed_by_kill:
+            # The kill thread's last writes can finish after its own wait budget (its writer
+            # thread keeps them): wait, bounded, until its `trace.closed` is on disk.
+            deadline = time.monotonic() + self._config.kill_wait_total_seconds
+            while time.monotonic() < deadline:
+                try:
+                    if self._events.head(EventScope.RUN, run_id).final:
+                        break
+                except Exception:
+                    break
+                time.sleep(0.05)
+            self._finish_record(run_id)
+            return Outcome.CANCELLED
         if state is RunState.ENDED:
             return self._table.run(run_id).outcome or Outcome.CANCELLED
         cancelled = _End(Outcome.CANCELLED, ReasonCode.ST_12, end.rule_ids or ("POL-18",),
@@ -1820,12 +1930,8 @@ class Orchestrator:
         self._write_terminal(run_id, from_state, cancelled)
         return Outcome.CANCELLED
 
-    def _finish_record(self, run_id: str, end: _End) -> None:
-        """The kill thread closed the trace: bring the run record in line with it."""
-        with self._terminal_lock:
-            if self._table.state(run_id) is not RunState.ENDED:
-                self._mark_ended(run_id, _End(Outcome.CANCELLED, ReasonCode.ST_12,
-                                              ("POL-18",), end.detail))
+    def _finish_record(self, run_id: str) -> None:
+        """The kill thread wrote the terminal records: save the (claimed, ENDED) run record."""
         try:
             self._index.save_run(self._table.run(run_id))
         except Exception:

@@ -222,6 +222,7 @@ class FakeHooks:
     )
     tokens: dict[str, CancellationToken] = field(default_factory=dict)
     deny_count: int = 0
+    tool_calls_recorded: int = 0
     next_flag: int = 100
 
     def usage(self, run_id: str) -> Usage:
@@ -240,6 +241,9 @@ class FakeHooks:
     def count_security_deny(self, run_id: str) -> int:
         self.deny_count += 1
         return self.deny_count
+
+    def record_tool_call(self, run_id: str) -> None:
+        self.tool_calls_recorded += 1
 
 
 class FakeSandbox:
