@@ -30,9 +30,7 @@ import importlib
 import os
 import re
 import secrets
-import shutil
 import stat
-import subprocess
 import sys
 import traceback
 from collections.abc import Callable
@@ -58,7 +56,7 @@ from sentinel.domain.grammars import INSTANCE_ID_RE, matches
 from sentinel.domain.run import Outcome, StateConflict
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.domain.seams import SEAM_PATHS
-from sentinel.hostgit import FIXED_PATH
+from sentinel.hostgit import HostGit, HostGitError
 from sentinel.intake.text import IngestRefused, channel_for
 
 __all__ = ["Exit", "app", "main"]
@@ -240,51 +238,33 @@ app.add_typer(trace_app, name="trace")
 
 # --- doctor -------------------------------------------------------------------------------------
 
-_GIT_ENV = {
-    "PATH": FIXED_PATH,
-    "HOME": "/nonexistent",
-    "GIT_CONFIG_NOSYSTEM": "1",
-    "GIT_CONFIG_GLOBAL": "/dev/null",
-    "GIT_TERMINAL_PROMPT": "0",
-    "LC_ALL": "C",
-}
 _SECRET_NAMES = ("SENTINEL_AUDIT_KEY", "SENTINEL_DASHBOARD_TOKEN")
 _MIN_KEY_BYTES = 32
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
-    git = shutil.which("git", path=FIXED_PATH)
-    if git is None:
-        raise FileNotFoundError("git")
-    return subprocess.run(
-        [git, *args],
-        cwd=root,
-        env=_GIT_ENV,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        timeout=15,
-        check=False,
+def _host_git(settings: Settings) -> HostGit:
+    """The one host-git runner (POL-22): this module never starts git itself."""
+    return HostGit(
+        settings.host_state_dir / "hostgit-project", timeout_s=settings.hostgit.timeout_s
     )
 
 
-def _git_hygiene(root: Path, path: Path) -> str | None:
+def _git_hygiene(git: HostGit, root: Path, path: Path) -> str | None:
     """None when `path` is untracked and ignored by the checkout's `.gitignore`; otherwise a
-    short reason. A path outside the checkout cannot be committed to it."""
+    short reason. A path outside the checkout cannot be committed to it. Any error or unknown
+    answer is a reason (fail closed)."""
     try:
         relative = path.resolve().relative_to(root.resolve())
     except ValueError:
         return None
     try:
-        inside = _git(root, "rev-parse", "--is-inside-work-tree")
-        if inside.returncode != 0:
+        if not git.is_work_tree(root):
             return "the project root is not a git checkout, so it cannot be confirmed ignored"
-        tracked = _git(root, "ls-files", "--error-unmatch", "--", str(relative))
-        if tracked.returncode == 0:
+        if git.is_tracked(root, relative.as_posix()):
             return "it is tracked by git"
-        ignored = _git(root, "check-ignore", "-q", "--", str(relative))
-        if ignored.returncode != 0:
+        if not git.is_ignored(root, relative.as_posix()):
             return "it is not ignored by .gitignore"
-    except (OSError, subprocess.TimeoutExpired):
+    except (HostGitError, OSError, ValueError):
         return "git could not be run to check it"
     return None
 
@@ -382,12 +362,14 @@ def doctor() -> None:
     blockers: list[str] = []
     not_built: list[str] = []
 
-    # git
+    # git, through the hardened runner (POL-22); an unusable runner blocks.
+    git: HostGit | None
     try:
-        version = _git(settings.project_root, "--version").stdout.decode("ascii", "replace")
-        _say(f"git: {version.strip()}")
-    except (OSError, subprocess.TimeoutExpired):
-        _say("git: not found")
+        git = _host_git(settings)
+        _say("git: " + ".".join(str(n) for n in git.version))
+    except (HostGitError, OSError, ValueError):
+        git = None
+        _say("git: not found or refused")
         blockers.append("git is missing")
 
     # API key and GitHub token: presence only, no call (L49).
@@ -399,14 +381,17 @@ def doctor() -> None:
     _say(f"GITHUB_TOKEN: {'present' if settings.github_token is not None else 'missing'}")
 
     # .env and the data directory: untracked and ignored.
-    env_problem = _git_hygiene(settings.project_root, settings.env_file)
+    unsafe = "git is unavailable, so it cannot be confirmed ignored"
+    env_problem = (
+        unsafe if git is None else _git_hygiene(git, settings.project_root, settings.env_file)
+    )
     if env_problem is None:
         _say(f"env file: untracked and ignored ({settings.env_file.name})")
     else:
         _say(f"env file: refused: {env_problem}")
         blockers.append(".env is not safe to hold secrets")
     probe = settings.data_dir / "probe"
-    data_problem = _git_hygiene(settings.project_root, probe)
+    data_problem = unsafe if git is None else _git_hygiene(git, settings.project_root, probe)
     if data_problem is None:
         _say("data directory: untracked and ignored")
     else:
