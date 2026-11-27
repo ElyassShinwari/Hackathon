@@ -336,7 +336,7 @@ The segment IDs and character ranges are part of the P2-02 `WorkItem` contract.
 - **Endpoints:** list runs, run detail, per-run SSE stream, kill (one run or all). `rearm` is CLI-only. Approve (P1) requires a CLI-issued one-time nonce (T-03).
 - **Dashboard rules (apply from the first live event page, P2-15, and to the full dashboard, P4-03).** The Host allowlist, cookie session and token rules above apply to the event page from its first version too. Untrusted fields are rendered only through `textContent` and DOM APIs, never `innerHTML`. CSP: `default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`, no inline script. Every field that reaches HTML (PR record view, reports) is escaped (T-03).
 - **Terminal.** `status`, `trace show`, `replay` and (P1) `watch` strip C0 and C1 control characters from untrusted text and render with Rich `markup=False` (T-21).
-- **Replay (P0; J-13, T-24).** `sentinel replay <trace>` validates the file against the event schema and renders it in the terminal, or in the dashboard in replay mode, with a REPLAY label on every screen. It constructs no tool, sandbox, forge or LLM object; a test asserts this.
+- **Replay (P0; J-13, T-24).** `sentinel replay <trace>` validates the file against the event schema and renders it in the terminal (CLI only; the dashboard replay view was withdrawn, 16 L-K16), with a REPLAY label on every screen. It constructs no tool, sandbox, forge or LLM object; a test asserts this.
 
 ## 13. Technology stack and languages
 | Layer | Choice | Why | Rejected alternatives |
