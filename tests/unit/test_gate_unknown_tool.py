@@ -136,16 +136,29 @@ def test_unknown_tool_under_a_kill_is_logged_as_an_uncounted_pol18_deny(tmp_path
     assert (decision["stage"], decision["decision"], decision["counted"]) == ("kill", "DENY", False)
     assert _rules(decision) == [("POL-18", "DENY")]
     assert turn.end_run is Outcome.CANCELLED and turn.calls[0].status is CallStatus.STOPPED
-    assert world.hooks.deny_count == 0
+    assert world.hooks.deny_count == 0 and world.hooks.tool_calls_recorded == 0
 
 
-@pytest.mark.parametrize("stop", ["tool_call_limit", "global_budget_stop"])
+def test_an_admitted_unknown_call_counts_as_a_tool_call(tmp_path) -> None:
+    """POL-16 counts each tool call when its budget step admits it (R1-04), unknown ones too."""
+    world = make_world(tmp_path)
+    world.gate.run_model_turn(ctx(), [SHELL])
+    assert world.hooks.tool_calls_recorded == 1 and world.hooks.deny_count == 1
+
+
+def _record_fails(run_id: str) -> None:
+    raise RuntimeError("tool-call count store unavailable")
+
+
+@pytest.mark.parametrize("stop", ["tool_call_limit", "global_budget_stop", "record_fails"])
 def test_unknown_tool_under_a_budget_stop_is_logged_as_an_uncounted_pol16(tmp_path, stop) -> None:
     world = make_world(tmp_path)
     if stop == "tool_call_limit":
         world.hooks.usage_value = Usage(tool_calls=100)
-    else:
+    elif stop == "global_budget_stop":
         world.state.budget_stop = engaged_budget_stop()
+    else:
+        world.hooks.record_tool_call = _record_fails  # type: ignore[method-assign]
     turn = world.gate.run_model_turn(ctx(), [SHELL])
     assert world.sink.types() == ["tool.requested", "policy.decision"]
     (decision,) = world.sink.decisions()
@@ -157,6 +170,7 @@ def test_unknown_tool_under_a_budget_stop_is_logged_as_an_uncounted_pol16(tmp_pa
     )
     assert _rules(decision) == [("POL-18", "ALLOW"), ("POL-16", "BUDGET_EXHAUSTED")]
     assert turn.end_run is Outcome.BUDGET_EXHAUSTED and world.hooks.deny_count == 0
+    assert world.hooks.tool_calls_recorded == 0
 
 
 # --- The name is logged safely ----------------------------------------------------------------

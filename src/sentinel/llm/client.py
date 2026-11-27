@@ -299,8 +299,21 @@ class ModelClient:
                 kind="cancelled", model=shown, usd=usd, error_class=ErrorClass.CANCELLED
             )
         except asyncio.CancelledError:
-            # Cancelled from outside (the run's task): settle in full, then propagate.
-            self._settle(request, reservation, None)
+            # Cancelled from outside (the run's task): settle in full, log the attempt (best
+            # effort: `_write` never raises; L36, R2-05), then propagate.
+            usd = self._settle(request, reservation, None)
+            self._write_attempt(
+                request,
+                shown,
+                attempt,
+                state,
+                "cancelled",
+                ErrorClass.CANCELLED,
+                None,
+                None,
+                usd,
+                settled_at_reservation=True,
+            )
             raise
         except Exception as exc:
             error = classify_error(exc)
@@ -448,7 +461,20 @@ class ModelClient:
         except Exception:
             blob = None
         if blob is None or blob.status is not WriteStatus.PERSISTED or blob.sha256 is None:
-            # The exact output is not in the audit: it is never returned (fail closed).
+            # The exact output is not in the audit: it is never returned (fail closed). The
+            # billed attempt still gets its `llm.attempt` event (L36; R2-05).
+            self._write_attempt(
+                request,
+                shown,
+                attempt,
+                state,
+                "error",
+                ErrorClass.PERMANENT,
+                None,
+                request_id,
+                usd,
+                settled_at_reservation=False,
+            )
             return _Outcome(kind="audit", model=shown, usd=usd, error_class=ErrorClass.PERMANENT)
         written = self._write(
             request,
