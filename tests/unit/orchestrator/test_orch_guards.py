@@ -71,9 +71,11 @@ def test_v1_rejects_a_test_that_passes_at_the_base_revision(tmp_path):
 
 def test_v1_rejects_a_typeerror_on_call_and_an_excluded_class(tmp_path):
     h = make_harness(tmp_path)
-    type_error = f"{TEST_PATH}:5: TypeError\n1 failed\n"
-    import_error = "E   ModuleNotFoundError: No module named 'x'\nroombook/core.py:1: " \
-                   "ModuleNotFoundError\n1 failed\n"
+    from orch_harness import pytest_report
+
+    type_error = pytest_report(TEST_ID, f"E   TypeError: x\n\n{TEST_PATH}:5: TypeError\n")
+    import_error = pytest_report(TEST_ID, "E   ModuleNotFoundError: No module named 'x'\n\n"
+                                 "roombook/core.py:1: ModuleNotFoundError\n")
     h.sandbox.plays[SandboxAction.V1_RERUN] = [(1, type_error), (1, import_error)]
     script = _write_and_finish(Script(), exception="TypeError")
     script.turn(("finish_state", finish_reproduced(exception="ModuleNotFoundError")))

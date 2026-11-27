@@ -186,6 +186,7 @@ def make_ledger(
         "host_day_cap_usd": settings.host_day_usd,
         "host_state_dir": settings.host_state_dir,
         "host_cache_dir": settings.host_cache_dir,
+        "data_dir": settings.data_dir,
         "sink": sink,
     }
     values.update(overrides)

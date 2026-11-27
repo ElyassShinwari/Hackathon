@@ -754,6 +754,25 @@ async def test_unpersisted_output_blob_withholds_the_answer(tmp_path: Path) -> N
     r.sink.fail_blobs = True
     result = await r.call()
     assert result.error_class is ErrorClass.PERMANENT and result.content == ()
+    # R2-05: the billed attempt still writes exactly one `llm.attempt`, with its cost (L36).
+    (attempt,) = r.sink.payloads(EventType.LLM_ATTEMPT)
+    assert attempt.outcome == "error" and attempt.error_class is ErrorClass.PERMANENT
+    assert attempt.usd == r.ledger.run_settled(r.run_id) > 0
+    assert not attempt.settled_at_reservation
+
+
+async def test_outside_cancellation_writes_the_attempt_and_settles_in_full(tmp_path: Path) -> None:
+    # R2-05: the run's task cancelled from outside (not the token) still logs the attempt.
+    r = rig(tmp_path, [ScriptedHang()])
+    task = asyncio.create_task(r.call())
+    await asyncio.wait_for(r.adapter.in_flight.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=5)
+    (attempt,) = r.sink.payloads(EventType.LLM_ATTEMPT)
+    assert attempt.outcome == "cancelled" and attempt.error_class is ErrorClass.CANCELLED
+    assert attempt.settled_at_reservation
+    assert attempt.usd == r.gate.attempts[0].worst_case_usd == r.ledger.run_settled(r.run_id)
 
 
 async def test_gate_failure_sends_nothing(tmp_path: Path) -> None:

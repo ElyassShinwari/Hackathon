@@ -1,20 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
-"""Host-wide spend records, shared by every SENTINEL process of this user on this host.
+"""Spend records shared across processes: two host-wide, one per data directory.
 
 Sources: 14 L181 (host-wide UTC-day total, in the user's cache directory), L194 (lifetime total,
-in the user's state directory; an unreadable record means no live call), 13 §2 L35, L36.
+in the user's state directory; an unreadable record means no live call), L206 (4), 13 §2 L35,
+L36; P2-12 reviewer 2 finding R2-01.
 
 - The lifetime record lives in `$XDG_STATE_HOME/sentinel/` (`Settings.host_state_dir`), not the
   cache, so a cache clean-up cannot reset it. It holds settled spend plus open reservations and
   never resets.
 - The host-day record lives in `$XDG_CACHE_HOME/sentinel/` (`Settings.host_cache_dir`) and holds
   settled spend plus open reservations per UTC day.
+- The data-directory day record (`day_spend.json`, beside the SQLite database in
+  `Settings.data_dir`) holds this data directory's settled spend plus open reservations per UTC
+  day, so every process on the directory sees every other one's open reservations, and those of
+  a process that died, under one lock (R2-01). SQLite's day total (L35) stays the durable floor.
 - Each record is a small JSON file guarded by an exclusive `flock` on a sibling `.lock` file,
   written atomically (temporary file, fsync, rename). Reads fail closed: a missing record is
   empty, but a record that cannot be read, parsed or locked raises `HostRecordError`.
 - Open reservations of a process that died stay in the record and keep counting: spend is
-  over-counted, never under-counted.
+  over-counted, never under-counted (L206 (4)).
 """
 
 from __future__ import annotations
@@ -34,9 +39,11 @@ from typing import Any, Final
 
 LIFETIME_RECORD_NAME: Final = "lifetime_spend.json"
 HOST_DAY_RECORD_NAME: Final = "host_day_spend.json"
+DATA_DAY_RECORD_NAME: Final = "day_spend.json"
 RECORD_VERSION: Final = 1
 LIFETIME_KIND: Final = "sentinel.lifetime_spend"
 HOST_DAY_KIND: Final = "sentinel.host_day_spend"
+DATA_DAY_KIND: Final = "sentinel.data_day_spend"
 #: A record is a few KiB; anything larger is refused as unreadable.
 MAX_RECORD_BYTES: Final = 1024 * 1024
 #: Days without open reservations older than this are dropped from the host-day record.
@@ -219,13 +226,11 @@ class LifetimeRecord:
         self.record.write({"lifetime": state.to_json()})
 
 
-class HostDayRecord:
-    """The host-wide UTC-day totals (14 L181)."""
+class DayRecord:
+    """UTC-day totals: settled spend plus open reservations for each day, in one locked record."""
 
-    def __init__(self, cache_dir: Path, *, lock_timeout_s: float = 5.0) -> None:
-        self.record = LockedRecord(
-            cache_dir / HOST_DAY_RECORD_NAME, kind=HOST_DAY_KIND, lock_timeout_s=lock_timeout_s
-        )
+    def __init__(self, path: Path, *, kind: str, lock_timeout_s: float = 5.0) -> None:
+        self.record = LockedRecord(path, kind=kind, lock_timeout_s=lock_timeout_s)
 
     def load(self) -> dict[date, SpendState]:
         data = self.record.read()
@@ -247,3 +252,24 @@ class HostDayRecord:
         oldest = today - timedelta(days=HOST_DAY_KEEP_DAYS)
         kept = {day: state for day, state in days.items() if day >= oldest or state.reservations}
         self.record.write({"days": {day.isoformat(): kept[day].to_json() for day in sorted(kept)}})
+
+
+class HostDayRecord(DayRecord):
+    """The host-wide UTC-day totals (14 L181)."""
+
+    def __init__(self, cache_dir: Path, *, lock_timeout_s: float = 5.0) -> None:
+        super().__init__(
+            cache_dir / HOST_DAY_RECORD_NAME, kind=HOST_DAY_KIND, lock_timeout_s=lock_timeout_s
+        )
+
+
+class DataDirDayRecord(DayRecord):
+    """This data directory's UTC-day totals (13 §2 L35; R2-01), beside its SQLite database.
+
+    Every process on the data directory reserves into it under its lock, so the profile day
+    cap counts every open reservation of every process, those of a crashed one included."""
+
+    def __init__(self, data_dir: Path, *, lock_timeout_s: float = 5.0) -> None:
+        super().__init__(
+            data_dir / DATA_DAY_RECORD_NAME, kind=DATA_DAY_KIND, lock_timeout_s=lock_timeout_s
+        )

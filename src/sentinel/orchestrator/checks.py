@@ -10,6 +10,7 @@ Every check fails closed: what cannot be checked is rejected, with a code-writte
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -24,6 +25,9 @@ from sentinel.policy.write_rules import protected_class, sensitive_token
 __all__ = [
     "DOCKER_CLI_EXIT_CODES",
     "EXCLUDED_EXCEPTIONS",
+    "FORBIDDEN_TEST_MODULES",
+    "FORBIDDEN_TEST_NAMES",
+    "failure_block",
     "ImportedSymbols",
     "ProposalRefused",
     "V1Verdict",
@@ -34,6 +38,7 @@ __all__ = [
     "module_candidates",
     "proposal_evidence",
     "run_text",
+    "runner_reach_problem",
     "sandbox_fault",
     "symbol_defined",
     "v6_not_built",
@@ -112,6 +117,72 @@ class V1Verdict:
     observed_exception: str | None = None
 
 
+#: pytest's own report structure (review R1-01). Section headers `===== NAME =====`, failure
+#: block headers `_____ name _____`, captured-output headers `----- Captured stdout call -----`.
+_SECTION: Final = re.compile(r"^=+ (?P<name>.+?) =+$")
+_BLOCK: Final = re.compile(r"^_+ (?P<name>.+?) _+$")
+_CAPTURED: Final = re.compile(r"^-+ Captured .+ -+$")
+_E_LINE: Final = re.compile(r"^E {1,}(?P<text>.*)$")
+_FINAL: Final = re.compile(r"1 failed(?:, [0-9]+ warnings?)? in [0-9.]+s(?: \([^)]*\))?")
+
+
+@dataclass(frozen=True)
+class _FailureBlock:
+    locations: tuple[tuple[str, int, str], ...]
+    e_text: str
+
+
+def failure_block(text: str, test_id: str) -> _FailureBlock | str:
+    """The one failure block pytest wrote for `test_id`, read from pytest's own report structure
+    (review R1-01), or the reason it cannot be read. Only pytest's traceback of the block counts:
+    any captured-output section (stdout, stderr, log) means the test wrote output, and a test that
+    writes output is refused, because printed text could imitate pytest's lines. The block is the
+    only one in the FAILURES section, and the final summary is exactly one failed test."""
+    if "::" not in test_id:
+        return "V1 needs the node ID of one test function"
+    want = test_id.split("::", 1)[1].replace("::", ".")
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if _SECTION.match(line)
+              and _SECTION.match(line).group("name") == "FAILURES"]  # type: ignore[union-attr]
+    if len(starts) != 1:
+        return "pytest's report has no single FAILURES section"
+    end = next((i for i in range(starts[0] + 1, len(lines)) if _SECTION.match(lines[i])),
+               len(lines))
+    section = lines[starts[0] + 1 : end]
+    if any(_CAPTURED.match(line) for line in section):
+        return "the test wrote output (pytest shows a Captured section); a regression test " \
+               "must not print, log or write to stdout or stderr"
+    headers = [i for i, line in enumerate(section) if _BLOCK.match(line)]
+    if len(headers) != 1 or any(line.strip() for line in section[: headers[0]]):
+        return "pytest's FAILURES section does not hold exactly one failure block"
+    name = _BLOCK.match(section[headers[0]]).group("name")  # type: ignore[union-attr]
+    if name != want:
+        return "the failure block is not the declared test's"
+    if not any(_FINAL.search(line) for line in lines[end:] if _SECTION.match(line)):
+        return "pytest's final summary is not exactly one failed test"
+    block = section[headers[0] + 1 :]
+    locations = tuple(
+        (m.group("path").strip(), int(m.group("line")), m.group("exc").rsplit(".", 1)[-1])
+        for m in (_LOCATION.match(line) for line in block)
+        if m is not None
+    )
+    e_text = "\n".join(m.group("text") for m in (_E_LINE.match(line) for line in block) if m)
+    return _FailureBlock(locations, e_text)
+
+
+def _assert_at(source: str, line: int) -> bool:
+    """Whether `line` of the test is inside an `assert` statement (review R1-01): Phase 2's
+    reproduction is a failing assert in the test itself (09 §5 prompt; L51)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(node, ast.Assert) and node.lineno <= line <= (node.end_lineno or node.lineno)
+        for node in ast.walk(tree)
+    )
+
+
 def verdict_v1(
     result: SandboxRunResult,
     *,
@@ -119,10 +190,18 @@ def verdict_v1(
     exception_type: str,
     message_substring: str | None,
     reported_exception_types: Iterable[str] = (),
+    test_id: str | None = None,
+    test_source: str | None = None,
 ) -> V1Verdict:
     """J-03 check (5): the run fails; the observed exception equals the declared one, which is
     accepted; it is not an excluded class (a TypeError or AttributeError counts as "on call"
-    when its innermost frame is in the test file); the message substring occurs; no timeout."""
+    when its innermost frame is in the test file); the message substring occurs; no timeout.
+
+    Everything is read from pytest's own failure block for `test_id` (review R1-01): never from
+    captured output, which the test controls. An AssertionError whose innermost frame is in the
+    test file must come from an `assert` statement of `test_source` (so a test-defined class
+    named AssertionError cannot pass). `test_id` and `test_source` are required for a verdict
+    that can reproduce; without them the verdict is always a rejection (fail closed)."""
     if result.timed_out:
         return V1Verdict(False, "the re-run timed out")
     if result.cancelled or result.killed or not result.reaped:
@@ -139,18 +218,23 @@ def verdict_v1(
     text = run_text(result)
     if any(marker in text for marker in _COLLECTION_MARKERS):
         return V1Verdict(False, "the output reports a collection error")
-    locations = list(_LOCATION.finditer(text))
-    if not locations:
-        return V1Verdict(False, "no exception location found in the captured output")
-    if any(m.group("exc").rsplit(".", 1)[-1] in EXCLUDED_EXCEPTIONS for m in locations):
+    if test_id is None or test_source is None:
+        return V1Verdict(False, "the test's node ID and source are needed for a verdict")
+    if result.stdout.truncated or result.stderr.truncated:
+        return V1Verdict(False, "the captured report was truncated; it cannot be read whole")
+    block = failure_block(text, test_id)
+    if isinstance(block, str):
+        return V1Verdict(False, block)
+    if not block.locations:
+        return V1Verdict(False, "no exception location in pytest's failure block")
+    if any(exc in EXCLUDED_EXCEPTIONS for _path, _line, exc in block.locations):
         return V1Verdict(False, "the failure is an excluded error class (03 §4)")
-    last = locations[-1]
-    observed = last.group("exc").rsplit(".", 1)[-1]
-    innermost = rules.normalise_path(last.group("path").strip())
+    path, line, observed = block.locations[-1]
+    innermost = rules.normalise_path(path)
     in_test = innermost is not None and innermost == rules.normalise_path(test_file)
     if observed == "TypeError" and in_test:
         return V1Verdict(False, "a TypeError on call (innermost frame in the test file)", observed)
-    if observed == "AttributeError" and (in_test or _MODULE_ATTRIBUTE.search(text)):
+    if observed == "AttributeError" and (in_test or _MODULE_ATTRIBUTE.search(block.e_text)):
         return V1Verdict(False, "an AttributeError on the target module", observed)
     if observed != exception_type:
         return V1Verdict(
@@ -160,9 +244,72 @@ def verdict_v1(
         return V1Verdict(
             False, f"{observed} is neither AssertionError nor named by the report", observed
         )
-    if message_substring and message_substring not in text:
+    if observed == "AssertionError" and in_test and not _assert_at(test_source, line):
+        return V1Verdict(
+            False, "the AssertionError is not raised by an assert statement of the test", observed
+        )
+    if message_substring and message_substring not in block.e_text:
         return V1Verdict(False, "the declared message substring does not occur", observed)
     return V1Verdict(True, "the test fails at the base revision as declared", observed)
+
+
+#: Names a regression test may not use (review R1-01): output channels and runner internals.
+#: A test that could write to the terminal or reach pytest's own state could imitate pytest's
+#: report, so it is refused before code runs it (fail closed). P3-08 may tune the list.
+FORBIDDEN_TEST_NAMES: Final = frozenset(
+    {"print", "open", "input", "breakpoint", "exit", "quit", "__builtins__", "__import__",
+     "globals", "vars", "setattr", "delattr"}
+)
+FORBIDDEN_TEST_MODULES: Final = frozenset(
+    {"sys", "os", "io", "atexit", "logging", "faulthandler", "signal", "threading", "_thread",
+     "_pytest", "builtins", "inspect", "gc", "ctypes", "warnings", "traceback", "code",
+     "codeop", "pdb", "tty", "pty", "fcntl", "select", "selectors", "mmap", "resource"}
+)
+_BUILTIN_EXCEPTIONS: Final = frozenset(
+    name
+    for name in dir(builtins)
+    if isinstance(getattr(builtins, name), type)
+    and issubclass(getattr(builtins, name), BaseException)
+)
+#: Paths a test could use to reach the process's own file descriptors.
+_FD_PATHS: Final = ("/proc", "/dev")
+
+
+def runner_reach_problem(source: str) -> str | None:
+    """Why a regression test could imitate pytest's report, or None (review R1-01): it uses an
+    output or runner name, imports such a module (or `pytest` internals), defines a class named
+    like a builtin exception, or defines `__del__`. Checked before code's own run."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return "the test file does not parse"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in FORBIDDEN_TEST_NAMES:
+            return f"the test uses {node.id}, which can write output or reach the runner"
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [
+                node.module or ""]
+            for name in names:
+                top = name.split(".", 1)[0]
+                if top in FORBIDDEN_TEST_MODULES or (top == "pytest" and "." in name):
+                    return f"the test imports {name}, which can write output or reach the runner"
+            if isinstance(node, ast.ImportFrom) and node.module == "pytest" and any(
+                a.name.startswith("_") for a in node.names
+            ):
+                return "the test imports pytest internals"
+        if isinstance(node, ast.ClassDef) and node.name in _BUILTIN_EXCEPTIONS:
+            return f"the test defines a class named {node.name}, like a builtin exception"
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == "__del__":
+            return "the test defines __del__"
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr not in (
+            "__name__", "__doc__"
+        ):
+            return f"the test uses {node.attr}"
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and any(
+            fd in node.value for fd in _FD_PATHS
+        ):
+            return "the test names a /proc or /dev path"
+    return None
 
 
 def check_test_file_claim(

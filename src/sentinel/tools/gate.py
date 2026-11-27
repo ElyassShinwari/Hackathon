@@ -186,6 +186,11 @@ class RunHooks(Protocol):
         The ESCALATE at the third is P3-12's (POL-24-t)."""
         ...
 
+    def record_tool_call(self, run_id: str) -> None:
+        """Count one model tool call, at the moment its budget step admits it (04 POL-16; review
+        R1-04), so the next call of the same turn already sees it."""
+        ...
+
 
 # --- Inputs and outcomes ---------------------------------------------------------------------------
 
@@ -687,6 +692,17 @@ class ToolGate:
                 [*done, rules.pol16_budget(refusal)],
                 Outcome.BUDGET_EXHAUSTED,
             ), []
+        if kind is _Kind.TOOL:
+            # POL-16 counts each tool call when it is admitted, not after its turn (R1-04).
+            try:
+                self._hooks.record_tool_call(request.run_id)
+            except Exception:
+                return self._block(
+                    request,
+                    GateStage.BUDGET,
+                    [*done, rules.pol16_budget("tool-call count not recordable")],
+                    Outcome.BUDGET_EXHAUSTED,
+                ), []
         done.append(rules.pol16_budget(None))
         if allowlist:
             pol01 = rules.pol01_allowlist(request.state, request.requester, request.action)
@@ -751,6 +767,11 @@ class ToolGate:
             text = f"Stopped by POL-18: {rules.SHORT_REASONS['POL-18']}"
             return outcome(CallStatus.STOPPED, text, Outcome.CANCELLED)
         if self._budget_refusal(ctx.run_id, kind=_Kind.TOOL) is not None:
+            text = f"Stopped by POL-16: {rules.SHORT_REASONS['POL-16']}"
+            return outcome(CallStatus.STOPPED, text, Outcome.BUDGET_EXHAUSTED)
+        try:
+            self._hooks.record_tool_call(ctx.run_id)  # POL-16 per call (R1-04)
+        except Exception:
             text = f"Stopped by POL-16: {rules.SHORT_REASONS['POL-16']}"
             return outcome(CallStatus.STOPPED, text, Outcome.BUDGET_EXHAUSTED)
         try:
@@ -864,8 +885,7 @@ class ToolGate:
                 tool_name.value,
                 CallStatus.NOT_EXECUTED,
                 tuple(decisions),
-                "Not executed: an earlier tool call in this turn was denied or stopped; "
-                "only one tool call per turn runs.",
+                "Not executed: an earlier tool call in this turn was denied or stopped.",
                 True,
             )
         # Step 7.
