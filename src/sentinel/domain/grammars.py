@@ -87,8 +87,8 @@ PERMIT_ID_RE: Final = _compile(r"[0-9a-f]{32}")
 #: L183). Containers carry it as `sentinel.instance=<id>`.
 INSTANCE_ID_RE: Final = _compile(r"[0-9a-f]{32}")
 
-#: Short machine tokens such as flag categories and parse-warning codes. They can carry no
-#: free text, so they are safe to publish (09 §8: flags only by category and location).
+#: Short machine tokens such as parse-warning codes and trigger channels. A token can still
+#: spell words, so anything published (flag categories) uses a closed enum instead (09 §8).
 TOKEN_RE: Final = _compile(r"[a-z][a-z0-9_]{0,47}")
 
 

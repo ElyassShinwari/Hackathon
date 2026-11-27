@@ -47,7 +47,11 @@ POL24_COUNTED_RULES: Final = frozenset(
 
 
 class ContractModel(BaseModel):
-    """Base of every contract model: closed (unknown fields refused) and immutable."""
+    """Base of every contract model: closed (unknown fields refused) and immutable.
+
+    Immutability is shallow: a dict field (`GateRequest.arguments`, `Event.data`) can still be
+    changed in place, so checks and hashes use the typed request models, never such a dict.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
 
@@ -127,6 +131,12 @@ def branch_name(work_item_id: str) -> str:
 INSTANCE_ID_FILE: Final = "instance_id"
 
 
+#: The STOP file, relative to the data directory (04 §7; 13 §2 L6, L29). `stop` writes it, the
+#: kill thread watches it, `start_run` and `ingest` refuse while it exists, `rearm` refuses to
+#: clear the flag while it exists.
+STOP_FILE: Final = "STOP"
+
+
 def new_instance_id() -> str:
     """128 CSPRNG bits as lowercase hex, the format `INSTANCE_ID_RE` accepts (14 L139, L183)."""
     return secrets.token_hex(16)
@@ -181,6 +191,15 @@ class Provenance(StrEnum):
 
     LIVE = "live"
     SCRIPTED = "scripted"
+
+
+def public_surface(obj: object) -> frozenset[str]:
+    """Every public name of an instance: methods, properties, callable and plain attributes,
+    class and instance level (GATE-02 walks this on a constructed object, L18). Anything public
+    that is not a contract method is a second path and fails the walk."""
+    names = {name for name in dir(type(obj)) if not name.startswith("_")}
+    names |= {name for name in getattr(obj, "__dict__", {}) if not name.startswith("_")}
+    return frozenset(names)
 
 
 def public_methods(cls: type) -> frozenset[str]:

@@ -146,6 +146,9 @@ class V6Result(ContractModel):
         allowed = V6_CATEGORIES_BY_VIEW[self.view]
         if any(f.category not in allowed for f in self.findings):
             raise ValueError(f"category not allowed for {self.view.value}")
+        if self.verdict is V6Verdict.BLOCK and not self.has_high:
+            # 15 L-E21: a `block` verdict with no high finding is invalid output.
+            raise ValueError("a block verdict needs a high finding")
         return self
 
     @property
@@ -195,19 +198,8 @@ class Evidence(ContractModel):
             raise ValueError("only V6 can be not_built (L56)")
         if not is_v6 and (self.v6_results or self.v6_status is not None):
             raise ValueError("V6 fields belong to V6 evidence")
-        if is_v6 and self.status is EvidenceStatus.NOT_BUILT and self.v6_results:
-            raise ValueError("a not_built V6 record holds no V6 result")
-        if (
-            is_v6
-            and self.status is EvidenceStatus.PASSED
-            and (
-                self.v6_status is not V6OutcomeStatus.PASSED
-                or any(r.has_high for r in self.v6_results)
-                or {r.view for r in self.v6_results} != set(V6View)
-            )
-        ):
-            # 09 §7: review_passed needs both calls, both pass, and no high finding.
-            raise ValueError("V6 passes only with both views passing and no high finding")
+        if is_v6:
+            self._check_v6()
         if (
             self.kind is EvidenceKind.REPRO_FAILED
             and self.status is EvidenceStatus.PASSED
@@ -215,6 +207,32 @@ class Evidence(ContractModel):
         ):
             raise ValueError("V1 evidence names the failure signature and the test file hash")
         return self
+
+    def _check_v6(self) -> None:
+        # S1 of the P2-02 review; 09 §7 orchestrator verification; 15 L-E18, L-E21.
+        expected = {
+            EvidenceStatus.PASSED: {V6OutcomeStatus.PASSED},
+            EvidenceStatus.FAILED: {
+                V6OutcomeStatus.BLOCKED,
+                V6OutcomeStatus.UNAVAILABLE,
+                V6OutcomeStatus.REFUSED,
+            },
+            EvidenceStatus.NOT_BUILT: {None},
+        }[self.status]
+        if self.v6_status not in expected:
+            raise ValueError("v6_status does not fit the evidence status")
+        if self.status is EvidenceStatus.NOT_BUILT and self.v6_results:
+            raise ValueError("a not_built V6 record holds no V6 result")
+        if self.status is EvidenceStatus.PASSED:
+            views = [r.view for r in self.v6_results]
+            if sorted(views) != sorted(V6View) or self.diff_hash is None:
+                raise ValueError("a V6 pass holds exactly one result per view, for diff_hash")
+            if any(
+                r.verdict is not V6Verdict.PASS or r.has_high or r.diff_hash != self.diff_hash
+                for r in self.v6_results
+            ):
+                # 09 §7: both verdicts pass, no high finding, both for the current diff hash.
+                raise ValueError("V6 passes only with both views passing for this diff, no high")
 
     @property
     def check(self) -> str:

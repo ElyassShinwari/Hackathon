@@ -10,7 +10,8 @@ L68; 14 L78, L87, L194.
 from __future__ import annotations
 
 import threading
-from datetime import date
+from collections.abc import Callable
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol, Self
@@ -273,22 +274,41 @@ class DaySpend(ContractModel):
     usd: Usd
 
 
-class StateStore(Protocol):
-    """Small durable state (14 L78), implemented by P2-03 in SQLite. Every read and write is
-    atomic, and a write by another process (`stop`, `rearm`) is visible without a restart.
+class StateConflict(Exception):
+    """A compare-and-set refused: the record changed since the caller read it (S5)."""
 
-    Setting the kill record never depends on an event write succeeding (04 §7 step 2).
+
+class StateStore(Protocol):
+    """Small durable state (14 L78), implemented by P2-03 in SQLite. Every operation is atomic,
+    and a write by another process (`stop`, `rearm`) is visible without a restart.
+
+    Fail closed (13 §2 L29, "the stop cannot fail open"): a read that cannot complete raises;
+    it never returns None. Callers treat a raised read of the kill record or the budget stop
+    as engaged. Engaging always wins; clearing is a compare-and-set, so a `rearm` can never
+    overwrite a newer `stop`. Setting the kill record never depends on an event write (04 §7
+    step 2).
     """
 
     def read_kill_switch(self) -> KillSwitchRecord | None:
-        """The current global kill record, or None if none was ever written."""
+        """The current global kill record; None only if none was ever written."""
         ...
 
-    def write_kill_switch(self, record: KillSwitchRecord) -> None: ...
+    def engage_kill(self, record: KillSwitchRecord) -> None:
+        """Write an engaged record; always wins over any other record."""
+        ...
+
+    def rearm_kill(self, expected_engaged_at: datetime, rearmed_at: datetime) -> KillSwitchRecord:
+        """Clear the engaged record whose `engaged_at` is `expected_engaged_at`, with
+        `rearmed_by` = cli (14 L87). Raises StateConflict if the record changed."""
+        ...
 
     def read_budget_stop(self) -> BudgetStop | None: ...
 
-    def write_budget_stop(self, stop: BudgetStop) -> None: ...
+    def engage_budget_stop(self, stop: BudgetStop) -> None: ...
+
+    def clear_budget_stop(self, expected_engaged_at: datetime, cleared_at: datetime) -> BudgetStop:
+        """`rearm --budget`: compare-and-set like `rearm_kill`; never raises a cap (L46, L194)."""
+        ...
 
     def read_day_spend(self, utc_day: date) -> DaySpend: ...
 
@@ -326,20 +346,41 @@ class KillFlag:
 
 class CancellationToken:
     """One per run, handed to the gate, the LLM client and container launch (13 §4 P2-08
-    item 12). Thread-safe; cancelling does no I/O and cannot be undone."""
+    item 12). Thread-safe; cancelling does no I/O and cannot be undone.
 
-    __slots__ = ("_event", "_lock", "_reason")
+    Callbacks run once, on the cancelling thread, right after the token is set. They must not
+    block or do I/O: they only signal, for example `loop.call_soon_threadsafe(task.cancel)` to
+    close an in-flight model stream (03 §3.2 step 3; REG C12). A failing callback never stops
+    the cancel.
+    """
+
+    __slots__ = ("_callbacks", "_event", "_lock", "_reason")
 
     def __init__(self) -> None:
         self._event = threading.Event()
         self._lock = threading.Lock()
         self._reason: str | None = None
+        self._callbacks: list[Callable[[], object]] = []
 
     def cancel(self, reason: str) -> None:
         with self._lock:
             if self._reason is None:
                 self._reason = reason
+            callbacks, self._callbacks = self._callbacks, []
         self._event.set()
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                pass  # a callback can never stop a cancel
+
+    def add_callback(self, callback: Callable[[], object]) -> None:
+        """Run `callback` on cancel; at once if the token is already cancelled."""
+        with self._lock:
+            if self._reason is None:
+                self._callbacks.append(callback)
+                return
+        callback()
 
     def is_cancelled(self) -> bool:
         return self._event.is_set()

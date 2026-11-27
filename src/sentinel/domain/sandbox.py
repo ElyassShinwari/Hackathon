@@ -59,6 +59,8 @@ class WorktreeHandle(ContractModel):
     """
 
     run_id: Ulid
+    #: Which `[repos.<repo_id>]` commands the sandbox uses (14 L121); covered by the permit hash.
+    repo_id: RepoId
     path: str = Field(min_length=1, max_length=4096)
     git_dir: str = Field(min_length=1, max_length=4096)
     base_commit: GitObjectId
@@ -86,8 +88,8 @@ class PrepareFromTreeRequest(ContractModel):
 
     @model_validator(mode="after")
     def _same_run(self) -> Self:
-        if self.base.run_id != self.run_id:
-            raise ValueError("the base handle belongs to another run")
+        if self.base.run_id != self.run_id or self.base.repo_id != self.repo_id:
+            raise ValueError("the base handle belongs to another run or repository")
         return self
 
 
@@ -202,7 +204,10 @@ class Sandbox(Protocol):
     the permit through the registry (bound to run, action and `request_hash(request)`), then
     the health check (POL-23), then the kill flag and the token (brief A preamble; L120,
     L157). The permit registry and the kill flag are constructor arguments of the
-    implementation.
+    implementation. Collaborators (the Docker runner, the worktree manager, the registry) are
+    private attributes: the public surface is exactly these seven methods (GATE-02 walks it
+    with `common.public_surface`). `run_id` strings reaching the exempt methods come from
+    another process for `stop`, so implementations check them against `ULID_RE`.
 
     Exactly three methods take no permit; they only stop or inspect (13 §2 L18).
     """

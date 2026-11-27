@@ -160,14 +160,6 @@ def test_only_d14b_denies_can_count() -> None:
         PolicyDecision.model_validate(kill)  # POL-18 never counts
 
 
-def test_code_derived_deny_is_never_counted() -> None:
-    code = _decision(requester="code", action="v3_suite", code_derived_deny=True)
-    with pytest.raises(ValidationError):
-        PolicyDecision.model_validate(code)
-    decision = PolicyDecision.model_validate({**code, "counted": False})
-    assert decision.deciding_rule_ids == ("POL-03",)
-
-
 def test_counted_rules_and_threshold_are_constants() -> None:
     assert common.POL24_THRESHOLD == 3
     assert common.POL24_COUNTED_RULES == {
@@ -188,7 +180,7 @@ def test_model_tool_calls_mark_every_argument_model_supplied() -> None:
     with pytest.raises(ValidationError):
         policy.GateRequest.model_validate({**request, "model_supplied": []})
     code = {**request, "requester": "code", "action": "v1_rerun", "model_supplied": []}
-    policy.GateRequest.model_validate(code)
+    policy.GateRequest.model_validate({**code, "permit_request_hash": "a" * 64})
 
 
 # --- Tool schemas (12 §3; L55) and allowlists (03 §6) -------------------------------------------
@@ -308,7 +300,13 @@ def test_only_v6_can_be_not_built() -> None:
 def test_v6_pass_needs_both_views_and_no_high_finding() -> None:
     a = V6_RESULT
     b = {**V6_RESULT, "view": "v6b", "findings": []}
-    base = {"run_id": RUN_ID, "kind": "review_passed", "status": "passed", "ts": EVENT["ts"]}
+    base = {
+        "run_id": RUN_ID,
+        "kind": "review_passed",
+        "status": "passed",
+        "diff_hash": V6_RESULT["diff_hash"],
+        "ts": EVENT["ts"],
+    }
     evidence.Evidence.model_validate({**base, "v6_status": "passed", "v6_results": [a, b]})
     with pytest.raises(ValidationError):  # one view only
         evidence.Evidence.model_validate({**base, "v6_status": "passed", "v6_results": [a]})

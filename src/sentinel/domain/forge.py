@@ -110,7 +110,11 @@ class OpenPrRequest(ContractModel):
     def _evidence_for_this_diff(self) -> Self:
         # 04 POL-12; 03 §4: V1-V5 must exist for the current diff hash. V6 must exist too, except
         # the Phase 2 `not_built` record, which only the local forge accepts until G3 (L56).
+        if any(e.run_id != self.run_id for e in self.evidence):
+            raise ValueError("evidence from another run")
         by_kind = {e.kind: e for e in self.evidence}
+        if len(by_kind) != len(self.evidence):
+            raise ValueError("one evidence record per check")
         for kind in EvidenceKind:
             ev = by_kind.get(kind)
             if ev is None:
@@ -127,6 +131,10 @@ class OpenPrRequest(ContractModel):
                 raise ValueError(f"{kind.value} evidence is not for this diff")
         if any(r.diff_hash != self.tree_id for r in by_kind[EvidenceKind.REVIEW_PASSED].v6_results):
             raise ValueError("V6 reviewed another diff")
+        # 03 §4: V1 and V2 bind to the same test file hash.
+        v1, v2 = by_kind[EvidenceKind.REPRO_FAILED], by_kind[EvidenceKind.REPRO_PASSED]
+        if v1.test_file_hash is None or v1.test_file_hash != v2.test_file_hash:
+            raise ValueError("V1 and V2 bind to the same test file hash")
         if self.branch != branch_name(self.work_item_id):
             raise ValueError("the branch derives only from the work-item ULID (ID-01)")
         return self
@@ -146,6 +154,21 @@ class CompensationRequest(ContractModel):
     repo_id: RepoId
     branch: BranchName
 
+    @model_validator(mode="after")
+    def _branch_from_ulid(self) -> Self:
+        if self.branch != branch_name(self.work_item_id):
+            raise ValueError("the branch derives only from the work-item ULID (ID-01)")
+        return self
+
+
+class EvidenceSummary(ContractModel):
+    """One code-written evidence line for a PR record: facts only, no model text (14 L85)."""
+
+    kind: EvidenceKind
+    status: EvidenceStatus
+    exit_code: int | None = None
+    diff_hash: GitObjectId | None = None
+
 
 class PrRecord(ContractModel):
     """The PR as recorded by the forge (03 §9; 06 G2)."""
@@ -160,8 +183,8 @@ class PrRecord(ContractModel):
     tree_id: GitObjectId
     #: The chain head at PR creation (04 §9 anchors; J-11).
     chain_head: TraceHead
-    #: Code-written evidence summaries, one line each.
-    evidence_summary: tuple[str, ...]
+    #: Code-written evidence facts (no free text, so no model text reaches the PR, L85).
+    evidence_summary: tuple[EvidenceSummary, ...]
     #: `V6_NOT_RUN_LABEL` on a Phase 2 local-forge PR, else None.
     v6_label: str | None = None
     #: Where the record lives: a file path for the local forge, a URL for GitHub.
@@ -170,6 +193,8 @@ class PrRecord(ContractModel):
 
     @model_validator(mode="after")
     def _v6_label_local_only(self) -> Self:
+        if self.branch != branch_name(self.work_item_id):
+            raise ValueError("the branch derives only from the work-item ULID (ID-01)")
         if self.v6_label is not None and (
             self.forge is not ForgeKind.LOCAL or self.v6_label != V6_NOT_RUN_LABEL
         ):
@@ -179,7 +204,8 @@ class PrRecord(ContractModel):
 
 class Forge(Protocol):
     """Implemented by `forge/` (P2-09 local, P3-04 GitHub). Synchronous. The registry, the
-    EventSink (ledger events, chain head) and the kill flag are constructor arguments."""
+    EventSink (ledger events, chain head) and the kill flag are constructor arguments, held as
+    private attributes: the public surface is exactly these six methods (GATE-02)."""
 
     def commit(
         self, request: CommitRequest, *, permit: Permit, cancel: CancellationToken

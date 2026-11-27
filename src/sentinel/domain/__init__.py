@@ -8,7 +8,9 @@ the lead's and are recorded on the board (11 rule 2; 14 L73).
 Modules:
 - `grammars`: every POL-11 grammar and ID format, full-match and ASCII (14 L135).
 - `common`: base model, UTC timestamps, IDs (ULID), the permit request hash, constants
-  (lifetime cap, POL-24 threshold and counted rules).
+  (lifetime cap, POL-24 threshold and counted rules, STOP file), the GATE-02 surface walk.
+- `actions`: ToolName, CodeAction and the per-state allowlist of code-started actions.
+- `budget`: Reservation, BudgetGuard, RunCounters, ModelCallGate (per-attempt gate entry).
 - `workitem`: WorkItem, Segment, Flag and their parts.
 - `run`: Run, states, outcomes, reasons; kill and budget-stop records; StateStore; KillFlag
   and CancellationToken.
@@ -25,16 +27,20 @@ Modules:
 - `seams`: cross-task signatures (`create_run`, `start_run`, `stop_request`, ...) and paths.
 """
 
+from sentinel.domain.actions import CODE_ACTIONS_BY_STATE, CodeAction, ToolName
+from sentinel.domain.budget import BudgetGuard, ModelCallGate, Reservation, RunCounters
 from sentinel.domain.common import (
     LIFETIME_CAP_USD,
     POL24_COUNTED_RULES,
     POL24_THRESHOLD,
+    STOP_FILE,
     Actor,
     ContractModel,
     Provenance,
     Requester,
     branch_name,
     new_ulid,
+    public_surface,
     request_hash,
 )
 from sentinel.domain.events import Event, EventDraft, EventSink, EventType, TraceReader
@@ -48,6 +54,9 @@ from sentinel.domain.policy import (
     PermitRegistry,
     PolicyDecision,
     RefuseAllPermitRegistry,
+    binding_for,
+    is_code_derived_deny,
+    pol24_counts,
 )
 from sentinel.domain.run import (
     CancellationToken,
@@ -59,15 +68,28 @@ from sentinel.domain.run import (
     StateStore,
 )
 from sentinel.domain.sandbox import Sandbox, WorktreeHandle
-from sentinel.domain.tools import Tool, ToolResult, Workspace
+from sentinel.domain.tools import RunContext, Tool, ToolResult, Workspace
 from sentinel.domain.triage import TriageResult
 from sentinel.domain.workitem import Flag, Segment, WorkItem
 
 __all__ = [
+    "CODE_ACTIONS_BY_STATE",
     "LIFETIME_CAP_USD",
     "POL24_COUNTED_RULES",
     "POL24_THRESHOLD",
+    "STOP_FILE",
     "Actor",
+    "BudgetGuard",
+    "CodeAction",
+    "ModelCallGate",
+    "Reservation",
+    "RunContext",
+    "RunCounters",
+    "ToolName",
+    "binding_for",
+    "is_code_derived_deny",
+    "pol24_counts",
+    "public_surface",
     "CancellationToken",
     "ContractModel",
     "Decision",

@@ -11,6 +11,7 @@ import copy
 from typing import Any
 
 from sentinel.domain import (
+    budget,
     events,
     evidence,
     forge,
@@ -121,7 +122,9 @@ POLICY_DECISION = {
     "rules": [RULE_OUTCOME, {"rule_id": "POL-02", "outcome": "ALLOW"}],
     "full_reason": "path matches a secret-like glob",
     "short_reason": "POL-03: secret-like file",
+    "model_supplied": ["path"],
     "counted": True,
+    "code_derived_deny": False,
 }
 GATE_REQUEST = {
     "run_id": RUN_ID,
@@ -189,6 +192,7 @@ EVENT = {
 
 WORKTREE = {
     "run_id": RUN_ID,
+    "repo_id": "roombook",
     "path": "/tmp/sentinel-work/x",
     "git_dir": "/home/u/.sentinel/runs/x.git",
     "base_commit": OID,
@@ -243,11 +247,37 @@ FINISH_FIXING = {
 
 LLM_REQUEST = {
     "run_id": RUN_ID,
+    "state": "FIXING",
     "role": "fixer",
     "prompt_id": "fixer@1",
     "system": "You are the fixing step.",
     "messages": [{"role": "user", "content": "goal"}],
 }
+
+RESERVATION = {
+    "reservation_id": "e" * 32,
+    "run_id": RUN_ID,
+    "role": "fixer",
+    "model": "claude-sonnet-5-5",
+    "attempt": 1,
+    "worst_case_usd": "0.08",
+    "created_at": TS,
+}
+ADMIT_DECISION = {
+    "decision": "ALLOW",
+    "stage": "budget",
+    "run_id": RUN_ID,
+    "state": "FIXING",
+    "requester": "code",
+    "action": "llm.call",
+    "model_supplied": [],
+    "rules": [{"rule_id": "POL-18", "outcome": "ALLOW"}, {"rule_id": "POL-16", "outcome": "ALLOW"}],
+    "full_reason": "kill flag clear; reservation made",
+    "short_reason": "allowed",
+    "counted": False,
+    "code_derived_deny": False,
+}
+RUN_CONTEXT = {"run_id": RUN_ID, "repo_id": "roombook", "state": "FIXING", "worktree": WORKTREE}
 
 _EXAMPLES: dict[type, dict[str, Any]] = {
     # workitem
@@ -304,6 +334,7 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
         "prompt_id": "fixer@1",
         "prompt_sha256": SHA,
         "reservation_usd": "0.05",
+        "provenance": "live",
     },
     events.LlmAttemptData: {
         "role": "fixer",
@@ -313,6 +344,7 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
         "outcome": "ok",
         "usd": "0.01",
         "settled_at_reservation": False,
+        "provenance": "scripted",
     },
     events.ToolStartedData: {"action": "run_tests"},
     events.ToolResultData: {
@@ -469,7 +501,7 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
         "commit_id": OID,
         "tree_id": TREE,
         "chain_head": TRACE_HEAD,
-        "evidence_summary": ["V1 passed"],
+        "evidence_summary": [{"kind": "repro_failed", "status": "passed", "exit_code": 1}],
         "v6_label": forge.V6_NOT_RUN_LABEL,
         "external_ref": ".sentinel/forge/prs/x.json",
         "created_at": TS,
@@ -487,6 +519,58 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
         "fallback_used": False,
         "provenance": "scripted",
     },
+    # budget (B2)
+    budget.Reservation: RESERVATION,
+    budget.ModelAttempt: {
+        "run_id": RUN_ID,
+        "state": "FIXING",
+        "role": "fixer",
+        "model": "claude-sonnet-5-5",
+        "attempt": 1,
+        "fallback": False,
+        "prompt_id": "fixer@1",
+        "prompt_sha256": SHA,
+        "worst_case_usd": "0.08",
+        "provenance": "live",
+    },
+    budget.ModelAdmission: {"decision": ADMIT_DECISION, "reservation": RESERVATION},
+    # events added by the review (S8, S9)
+    events.LlmResponseData: {
+        "role": "fixer",
+        "model": "claude-sonnet-5-5",
+        "attempt": 1,
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 1000, "output_tokens": 200},
+        "usd": "0.004",
+        "provenance": "live",
+    },
+    events.RetryScheduledData: {
+        "role": "fixer",
+        "model": "claude-sonnet-5-5",
+        "attempt": 1,
+        "error_class": "transient",
+        "http_status": 529,
+        "delay_seconds": 1.0,
+    },
+    events.BudgetUpdateData: {
+        "reservation_id": "e" * 32,
+        "settled_usd": "0.004",
+        "run_settled_usd": "0.10",
+        "day_settled_usd": "1.20",
+    },
+    events.BudgetExceededData: {"refusal": "run_usd", "requested_usd": "0.08"},
+    events.TaintSetData: {"fact": "hunk_withheld", "action": "git_history", "path": ".env"},
+    events.BlobWriteResult: {"status": "persisted", "sha256": SHA},
+    # tools added by the review (B3)
+    tools.RunContext: RUN_CONTEXT,
+    tools.WriteRequest: {
+        "run_id": RUN_ID,
+        "action": "edit_source",
+        "path": "src/booking.py",
+        "new_content_sha256": SHA,
+        "pre_image_sha256": "f" * 64,
+    },
+    forge.EvidenceSummary: {"kind": "suite_passed", "status": "passed", "diff_hash": TREE},
     # seams and registry
     seams.Trigger: {},
     seams.RunHandle: {

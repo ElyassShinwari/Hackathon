@@ -21,7 +21,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from sentinel.domain.common import ContractModel, Provenance, Usd
 from sentinel.domain.grammars import Ulid
-from sentinel.domain.run import CancellationToken
+from sentinel.domain.run import CancellationToken, RunState
 
 
 class Role(StrEnum):
@@ -84,6 +84,8 @@ class LlmCallRequest(ContractModel):
     """
 
     run_id: Ulid
+    #: The run state, which every gate request for the call carries (B2 of the review).
+    state: RunState
     role: Role
     #: Prompt ID and version, for example `fixer@1` (09 §1 rule 7).
     prompt_id: str = Field(min_length=1, max_length=64)

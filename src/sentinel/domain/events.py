@@ -14,6 +14,8 @@ from typing import Literal, Protocol, Self
 
 from pydantic import Field, JsonValue, model_validator
 
+from sentinel.domain.actions import GatedAction
+from sentinel.domain.budget import BudgetRefusal
 from sentinel.domain.common import (
     EVENT_SCHEMA_VERSION,
     Actor,
@@ -24,7 +26,8 @@ from sentinel.domain.common import (
     UtcDatetime,
 )
 from sentinel.domain.evidence import Evidence, LedgerEntry
-from sentinel.domain.grammars import RuleId, Sha256Hex, Token, Ulid
+from sentinel.domain.grammars import PermitId, ProfileName, RuleId, Sha256Hex, Token, Ulid
+from sentinel.domain.llm import ErrorClass, RefusalCategory, StopReason, TokenUsage
 from sentinel.domain.policy import PolicyDecision
 from sentinel.domain.run import (
     BudgetStopCause,
@@ -35,6 +38,8 @@ from sentinel.domain.run import (
     Run,
     RunState,
 )
+from sentinel.domain.sandbox import ContainerScope
+from sentinel.domain.tools import FactKind
 from sentinel.domain.workitem import Flag
 
 
@@ -102,11 +107,11 @@ class RunCreatedData(ContractModel):
     """`run.created`: seq 1 of every run trace (14 L140, L168)."""
 
     work_item_id: Ulid
-    profile: str = Field(min_length=1, max_length=32)
+    profile: ProfileName
     #: The trigger: `operator`/`cli` for `ingest`, `system` with the intake channel for the
     #: daemon (14 L168; L189 N6).
     trigger_actor: Actor
-    trigger_channel: str = Field(min_length=1, max_length=32)
+    trigger_channel: Token
     #: The scripted marker (13 §2 L48; 14 L88). Replay shows PROVENANCE UNKNOWN without it.
     provenance: Provenance
     #: Truncated HMAC of a fixed label under the audit key, so a trace written under another
@@ -124,7 +129,7 @@ class ToolRequestedData(ContractModel):
     """`tool.requested`, written before any check so blocked calls appear (04 §4.1 step 1)."""
 
     requester: Requester
-    action: str = Field(min_length=1, max_length=64)
+    action: GatedAction
     #: Redacted arguments (13 §2 L20, L64).
     arguments: dict[str, JsonValue]
     tool_use_id: str | None = Field(default=None, max_length=128)
@@ -142,6 +147,8 @@ class LlmRequestData(ContractModel):
     reservation_usd: Usd
     #: Exact (redacted) input, stored as a blob and referenced by hash (04 §9; 14 L186).
     input_blob: Sha256Hex | None = None
+    #: Live or scripted (05 §1 rule 3; 13 §4 P2-04 item 6: scripted events are labelled).
+    provenance: Provenance
 
 
 class LlmAttemptData(ContractModel):
@@ -153,11 +160,68 @@ class LlmAttemptData(ContractModel):
     attempt: int = Field(ge=1)
     fallback: bool
     outcome: Literal["ok", "error", "refusal", "cancelled", "timeout"]
-    error_class: str | None = Field(default=None, max_length=32)
+    error_class: ErrorClass | None = None
     http_status: int | None = None
     request_id: str | None = Field(default=None, max_length=128)
     usd: Usd
     settled_at_reservation: bool
+    provenance: Provenance
+
+
+class LlmResponseData(ContractModel):
+    """`llm.response` (13 §4 P2-04 item 6): stop reason, refusal category, every usage field,
+    USD and `request_id`; the exact (redacted) output as a blob (04 §9)."""
+
+    role: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=64)
+    attempt: int = Field(ge=1)
+    stop_reason: StopReason
+    refusal_category: RefusalCategory | None = None
+    usage: TokenUsage
+    usd: Usd
+    request_id: str | None = Field(default=None, max_length=128)
+    output_blob: Sha256Hex | None = None
+    provenance: Provenance
+
+
+class RetryScheduledData(ContractModel):
+    """`retry.scheduled` (13 §4 P2-04 item 6): class, status, `error.type`, `error_code`,
+    `request_id` and delay."""
+
+    role: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=64)
+    attempt: int = Field(ge=1)
+    error_class: ErrorClass
+    http_status: int | None = None
+    error_type: str | None = Field(default=None, max_length=64)
+    error_code: str | None = Field(default=None, max_length=64)
+    request_id: str | None = Field(default=None, max_length=128)
+    delay_seconds: float = Field(ge=0)
+
+
+class BudgetUpdateData(ContractModel):
+    """`budget.update`, written on settling (13 §4 P2-04 item 6; L36)."""
+
+    reservation_id: PermitId
+    settled_usd: Usd
+    run_settled_usd: Usd
+    day_settled_usd: Usd
+
+
+class BudgetExceededData(ContractModel):
+    """`budget.exceeded`, written on a refused reservation (13 §4 P2-04 item 6)."""
+
+    refusal: BudgetRefusal
+    requested_usd: Usd
+    detail: str = Field(default="", max_length=300)
+
+
+class TaintSetData(ContractModel):
+    """`taint.set`: the exposure that set POL-15 taint (04 §4.5 (c); REG TA; 14 L160)."""
+
+    fact: Literal[FactKind.REGISTERED_SECRET, FactKind.PROVIDER_TOKEN, FactKind.HUNK_WITHHELD]
+    action: GatedAction
+    path: str | None = Field(default=None, max_length=1024)
 
 
 class ToolStartedData(ContractModel):
@@ -202,6 +266,8 @@ class KillRequestedData(ContractModel):
     channel: KillChannel
     scope: KillScope
     run_id: Ulid | None = None
+    #: The container sweep of `stop`: instance or all_instances (14 L139, L183).
+    containers: ContainerScope | None = None
     actor: Actor
     reason: str = Field(max_length=500)
     #: When the request was made (STOP-file creation or the `stop` call), for latency.
@@ -292,6 +358,11 @@ EVENT_PAYLOADS: dict[EventType, type[ContractModel]] = {
     EventType.TOOL_REQUESTED: ToolRequestedData,
     EventType.LLM_REQUEST: LlmRequestData,
     EventType.LLM_ATTEMPT: LlmAttemptData,
+    EventType.LLM_RESPONSE: LlmResponseData,
+    EventType.RETRY_SCHEDULED: RetryScheduledData,
+    EventType.BUDGET_UPDATE: BudgetUpdateData,
+    EventType.BUDGET_EXCEEDED: BudgetExceededData,
+    EventType.TAINT_SET: TaintSetData,
     EventType.POLICY_DECISION: PolicyDecision,
     EventType.TOOL_STARTED: ToolStartedData,
     EventType.TOOL_FINISHED: ToolResultData,
@@ -441,6 +512,21 @@ class WriteResult(ContractModel):
         return self.status is WriteStatus.PERSISTED
 
 
+class BlobWriteResult(ContractModel):
+    """Whether a blob was stored; `sha256` names the redacted bytes actually stored (S8)."""
+
+    status: WriteStatus
+    sha256: Sha256Hex | None = None
+    error_class: Token | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        persisted = self.status is WriteStatus.PERSISTED
+        if persisted != (self.sha256 is not None) or persisted == (self.error_class is not None):
+            raise ValueError("a stored blob reports its hash; a failed one an error class")
+        return self
+
+
 class EventSink(Protocol):
     """The one write path (03 §1 item 5; J-12), built by P2-03.
 
@@ -452,6 +538,11 @@ class EventSink(Protocol):
     """
 
     def write(self, draft: EventDraft) -> WriteResult: ...
+
+    def put_blob(self, data: bytes) -> BlobWriteResult:
+        """Redact, then store under the SHA-256 of the redacted bytes; written before the event
+        that references it (brief B item 4; 04 §9). Never raises for a write failure."""
+        ...
 
     def head(self, scope: EventScope, run_id: str | None = None) -> TraceHead: ...
 

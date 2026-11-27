@@ -117,8 +117,9 @@ def test_create_run_has_the_test_only_model_adapter_seam() -> None:
 
 def test_stop_request_signature() -> None:
     params = inspect.signature(seams.StopRequest.__call__).parameters
-    assert list(params) == ["self", "reason", "actor", "scope"]
+    assert list(params) == ["self", "reason", "actor", "scope", "settings"]
     assert params["scope"].default is sandbox.ContainerScope.INSTANCE
+    assert params["settings"].kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_domain_imports_no_implementation_package() -> None:

@@ -18,25 +18,22 @@ from typing import Any, Literal, Protocol, Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from sentinel.domain.actions import WRITE_ACTIONS, ToolName
 from sentinel.domain.common import ContractModel
 from sentinel.domain.evidence import FailureSignature
-from sentinel.domain.grammars import GitHistoryRevision, GitObjectId, NodeId, RuleId, Sha256Hex
+from sentinel.domain.grammars import (
+    GitHistoryRevision,
+    GitObjectId,
+    NodeId,
+    RepoId,
+    RuleId,
+    Sha256Hex,
+    Ulid,
+)
 from sentinel.domain.policy import Permit
 from sentinel.domain.run import CancellationToken, RunState
+from sentinel.domain.sandbox import RunKind, SandboxAction, SandboxRunRequest, WorktreeHandle
 from sentinel.domain.triage import MissingInformation
-
-
-class ToolName(StrEnum):
-    READ_WORK_ITEM = "read_work_item"
-    REPO_LIST = "repo_list"
-    REPO_READ = "repo_read"
-    REPO_SEARCH = "repo_search"
-    GIT_HISTORY = "git_history"
-    WRITE_NEW_TEST = "write_new_test"
-    EDIT_SOURCE = "edit_source"
-    RUN_TESTS = "run_tests"
-    FINISH_STATE = "finish_state"
-
 
 #: POL-01 state allowlists (03 §6). TRIAGING, VERIFYING, PROPOSING and REPORTING offer no tools.
 STATE_TOOLS: dict[RunState, frozenset[ToolName]] = {
@@ -239,6 +236,14 @@ class SuspectedLocation(ContractModel):
         return self
 
 
+def _model_path(value: str, name: str) -> str:
+    # 04 §4.4: a model argument never starts with `-`; paths are one line and capped.
+    _cap(_one_line(value, name), 1024, name)
+    if value.startswith("-"):
+        raise ValueError(f"{name} never starts with '-' (04 §4.4)")
+    return value
+
+
 class FinishReproducingInput(ContractModel):
     """`finish_state` in REPRODUCING (09 §5). Code checks every claim (J-03)."""
 
@@ -254,6 +259,10 @@ class FinishReproducingInput(ContractModel):
     @model_validator(mode="after")
     def _shape(self) -> Self:
         _cap(self.evidence, 300, "evidence")
+        if self.test_file is not None:
+            _model_path(self.test_file, "test_file")
+        if len(self.missing_information) > 9:
+            raise ValueError("missing_information: at most the 9 enum values")
         if len(self.suspected_location) > 5:
             raise ValueError("suspected_location: at most 5")
         if len(self.actions_summary) > 8 or any(len(a) > 120 for a in self.actions_summary):
@@ -291,6 +300,10 @@ class FinishFixingInput(ContractModel):
         _cap(self.root_cause, 400, "root_cause")
         _cap(self.change_summary, 400, "change_summary")
         _cap(self.risk_notes, 300, "risk_notes")
+        for path in self.files_changed:
+            _model_path(path, "files_changed entry")
+        if len(self.files_changed) > 20 or len(self.tests_run) > 50:
+            raise ValueError("files_changed: at most 20; tests_run: at most 50")
         if len(self.approaches_tried) > 5 or any(len(a) > 120 for a in self.approaches_tried):
             raise ValueError("approaches_tried: at most 5 entries of at most 120 characters")
         if (self.outcome == "escalate") != (self.escalate_reason is not None):
@@ -426,6 +439,77 @@ class PreparedWrite(ContractModel):
     pre_image_sha256: Sha256Hex | None
 
 
+class RunContext(ContractModel):
+    """The run facts every tool and Workspace call needs (B3 of the P2-02 review; brief A: the
+    tools need the WorktreeHandle). Built by the orchestrator; the gate passes it through."""
+
+    run_id: Ulid
+    repo_id: RepoId
+    state: RunState
+    #: None before the worktree is prepared.
+    worktree: WorktreeHandle | None
+
+    @model_validator(mode="after")
+    def _same_run(self) -> Self:
+        if self.worktree is not None and (
+            self.worktree.run_id != self.run_id or self.worktree.repo_id != self.repo_id
+        ):
+            raise ValueError("the worktree belongs to another run or repository")
+        return self
+
+
+class WriteRequest(ContractModel):
+    """The typed request a write permit is bound to (13 §2 L19; 14 L157): built from the
+    `PreparedWrite` of gate step 5, hashed for `args_hash`."""
+
+    run_id: Ulid
+    action: ToolName
+    path: str = Field(min_length=1, max_length=1024)
+    new_content_sha256: Sha256Hex
+    pre_image_sha256: Sha256Hex | None
+
+    @model_validator(mode="after")
+    def _write_action(self) -> Self:
+        if self.action not in WRITE_ACTIONS:
+            raise ValueError("only write_new_test and edit_source write")
+        return self
+
+
+def permit_request_for_tool(
+    ctx: RunContext, tool: ToolName, args: ContractModel, prepared: PreparedWrite | None = None
+) -> ContractModel | None:
+    """The canonical typed request a tool's permit is bound to (14 L157). Pure: no I/O.
+
+    - `run_tests`: the SandboxRunRequest the sandbox will receive (targeted tests, the run's
+      worktree, the node IDs), built before the gate request (brief A, P2-06b item 6).
+    - `write_new_test`, `edit_source`: the WriteRequest from gate step 5's PreparedWrite.
+    - every other tool: None (no permit).
+    The gate (issuer), the tool (verifier) and the sandbox (consumer) all use this one builder,
+    so the hashes agree byte for byte.
+    """
+    if tool is ToolName.RUN_TESTS:
+        if not isinstance(args, RunTestsInput) or ctx.worktree is None:
+            raise ValueError("run_tests needs its input and a prepared worktree")
+        return SandboxRunRequest(
+            run_id=ctx.run_id,
+            action=SandboxAction.RUN_TESTS,
+            kind=RunKind.TARGETED_TESTS,
+            worktree=ctx.worktree,
+            node_ids=args.node_ids,
+        )
+    if tool in WRITE_ACTIONS:
+        if prepared is None:
+            raise ValueError("a write permit is built from the prepared content (L159)")
+        return WriteRequest(
+            run_id=ctx.run_id,
+            action=tool,
+            path=prepared.path,
+            new_content_sha256=prepared.new_content_sha256,
+            pre_image_sha256=prepared.pre_image_sha256,
+        )
+    return None
+
+
 class Tool(Protocol):
     """A model tool (13 §4 P2-02 Tool row). P2-06b builds the repo tools; `read_work_item` is
     P2-06a's (L22); `finish_state` is P2-08's (L54).
@@ -439,13 +523,19 @@ class Tool(Protocol):
         """The strict input schema for this state (TOOL_INPUTS)."""
         ...
 
-    def prepare(self, run_id: str, args: ContractModel) -> PreparedWrite:
+    def prepare(self, ctx: RunContext, args: ContractModel) -> PreparedWrite:
         """Write tools only: build the would-be file at gate step 5 (14 L159)."""
+        ...
+
+    def permit_request(
+        self, ctx: RunContext, args: ContractModel, prepared: PreparedWrite | None
+    ) -> ContractModel | None:
+        """Pure: returns `permit_request_for_tool(ctx, self.name, args, prepared)`."""
         ...
 
     def execute(
         self,
-        run_id: str,
+        ctx: RunContext,
         args: ContractModel,
         *,
         permit: Permit | None,
@@ -473,10 +563,14 @@ class WorkspaceDiff(ContractModel):
 class Workspace(Protocol):
     """Host-git reads of the run's worktree through `sentinel.hostgit` (POL-22). Both are
     code-started reads: gated (logged; kill and budget steps), no permit (L53, L182). P2-06b
-    implements them."""
+    implements them; long loops check the token."""
 
-    def diff(self, run_id: str, named_paths: tuple[str, ...]) -> WorkspaceDiff: ...
+    def diff(
+        self, ctx: RunContext, named_paths: tuple[str, ...], *, cancel: CancellationToken
+    ) -> WorkspaceDiff: ...
 
-    def read_file_at_tree(self, run_id: str, tree_id: str, path: str) -> bytes:
+    def read_file_at_tree(
+        self, ctx: RunContext, tree_id: str, path: str, *, cancel: CancellationToken
+    ) -> bytes:
         """The exact bytes of one path at a tree id; writes nothing (L182)."""
         ...

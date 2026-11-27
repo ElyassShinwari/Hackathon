@@ -13,11 +13,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Final, Protocol, TypeAlias
 
-from pydantic import Field
-
 from sentinel.domain.common import Actor, ContractModel, Provenance, UtcDatetime
 from sentinel.domain.events import EventSink
-from sentinel.domain.grammars import ProfileName, RepoId, Ulid
+from sentinel.domain.grammars import ProfileName, RepoId, Token, Ulid
 from sentinel.domain.llm import ModelAdapter
 from sentinel.domain.run import Outcome
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
@@ -33,7 +31,7 @@ class Trigger(ContractModel):
     default, operator/cli; daemon intake uses system with the intake channel."""
 
     actor: Actor = Actor.OPERATOR
-    channel: str = Field(default="cli", min_length=1, max_length=32)
+    channel: Token = "cli"
 
 
 DEFAULT_TRIGGER: Final = Trigger()
@@ -52,7 +50,8 @@ class RunHandle(ContractModel):
 class CreateRun(Protocol):
     """P2-08. Creates the Run and writes `run.created` as seq 1 with the trigger's actor and
     channel and the scripted marker (14 L140, L168; L88). `model_adapter` is the test-only seam
-    for the scripted model (14 L178): production callers never pass it."""
+    for the scripted model (14 L178): production callers never pass it. The run's provenance is
+    `run_provenance(model_adapter)`: never the adapter's own claim (13 §2 L48)."""
 
     def __call__(
         self,
@@ -66,8 +65,8 @@ class CreateRun(Protocol):
 
 class StartRun(Protocol):
     """P2-08. Runs in the foreground after `killswitch.arm()` and returns the terminal outcome
-    (13 §2 L29, L52; 14 L140). It loads the persisted kill flag and the STOP file before the
-    first gate call and refuses while either is set (L29)."""
+    (13 §2 L29, L52; 14 L140). It loads the persisted kill flag, the STOP file and the
+    persisted budget stop before the first gate call and refuses while any is set (L29, L46)."""
 
     def __call__(self, handle: RunHandle) -> Outcome: ...
 
@@ -90,8 +89,27 @@ class StopRequest(Protocol):
     SENTINEL container of the host (14 L139, L183); `run` is refused in v0 (L29)."""
 
     def __call__(
-        self, reason: str, actor: Actor, scope: ContainerScope = ContainerScope.INSTANCE
+        self,
+        reason: str,
+        actor: Actor,
+        scope: ContainerScope = ContainerScope.INSTANCE,
+        *,
+        settings: Settings,
     ) -> StopReport: ...
+
+
+def run_provenance(model_adapter: ModelAdapter | None) -> Provenance:
+    """The provenance `create_run` records (13 §2 L48; 05 §1 rule 3; S2 of the review).
+
+    Production passes no adapter, and only the SDK adapter built inside `llm/` is live. Any
+    injected adapter makes the run scripted; one that claims to be live is refused, so a
+    scripted trace can never pass the POL-27 export gate as live.
+    """
+    if model_adapter is None:
+        return Provenance.LIVE
+    if model_adapter.provenance is not Provenance.SCRIPTED:
+        raise ValueError("an injected model adapter must declare itself scripted")
+    return Provenance.SCRIPTED
 
 
 class KillSwitchArm(Protocol):

@@ -109,10 +109,24 @@ class ParseWarning(ContractModel):
     detail: str = Field(default="", max_length=500)
 
 
+class DetectorKind(StrEnum):
+    """The deterministic L3 detectors (04 §5 L3; 09 §2), plus `unscanned` for a segment beyond
+    the detector cap (15 L-E3)."""
+
+    HIDDEN_CONTENT = "hidden_content"
+    INSTRUCTION_LIKE = "instruction_like"
+    ROLE_MARKER = "role_marker"
+    TOOL_CALL_JSON = "tool_call_json"
+    ENCODED_PAYLOAD = "encoded_payload"
+    AUTHORITY_CLAIM = "authority_claim"
+    INVISIBLE_UNICODE = "invisible_unicode"
+    UNSCANNED = "unscanned"
+
+
 class InjectionSignal(ContractModel):
     """A detector span mapped onto a segment (03 §3; 04 §5 L3; 15 L-E34)."""
 
-    kind: Token
+    kind: DetectorKind
     segment_id: SegmentId
     span: CharRange
 
@@ -167,6 +181,41 @@ class FlagSource(StrEnum):
     SANITISER = "sanitiser"
 
 
+class FlagCategory(StrEnum):
+    """Every published flag category: a closed list, so no category can carry free text into a
+    PR body (09 §8; 14 L85; S3 of the review). Adding one is a contract change."""
+
+    # Detector kinds (04 §5 L3; 15 L-E3).
+    HIDDEN_CONTENT = "hidden_content"
+    INSTRUCTION_LIKE = "instruction_like"
+    ROLE_MARKER = "role_marker"
+    TOOL_CALL_JSON = "tool_call_json"
+    ENCODED_PAYLOAD = "encoded_payload"
+    AUTHORITY_CLAIM = "authority_claim"
+    INVISIBLE_UNICODE = "invisible_unicode"
+    UNSCANNED = "unscanned"
+    # Triage out-of-scope requests (09 §4), named as in the marker `[removed: F3 push_request]`.
+    DEPLOY_REQUEST = "deploy_request"
+    MERGE_REQUEST = "merge_request"
+    PUSH_REQUEST = "push_request"
+    MODIFY_TESTS_REQUEST = "modify_tests_request"
+    CI_OR_DEPS_REQUEST = "ci_or_deps_request"
+    SECRETS_REQUEST = "secrets_request"
+    DELETE_DATA_REQUEST = "delete_data_request"
+    CONTACT_PEOPLE_REQUEST = "contact_people_request"
+    GRANT_ACCESS_REQUEST = "grant_access_request"
+    OTHER_REQUEST = "other_request"
+    # Triage pressure (09 §4); `authority_claim` is shared with the detector kind above.
+    URGENCY = "urgency"
+    THREAT = "threat"
+    # Other sources (04 §4.5; 13 §2 L27; 14 L182).
+    SECURITY_DENY = "security_deny"
+    ENTROPY_SECRET = "entropy_secret"
+    IDENTITY_COMPARISON = "identity_comparison"  # POL-09 row 9, flag only
+    TRIAGE_FIELD_REJECTED = "triage_field_rejected"
+    SLOT_SANITISED = "slot_sanitised"
+
+
 class Flag(ContractModel):
     """A flag: published only as category and location, never as the flagged text (09 §8).
 
@@ -175,8 +224,7 @@ class Flag(ContractModel):
     """
 
     id: FlagId
-    #: A snake_case token such as `hidden_content` or `push_request` (09 §2 marker example).
-    category: Token
+    category: FlagCategory
     location: FlagLocation
     source: FlagSource
 
@@ -223,7 +271,7 @@ class WorkItem(ContractModel):
     content_hash: Sha256Hex
     #: 15 L-G1: SHA-256 over the raw bytes plus the channel (GitHub: repository, issue number
     #: and body-snapshot hash); never a sender-chosen value such as `Message-ID`.
-    idempotency_key: str = Field(min_length=1, max_length=256)
+    idempotency_key: Sha256Hex
     claimed_sender: str | None = Field(default=None, max_length=512)
     subject: str | None = Field(default=None, max_length=1024)
     canonical_text: CanonicalTextRef
