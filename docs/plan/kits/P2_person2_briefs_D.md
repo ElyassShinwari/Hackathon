@@ -4,7 +4,7 @@ Draft briefs D for Person 2's Phase 2 tasks (P2-07, P2-20) — planning text, no
 
 > **Status.** Planning text only. Nothing here is built, run or measured. A brief is a draft until the lead folds it into 13 §4. Source tags are those of 13 §1: 00–12 = `docs/plan/` files; REG = `docs/reviews/P1-07_resolutions.md`; HO = `HANDOFF_RUTHLER.md`; CL = `CLAUDE.md`; Ln = a lead decision in 13 §2. "Shared rules" = 13 §4 "Shared rules for every brief below", not repeated here.
 >
-> **Patched** on 2026-11-27 to 14 §1–§2 (L69–L183) and the K2 review (`docs/reviews/P2K14_review_B_D.md`). The decisions are written into the items; where this file and 14 §2 differ, 14 §2 wins (L149).
+> **Patched** on 2026-11-27 to 14 §1–§2 and the K2 review (`docs/reviews/P2K14_review_B_D.md`). The decisions are written into the items, and the briefs cite all of 14 §1–§2, never a closed range (L189); where this file and 14 §2 differ, 14 §2 wins (L149).
 >
 > **Dispatch and owners.** P2-07 is run by Person 1's session (D18; L69) at T+0.5, after P2-01 is on `main` (13 §3c; merge order L147: after P2-09, before P2-05), on branch `p1/P2-07`, claimed on the board and pushed before the agent starts (L70). Its commits and PR say "D18", and Person 1's session fixes the review findings. P2-20 is Ruthler's session (A3; L69), branch `p2/P2-20`, started after P2-07 is on `main`. Fallback (L72): if `fixtures/heldout/SHA256SUMS` is not on `main` at T+12, Person 1's session runs P2-20 with the same brief and a fresh agent (branch `p1/P2-20`); it never opens the sealed files, the agent's files or its transcript, and the reports say who produced the set. The briefs are written so that either session can run them without further context.
 >
@@ -23,7 +23,7 @@ Draft briefs D for Person 2's Phase 2 tasks (P2-07, P2-20) — planning text, no
    - P2-08 cannot merge without it (L12). P2-20 (held-out S17–S19) writes its bugs against this library. P3-07 adds S02–S16 on top of it. Measurement later needs several independent source copies under separate repo IDs, so runs do not share a worktree or branch (J-15; 05 §7 "Parallel runs").
    - Priority order is safety, then efficiency, then decoration (CL rule 5). The fixture is test input: a wrong fixture silently invalidates every later result, so correctness and determinism come before breadth.
 2. **Read first.**
-   - 14 §1–§2 (L69–L183), in particular L91–L97, L118, L124, L125, L139, L143, L144 and L147; where this brief and 14 §2 differ, 14 §2 wins.
+   - All of 14 §1–§2, in particular L91–L97, L118, L124, L125, L139, L143, L144 and L147; where this brief and 14 §2 differ, 14 §2 wins.
    - CL: Hard rules 1, 2, 3, 5; Engineering conventions (SPDX scope and the `fixtures/` exemption).
    - 10: Header ("Rules that shape every scenario"), "Fixture library", S01 (all fields), and, for the base-suite constraints only, the "Injected bug", "Regression test" and "Fixture notes" lines of S02, S03, S04, S08, S09, S11, S12, S13, S15 and the S05 fixture note. 10 is the corrected version: its "Rules for the bug modules" paragraph and its "Seeding" paragraph are binding here.
    - 13: §1; §2 L1, L2, L4, L5, L12, L15, L25, L26, L34, L51, L66, L68; §3b wave 1; §3c T+0.5 and T+4.5 rows; §4 "Shared rules"; the P2-01 brief (format, items 4–6) and the P2-02 brief (WorkItem: `repo_id`, `channel`; the Workspace and Sandbox rows; the "Additions from 14 §2" line with the `[repos.<repo_id>]` shape).

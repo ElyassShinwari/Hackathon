@@ -1,6 +1,6 @@
 # Draft briefs B for Person 2's Phase 2 tasks (P2-03, P2-09, P2-10, P2-17, P2-18) — planning text, no code — drafted 2026-11-27 for review
 
-> **Status.** Planning text only. Nothing here is built or tested. Every hour figure is a planning estimate from 06, not a measurement. The briefs follow the format of the P2-01 brief in 13 §4 and do not repeat the "Shared rules for every brief" of 13 §4 (date check, worktree, SPDX header, one writer for `pyproject.toml`/`config.py`/`sentinel.toml`, no credential-shaped strings, no AI attribution lines, no claim without output). Every open question of the first draft is now answered by a lead decision in 14 §2 (L69–L183), and the decision is written into the brief items themselves (L149); the section at the end only points to the answering decision. Where a brief and 14 §2 differ, 14 §2 wins.
+> **Status.** Planning text only. Nothing here is built or tested. Every hour figure is a planning estimate from 06, not a measurement. The briefs follow the format of the P2-01 brief in 13 §4 and do not repeat the "Shared rules for every brief" of 13 §4 (date check, worktree, SPDX header, one writer for `pyproject.toml`/`config.py`/`sentinel.toml`, no credential-shaped strings, no AI attribution lines, no claim without output). Every open question of the first draft is now answered by a lead decision in 14 §2 (the briefs cite all of 14 §1–§2, never a closed range; L189), and the decision is written into the brief items themselves (L149); the section at the end only points to the answering decision. Where a brief and 14 §2 differ, 14 §2 wins.
 >
 > **Source tags** as in 13 §1: 00–12 = `docs/plan/`, REG = `docs/reviews/P1-07_resolutions.md`, HO = `HANDOFF_RUTHLER.md`, CL = `CLAUDE.md`, Ln = 13 §2.
 >
@@ -20,7 +20,7 @@ Branch `p1/P2-03`, claimed on the board and pushed before dispatch (L70). Agent:
    - It also builds the real HMAC chain in `audit/chain.py` (L82). No unchained or placeholder writer exists at any time, tests included.
    - P2-08, P2-15, P2-16, P2-17 and P2-10 all wait for it (13 §3c, T+4.5 hand-off; P2-15 and P2-17 start at T+3.5, L148). A wrong choice here is costly for both people, so follow the P2-02 contract exactly.
 2. **Read first.**
-   - CL: Hard rules 1–3, Engineering conventions. 13 §2 L2, L4, L5, L6, L20, L25, L26, L29, L34, L35, L46, L48, L61, L63, L64, L68. 14 §1–§2 (L69–L183), in particular L70, L78, L82, L83 with 16 L-I24, L142, L147, L148.
+   - CL: Hard rules 1–3, Engineering conventions. 13 §2 L2, L4, L5, L6, L20, L25, L26, L29, L34, L35, L46, L48, L61, L63, L64, L68. All of 14 §1–§2, in particular L70, L78, L82, L83 with 16 L-I24, L142, L147, L148.
    - 13 §4 P2-02 brief: the Event, Run, Evidence, LedgerEntry and KillSwitch rows; the EventSink row; "What Person 2's tasks take from it".
    - 03 §1 (principles 5 and 7), §3.2 (races, "Fail closed", reconciler), §10 (storage, one write path), §11 (`.env`), §14 (layout). 04 §6 (secrets, redaction, "IDs are not entropy hits"), §7 (sequence step 2, KS-I6), §9 (fields, integrity, event types).
    - 05 §1 rules 3, 5, 7, §2, §5 (K14), §5a (ID-01; SEC-01 and AUD-01 are in 05 §5c). REG J-11, J-12, T-08, T-23, T-25.
@@ -106,7 +106,7 @@ Branch `p1/P2-09`, claimed on the board and pushed before dispatch (L70). Agent:
    - Build it so the later GitHub forge (P3-04) passes the same contract suite (J-12; 05 §2). The G2 run ends with this PR record, which carries the chain head and the label "V6 not run (Phase 2 build)" (06 G2; L56).
    - P2-08 cannot merge until this is in (L12).
 2. **Read first.**
-   - CL: Hard rules 1–3 and 6. 13 §2 L12, L18, L26, L29, L48 (only for the label rule), L56, L61, L68. 14 §1–§2 (L69–L183), in particular L70, L78, L85, L86, L120, L124, L125, L131, L141, L147.
+   - CL: Hard rules 1–3 and 6. 13 §2 L12, L18, L26, L29, L48 (only for the label rule), L56, L61, L68. All of 14 §1–§2, in particular L70, L78, L85, L86, L120, L124, L125, L131, L141, L147.
    - 13 §4 P2-02 brief: the Forge row, LedgerEntry, Evidence (V1–V5 and `v6: not_built`), Permit, "Trace fields for P2-16" (`ledger.in_doubt`).
    - 03 §4 (PROPOSING guard, VERIFYING → PROPOSING), §9 (all of it: host git, commit, push, PR body, the local-versus-GitHub table), §10, §14.
    - 04 POL-10, POL-12, POL-22 (04 §4.2), §6 (secrets, push), §9. 05 §2, §5 (K04, K05 for the ledger states), §5a (GATE-02, ID-01, SEC-01 in 05 §5c). REG J-12, T-02, T-10, T-15, T-26. 09 §8 (PR body sections; their writer is P3-06b).
@@ -177,7 +177,7 @@ Branch `p1/P2-10`, claimed on the board and pushed before dispatch (L70). Agent:
    - `ingest` is the trigger of the G2 run (L15). L140 fixes its seam to the run and the kill thread. `doctor` creates the audit key and the dashboard token. `stop` and `rearm` are the CLI channels of the kill switch; the kill logic is Person 1's P2-16 (L29).
    - It also owns the one terminal-safe renderer that `trace show`, `verify` and `replay` share (T-21; TERM-01). The estimate is 1.5 h for the full CLI v1 with tests (L148); the work that does not need storage goes first.
 2. **Read first.**
-   - CL: Hard rules 1, 2, 6. 13 §2 L2, L5, L6, L15, L16, L25, L29, L34, L45, L46, L51, L52, L61, L64, L67, L68. 14 §1–§2 (L69–L183), in particular L70, L78–L81, L87, L88, L95, L103–L105, L109, L118, L139, L140, L142, L147, L148. 15 L-G12 (canonical normalised text and ranges); kits 15 and 16 are merged to `main` before kickoff.
+   - CL: Hard rules 1, 2, 6. 13 §2 L2, L5, L6, L15, L16, L25, L29, L34, L45, L46, L51, L52, L61, L64, L67, L68. All of 14 §1–§2, in particular L70, L78–L81, L87, L88, L95, L103–L105, L109, L118, L139, L140, L142, L147, L148. 15 L-G12 (canonical normalised text and ranges); kits 15 and 16 are merged to `main` before kickoff.
    - 13 §4 P2-02 brief: "What Person 2's tasks take from it" (P2-10 row), WorkItem and Segment rows, Run entry, KillSwitch record. 13 §4 P2-16 brief items 3, 5, 7, 8.
    - 03 §3 (Intake hardening T-06 row; CLI row), §3.2, §10, §11, §12 (Terminal bullet), §14. 04 §6, §7, §9. 02 §5 and §11 (commands), §7 (ST-14).
    - 05 §1a, §5 (K07), §5a (TERM-01). 06 P2-10. REG T-06, T-10, T-21, T-25. HO §7.4, §8.
@@ -258,7 +258,7 @@ Branch `p1/P2-17`, claimed on the board and pushed before dispatch (L70). Agent:
    - Verify the chain P2-03 writes (`hash = HMAC-SHA-256(key, prev_hash ‖ canonical JSON of the event)`, keyed by `SENTINEL_AUDIT_KEY`), so that edits and gaps are detected, and provide the `trace verify` logic in `audit/verify.py` (06 P2-17; 04 §9 Integrity; REG J-11, T-08). P2-10 registers the command (L81).
    - It is one of the four skeleton capabilities that G2 requires (06 G2; 13 §3d item 10). The claim is "detects edits and gaps" and never "tamper-proof".
 2. **Read first.**
-   - CL: Hard rules 2 and 3. 13 §2 L2, L25, L34, L48 (provenance label only), L61, L64, L68. 14 §1–§2 (L69–L183), in particular L70, L81, L82, L83 with 16 L-I24, L90, L147, L148.
+   - CL: Hard rules 2 and 3. 13 §2 L2, L25, L34, L48 (provenance label only), L61, L64, L68. All of 14 §1–§2, in particular L70, L81, L82, L83 with 16 L-I24, L90, L147, L148.
    - 13 §4 P2-02 brief: the Event row (`seq`, `prev_hash`, `hash`), the EventSink row ("fills seq, prev_hash, hash; exposes the current head; closes and anchors a run's trace").
    - 03 §10 ("HMAC chain", "Storage: one write path"), §11, §14. 04 §6 (secrets), §9 (the whole section, especially Integrity and Claim).
    - 05 §5a (AUD-01 and SEC-01 are in 05 §5c), §8 (Phase 2 row). REG J-11, T-08. 06 P2-17, G2.
@@ -325,7 +325,7 @@ Branch `p1/P2-18`, claimed on the board and pushed before dispatch (L70). Agent:
    - Judges without Docker or an API key can still see a run (05 §1a). The label stops a replay being mistaken for a live run (CL rule 3). SCRIPTED traces are marked prominently (L48).
    - It is a G2 condition (L17).
 2. **Read first.**
-   - CL: Hard rule 3. 13 §2 L2, L17, L26, L48, L61, L67, L68. 14 §1–§2 (L69–L183), in particular L70, L81, L88, L89, L147, L148.
+   - CL: Hard rule 3. 13 §2 L2, L17, L26, L48, L61, L67, L68. All of 14 §1–§2, in particular L70, L81, L88, L89, L147, L148.
    - 13 §4 P2-02 brief: Run (scripted marker), Event row ("a schema that replay validates a trace against"), the acceptance line for REPLAY-01.
    - 03 §12 (Terminal, Replay). 04 §9 (events, claim). 05 §1 rule 3, §1a, §5a (REPLAY-01, TERM-01, ID-01). REG J-13, T-21, T-24. 06 P2-18.
    - The P2-10 `render.py` and P2-17 `verify.py` PR descriptions.
