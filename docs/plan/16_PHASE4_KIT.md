@@ -2,7 +2,7 @@
 
 > **Planning text only, no code.** Prepared on 2026-11-26/27 (UTC), before kickoff, by Person 1's session, so Phase 4 can be dispatched the moment gate G3 closes. Contract and module names in the briefs come from the planned Phase 2 and 3 briefs and are marked "re-check against the merged code at dispatch". Every latency is a target until measured, per backend. Nothing here is built or tested.
 
-**Authority** as in 13 §1, 14 and 15: D1–D18, the P1-07 register §1 and §7a, the lead decisions in 13 (L1–L68), 14 (L69–L139) and 15, then the decisions below. Where a brief and §2 differ, §2 wins. **Owners** are set on the board (`NOTE_FOR_RUTHLER.md`, D18) at the Phase 4 start.
+**Authority** as in 13 §1, 14 and 15: D1–D18, the P1-07 register §1 and §7a, the lead decisions in 13 (L1–L68), 14 (L69–L188) and 15, then the decisions below. Where a brief and §2 differ, §2 wins. **Owners** are set on the board (`NOTE_FOR_RUTHLER.md`, D18) at the Phase 4 start.
 
 ## 1. Briefs
 
@@ -131,3 +131,9 @@ Three high, twenty-six medium, nine low (P4B-F1…F38). Sound: audit wording, th
 | L-J24 | The P4-08 analyst never reads raw pack text, segment text or model-input blobs (14 L167's rule extended to Phase 4): it works from a script-made summary of structured fields only (event types, outcomes, rule IDs, flags by category and location, counts, parse warnings, decisions). Anything that needs the content goes to a human. |
 | L-J25 | The export allowlist (L-J20) also holds `results/` for Phase 5's per-run data (17 L-L7, L-L23). |
 | L-J26 | Confirmed readings: host-level records used by tests (the `--all-instances` STOP file, the host-wide day total of 14 L181) live in a cache directory the test owns; an open finding on the export gate keeps PR 2's artefacts in quarantine; the new "kill during the local push" case is registered in 05 as K15 at merge. |
+
+## 6. Points left by the patch of brief I (lead decisions)
+
+| ID | Decision |
+|---|---|
+| L-I55 | `rearm` and `start_run` refuse while **either** STOP file exists (the data directory's or the host-level one of L-I28), as L29 says for the STOP file. K04–K09 and the pending-call tests stay in P4-02a; P4-02b holds only the drill, the K03 harness and the latency table. P4-06 depends on P4-02a and P4-05; P4-07 depends on P4-02a (the drill joins its scope if P4-02b has landed). The plan-file corrections of L-I3 (03 §11) and L-J1 (03 §14, 05 §6, 06 P4-08) are already on `p1/P3-kit`. |
