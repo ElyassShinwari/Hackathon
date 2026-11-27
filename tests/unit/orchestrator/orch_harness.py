@@ -561,6 +561,7 @@ class Harness:
     kill_flag: KillFlag
     orch: Orchestrator
     config: OrchestratorConfig
+    secret: str = ""
     tool_results: dict[ToolName, ToolResult] = field(default_factory=dict)
     run_tests_facts: list[ToolFact] = field(default_factory=list)
     models: list[ScriptedModel] = field(default_factory=list)
@@ -692,6 +693,6 @@ def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float
     h = Harness(tmp=tmp, settings=settings, writer=writer, store=store, issuer=issuer, repo=repo,
                 workspace=workspace, sandbox=sandbox, forge=forge, table=table, gate=gate,
                 ledger=ledger, write_policy=write_policy, redactor=redactor, kill_flag=flag,
-                orch=orch, config=config)
+                orch=orch, config=config, secret=secret)
     holder["h"] = h
     return h
