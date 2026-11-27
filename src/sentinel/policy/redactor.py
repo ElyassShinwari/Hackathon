@@ -79,6 +79,8 @@ MAX_INPUT_CHARS: Final = 1_048_576
 #: escaped forms) over 1 Mi characters took about 100 ms, inside the kill path's 200 ms.
 MAX_VALUES: Final = 64
 MAX_VALUE_CHARS: Final = 16_384
+#: At most this many needles (values, their lines and their escaped forms).
+MAX_NEEDLES: Final = 512
 
 #: Characters dropped before the cut when the input is over the cap (at least this, and at
 #: least the longest registered needle), so a secret that crosses the cut is masked whole.
@@ -142,10 +144,31 @@ _PROVIDER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
     )
 )
 
-# Private keys (PEM, OpenSSH, PGP): from the BEGIN line to the matching END line, or to the end
-# of the input when the END line is missing (fail closed). Found procedurally (`_pem_spans`).
+# Private keys (PEM, OpenSSH, PGP), wherever the text was cut before it got here (R2-09: a
+# `repo_read` page, a sandbox head or tail, a diff hunk). Found procedurally (`_pem_spans`):
+# - BEGIN line to the next END line;
+# - BEGIN line with no END after it: to the end of the input;
+# - END line with no BEGIN before it: from the start of the input (or the end of the previous
+#   block) to that END line;
+# - armour-free body lines (`_PEM_BODY`): a line holding only 64 or 70 base64 characters with
+#   both upper- and lower-case letters (PEM and PGP use 64, OpenSSH 70), so a page that starts
+#   and ends inside a key body is masked too, together with the short last line that follows.
+#   Hex digests, commit IDs, UUIDs and ULIDs never match: they lack one of the two cases or
+#   have another length.
+# Each is the `private_key` provider kind, so the taint fact is reported (REG TA; 04 §4.5).
 _PEM_BEGIN: Final = re.compile(r"-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----", re.ASCII)
 _PEM_END: Final = re.compile(r"-----END[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----", re.ASCII)
+# One body line: optional indentation, an optional diff marker (+ or -) and quote, then exactly
+# 70 or 64 base64 characters, then an optional quote or comma and the line end. Possessive
+# quantifiers (Python 3.11+) and the marker group starting with a non-space keep it linear.
+_PEM_BODY: Final = re.compile(
+    r"^[ \t]*+(?:[+\-][ \t]*+)?[\"']?(?P<b64>[A-Za-z0-9+/]{70}|[A-Za-z0-9+/]{64})[\"']?,?[ \t]*+\r?$",
+    re.ASCII | re.MULTILINE,
+)
+# The short last body line, checked only on the line right after a body line.
+_PEM_LAST: Final = re.compile(
+    r"[ \t]*+(?:[+\-][ \t]*+)?[\"']?[A-Za-z0-9+/]{2,69}={0,2}[\"']?,?[ \t]*+\r?", re.ASCII
+)
 _PRIVATE_KEY_KIND: Final = "private_key"
 
 
@@ -194,8 +217,10 @@ class Redacted:
     facts: RedactionFacts
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class _Needle:
+    """A registered form. No repr: a traceback or debugger dump must never print it (R2-17)."""
+
     text: str
     #: Smallest period of `text` (equal to its length when it does not overlap itself).
     period: int
@@ -215,10 +240,21 @@ def _smallest_period(value: str) -> int:
 
 
 def _variants(value: str) -> set[str]:
-    """The value and the forms it takes inside serialised JSON or a URL."""
-    forms = {value, quote(value, safe="")}
-    for ensure_ascii in (True, False):
-        forms.add(json.dumps(value, ensure_ascii=ensure_ascii)[1:-1])
+    """The value and the forms it takes inside serialised JSON or a URL. A multi-line value also
+    registers each of its lines of at least MIN_VALUE_CHARS, so a page or a head or tail cut at
+    a line break cannot show part of it (R2-09: "any other multi-line secret form")."""
+    parts = {value}
+    if "\n" in value:
+        parts |= {
+            line.rstrip("\r")
+            for line in value.split("\n")
+            if len(line.rstrip("\r")) >= MIN_VALUE_CHARS
+        }
+    forms: set[str] = set()
+    for part in parts:
+        forms |= {part, quote(part, safe="")}
+        for ensure_ascii in (True, False):
+            forms.add(json.dumps(part, ensure_ascii=ensure_ascii)[1:-1])
     return forms
 
 
@@ -263,6 +299,9 @@ class Redactor:
         forms: set[str] = set()
         for value in distinct:
             forms |= _variants(value)
+        if len(forms) > MAX_NEEDLES:
+            # The lines of multi-line values add forms; keep the per-call time bounded.
+            raise ValueError("more than MAX_NEEDLES registered forms")
         self._needles: tuple[_Needle, ...] = tuple(
             _Needle(text, _smallest_period(text))
             for text in sorted(forms, key=lambda t: (-len(t), t))
@@ -398,7 +437,7 @@ class Redactor:
             for match in pattern.finditer(window):
                 spans.append((match.start(), match.end(), kind, False))
                 provider_kinds.add(kind)
-        for start, end in _pem_spans(window):
+        for start, end in (*_pem_spans(window), *_pem_body_spans(window)):
             spans.append((start, end, _PRIVATE_KEY_KIND, False))
             provider_kinds.add(_PRIVATE_KEY_KIND)
 
@@ -421,47 +460,90 @@ class _JsonBudget:
         self.remaining -= amount
 
 
+def _extend_periodic(text: str, value: str, period: int, end: int) -> int:
+    """Extend a copy of `value` that ends at `end` through further copies on its smallest
+    period, with doubling chunks (O(log run) Python steps, linear character work)."""
+    if period >= len(value):
+        return end
+    unit = value[len(value) - period :]
+    chunk = unit
+    while True:
+        if text.startswith(chunk, end):
+            end += len(chunk)
+            if len(chunk) <= 65_536:
+                chunk += chunk
+        elif len(chunk) > len(unit):
+            chunk = chunk[: len(chunk) // 2]
+        else:
+            return end
+
+
 def _find_all(text: str, needle: _Needle) -> Iterable[tuple[int, int]]:
-    """Non-overlapping occurrences, left to right, each extended through any run of further
-    copies that overlap it on its period (so "abababab" inside "ababababab...ab" is masked
-    whole). Linear: `str.find` is linear in CPython 3.10+, and a periodic run is consumed with
-    doubling chunks, so each character is compared a bounded number of times."""
+    """Every occurrence, overlapping ones included, as merged spans (R2-13).
+
+    A copy is extended through further copies on its smallest period; then a copy that starts
+    inside the span and ends past it (an overlap on a longer period) extends it again. Linear:
+    `str.find` is linear in CPython 3.10+; by the Fine-Wilf theorem an off-period overlap moves
+    the end by more than half the value's length, so each search pays for itself."""
     value = needle.text
     size = len(value)
-    pos = 0
-    while True:
-        start = text.find(value, pos)
-        if start < 0:
-            return
+    start = text.find(value)
+    while start >= 0:
         end = start + size
-        if needle.period < size:
-            unit = value[size - needle.period :]
-            chunk = unit
-            while True:
-                if text.startswith(chunk, end):
-                    end += len(chunk)
-                    if len(chunk) <= 65_536:
-                        chunk += chunk
-                elif len(chunk) > len(unit):
-                    chunk = chunk[: len(chunk) // 2]
-                else:
-                    break
+        while True:
+            end = _extend_periodic(text, value, needle.period, end)
+            following = text.find(value, end - size + 1)
+            if 0 <= following < end:
+                end = following + size
+                continue
+            break
         yield start, end
-        pos = end
+        start = following
 
 
 def _pem_spans(text: str) -> Iterable[tuple[int, int]]:
-    """Private-key blocks: BEGIN line to END line; a missing END masks to the end (fail closed).
-    Each character is scanned at most twice, so a flood of BEGIN lines stays linear."""
+    """Private-key spans, fail closed wherever the text was cut (R2-09; see `_PEM_BEGIN`):
+    BEGIN to END; BEGIN to the end of the input; the start of the input (or the end of the
+    previous block) to an END that has no BEGIN before it. The next BEGIN and END matches are
+    kept and searched again only once `pos` passes them, so each scans the input once."""
     pos = 0
-    while True:
-        begin = _PEM_BEGIN.search(text, pos)
-        if begin is None:
-            return
-        end_match = _PEM_END.search(text, begin.end())
-        end = len(text) if end_match is None else end_match.end()
-        yield begin.start(), end
-        pos = end
+    begin = _PEM_BEGIN.search(text)
+    end = _PEM_END.search(text)
+    while begin is not None or end is not None:
+        if begin is not None and (end is None or begin.start() < end.start()):
+            closing = end if end is not None and end.start() >= begin.end() else None
+            if closing is None:
+                closing = _PEM_END.search(text, begin.end())
+            stop = len(text) if closing is None else closing.end()
+            yield begin.start(), stop
+        else:
+            assert end is not None
+            stop = end.end()
+            yield pos, stop
+        pos = stop
+        # Search again 5 characters back: a BEGIN or END may share the closing dashes of the
+        # previous armour line ("...KEY-----BEGIN ..."). Every match is longer than 5
+        # characters, so each step still moves `pos` forward.
+        if begin is not None and begin.start() < pos:
+            begin = _PEM_BEGIN.search(text, max(pos - 5, 0))
+        if end is not None and end.start() < pos:
+            end = _PEM_END.search(text, max(pos - 5, 0))
+
+
+def _pem_body_spans(text: str) -> Iterable[tuple[int, int]]:
+    """Armour-free key body lines (R2-09), each with the short last line that follows a run."""
+    for match in _PEM_BODY.finditer(text):
+        body = match.group("b64")
+        if body.lower() == body or body.upper() == body:
+            continue  # one letter case only: hex digests, words, IDs
+        yield match.start(), match.end()
+        after = match.end() + 1  # skip the newline
+        if after < len(text) and text[after - 1] == "\n":
+            line_end = text.find("\n", after)
+            line_end = len(text) if line_end < 0 else line_end
+            nxt = text[after:line_end]
+            if _PEM_BODY.fullmatch(nxt) is None and _PEM_LAST.fullmatch(nxt) is not None:
+                yield after, line_end
 
 
 def _assemble(

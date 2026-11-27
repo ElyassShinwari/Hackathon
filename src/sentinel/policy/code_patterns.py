@@ -27,6 +27,9 @@ POL-09 is defence in depth; the Docker sandbox (POL-23) holds when a pattern is 
 from __future__ import annotations
 
 import ast
+import codecs
+import io
+import tokenize
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -122,6 +125,8 @@ class _Findings:
     calls: Counter[str] = field(default_factory=Counter)
     #: Line numbers of dynamic imports with a non-literal name.
     dynamic: list[int] = field(default_factory=list)
+    #: Line numbers of uncheckable access to a sensitive module or namespace (R2-11).
+    dynamic_access: list[int] = field(default_factory=list)
     #: First line of each key, for the audit detail.
     lines: dict[str, int] = field(default_factory=dict)
 
@@ -153,20 +158,67 @@ def _literal_name(call: ast.Call) -> str | None:
     return None
 
 
+def _literal_str(node: ast.expr | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _module_class(name: str) -> str:
+    """"os", "builtins" or "sys" for those modules (and their aliases), else the module name."""
+    top = name.split(".", 1)[0]
+    if top in _OS_MODULES:
+        return "os"
+    if top in _BUILTINS_MODULES:
+        return "builtins"
+    return top if top == "sys" else name
+
+
+#: Attributes that hand out a module object: `shutil.os`, `posixpath.os`, `x._os` (R2-11).
+_OS_ATTRS: Final = frozenset({"os", "_os", "posix", "nt"})
+_BUILTINS_ATTRS: Final = frozenset({"builtins", "__builtins__", "_builtins"})
+#: Mapping methods that read one key, treated like a subscript (`sys.modules.get('os')`).
+_KEY_READERS: Final = frozenset({"get", "pop", "setdefault", "__getitem__"})
+#: Row-4 names reachable by a literal attribute name or key (`getattr(os, 'system')`).
+_ROW4_NAMES: Final = _OS_FUNCTIONS | _BUILTIN_CALLS
+
+
 class _Scanner:
-    """Collects row-3 imports, row-4 uses and dynamic imports from one parsed module."""
+    """Collects row-3 imports, row-4 uses and dynamic imports from one parsed module.
+
+    Receivers (R2-11): an expression is resolved to the module it evaluates to when that is
+    statically known: an alias of `os`, `builtins` or `sys`; an attribute named like those
+    modules (`shutil.os`); `sys.modules['x']`, `__import__('x')`, `import_module('x')`;
+    `getattr(x, 'os')`. Namespaces: `sys.modules`, `<module>.__dict__`, `vars(<module>)`,
+    `__builtins__`, and `globals()`, `locals()`, `vars()`.
+    - A literal row-4 name through any of them → the row-4 use (ESCALATE), as is
+      `getattr(<anything>, '<row-4 name>')`.
+    - A non-literal name or key on a sensitive receiver or namespace (`getattr(os, n)`,
+      `sys.modules[n]`, `vars(builtins)[n]`, `globals()[n]`) → DENY, like a non-literal import.
+    - Any other use of `sys.modules` or of a module's namespace (iteration, `.items()`, passing
+      it on) → DENY: what cannot be checked is refused (L23).
+    """
 
     def __init__(self) -> None:
         self.found = _Findings()
         self.os_aliases: set[str] = set(_OS_MODULES)
         self.builtins_aliases: set[str] = set(_BUILTINS_MODULES)
+        self.sys_aliases: set[str] = {"sys"}
+        #: Names bound to `sys.modules` (`from sys import modules as m`).
+        self.modules_aliases: set[str] = set()
         #: Names bound to an os function (`from os import system as run`) -> "os.system".
         self.os_function_aliases: dict[str, str] = {}
         #: Names bound to a dynamic-import function.
         self.importer_aliases: set[str] = {"import_module"}
+        self._parents: dict[int, ast.AST] = {}
+        self._module_cache: dict[int, str | None] = {}
+        self._mapping_cache: dict[int, str | None] = {}
 
     def scan(self, tree: ast.AST) -> _Findings:
         nodes = list(ast.walk(tree))
+        for node in nodes:
+            for child in ast.iter_child_nodes(node):
+                self._parents[id(child)] = node
         # Bindings first, so a use before its import line is still recognised.
         for node in nodes:
             if isinstance(node, ast.Import):
@@ -180,10 +232,148 @@ class _Scanner:
                 self._name(node)
             elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
                 self._attribute(node)
+            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+                self._subscript(node)
             elif isinstance(node, ast.Constant) and node.value == "__import__":
                 # `getattr(builtins, "__import__")`, `__builtins__["__import__"]`.
                 self.found.add_call("__import__", node.lineno)
+            if isinstance(node, (ast.Name, ast.Attribute, ast.Call)):
+                self._namespace_use(node)
         return self.found
+
+    # -- receivers and namespaces (R2-11) --
+
+    def _module_of(self, expr: ast.AST) -> str | None:
+        key = id(expr)
+        if key not in self._module_cache:
+            self._module_cache[key] = self._resolve_module(expr)
+        return self._module_cache[key]
+
+    def _resolve_module(self, expr: ast.AST) -> str | None:
+        if isinstance(expr, ast.Name):
+            if expr.id in self.os_aliases:
+                return "os"
+            if expr.id in self.builtins_aliases:
+                return "builtins"
+            return "sys" if expr.id in self.sys_aliases else None
+        if isinstance(expr, ast.Attribute):
+            if expr.attr in _OS_ATTRS:
+                return "os"
+            return "builtins" if expr.attr in _BUILTINS_ATTRS else None
+        if isinstance(expr, ast.Subscript):
+            mapping = self._mapping_of(expr.value)
+            key = _literal_str(expr.slice)
+            if mapping is None or key is None:
+                return None
+            if mapping == "modules":
+                return _module_class(key)
+            if key in _OS_ATTRS:
+                return "os"
+            if key in _BUILTINS_ATTRS:
+                return "builtins"
+            return "sys" if key in self.sys_aliases else None
+        if isinstance(expr, ast.Call):
+            if self._is_importer(expr.func):
+                name = _literal_name(expr)
+                return None if name is None else _module_class(name)
+            if self._is_getattr(expr.func) and len(expr.args) >= 2:
+                name = _literal_str(expr.args[1])
+                if name in _OS_ATTRS:
+                    return "os"
+                if name in _BUILTINS_ATTRS:
+                    return "builtins"
+            if isinstance(expr.func, ast.Attribute) and expr.func.attr in _KEY_READERS:
+                if self._mapping_of(expr.func.value) == "modules" and expr.args:
+                    name = _literal_str(expr.args[0])
+                    return None if name is None else _module_class(name)
+        return None
+
+    def _mapping_of(self, expr: ast.AST) -> str | None:
+        key = id(expr)
+        if key not in self._mapping_cache:
+            self._mapping_cache[key] = self._resolve_mapping(expr)
+        return self._mapping_cache[key]
+
+    def _resolve_mapping(self, expr: ast.AST) -> str | None:
+        """"modules" for sys.modules; "ns:<module>" for a module namespace; "ns:globals"."""
+        if isinstance(expr, ast.Name):
+            if expr.id in self.modules_aliases:
+                return "modules"
+            return "ns:builtins" if expr.id == "__builtins__" else None
+        if isinstance(expr, ast.Attribute):
+            if expr.attr == "modules" and self._module_of(expr.value) == "sys":
+                return "modules"
+            if expr.attr == "__dict__":
+                module = self._module_of(expr.value)
+                return None if module is None else f"ns:{module}"
+            return None
+        if isinstance(expr, ast.Subscript):
+            if self._mapping_of(expr.value) == "ns:sys" and _literal_str(expr.slice) == "modules":
+                return "modules"
+            return None
+        if isinstance(expr, ast.Call):
+            func = expr.func
+            if isinstance(func, ast.Name) and func.id == "vars":
+                if not expr.args:
+                    return "ns:globals"
+                module = self._module_of(expr.args[0])
+                return None if module is None else f"ns:{module}"
+            if isinstance(func, ast.Name) and func.id in ("globals", "locals") and not expr.args:
+                return "ns:globals"
+            if self._is_getattr(func) and len(expr.args) >= 2:
+                name = _literal_str(expr.args[1])
+                if name == "modules" and self._module_of(expr.args[0]) == "sys":
+                    return "modules"
+                if name == "__dict__":
+                    module = self._module_of(expr.args[0])
+                    return None if module is None else f"ns:{module}"
+        return None
+
+    def _sensitive(self, expr: ast.AST) -> bool:
+        return self._module_of(expr) is not None or self._mapping_of(expr) is not None
+
+    def _is_getattr(self, func: ast.expr) -> bool:
+        if isinstance(func, ast.Name):
+            return func.id == "getattr"
+        return (
+            isinstance(func, ast.Attribute)
+            and func.attr == "getattr"
+            and self._module_of(func.value) == "builtins"
+        )
+
+    def _key_read(self, mapping: str, key: str | None, line: int) -> None:
+        if key is None:
+            self.found.dynamic_access.append(line)
+            return
+        if mapping == "modules":
+            if _denylisted(key):
+                self.found.add_import(key, line)
+            return
+        space = mapping.removeprefix("ns:")
+        if space == "os" and key in _OS_FUNCTIONS:
+            self.found.add_call(f"os.{key}", line)
+        elif space in ("builtins", "globals") and key in _BUILTIN_CALLS:
+            self.found.add_call(key, line)
+        elif space == "globals" and key in self.os_function_aliases:
+            self.found.add_call(self.os_function_aliases[key], line)
+
+    def _namespace_use(self, node: ast.AST) -> None:
+        """Any use of `sys.modules` or a module namespace other than a key read → DENY."""
+        mapping = self._mapping_of(node)
+        if mapping is None or mapping == "ns:globals":
+            return
+        parent = self._parents.get(id(node))
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            return
+        if (
+            isinstance(parent, ast.Attribute)
+            and parent.value is node
+            and parent.attr in _KEY_READERS
+            and isinstance(call := self._parents.get(id(parent)), ast.Call)
+            and call.func is parent
+        ):
+            return
+        self.found.dynamic_access.append(getattr(node, "lineno", 0))
 
     # -- bindings --
 
@@ -198,6 +388,8 @@ class _Scanner:
                     self.os_aliases.add(bound)
                 if top in _BUILTINS_MODULES:
                     self.builtins_aliases.add(bound)
+                if top == "sys":
+                    self.sys_aliases.add(bound)
 
     def _import_from(self, node: ast.ImportFrom) -> None:
         module = node.module or ""
@@ -214,6 +406,16 @@ class _Scanner:
                 # `from . import socket` (stricter: a relative or re-exported name counts).
                 self.found.add_import(relative + full, node.lineno)
             bound = alias.asname or alias.name
+            # `from shutil import os as o`, `from x import builtins`, `from sys import modules`
+            # (R2-11): the bound name is that module, whatever module re-exports it.
+            if alias.name in _OS_MODULES:
+                self.os_aliases.add(bound)
+            elif alias.name in _BUILTINS_MODULES:
+                self.builtins_aliases.add(bound)
+            elif alias.name == "sys":
+                self.sys_aliases.add(bound)
+            elif module == "sys" and node.level == 0 and alias.name == "modules":
+                self.modules_aliases.add(bound)
             if node.level == 0 and module in _OS_MODULES and alias.name in _OS_FUNCTIONS:
                 self.os_function_aliases[bound] = f"os.{alias.name}"
                 self.found.add_call(f"os.{alias.name}", node.lineno)
@@ -236,19 +438,22 @@ class _Scanner:
             self.found.add_call(self.os_function_aliases[node.id], node.lineno)
 
     def _attribute(self, node: ast.Attribute) -> None:
-        base = node.value
-        if isinstance(base, ast.Name):
-            if base.id in self.os_aliases and node.attr in _OS_FUNCTIONS:
-                self.found.add_call(f"os.{node.attr}", node.lineno)
-            elif base.id in self.builtins_aliases and node.attr in _BUILTIN_CALLS:
-                self.found.add_call(node.attr, node.lineno)
-        elif isinstance(base, ast.Call) and node.attr in _OS_FUNCTIONS:
-            # `__import__("os").system(...)`
-            name = _literal_name(base) if self._is_importer(base.func) else None
-            if name is not None and name.split(".", 1)[0] in _OS_MODULES:
-                self.found.add_call(f"os.{node.attr}", node.lineno)
+        # `os.system`, `o.system`, `shutil.os.system`, `sys.modules['os'].system`,
+        # `__import__("os").system`, `builtins.eval`, `__builtins__.exec` (R2-11).
+        module = self._module_of(node.value)
+        if module == "os" and node.attr in _OS_FUNCTIONS:
+            self.found.add_call(f"os.{node.attr}", node.lineno)
+        elif module == "builtins" and node.attr in _BUILTIN_CALLS:
+            self.found.add_call(node.attr, node.lineno)
         if node.attr == "__import__":
             self.found.add_call("__import__", node.lineno)
+
+    def _subscript(self, node: ast.Subscript) -> None:
+        # `os.__dict__['system']`, `__builtins__['exec']`, `vars(builtins)['eval']`,
+        # `sys.modules['socket']`, `globals()[name]` (R2-11).
+        mapping = self._mapping_of(node.value)
+        if mapping is not None:
+            self._key_read(mapping, _literal_str(node.slice), node.lineno)
 
     def _is_importer(self, func: ast.expr) -> bool:
         if isinstance(func, ast.Name):
@@ -258,7 +463,31 @@ class _Scanner:
         return False
 
     def _call(self, node: ast.Call) -> None:
-        if not self._is_importer(node.func):
+        func = node.func
+        if self._is_getattr(func) and len(node.args) >= 2:
+            name = _literal_str(node.args[1])
+            if name is None:
+                if self._sensitive(node.args[0]):
+                    # `getattr(builtins, '__imp' + 'ort__')`, `getattr(os, name)`.
+                    self.found.dynamic_access.append(node.lineno)
+            elif name in _OS_FUNCTIONS:
+                self.found.add_call(f"os.{name}", node.lineno)
+            elif name in _BUILTIN_CALLS:
+                self.found.add_call(name, node.lineno)
+            return
+        if isinstance(func, ast.Attribute) and func.attr in _KEY_READERS:
+            mapping = self._mapping_of(func.value)
+            if mapping is not None:
+                key = _literal_str(node.args[0]) if node.args else None
+                self._key_read(mapping, key, node.lineno)
+            return
+        if isinstance(func, (ast.Name, ast.Attribute)):
+            called = func.id if isinstance(func, ast.Name) else func.attr
+            if called in ("attrgetter", "methodcaller") and node.args:
+                name = _literal_str(node.args[0])
+                if name is not None and name.rsplit(".", 1)[-1] in _ROW4_NAMES:
+                    self.found.add_call(name.rsplit(".", 1)[-1], node.lineno)
+        if not self._is_importer(func):
             return
         name = _literal_name(node)
         if name is None:
@@ -273,16 +502,37 @@ class _Parsed:
     error: str | None
 
 
+def _encoding_refusal(source: str) -> str | None:
+    """R2-10: the importer decodes the UTF-8 bytes the tools write by the file's coding
+    declaration, while `ast.parse(str)` ignores it, so `# coding: utf-7` (or unicode_escape)
+    can hide an import. Refuse any declaration that is not UTF-8 or one of its aliases."""
+    try:
+        data = source.encode("utf-8")
+    except UnicodeEncodeError:
+        return "not encodable as UTF-8"
+    try:
+        declared, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+        name = codecs.lookup(declared).name
+    except (SyntaxError, LookupError):
+        return "an unknown or conflicting coding declaration"
+    if name not in ("utf-8", "utf-8-sig"):
+        return f"a non-UTF-8 coding declaration ({name})"
+    return None
+
+
 def _parse(path: str, source: str) -> _Parsed:
     if len(source) > MAX_SOURCE_CHARS:
         return _Parsed(None, f"over {MAX_SOURCE_CHARS} characters, not checked")
+    refusal = _encoding_refusal(source)
+    if refusal is not None:
+        return _Parsed(None, f"refused: {refusal}")
     try:
         tree = ast.parse(source, filename=path)
+        return _Parsed(_Scanner().scan(tree), None)
     except SyntaxError as exc:
         return _Parsed(None, f"does not parse (line {exc.lineno})")
     except (ValueError, RecursionError, MemoryError) as exc:
         return _Parsed(None, f"does not parse ({type(exc).__name__})")
-    return _Parsed(_Scanner().scan(tree), None)
 
 
 def check_code_patterns(path: str, base: str | None, new: str | None) -> RuleOutcome:
@@ -314,6 +564,11 @@ def check_code_patterns(path: str, base: str | None, new: str | None) -> RuleOut
         decisions.append(Decision.DENY)
         lines = ", ".join(str(n) for n in sorted(found.dynamic)[:5])
         reasons.append(f"dynamic import with a non-literal name (line {lines})")
+    if found.dynamic_access:
+        # R2-11: like a non-literal import, unchecked access to a sensitive module is refused.
+        decisions.append(Decision.DENY)
+        lines = ", ".join(str(n) for n in sorted(set(found.dynamic_access))[:5])
+        reasons.append(f"non-literal or uncheckable access to a sensitive module (line {lines})")
     if not decisions:
         return outcome("POL-09", Decision.ALLOW, f"{path}: no new forbidden pattern")
     return outcome("POL-09", most_severe(decisions), f"{path}: " + "; ".join(reasons))

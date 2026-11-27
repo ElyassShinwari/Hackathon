@@ -107,6 +107,44 @@ def test_pol07_ordinary_paths_allowed(path: str) -> None:
     assert check_sensitive_paths([path]).outcome is Decision.ALLOW
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "dev-requirements.txt",
+        "test-requirements.txt",
+        "requirements.lock",
+        "requirements-dev.lock",
+        "pixi.lock",
+        "mylib.gemspec",
+        "uv.toml",
+        "poetry.toml",
+        "pdm.toml",
+        ".condarc",
+        "cloudbuild.yaml",
+        "buildspec.yml",
+        "bitrise.yml",
+        "Jenkinsfile.release",
+        "configure.ac",
+    ],
+)
+def test_r2_12_more_protected_paths(path: str) -> None:
+    assert check_protected_paths([path], Phase.WRITE).outcome is Decision.DENY
+    assert check_protected_paths([path], Phase.VERIFY).outcome is Decision.ESCALATE
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["db/migrate/001.py", "alembic/versions/a1.py", "billing/invoice.py", "pay.py", "perms.py", "acl.py"],
+)
+def test_r2_14_more_sensitive_paths(path: str) -> None:
+    assert check_sensitive_paths([path]).outcome is Decision.ESCALATE
+
+
+@pytest.mark.parametrize("path", ["roombook/payload.py", "db/oracle.py", "ui/display.py"])
+def test_r2_14_stems_are_not_substrings(path: str) -> None:
+    assert check_sensitive_paths([path]).outcome is Decision.ALLOW
+
+
 def _lines(count: int, tag: str) -> str:
     return "".join(f"{tag} line {i}\n" for i in range(count))
 

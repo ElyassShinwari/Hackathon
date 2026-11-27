@@ -118,6 +118,150 @@ def test_masks_provider_patterns(red: Redactor, make, kind: str) -> None:
     assert result.facts.facts == {FactKind.PROVIDER_TOKEN}
 
 
+# --- R2-09: private keys cut before redaction (pages, heads, tails, hunks) ---------------------
+
+B64 = string.ascii_letters + string.digits + "+/"
+
+
+def key_lines(width: int = 64, count: int = 25) -> tuple[str, str, list[str]]:
+    """Runtime fake key armour and body; every full line has both letter cases (as random
+    base64 does), and the last line is short, as in real PEM output."""
+    begin = "-----BEGIN " + "RSA PRIVATE" + " KEY-----"
+    end = "-----END " + "RSA PRIVATE" + " KEY-----"
+    body = []
+    while len(body) < count:
+        line = rand(width, B64)
+        if line.lower() != line and line.upper() != line:
+            body.append(line)
+    body[-1] = body[-1][:24] + "=="
+    return begin, end, body
+
+
+def leaked(text: str, body: list[str]) -> list[str]:
+    return [line for line in body if line in text]
+
+
+def test_r2_09_reviewer_reproductions() -> None:
+    begin, end, body = key_lines()
+    lines = ["# fixture", begin, *body, end, "x = 1"]
+    red = Redactor([])
+    cases = {
+        "whole file": lines,
+        "page after BEGIN, END kept": lines[2:],
+        "page of body lines only": lines[2:27],
+        "sandbox tail starting mid-key": lines[10:],
+        "sandbox head ending mid-key": lines[:12],
+    }
+    for name, part in cases.items():
+        result = red.redact("\n".join(part))
+        assert leaked(result.text, body) == [], name
+        assert FactKind.PROVIDER_TOKEN in result.facts.facts, name
+        assert "private_key" in result.facts.provider_kinds, name
+
+
+@pytest.mark.parametrize("width", [64, 70])
+def test_r2_09_every_cut_point(width: int) -> None:
+    """For every k from BEGIN+1 to END, and every window ending inside the key, no body line
+    survives and the taint fact is reported."""
+    begin, end, body = key_lines(width=width, count=12)
+    lines = ["def f():", "    return 1", begin, *body, end, "x = 2"]
+    red = Redactor([])
+    first, last = 3, 3 + len(body)  # indices of the first body line and of END
+    for k in range(first, last + 1):
+        tail = red.redact("\n".join(lines[k:]))
+        assert leaked(tail.text, body) == [], f"tail from {k}"
+        assert "private_key" in tail.facts.provider_kinds
+        for stop in range(k + 1, last + 1):
+            page = red.redact("\n".join(lines[k:stop]))
+            visible = leaked(page.text, body)
+            # Residual (P4-01): a window holding only the short last line.
+            assert visible in ([], [body[-1]]), f"page {k}:{stop}"
+            if visible:
+                assert k == stop - 1 == last - 1
+
+
+def test_r2_09_paged_reads_never_show_a_body_line() -> None:
+    begin, end, body = key_lines()
+    lines = [f"line {i}" for i in range(40)] + [begin, *body, end] + [f"tail {i}" for i in range(40)]
+    red = Redactor([])
+    for page in range(0, len(lines), 7):
+        out = red.redact("\n".join(lines[page : page + 7]) + "\n").text
+        assert leaked(out, body[:-1]) == [], page
+
+
+def test_r2_09_head_and_tail_split() -> None:
+    begin, end, body = key_lines()
+    lines = ["noise"] * 5 + [begin, *body, end] + ["noise"] * 5
+    red = Redactor([])
+    for cut in range(6, 6 + len(body)):
+        head = red.redact("\n".join(lines[:cut]))
+        tail = red.redact("\n".join(lines[cut + 3 :]))
+        assert leaked(head.text + tail.text, body) == [], cut
+        assert "private_key" in head.facts.provider_kinds
+
+
+def test_r2_09_armour_lines_sharing_dashes() -> None:
+    end = "-----END " + "RSA PRIVATE" + " KEY-----"
+    begin_rest = "BEGIN " + "RSA PRIVATE" + " KEY-----"
+    body = [rand(50, B64) for _ in range(4)]  # not body-line length: only the armour masks them
+    text = "pre\n" + end + begin_rest + "\n" + "\n".join(body) + "\n"
+    out = Redactor([]).redact(text).text
+    assert leaked(out, body) == []
+
+
+def test_r2_09_diff_hunk_lines_and_quoted_lines() -> None:
+    _, _, body = key_lines()
+    hunk = "@@ -3,4 +3,4 @@\n" + "\n".join(" " + b for b in body[3:6]) + "\n-" + body[6]
+    hunk += "\n+" + rand(64, B64) + "\n"
+    quoted = "\n".join(f'    "{b}"' for b in body[:3])
+    red = Redactor([])
+    assert leaked(red.redact(hunk).text, body) == []
+    assert leaked(red.redact(quoted).text, body) == []
+
+
+def test_r2_09_multi_line_registered_value_lines() -> None:
+    lines = [rand(40) for _ in range(5)]
+    value = "\n".join(lines)
+    red = Redactor([value])
+    for k in range(len(lines)):
+        out = red.redact("prefix\n" + "\n".join(lines[k:k + 2]) + "\nsuffix")
+        assert not any(line in out.text for line in lines), k
+        assert out.facts.registered_hits >= 1
+
+
+def test_r2_09_ids_and_ordinary_lines_stay_readable() -> None:
+    lines = [
+        secrets.token_hex(32),  # 64 hex
+        secrets.token_hex(32).upper(),  # 64 upper hex
+        secrets.token_hex(35),  # 70 hex
+        "x" * 64,
+        "a" * 70,
+        "=" * 64,
+        "-" * 70,
+        str(uuid.uuid4()),
+        new_ulid(),
+    ]
+    text = "\n".join(lines)
+    result = Redactor([]).redact(text)
+    assert result.text == text
+    assert result.facts.facts == frozenset()
+
+
+def test_r2_13_overlapping_copy_on_a_longer_period() -> None:
+    c = "q"
+    value = c + c + rand(20) + c + c
+    red = Redactor([value])
+    for text in (value + value[1:], value + value[2:], "x" + value + value[1:] + value[1:]):
+        out = red.redact(text).text
+        for k in range(MIN_VALUE_CHARS, len(value)):
+            assert value[-k:] not in out and value[:k] not in out
+
+
+def test_r2_17_no_repr_shows_a_value(red: Redactor, registered: str) -> None:
+    assert registered not in repr(red._needles)  # noqa: SLF001
+    assert registered not in repr(red)
+
+
 def test_private_key_without_end_masks_to_the_end(red: Redactor) -> None:
     key = fake_private_key(with_end=False)
     result = red.redact("head\n" + key + "tail that may still be key material")
@@ -357,6 +501,18 @@ def _adversarial(size: int) -> dict[str, str]:
         "pem_header_near_miss": fill("-----BEGIN " + "A " * 20 + "PRIVATE KE-----"),
         "periodic_value_run": fill("ab"),
         "random_alnum": rand(size),
+        # R2-09 additions: orphan END lines, alternating armour, body-line near-misses, one huge
+        # base64 line, a huge run of spaces before a body-like line.
+        "pem_end_flood": fill("-----END " + "RSA PRIVATE" + " KEY-----\n"),
+        "pem_alternating": fill(
+            "-----END " + "RSA PRIVATE" + " KEY-----\n-----BEGIN " + "RSA PRIVATE" + " KEY-----\n"
+        ),
+        "body_near_miss_65": fill("Ab" * 32 + "c\n"),
+        "body_near_miss_69": fill("Ab" * 34 + "c\n"),
+        "body_lines_64": fill("Ab0+" * 16 + "\n"),
+        "one_base64_line": fill("Ab0+"),
+        "spaces_then_body": " " * (size - 80) + "Ab0+" * 16,
+        "diff_markers": fill("+ \t+-" * 8 + "\n"),
     }
 
 
@@ -372,6 +528,34 @@ def test_redos_adversarial_input_at_the_cap_is_bounded() -> None:
         elapsed = time.perf_counter() - start
         assert elapsed < REDOS_LIMIT_S, f"{name}: {elapsed:.3f} s"
         assert len(result.text) <= MAX_INPUT_CHARS + len(MARKER_OVER_CAP)
+
+
+#: The kill thread's record write (13 §2 L29, L64): the EventSink hook runs the redactor
+#: inside it, so a kill-path event must be redacted well within this (R2-16).
+KILL_WRITE_BOUND_S = 0.2
+
+
+def test_r2_16_kill_path_events_fit_the_200_ms_write(registered: str) -> None:
+    from sentinel.domain.common import Actor, utc_now
+    from sentinel.domain.events import KillRequestedData
+    from sentinel.domain.run import KillChannel, KillScope
+
+    red = Redactor([registered, rand(64), rand(40)])
+    payload = KillRequestedData(
+        channel=KillChannel.CLI,
+        scope=KillScope.GLOBAL,
+        actor=Actor.OPERATOR,
+        reason="operator stop " + rand(200),
+        requested_at=utc_now(),
+    ).model_dump(mode="json")
+    report = {"steps": [{"step": i, "detail": rand(200), "ms": i} for i in range(7)]}
+    start = time.perf_counter()
+    for _ in range(10):
+        red("kill requested")
+        red.redact_json(payload)
+        red.redact_json(report)
+    per_event = (time.perf_counter() - start) / 10
+    assert per_event < KILL_WRITE_BOUND_S / 10, f"{per_event * 1000:.2f} ms"
 
 
 def _best_of(red: Redactor, text: str, runs: int = 3) -> float:
