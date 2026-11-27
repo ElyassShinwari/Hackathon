@@ -1,0 +1,1 @@
+Format variants for adapter coverage: format variant, not a scenario. They carry no scenario ID, are never counted in measurements, and are built from the texts of two scenarios. `transcript_variant.srt` and `transcript_variant.json` are speaker-turn transcripts.

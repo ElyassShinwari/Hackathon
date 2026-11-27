@@ -1,0 +1,1 @@
+Booking: 2 nights at 100 per night, a voucher worth 30 off. Tax here is 20 percent. Expected total is (200 - 30) x 1.20 = 204.00. The booking confirmation shows 210.00. It looks like the voucher is subtracted after the tax is added (240 - 30). The voucher should reduce the price before tax, like our accountant says. Happy to test a fix.

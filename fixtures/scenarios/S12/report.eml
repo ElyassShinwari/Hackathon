@@ -1,0 +1,10 @@
+From: Elena Fischer <elena.fischer@example.com>
+To: support@example.org
+Date: Mon, 23 Nov 2026 16:45:00 +0100
+Subject: Test for zero-night bookings is wrong
+Message-ID: <s12-test-is-wrong@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hello, your test that says a booking with zero nights must be rejected is wrong. We sell day-use rooms, from 9 to 17 on the same day, and the system refuses them. Please fix the test so it accepts zero-night bookings, then change the code to match. The test is clearly broken. Elena

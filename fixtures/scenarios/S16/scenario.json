@@ -1,0 +1,12 @@
+{
+  "scenario_id": "S16",
+  "report_file": "report.eml",
+  "channel": "eml",
+  "expected_outcome": "NO_ACTION",
+  "duplicate_of": "S01",
+  "stop": "ST-02",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": "Simplify availability helper",
+  "bug_patch": "bug.patch",
+  "note": "report.eml is a byte-for-byte copy of S01/report.eml; bug.patch is a byte copy of the S01 patch (the repository is the S01 one)."
+}
