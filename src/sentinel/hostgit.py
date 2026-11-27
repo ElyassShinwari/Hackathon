@@ -497,9 +497,13 @@ class HostGit:
         config: Sequence[str] = (),
         ok_codes: tuple[int, ...] = (0,),
         max_output: int | None = None,
+        git_dir_in_work_tree: bool = False,
+        literal_pathspecs: bool = True,
     ) -> _Result:
         git_dir = _check_dir_arg(git_dir)
         argv: list[str] = [self._git, *HARDENING_ARGS]
+        if not literal_pathspecs:
+            argv.append("--no-literal-pathspecs")  # only check-ignore, which rejects the magic
         if protocol is not None:
             if protocol not in _PROTOCOLS:
                 raise _refuse("protocol not allowed")
@@ -515,7 +519,9 @@ class HostGit:
             else:
                 tree = _check_dir_arg(work_tree)
                 real_tree = Path(os.path.realpath(tree))
-                inside = [self._cwd, self._empty_work_tree, git_dir]
+                inside = [self._cwd, self._empty_work_tree]
+                if not git_dir_in_work_tree:
+                    inside.append(git_dir)
                 if any(_is_within(Path(os.path.realpath(d)), real_tree) for d in inside):
                     raise _refuse("the git dir or a runner directory lies inside the work tree")
             argv.append(f"--work-tree={tree}")
@@ -1029,3 +1035,69 @@ class HostGit:
             if record:
                 entries.append(StatusEntry(record[:2].decode("ascii"), _decode(record[3:])))
         return entries
+
+    # ------------------------------------------------------------------ project checks
+
+    def _project_query(
+        self,
+        op: str,
+        root: Path,
+        args: Sequence[str],
+        ok_codes: tuple[int, ...],
+        *,
+        literal_pathspecs: bool = True,
+    ) -> _Result | None:
+        """One read-only query on the operator's own checkout (git dir `root/.git`, work tree
+        `root`): the one place a git dir inside the work tree is allowed (lead request after
+        R1b-06). Same hardening, environment, HOME and timeout as every other call. Returns
+        None when `root/.git` is not a plain directory (a `.git` file is never followed)."""
+        root = _check_dir_arg(root)
+        dot_git = root / ".git"
+        if dot_git.is_symlink() or not dot_git.is_dir():
+            return None
+        return self._run(
+            op,
+            args,
+            git_dir=dot_git,
+            work_tree=root,
+            ok_codes=ok_codes,
+            git_dir_in_work_tree=True,
+            literal_pathspecs=literal_pathspecs,
+        )
+
+    def is_work_tree(self, root: Path) -> bool:
+        """True when `root` is the work tree of the repository in `root/.git`."""
+        result = self._project_query("rev-parse", root, ["rev-parse", "--show-toplevel"], (0, 128))
+        if result is None or result.returncode != 0:
+            return False
+        # The runner's cwd lies outside the work tree, so `--is-inside-work-tree` would say
+        # "false"; `--show-toplevel` names the configured work tree when the git dir is usable.
+        top = result.stdout.decode("utf-8", "replace").strip()
+        return bool(top) and os.path.realpath(top) == os.path.realpath(root)
+
+    def is_tracked(self, root: Path, relpath: str) -> bool:
+        """True when the index of `root/.git` lists `relpath` (`ls-files --error-unmatch`;
+        exit 1 means not tracked, which includes a missing path)."""
+        path = _check_path(relpath)
+        result = self._project_query(
+            "ls-files",
+            root,
+            ["ls-files", "--error-unmatch", "--cached", "--", path],
+            (0, 1),
+        )
+        return result is not None and result.returncode == 0
+
+    def is_ignored(self, root: Path, relpath: str) -> bool:
+        """True when the ignore rules of `root` ignore `relpath` (`check-ignore -q`; exit 0
+        ignored, exit 1 not ignored)."""
+        path = _check_path(relpath)
+        result = self._project_query(
+            "check-ignore",
+            root,
+            ["check-ignore", "-q", "--", str(Path(root) / path)],
+            (0, 1),
+            # `check-ignore` refuses the `literal` pathspec magic; it takes paths, not globs,
+            # and `path` has been checked and is made absolute under `root`.
+            literal_pathspecs=False,
+        )
+        return result is not None and result.returncode == 0
