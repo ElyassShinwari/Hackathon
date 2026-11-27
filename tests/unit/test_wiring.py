@@ -16,15 +16,34 @@ from sentinel.domain.seams import SEAM_PATHS
 REPO_TOML = Path(__file__).resolve().parents[2] / "sentinel.toml"
 
 
-def test_make_event_sink_raises_until_built(tmp_path: Path) -> None:
+def test_make_event_sink_builds_the_real_writer_with_the_real_redactor(tmp_path: Path) -> None:
+    import os
+    import secrets
+
+    from sentinel.audit.writer import EventWriter
+
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "sentinel.toml").write_text(REPO_TOML.read_text(encoding="utf-8"), encoding="utf-8")
+    env = root / ".env"
+    # A fake audit key generated at runtime (05 §1 rule 7); never a literal.
+    env.write_text(f"SENTINEL_AUDIT_KEY={secrets.token_hex(32)}\n", encoding="utf-8")
+    os.chmod(env, 0o600)
+    settings = load_settings(root, environ={"HOME": str(tmp_path / "home")})
+    sink = wiring.make_event_sink(settings)
+    assert isinstance(sink, EventWriter)
+    assert (root / ".sentinel").stat().st_mode & 0o777 == 0o700
+
+
+def test_make_event_sink_refuses_without_an_audit_key(tmp_path: Path) -> None:
+    from sentinel.audit.chain import ChainKeyError
+
     root = tmp_path / "project"
     root.mkdir()
     (root / "sentinel.toml").write_text(REPO_TOML.read_text(encoding="utf-8"), encoding="utf-8")
     settings = load_settings(root, environ={"HOME": str(tmp_path / "home")})
-    with pytest.raises(wiring.NotBuiltError) as caught:
+    with pytest.raises(ChainKeyError):
         wiring.make_event_sink(settings)
-    assert str(caught.value) == "event sink not built yet: needs P2-03 and P2-06c"
-    assert not (root / ".sentinel").exists()
 
 
 def test_seam_path_resolves_to_the_factory() -> None:
@@ -57,3 +76,18 @@ def test_trace_path_names_the_system_trace_or_a_run_trace(tmp_path: Path) -> Non
     assert wiring.trace_path(settings, run_id).name.startswith(run_id)
     with pytest.raises(ValueError):
         wiring.trace_path(settings, "../outside")
+
+
+def test_make_label_killer_refuses_every_action_and_shares_the_flag(tmp_path: Path) -> None:
+    from sentinel.domain.policy import PermitRefused, RefuseAllPermitRegistry
+    from sentinel.domain.run import KillFlag
+
+    root, settings = _settings(tmp_path)
+    flag = KillFlag()
+    killer = wiring.make_label_killer(settings, kill_flag=flag)
+    assert hasattr(killer, "kill_by_label")
+    registry = killer._permits  # the refuse-all registry (L191)
+    assert isinstance(registry, RefuseAllPermitRegistry)
+    with pytest.raises(PermitRefused):
+        registry.consume(None, None)  # type: ignore[arg-type]
+

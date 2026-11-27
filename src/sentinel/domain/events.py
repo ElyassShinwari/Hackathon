@@ -283,7 +283,10 @@ class KillAcknowledgedData(ContractModel):
 
 
 class KillStepTiming(ContractModel):
+    #: `request_seen`: when the kill thread noticed the request (STOP file, CLI record, signal);
+    #: added by L207 so the trace can carry the detection latency P2-16 measures.
     step: Literal[
+        "request_seen",
         "gate_closed",
         "record_persisted",
         "tasks_cancelled",

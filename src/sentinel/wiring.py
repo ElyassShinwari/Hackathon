@@ -5,8 +5,8 @@
 `make_event_sink(settings)` is the only production EventSink factory: P2-03's writer with
 P2-06c's redactor (every `.env` value registered, `Settings.redaction_values`) and the audit key
 (`Settings.audit_key`), all from the settings object (13 §2 L34, L64). Until P2-03 and P2-06c
-are on `main` it raises `NotBuiltError`: never a silent no-op and never a test double. Callers
-(P2-10) exit non-zero with the message.
+landed it raised `NotBuiltError` (kept for other unbuilt pieces): never a silent no-op and never
+a test double.
 """
 
 from __future__ import annotations
@@ -14,8 +14,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from sentinel.audit.chain import SYSTEM_TRACE_ID
+from sentinel.audit.writer import EventWriter
 from sentinel.config import Settings
-from sentinel.domain.events import EventSink
+from sentinel.domain.policy import RefuseAllPermitRegistry
+from sentinel.domain.run import KillFlag
+from sentinel.policy.redactor import Redactor
+from sentinel.sandbox.docker_sandbox import DockerSandbox
 from sentinel.storage.db import Database
 from sentinel.storage.index import SqliteIndex
 from sentinel.storage.layout import StorageLayout
@@ -24,6 +28,7 @@ from sentinel.storage.state import SqliteStateStore
 __all__ = [
     "NotBuiltError",
     "make_event_sink",
+    "make_label_killer",
     "open_state_store",
     "open_trace_reader",
     "trace_path",
@@ -34,9 +39,19 @@ class NotBuiltError(RuntimeError):
     """A production component that this factory needs is not on `main` yet."""
 
 
-def make_event_sink(settings: Settings) -> EventSink:
-    """The seam `sentinel.domain.seams.MakeEventSink` (14 L142)."""
-    raise NotBuiltError("event sink not built yet: needs P2-03 and P2-06c")
+def make_event_sink(settings: Settings) -> EventWriter:
+    """The seam `sentinel.domain.seams.MakeEventSink` (14 L142): P2-03's writer with P2-06c's
+    redactor (every non-empty `.env` value, from the settings object only) and the audit key.
+    The writer refuses a missing or short audit key itself; `sentinel doctor` creates one."""
+    layout = StorageLayout(settings.data_dir)
+    layout.ensure_dirs()
+    return EventWriter(
+        layout=layout,
+        audit_key=settings.audit_key,
+        redactor=Redactor.from_settings(settings),
+        busy_timeout_s=settings.storage.busy_timeout_s,
+        max_event_bytes=settings.storage.max_event_bytes,
+    )
 
 
 # --- Read-side factories for the CLI (P2-10 seams; 14 L78, L200 item 4) ------------------------
@@ -65,3 +80,13 @@ def open_trace_reader(settings: Settings) -> SqliteIndex:
 def trace_path(settings: Settings, run_id: str | None) -> Path:
     """The JSONL trace file of a run, or the system trace when `run_id` is None."""
     return StorageLayout(settings.data_dir).trace_path(run_id or SYSTEM_TRACE_ID)
+
+
+# --- The kill switch's container killer (P2-16 request; 14 L189 N7, L191, L207) ------------------
+
+
+def make_label_killer(settings: Settings, *, kill_flag: KillFlag) -> DockerSandbox:
+    """P2-05a's DockerSandbox with the real, empty refuse-all permit registry: the kill path may
+    call only the permit-exempt `kill_by_label` (and the health check); every action method
+    refuses (L18, L157). `kill_flag` is the kill switch's own process flag."""
+    return DockerSandbox(settings, permits=RefuseAllPermitRegistry(), kill_flag=kill_flag)

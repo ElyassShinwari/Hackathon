@@ -437,6 +437,26 @@ class PreparedWrite(ContractModel):
     new_content_sha256: Sha256Hex
     #: None when the file does not exist yet (`write_new_test`).
     pre_image_sha256: Sha256Hex | None
+    #: The current file text the plan was built from, for POL-08 and POL-09 at gate step 5
+    #: (L205). Present exactly when `pre_image_sha256` is. Never logged and never sent to the model.
+    pre_image: str | None = None
+
+    @model_validator(mode="after")
+    def _pre_image_pairs_with_its_hash(self) -> Self:
+        if (self.pre_image is None) != (self.pre_image_sha256 is None):
+            raise ValueError("pre_image is given exactly when pre_image_sha256 is (L205)")
+        return self
+
+
+class PrepareRefused(Exception):  # noqa: N818 - the established name (P2-06b, L202)
+    """Raised by `Tool.prepare` when it cannot return a PreparedWrite: a forbidden-target fact
+    (POL-02, POL-03, POL-04) or a size cap. `result` carries the facts; the gate reads them at
+    step 5, decides (and counts per L28), and gives the model only the decided short reason.
+    No side effect has happened (14 L159; lead decision L202)."""
+
+    def __init__(self, result: ToolResult) -> None:
+        super().__init__(result.result_class.value)
+        self.result = result
 
 
 class RunContext(ContractModel):
@@ -524,7 +544,8 @@ class Tool(Protocol):
         ...
 
     def prepare(self, ctx: RunContext, args: ContractModel) -> PreparedWrite:
-        """Write tools only: build the would-be file at gate step 5 (14 L159)."""
+        """Write tools only: build the would-be file at gate step 5 (14 L159). Raises
+        PrepareRefused, with the facts, when no write plan can exist (L202)."""
         ...
 
     def permit_request(
