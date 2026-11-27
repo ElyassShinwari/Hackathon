@@ -87,6 +87,12 @@ _WORKTREE_NAME_RE: Final = re.compile(r"wt-(?:rev|tree)-[0-9a-f]{16}", re.ASCII)
 _SHA1_RE: Final = re.compile(r"[0-9a-f]{40}", re.ASCII)
 #: A triage value that may also be an abbreviated commit ID (04 §4.4 grammar, lower-case hex).
 _ABBREV_RE: Final = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
+#: A configured default branch: plain ref components only, so no `~`, `^`, `:`, `@{`, glob or
+#: option syntax can reach git (the runner's own code-ref check then applies too, L205).
+_BRANCH_COMPONENT: Final = r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}"
+_DEFAULT_BRANCH_RE: Final = re.compile(
+    rf"{_BRANCH_COMPONENT}(?:/{_BRANCH_COMPONENT}){{0,9}}", re.ASCII
+)
 #: A URL scheme, or git's scp-like `host:path` form: anything but a local path.
 _SCHEME_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 _FILE_URL: Final = "file://"
@@ -278,6 +284,38 @@ class WorktreeManager:
 
     # ------------------------------------------------------------------ revisions
 
+    def _default_branch_ref(self, repo_id: str) -> str:
+        """`refs/heads/<default_branch>` of the registered repository, refused unless the
+        configured name is a plain branch name (L205)."""
+        try:
+            branch = self._settings.repo(repo_id).default_branch
+        except Exception:
+            raise MirrorError("repo_not_registered", "the repository is not registered") from None
+        parts = branch.split("/") if isinstance(branch, str) else []
+        if (
+            not isinstance(branch, str)
+            or _DEFAULT_BRANCH_RE.fullmatch(branch) is None
+            or ".." in branch
+            or any(part.endswith((".", ".lock")) for part in parts)
+        ):
+            raise RevisionError(
+                "invalid_default_branch", "the configured default branch is not a branch name"
+            )
+        return f"refs/heads/{branch}"
+
+    def _resolve_default_branch(self, mirror: Path, ref: str) -> str:
+        """The default branch's head, peeled to a commit through the runner, which applies its
+        own code-ref check and `--end-of-options`. Only `refs/heads/` is consulted."""
+        try:
+            return self._hostgit().resolve_commit(mirror, ref)
+        except (GitNotFound, GitRefused):
+            raise RevisionError(
+                "default_branch_unresolvable",
+                "the configured default branch does not resolve to a commit",
+            ) from None
+        except HostGitError as exc:
+            raise RevisionError("resolve_failed", "the revision could not be resolved") from exc
+
     def _resolve_revision(self, mirror: Path, revision: str) -> str:
         """Exactly one commit in the mirror (04 §4.4): a full object ID, or a branch or tag
         name, or an abbreviated commit ID, each peeled to a commit with `--end-of-options`."""
@@ -396,12 +434,17 @@ class WorktreeManager:
 
         Order: the grammar (defence in depth, L135), the mirror, the revision, the tree check;
         only then the run's git directory and the worktree. An invalid or unresolvable
-        revision, or a refused tree, creates no git directory and no worktree.
+        revision, or a refused tree, creates no git directory and no worktree. A revision of
+        None is the repository's configured default branch (L205).
         """
         run_id = self._run_id(request.run_id)
         repo_id = self._repo_id(request.repo_id)
         revision = request.revision
-        if not isinstance(revision, str) or not (
+        default_ref: str | None = None
+        if revision is None:
+            # None means the repository's configured default branch, resolved by code (L205).
+            default_ref = self._default_branch_ref(repo_id)
+        elif not isinstance(revision, str) or not (
             matches(TRIAGE_REVISION_RE, revision) or matches(GIT_OBJECT_ID_RE, revision)
         ):
             raise RevisionError("invalid_revision", "the revision fails the 04 §4.4 grammar")
@@ -410,7 +453,11 @@ class WorktreeManager:
         check_cancel(cancel)
         mirror = self._ensure_mirror(repo_id, cancel)
         check_cancel(cancel)
-        commit = self._resolve_revision(mirror, revision)
+        if default_ref is not None:
+            commit = self._resolve_default_branch(mirror, default_ref)
+        else:
+            assert revision is not None
+            commit = self._resolve_revision(mirror, revision)
         try:
             tree = self._hostgit().resolve_tree(mirror, commit)
         except HostGitError as exc:

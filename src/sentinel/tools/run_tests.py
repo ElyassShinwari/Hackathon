@@ -43,7 +43,7 @@ from sentinel.tools.base import (
     recoverable,
     result_for_open_error,
 )
-from sentinel.tools.workspace import WorkspaceError, blob_oid, walk_worktree
+from sentinel.tools.workspace import WorkspaceError, blob_oid, scan_irregular, walk_worktree
 
 #: pytest exit codes whose output is a result for the model (0 passed, 1 some failed).
 _RESULT_EXIT_CODES = frozenset({0, 1})
@@ -185,6 +185,7 @@ class RunTests(BaseTool):
                             blob_oid(read.data, len(wt.base_tree)),
                             hashlib.sha256(read.data).hexdigest(),
                         )
+                irregular = scan_irregular(wt.path)
         except (HostGitError, WorkspaceError, so.SafeOpenError):
             return (), "the test files could not be re-hashed"
         bad: list[str] = []
@@ -198,8 +199,12 @@ class RunTests(BaseTool):
                 good = False  # a test file nothing declared
             if not good:
                 bad.append(path)
+        bad.extend(p for p in irregular if p not in bad)  # never skipped silently (D-04)
         facts = tuple(
-            ToolFact(kind=FactKind.REHASH_MISMATCH, path=p if len(p) <= 1024 else None)
+            ToolFact(
+                kind=FactKind.REHASH_MISMATCH,
+                path=p if len(p) <= 1024 and p.isprintable() else None,
+            )
             for p in bad[:_MAX_REHASH_FACTS]
         )
         return facts, None
