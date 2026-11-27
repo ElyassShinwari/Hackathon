@@ -663,6 +663,7 @@ def _real_ledger(tmp_path, store):
         host_day_cap_usd=Decimal("40"),
         host_state_dir=tmp_path / "host-state",  # test-owned, never the real record (L194)
         host_cache_dir=tmp_path / "host-cache",
+        data_dir=tmp_path / "data-dir",  # the data-directory day record (R2-01)
     )
 
 
