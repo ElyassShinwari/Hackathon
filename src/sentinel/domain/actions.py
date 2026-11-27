@@ -66,7 +66,9 @@ _V = CodeAction
 CODE_ACTIONS_BY_STATE: dict[RunState, frozenset[CodeAction]] = {
     RunState.QUEUED: frozenset(),
     RunState.TRIAGING: frozenset({_V.LLM_CALL}),
-    # The worktree, the V1 evidence tree (base + test file) and V1's re-run on it (L66).
+    # The worktree, the V1 evidence tree (base + test file) and V1's re-run on it (L66). V1 also
+    # reads files at the base tree to check that every symbol the test uses exists there (02 §6;
+    # L212).
     RunState.REPRODUCING: frozenset(
         {
             _V.PREPARE_FROM_REVISION,
@@ -74,6 +76,7 @@ CODE_ACTIONS_BY_STATE: dict[RunState, frozenset[CodeAction]] = {
             _V.V1_RERUN,
             _V.RELEASE,
             _V.WORKSPACE_DIFF,
+            _V.READ_FILE_AT_TREE,
             _V.LLM_CALL,
         }
     ),
