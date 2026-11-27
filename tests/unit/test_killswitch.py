@@ -10,9 +10,14 @@ is a measurement of this test run, with fakes: scripted, never the G2 figure (05
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import json
 import os
+import secrets
+import shutil
 import signal
 import stat
+import subprocess
 import threading
 import time
 from collections import defaultdict
@@ -21,7 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from sentinel.config import Settings
+from sentinel.audit.writer import EventWriter
+from sentinel.config import Settings, load_settings
 from sentinel.domain.actions import ToolName
 from sentinel.domain.common import Actor, Provenance, Requester, new_ulid, utc_now
 from sentinel.domain.events import (
@@ -66,6 +72,10 @@ from sentinel.killswitch.stop_request import (
     stop_file_present,
     stop_request,
 )
+from sentinel.storage.layout import StorageLayout
+from sentinel.wiring import open_state_store
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: Scheduling tolerance on top of the fixed 200 ms bound (K14 clause), stated as required.
 K14_TOLERANCE_S = 0.05
@@ -405,6 +415,53 @@ def test_k14_blocked_writer_step3_starts_within_200_ms(h: Harness, blocked: str)
     assert h.store.record is not None and h.store.record.engaged
 
 
+def test_k14_with_p2_03_writer_whose_trace_lock_is_held(tmp_path: Path) -> None:
+    """K14 against P2-03's real writer: another holder keeps the system trace's OS lock; the
+    record still lands in SQLite, step 3 starts within 200 ms, and the queued events land in
+    order once the lock is free."""
+    layout = StorageLayout(tmp_path / "data")
+    writer = EventWriter(
+        layout=layout, audit_key=secrets.token_hex(32), redactor=str, lock_timeout_s=5.0
+    )
+    lock_path = layout.system_trace_path.with_name(layout.system_trace_path.name + ".lock")
+    holder = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    switch = KillSwitch(
+        stop_file=tmp_path / "data" / "STOP",
+        state_store=writer.state_store,
+        event_sink=writer,
+        label_killer=FakeLabelKiller(),
+        ledger_reader=writer.index,
+        report_dir=tmp_path / "data" / "reports",
+        exit_fn=lambda code: None,
+    )
+    switch.start()
+    try:
+        switch.request(KillChannel.CLI, Actor.OPERATOR, "held writer lock")
+        outcome = switch.wait_done(DONE_TIMEOUT_S)
+        assert outcome is not None
+        waited_s = (outcome.step3_started_mono_ns - outcome.step2_started_mono_ns) / 1e9
+        assert KILL_RECORD_WAIT_S - 0.02 <= waited_s <= KILL_RECORD_WAIT_S + K14_TOLERANCE_S
+        assert switch.flag.is_engaged() and not outcome.steps["record_persisted"].ok
+        record = writer.state_store.read_kill_switch()
+        assert record is not None and record.engaged  # SQLite, not behind the trace lock
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        os.close(holder)
+        switch.shutdown()
+    deadline = time.monotonic() + DONE_TIMEOUT_S
+    lines: list[str] = []
+    while time.monotonic() < deadline:
+        if layout.system_trace_path.exists():
+            lines = layout.system_trace_path.read_text().splitlines()
+            if len(lines) >= 3:
+                break
+        time.sleep(0.02)
+    types = [json.loads(line)["type"] for line in lines]
+    assert types == ["kill.requested", "kill.acknowledged", "kill.completed"]
+    writer.close()
+
+
 def test_a_crashing_step_does_not_stop_the_later_steps(h: Harness) -> None:
     class BrokenKiller:
         def kill_by_label(self, scope: ContainerScope, run_id: str | None = None) -> object:
@@ -645,18 +702,40 @@ def test_stop_request_refuses_the_run_scope_before_any_effect(tmp_path: Path) ->
     assert not (tmp_path / "STOP").exists()
 
 
-def test_stop_request_without_production_parts_still_writes_the_stop_file(tmp_path: Path) -> None:
-    """Until P2-03 and P2-05a are wired, `stop` reports what is missing (14 L80), never
-    succeeds silently, and still writes the STOP file."""
-    settings = SimpleNamespace(stop_file=tmp_path / "data" / "STOP", data_dir=tmp_path / "data")
+def real_settings(tmp_path: Path) -> Settings:
+    """Real settings over a temporary project, data directory and host directories."""
+    root = tmp_path / "project"
+    root.mkdir()
+    shutil.copy(REPO_ROOT / "sentinel.toml", root / "sentinel.toml")
+    shutil.copy(REPO_ROOT / ".gitignore", root / ".gitignore")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    environ = {name: str(tmp_path / name.lower()) for name in ("HOME", "XDG_STATE_HOME")}
+    environ["XDG_CACHE_HOME"] = str(tmp_path / "cache")
+    return load_settings(root, environ=environ)
+
+
+def test_stop_request_with_the_real_state_store_and_missing_parts(tmp_path: Path) -> None:
+    """With P2-03's real StateStore the flag is persisted in SQLite; the parts not on `main`
+    yet (the event sink needs P2-06c, the label kill P2-05a) are reported (14 L80): `stop`
+    never succeeds silently, and the STOP file is still written."""
+    settings = real_settings(tmp_path)
     report = stop_request("operator stop", Actor.OPERATOR, settings=settings)
-    assert report.stop_file_written and not report.flag_persisted
-    assert any("make_state_store" in e for e in report.errors)
+    assert report.stop_file_written and report.flag_persisted
+    assert any("make_event_sink" in e for e in report.errors)
+    assert any("make_label_killer" in e for e in report.errors)
     assert any("label kill not performed" in e for e in report.errors)
     content = read_stop_file(settings.stop_file)
     assert content is not None and content.channel is KillChannel.CLI
     assert content.reason == "operator stop" and content.actor is Actor.OPERATOR
     assert stat.S_IMODE(settings.stop_file.stat().st_mode) == 0o600
+    store = open_state_store(settings)  # another connection: what a run process would see
+    record = store.read_kill_switch()
+    assert record is not None and record.engaged and record.channel is KillChannel.CLI
+    with pytest.raises(KillEngaged):
+        refuse_if_stopped(stop_file=settings.stop_file, state_store=store)
+    settings.stop_file.unlink()
+    with pytest.raises(KillEngaged, match="kill is engaged"):
+        refuse_if_stopped(stop_file=settings.stop_file, state_store=store)
 
 
 def test_stop_writes_file_then_record_then_kills_containers(h: Harness) -> None:
@@ -731,8 +810,8 @@ def test_stop_file_checks_fail_closed_and_never_block(tmp_path: Path) -> None:
 
 def test_arm_refuses_without_the_production_parts(tmp_path: Path) -> None:
     before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
-    settings = SimpleNamespace(stop_file=tmp_path / "STOP", data_dir=tmp_path)
-    with pytest.raises(KillSwitchUnavailable, match="make_state_store"):
+    settings = real_settings(tmp_path)
+    with pytest.raises(KillSwitchUnavailable, match="make_label_killer"):
         arm(settings=settings)
     with pytest.raises(KillSwitchUnavailable):
         current()

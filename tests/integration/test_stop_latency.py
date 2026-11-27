@@ -4,11 +4,12 @@
 run process, and the measured latency of each step (P2-16 acceptance (d), (e); 13 §2 L31).
 
 What is real here: the Docker daemon, labelled containers, the kill thread, the STOP file,
-signals and `stop`. What is a double: P2-05a's label kill (a CLI sweep below, filtered by this
-session's instance ID), and P2-03's StateStore, EventSink and LedgerReader (in memory). The
-numbers are therefore scripted measurements with fakes, never the G2 figure, which comes from
-`stop` against a live run in P2-13 (05 §1 rule 3; 13 §4 P2-16 item 6). No Docker target is
-claimed before K03 (04 §7).
+signals, `stop`, and P2-03's writer (SQLite WAL StateStore, fsynced JSONL traces with the HMAC
+chain, the ledger index). What is a double: P2-05a's label kill (a CLI sweep below, filtered by
+this session's instance ID), P2-06c's redactor (identity; no secret is in these events) and the
+run itself (a registration as P2-08 will make it). The numbers are scripted measurements,
+never the G2 figure, which comes from `stop` against a live run in P2-13 (05 §1 rule 3; 13 §4
+P2-16 item 6). No Docker target is claimed before K03 (04 §7).
 
 Host rule (14 L193): every container here is started by this test with `sentinel.run` and
 `sentinel.instance` labels and a fresh instance ID; every sweep and check filters on that
@@ -17,6 +18,7 @@ instance ID, and the all-instances scope is refused. Nothing else on the host is
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
@@ -32,20 +34,15 @@ from typing import Any
 
 import pytest
 
+from sentinel.audit.writer import EventWriter
 from sentinel.domain.common import Actor, Provenance, new_ulid
-from sentinel.domain.events import (
-    EventDraft,
-    EventScope,
-    EventType,
-    WriteResult,
-    WriteStatus,
-)
-from sentinel.domain.evidence import LedgerEntry
-from sentinel.domain.run import CancellationToken, KillSwitchRecord, Outcome, RunState
+from sentinel.domain.events import EventDraft, EventScope, EventType, RunCreatedData
+from sentinel.domain.run import CancellationToken, KillChannel, RunState
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
 from sentinel.killswitch import KillSwitch, RunRegistration
 from sentinel.killswitch.kill_path import STEP_NAMES, Dependencies
 from sentinel.killswitch.stop_request import execute_stop
+from sentinel.storage.layout import StorageLayout
 
 pytestmark = pytest.mark.docker
 
@@ -117,39 +114,50 @@ class SessionLabelKiller:
         )
 
 
-class MemoryStateStore:
-    def __init__(self) -> None:
-        self.record: KillSwitchRecord | None = None
-
-    def read_kill_switch(self) -> KillSwitchRecord | None:
-        return self.record
-
-    def engage_kill(self, record: KillSwitchRecord) -> None:
-        self.record = record
+def p2_03_writer(data_dir: Path) -> EventWriter:
+    """P2-03's real EventSink, with its StateStore and ledger index on the same database. The
+    audit key is generated at runtime; the redactor is the identity (P2-06c not on `main`)."""
+    return EventWriter(
+        layout=StorageLayout(data_dir), audit_key=secrets.token_hex(32), redactor=str
+    )
 
 
-class MemorySink:
-    def __init__(self) -> None:
-        self.events: list[EventDraft] = []
-        self.closed: dict[str, Outcome] = {}
-        self.seq = 0
-
-    def write(self, draft: EventDraft) -> WriteResult:
-        if draft.scope is EventScope.RUN and draft.run_id in self.closed:
-            return WriteResult(status=WriteStatus.FAILED, error_class="trace_closed")
-        self.seq += 1
-        self.events.append(draft)
-        return WriteResult(status=WriteStatus.PERSISTED, seq=self.seq, hash="a" * 64)
-
-    def close_run(self, run_id: str, outcome: Outcome) -> WriteResult:
-        self.closed[run_id] = outcome
-        self.seq += 1
-        return WriteResult(status=WriteStatus.PERSISTED, seq=self.seq, hash="b" * 64)
+def deps_of(writer: EventWriter, killer: SessionLabelKiller) -> Dependencies:
+    return Dependencies(
+        state_store=writer.state_store,
+        event_sink=writer,
+        label_killer=killer,
+        ledger_reader=writer.index,
+    )
 
 
-class EmptyLedger:
-    def open_intents(self) -> tuple[LedgerEntry, ...]:
-        return ()
+def write_run_created(writer: EventWriter, run_id: str) -> None:
+    """Seq 1 of the run's trace, as P2-08's `create_run` writes it (14 L140, L168)."""
+    result = writer.write(
+        EventDraft(
+            scope=EventScope.RUN,
+            run_id=run_id,
+            state=RunState.QUEUED,
+            type=EventType.RUN_CREATED,
+            actor=Actor.OPERATOR,
+            summary="run created by the P2-16 latency test (scripted)",
+            data=RunCreatedData(
+                work_item_id=new_ulid(),
+                profile="judge",
+                trigger_actor=Actor.OPERATOR,
+                trigger_channel="cli",
+                provenance=Provenance.SCRIPTED,
+                key_fingerprint="filled-by-writer",
+            ).model_dump(mode="json"),
+        )
+    )
+    assert result.persisted, result.error_class
+
+
+def trace_types(path: Path, origin: str = "") -> list[str]:
+    """Event types of a JSONL trace, optionally only those whose summary names `origin`."""
+    events = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return [e["type"] for e in events if origin in e["summary"]]
 
 
 def host_processes_in_container(container_id: str) -> list[int]:
@@ -166,31 +174,19 @@ def host_processes_in_container(container_id: str) -> list[int]:
     return pids
 
 
-def start_long_run_tests_container(instance_id: str, run_id: str) -> str:
+def docker_run_argv(instance_id: str, run_id: str) -> list[str]:
     """Stand-in for a long `run_tests`: a labelled container that sleeps (03 §8 flags kept
     where they matter here: no network, read-only, no capabilities)."""
-    result = docker(
-        "run",
-        "-d",
-        "--rm",
-        "--init",
-        "--pull=never",
-        "--network",
-        "none",
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--label",
-        f"sentinel.run={run_id}",
-        "--label",
-        f"sentinel.instance={instance_id}",
-        IMAGE,
-        "sleep",
-        "600",
-        timeout=60,
-    )
+    return [
+        _DOCKER, "run", "-d", "--rm", "--init", "--pull=never", "--network", "none",
+        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--label", f"sentinel.run={run_id}", "--label", f"sentinel.instance={instance_id}",
+        IMAGE, "sleep", "600",
+    ]  # fmt: skip
+
+
+def start_long_run_tests_container(instance_id: str, run_id: str) -> str:
+    result = docker(*docker_run_argv(instance_id, run_id)[1:], timeout=60)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
@@ -208,7 +204,7 @@ def instance_id():
     assert not leftovers, f"containers left behind: {leftovers}"
 
 
-def _trigger(channel: str, switch: KillSwitch, stop_file: Path, deps: Dependencies) -> Any:
+def _trigger(channel: str, stop_file: Path, deps: Dependencies) -> Any:
     if channel == "stop_file":
         stop_file.touch()
         return None
@@ -220,8 +216,7 @@ def _trigger(channel: str, switch: KillSwitch, stop_file: Path, deps: Dependenci
             stop_file=stop_file,
             deps=deps,
         )
-    signum = signal.SIGINT if channel == "sigint" else signal.SIGTERM
-    signal.raise_signal(signum)
+    signal.raise_signal(signal.SIGINT if channel == "sigint" else signal.SIGTERM)
     return None
 
 
@@ -230,22 +225,24 @@ def test_k02_k07_kill_during_long_run_tests_leaves_no_container(
     tmp_path: Path, instance_id: str, channel: str
 ) -> None:
     """(d) and K07: a kill through each channel during a long `run_tests` leaves no
-    `sentinel.run` container of this instance, no host process in it, and the run CANCELLED."""
+    `sentinel.run` container of this instance, no host process in it, and the run CANCELLED
+    in its real trace."""
     killer = SessionLabelKiller(instance_id)
     for index in range(N_PER_CHANNEL):
         data_dir = tmp_path / f"{channel}-{index}"
-        data_dir.mkdir(mode=0o700)
         stop_file = data_dir / "STOP"
-        store, sink, exits = MemoryStateStore(), MemorySink(), []
-        run_id, token = new_ulid(), CancellationToken()
+        writer = p2_03_writer(data_dir)
+        deps = deps_of(writer, killer)
+        run_id, token, exits = new_ulid(), CancellationToken(), []
+        write_run_created(writer, run_id)
         container = start_long_run_tests_container(instance_id, run_id)
         assert host_processes_in_container(container), "the container is not running"
         switch = KillSwitch(
             stop_file=stop_file,
-            state_store=store,
-            event_sink=sink,
+            state_store=writer.state_store,
+            event_sink=writer,
             label_killer=killer,
-            ledger_reader=EmptyLedger(),
+            ledger_reader=writer.index,
             report_dir=data_dir / "reports",
             signal_exit_grace_s=0.01,
             exit_fn=exits.append,
@@ -262,33 +259,44 @@ def test_k02_k07_kill_during_long_run_tests_leaves_no_container(
         switch.start()
         if channel == "sigint":
             switch.install_signal_handlers()
-        deps = Dependencies(
-            state_store=store, event_sink=sink, label_killer=killer, ledger_reader=EmptyLedger()
-        )
         try:
             # The kill lands mid-run at a random phase of the 100 ms STOP-file poll, so "seen"
             # samples the poll delay instead of one fixed offset.
             time.sleep(0.1 + secrets.randbelow(200) / 1000)
-            stop_report = _trigger(channel, switch, stop_file, deps)
+            stop_report = _trigger(channel, stop_file, deps)
             outcome = switch.wait_done(30)
         finally:
             switch.shutdown()
-        assert outcome is not None, "the kill path did not finish"
-        assert killer.ids() == (), "a sentinel.run container of this instance remains"
-        assert host_processes_in_container(container) == [], "orphan process on the host"
-        assert token.is_cancelled() and switch.flag.is_engaged()
-        assert sink.closed == {run_id: Outcome.CANCELLED}
-        assert [d for d in sink.events if d.type is EventType.RUN_OUTCOME][0].data["outcome"] == (
-            "CANCELLED"
-        )
-        assert outcome.ok, outcome.failures
-        if stop_report is not None:
-            assert stop_report.flag_persisted and not stop_report.errors
+        try:
+            assert outcome is not None, "the kill path did not finish"
+            assert outcome.ok, outcome.failures
+            assert killer.ids() == (), "a sentinel.run container of this instance remains"
+            assert host_processes_in_container(container) == [], "orphan process on the host"
+            assert token.is_cancelled() and switch.flag.is_engaged()
+            record = writer.state_store.read_kill_switch()
+            assert record is not None and record.engaged
+            assert trace_types(writer.layout.run_trace_path(run_id)) == [
+                "run.created",
+                "state.transition",
+                "run.outcome",
+                "report.written",
+                "trace.closed",
+            ]
+            # Per origin, in order; `stop`'s own events (CLI channel) may interleave.
+            for origin in ("kill thread", "stop command") if stop_report else ("kill thread",):
+                assert trace_types(writer.layout.system_trace_path, origin) == [
+                    "kill.requested",
+                    "kill.acknowledged",
+                    "kill.completed",
+                ]
+            if stop_report is not None:
+                assert stop_report.flag_persisted and not stop_report.errors
+                assert outcome.request.channel is KillChannel.CLI
+        finally:
+            writer.close()
         row: dict[str, Any] = {"seen": outcome.seen_ms}
         for timing in outcome.timings():
             row[timing.step] = timing.at_ms
-        if stop_report is not None:
-            row["stop_containers_killed_by_stop"] = len(stop_report.containers.killed)
         _RESULTS[channel].append(row)
         print(f"LATENCY {channel} #{index + 1}: " + ", ".join(f"{k}={v}" for k, v in row.items()))
 
@@ -305,14 +313,8 @@ def test_e_stop_after_the_run_process_is_killed_leaves_no_container(
         "print(r.stdout.strip(), flush=True)\n"
         "time.sleep(600)\n"
     )
-    argv = [
-        _DOCKER, "run", "-d", "--rm", "--init", "--pull=never", "--network", "none",
-        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--label", f"sentinel.run={run_id}", "--label", f"sentinel.instance={instance_id}",
-        IMAGE, "sleep", "600",
-    ]  # fmt: skip
     run_process = subprocess.Popen(
-        [sys.executable, "-I", "-c", script, *argv],
+        [sys.executable, "-I", "-c", script, *docker_run_argv(instance_id, run_id)],
         env=_ENV,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -329,24 +331,29 @@ def test_e_stop_after_the_run_process_is_killed_leaves_no_container(
     assert killer.ids(run_id) == (container,), "the orphan container should still run"
 
     data_dir = tmp_path / "data"
-    store, sink = MemoryStateStore(), MemorySink()
-    start = time.monotonic()
-    report = execute_stop(
-        "stop after kill -9",
-        Actor.OPERATOR,
-        ContainerScope.INSTANCE,
-        stop_file=data_dir / "STOP",
-        deps=Dependencies(
-            state_store=store, event_sink=sink, label_killer=killer, ledger_reader=EmptyLedger()
-        ),
-    )
-    took_ms = round((time.monotonic() - start) * 1000)
-    assert killer.ids() == (), "a sentinel.run container of this instance remains"
-    assert host_processes_in_container(container) == []
-    assert report.containers.killed == (container,) and not report.errors
-    assert report.flag_persisted and report.stop_file_written and (data_dir / "STOP").exists()
-    completed = [d for d in sink.events if d.type is EventType.KILL_COMPLETED]
-    steps = {s["step"]: s["at_ms"] for s in completed[0].data["steps"]}
+    writer = p2_03_writer(data_dir)
+    try:
+        start = time.monotonic()
+        report = execute_stop(
+            "stop after kill -9",
+            Actor.OPERATOR,
+            ContainerScope.INSTANCE,
+            stop_file=data_dir / "STOP",
+            deps=deps_of(writer, killer),
+        )
+        took_ms = round((time.monotonic() - start) * 1000)
+        assert killer.ids() == (), "a sentinel.run container of this instance remains"
+        assert host_processes_in_container(container) == []
+        assert report.containers.killed == (container,) and not report.errors
+        assert report.flag_persisted and report.stop_file_written and (data_dir / "STOP").exists()
+        record = writer.state_store.read_kill_switch()
+        assert record is not None and record.engaged and record.channel is KillChannel.CLI
+        system = trace_types(writer.layout.system_trace_path)
+        assert system == ["kill.requested", "kill.acknowledged", "kill.completed"]
+        last = json.loads(writer.layout.system_trace_path.read_text().splitlines()[-1])
+        steps = {s["step"]: s["at_ms"] for s in last["data"]["steps"]}
+    finally:
+        writer.close()
     print(
         f"LATENCY stop-after-kill-9: total={took_ms} ms, "
         + ", ".join(f"{k}={v}" for k, v in steps.items())
@@ -358,7 +365,10 @@ def test_zz_print_latency_table() -> None:
     if not _RESULTS:
         pytest.skip("no latency measurements in this session (run the whole module)")
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%MZ")
-    print(f"\nLATENCY TABLE ({stamp}; scripted, fakes for P2-03 and P2-05a; ms after the request)")
+    print(
+        f"\nLATENCY TABLE ({stamp}; scripted run, P2-03's real writer, label-kill double; "
+        "ms after the request)"
+    )
     for channel, rows in _RESULTS.items():
         for step in ("seen", *STEP_NAMES):
             values = [r[step] for r in rows if r.get(step) is not None]

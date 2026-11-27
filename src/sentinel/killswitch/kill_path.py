@@ -338,19 +338,21 @@ class Dependencies:
     missing: tuple[str, ...] = ()
 
 
-#: The production factories this package looks up in the lead's `sentinel.wiring` (14 L142
-#: pattern). Requested from the lead in the P2-16 PR; only `make_event_sink` exists today.
+#: The production factories this package calls in the lead's `sentinel.wiring` (14 L142, L200):
+#: (dependency, factory). `open_trace_reader` returns P2-03's SqliteIndex, which serves the
+#: LedgerReader (14 L78). `make_label_killer(settings, kill_flag=...)` is requested from the
+#: lead: a P2-05a Sandbox built with the refuse-all permit registry (14 L189 N7, L191).
 WIRING_FACTORIES: Final = (
-    "make_state_store",
-    "make_ledger_reader",
-    "make_event_sink",
-    "make_label_killer",
+    ("state_store", "open_state_store"),
+    ("ledger_reader", "open_trace_reader"),
+    ("event_sink", "make_event_sink"),
+    ("label_killer", "make_label_killer"),
 )
 
 
 def load_dependencies(settings: Any, *, kill_flag: KillFlag) -> Dependencies:
     """Build the production dependencies from the lead's factories. Each missing or failing
-    factory is listed in `missing`; nothing is replaced by a fake or a no-op."""
+    factory is listed in `missing`; nothing is replaced by a fake or a no-op (14 L80)."""
     built: dict[str, Any] = {}
     missing: list[str] = []
     try:
@@ -358,23 +360,23 @@ def load_dependencies(settings: Any, *, kill_flag: KillFlag) -> Dependencies:
     except Exception as exc:
         wiring = None
         missing.append(f"sentinel.wiring not importable: {type(exc).__name__}")
-    for name in WIRING_FACTORIES:
+    for part, name in WIRING_FACTORIES:
         factory = getattr(wiring, name, None) if wiring is not None else None
         if factory is None:
             missing.append(f"sentinel.wiring.{name} is not built yet")
             continue
         try:
-            if name == "make_label_killer":
-                built[name] = factory(settings, kill_flag=kill_flag)
+            if part == "label_killer":
+                built[part] = factory(settings, kill_flag=kill_flag)
             else:
-                built[name] = factory(settings)
+                built[part] = factory(settings)
         except Exception as exc:
             missing.append(f"{name}: {type(exc).__name__}: {clean_text(str(exc), 200)}")
     return Dependencies(
-        state_store=built.get("make_state_store"),
-        event_sink=built.get("make_event_sink"),
-        label_killer=built.get("make_label_killer"),
-        ledger_reader=built.get("make_ledger_reader"),
+        state_store=built.get("state_store"),
+        event_sink=built.get("event_sink"),
+        label_killer=built.get("label_killer"),
+        ledger_reader=built.get("ledger_reader"),
         missing=tuple(missing),
     )
 
