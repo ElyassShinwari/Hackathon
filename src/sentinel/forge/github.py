@@ -488,13 +488,14 @@ class GithubForge:
             if exc.not_sent:
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
-            pr = self._safe_lookup(request.branch)
+            pr = self._adopt_by_lookup(request)
             if pr is None:
                 raise ForgeInDoubt(
                     "the pull-request outcome is unknown; the ledger entry is IN_DOUBT"
                 ) from None
+            return pr
         except GithubPermanentError as exc:
-            pr = self._safe_lookup(request.branch)  # 422 "already exists" is a reuse
+            pr = self._adopt_by_lookup(request)  # 422 "already exists": only an exact match
             if pr is None:
                 if exc.status is None:
                     # An answer we could not read or bound: the PR may exist (L4).
@@ -503,12 +504,13 @@ class GithubForge:
                     ) from None
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
+            return pr
         except (ForgeFailed, ForgeRefused):
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise
+        # This POST itself returned the PR (201): the effect is certain.
         if pr["head"]["sha"] != request.commit_id:
-            # The PR exists at another commit: the effect happened, so the entry is COMMITTED
-            # and the action ends as an error. Nothing is overwritten.
+            # It exists at another commit: COMMITTED, and the action ends as an error.
             self._ledger.write(
                 self._ledger.entry(
                     status=LedgerStatus.COMMITTED, external_ref=self._pr_url(pr), **args
@@ -575,6 +577,10 @@ class GithubForge:
 
     def _lookup(self, branch: str) -> dict[str, Any] | None:
         """The PR whose head is this branch of the allowlisted repository, in any state."""
+        found = self._lookup_all(branch)
+        return found[0] if found else None
+
+    def _lookup_all(self, branch: str) -> list[dict[str, Any]]:
         owner = self._api.owner_repo.split("/", 1)[0]
         response = self._api.request(
             "GET",
@@ -583,6 +589,7 @@ class GithubForge:
         )
         if not isinstance(response.data, list):
             raise GithubTransientError("unreadable pull request list")
+        matches: list[dict[str, Any]] = []
         for item in response.data:
             if isinstance(item, dict) and self._valid_pr(item, branch):
                 head = item["head"]
@@ -595,14 +602,50 @@ class GithubForge:
                     continue  # a fork, or a deleted fork, is not ours (L6)
                 if isinstance(user, dict) and str(user.get("login", "")).lower() != owner.lower():
                     continue
-                return item
-        return None
+                matches.append(item)
+        return matches
 
     def _safe_lookup(self, branch: str) -> dict[str, Any] | None:
         try:
             return self._lookup(branch)
         except ForgeError:
             return None
+
+    def _adopt_by_lookup(self, request: OpenPrRequest) -> dict[str, Any] | None:
+        """After an unknown or 422 answer: None when no PR exists for the head. A PR counts as
+        OURS only if exactly one PR matches, it is open, and its head sha, head ref, base ref and
+        both repositories equal the request's and the allowlisted ones (case-insensitive where
+        GitHub is). Anything else is IN_DOUBT and the INTENT stays open for the reconciler."""
+        try:
+            found = self._lookup_all(request.branch)
+        except ForgeError:
+            raise ForgeInDoubt(
+                "the pull-request outcome is unknown; the ledger entry is IN_DOUBT"
+            ) from None
+        if not found:
+            return None
+        if len(found) == 1 and self._is_exactly_ours(found[0], request):
+            return found[0]
+        raise ForgeInDoubt(
+            "a pull request exists that is not provably ours; the ledger entry is IN_DOUBT"
+        )
+
+    def _is_exactly_ours(self, pr: dict[str, Any], request: OpenPrRequest) -> bool:
+        repo = self._api.owner_repo.lower()
+        head, base = pr.get("head"), pr.get("base")
+        if not isinstance(head, dict) or not isinstance(base, dict):
+            return False
+        head_repo, base_repo = head.get("repo"), base.get("repo")
+        return (
+            pr.get("state") == "open"
+            and head.get("sha") == request.commit_id
+            and str(head.get("ref", "")).lower() == request.branch.lower()
+            and str(base.get("ref", "")).lower() == request.base_branch.lower()
+            and isinstance(head_repo, dict)
+            and str(head_repo.get("full_name", "")).lower() == repo
+            and isinstance(base_repo, dict)
+            and str(base_repo.get("full_name", "")).lower() == repo
+        )
 
     # ------------------------------------------------------------------ records
 
