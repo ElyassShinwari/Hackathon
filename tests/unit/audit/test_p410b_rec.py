@@ -7,6 +7,8 @@ its whole shape only (RT-REC-03). Keys are generated at runtime; scripted, offli
 
 from __future__ import annotations
 
+import contextlib
+import io
 import shutil
 import sqlite3
 from pathlib import Path
@@ -17,6 +19,8 @@ import pytest
 from pydantic import SecretStr
 
 from sentinel.audit.keyproof import SAMPLE_WARNING, is_curated_sample
+from sentinel.audit.replay import EXIT_REBUILT as REPLAY_EXIT_REBUILT
+from sentinel.audit.replay import replay_trace
 from sentinel.audit.sample import LABEL_NAME, write_manifest
 from sentinel.audit.verify import EXIT_DEFECT, EXIT_OTHER_KEY, EXIT_REBUILT, verify_trace_result
 from sentinel.config import TraceSettings
@@ -83,6 +87,12 @@ def test_a_rebuilt_anchor_is_its_own_verdict_and_says_so(tmp_path: Path) -> None
     assert result.verdict == "REBUILT" and result.exit_code == EXIT_REBUILT
     assert ("SQLite anchor", "REBUILT") in {(n, s) for n, s, _ in result.anchors}
     assert any("NOT VERIFIED: REBUILT" in line for line in result.lines)
+    # replay says the same: REBUILT, never VERIFIED, and its own exit code
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        code = replay_trace(StorageLayout(data).run_trace_path(run_id), settings_for(data, key))
+    assert code == REPLAY_EXIT_REBUILT
+    assert "chain: REBUILT" in buffer.getvalue() and "chain: VERIFIED" not in buffer.getvalue()
     # deleting the rebuilt row again does not help: a local trace without its anchor
     drop_row(data, run_id)
     assert verify_trace_result(settings_for(data, key), run_id).exit_code == EXIT_DEFECT

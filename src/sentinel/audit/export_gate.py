@@ -874,8 +874,8 @@ def _registered_inside(value: str, needles: list[tuple[str, str]]) -> bool:
 # Besides its raw bytes, every file is scanned in a normalised view: the text decoded until
 # nothing changes (at most `_MAX_DECODE_PASSES` rounds) from HTML entities, JSON and Python
 # backslash escapes (`\uXXXX`, `\UXXXXXXXX`, `\xNN` runs as UTF-8 bytes, octal, the one-letter
-# escapes) and percent-encoding, with NFKC applied and every format (Cf) character and the other
-# invisible fillers removed in each round. A hex view (every `0x` prefix dropped, then every
+# escapes) and percent-encoding, with NFKC applied and every format (Cf) character, every
+# nonspacing combining mark (Mn) and the other invisible fillers removed in each round. A hex view (every `0x` prefix dropped, then every
 # character that is not a hex digit, lower-cased) catches hex with any separator and `\xNN`.
 # The registered-value needles and the provider patterns run over every view, the scanner reads
 # the normalised view too, and any hit refuses. Every view is additive: the raw text is always
@@ -895,18 +895,24 @@ _SIMPLE_ESCAPES: Final = {
     "n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "a": "\a",
 }
 _HEX_PREFIX_RE: Final = re.compile(r"0[xX](?=[0-9a-fA-F])")
-_VIEW_CONTROL_RE: Final = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
+_VIEW_CONTROL_RE: Final = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 _NOT_HEX_RE: Final = re.compile(r"[^0-9a-fA-F]+")
+
+
+#: Removed from the normalised view: format characters and nonspacing combining marks (a mark
+#: inserted between two letters survives NFKC; the view only feeds the scanners).
+_INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Mn"})
 
 
 @functools.cache
 def _invisible_re() -> re.Pattern[str]:
     """Every Cf code point (zero-width characters, the soft hyphen, bidi controls, the word
-    joiner, tag characters ...) plus `_INVISIBLE_EXTRA`, as one character class (built once)."""
+    joiner, tag characters ...), every nonspacing mark (Mn) and `_INVISIBLE_EXTRA`, as one
+    character class (built once)."""
     ranges: list[str] = []
     start = previous = None
     for code in range(sys.maxunicode + 1):
-        if unicodedata.category(chr(code)) != "Cf":
+        if unicodedata.category(chr(code)) not in _INVISIBLE_CATEGORIES:
             continue
         if previous is not None and code == previous + 1:
             previous = code

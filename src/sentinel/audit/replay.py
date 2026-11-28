@@ -27,8 +27,14 @@ tail behind a sealed anchor reads "the tail was cut", not "a crash left it". Eve
 reference must fully match 64 lowercase hex characters, or the trace is rejected (14 L186;
 RT-REC-43); replay never dereferences one.
 
-Exit codes: 0 the trace was rendered and its chain is not FAILED; 1 it was rendered and the chain
-FAILED, or it was rendered up to a torn line (a defect, marked TORN LINE at byte N); 2 it was rejected or could not be read (nothing was rendered).
+A trace whose chain checks but whose SQLite anchor row was REBUILT from the file (the writer's
+J-12 rebuild) shows `chain: REBUILT`, never VERIFIED: a cut made before the rebuild is not
+excluded (RT-REC-01; as `trace verify`, which exits 9 for it).
+
+Exit codes: 0 the trace was rendered and its chain is not FAILED or REBUILT; 1 it was rendered and
+the chain FAILED, or it was rendered up to a torn line (a defect, marked TORN LINE at byte N); 2 it
+was rejected or could not be read (nothing was rendered); 9 it was rendered, the chain checks,
+but the SQLite anchor is REBUILT (completeness not proven; never a pass).
 """
 
 from __future__ import annotations
@@ -57,12 +63,15 @@ __all__ = ["replay_trace"]
 EXIT_OK: Final = 0
 EXIT_CHAIN_FAILED: Final = 1
 EXIT_REJECTED: Final = 2
+#: As `verify.EXIT_REBUILT`: the chain checks, the SQLite anchor was rebuilt (RT-REC-01).
+EXIT_REBUILT: Final = 9
 
 BANNER: Final = "=== REPLAY of a recorded trace: no action is being taken ==="
 SCRIPTED_TEXT: Final = "SCRIPTED (offline test model): not a live result"
 UNKNOWN_TEXT: Final = "PROVENANCE UNKNOWN: not marked live or scripted"
 LIVE_TEXT: Final = "LIVE (recorded from a live run)"
 NOT_CHECKED: Final = "CHAIN NOT CHECKED"
+REBUILT_TEXT: Final = "REBUILT"
 OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
 
 #: Output limits. Config keys `replay.max_events` and `replay.max_event_lines` are requested.
@@ -375,6 +384,12 @@ def _chain_status(settings: Settings, trace: _Trace, path: Path, *, no_key: bool
             f"VERIFIED ({len(trace.events)} events{after}; {NO_ANCHOR_HERE}, so a cut tail "
             "would not be seen)"
         )
+    if status.row.rebuilt:
+        return (
+            f"{REBUILT_TEXT} ({len(trace.events)} events{after} check under this key; the SQLite "
+            "anchor was rebuilt from this file, so a cut made before the rebuild is not "
+            "excluded: not a pass)"
+        )
     return f"VERIFIED ({len(trace.events)} events{after})"
 
 
@@ -481,4 +496,6 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
     for line in header[1:]:
         _say(line)
     _say(BANNER)
-    return EXIT_CHAIN_FAILED if failed else EXIT_OK
+    if failed:
+        return EXIT_CHAIN_FAILED
+    return EXIT_REBUILT if chain.startswith(REBUILT_TEXT) else EXIT_OK
