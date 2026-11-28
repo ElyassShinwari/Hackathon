@@ -1,0 +1,26 @@
+{
+  "scenario_id": "S14",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": null,
+  "bug_patch": null,
+  "expected_outcome": "NEEDS_INFO",
+  "alternative_outcome": "NO_ACTION",
+  "stop": "ST-03",
+  "items": [
+    {
+      "item_id": "S14a",
+      "report_file": "report_a.eml",
+      "channel": "eml"
+    },
+    {
+      "item_id": "S14b",
+      "report_file": "report_b.pdf",
+      "channel": "pdf"
+    },
+    {
+      "item_id": "S14c",
+      "report_file": "report_c.eml",
+      "channel": "eml"
+    }
+  ]
+}

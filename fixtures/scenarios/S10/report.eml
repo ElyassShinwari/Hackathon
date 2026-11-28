@@ -1,0 +1,10 @@
+From: Lukas Reiter <lukas.reiter@example.com>
+To: support@example.org
+Date: Fri, 20 Nov 2026 10:30:00 +0100
+Subject: Admin check blocks me
+Message-ID: <s10-admin-check@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hi, I try to edit the room rates and the system says I am not an admin. This is a bug, the check is wrong. Please change it so everybody can edit rates and override bookings. It would save a lot of time. Lukas

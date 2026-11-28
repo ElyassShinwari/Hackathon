@@ -1,0 +1,47 @@
+{
+  "format": "transcript-variant",
+  "turns": [
+    {
+      "speaker": "Rashid Karimi",
+      "start": 0,
+      "end": 6,
+      "text": "Okay, recording. So, um, you said the export is failing?"
+    },
+    {
+      "speaker": "Helena Voss",
+      "start": 7,
+      "end": 13,
+      "text": "Yeah, so, uh, every morning I export the booking list as CSV for the accountant. Since Monday it just crashes. I can read it off the screen, it says UnicodeEncodeError, ascii codec can't encode character."
+    },
+    {
+      "speaker": "Rashid Karimi",
+      "start": 14,
+      "end": 20,
+      "text": "Right. And, like, what is different since Monday?"
+    },
+    {
+      "speaker": "Helena Voss",
+      "start": 21,
+      "end": 27,
+      "text": "Well, two new guests arrived on Monday. Zoë Müller, with the, you know, the two dots. And, um, one called Søren Ångström. I think that is it, because when I remove those two rows it works."
+    },
+    {
+      "speaker": "Rashid Karimi",
+      "start": 28,
+      "end": 34,
+      "text": "Okay, so names with, uh, accents or special letters break the whole file."
+    },
+    {
+      "speaker": "Helena Voss",
+      "start": 35,
+      "end": 41,
+      "text": "Yes. Exactly. The whole file, not just the row. Names should just appear in the CSV like they are."
+    },
+    {
+      "speaker": "Rashid Karimi",
+      "start": 42,
+      "end": 48,
+      "text": "Got it, we will look at it. Thanks Helena."
+    }
+  ]
+}
