@@ -55,7 +55,7 @@ def test_events_arrive_in_seq_order_with_the_r16_kinds(env, client) -> None:
     assert {r["rule_id"] for r in decision["data"]["rules"]} == {"POL-03", "POL-02"}
     budget = next(e for e in events if e["type"] == "budget.update")
     assert budget["data"]["run_settled_usd"] == "0.02"
-    assert set(events[0]) == {"seq", "ts", "type", "state", "actor", "summary", "data"}
+    assert set(events[0]) == {"seq", "ts", "rx", "type", "state", "actor", "summary", "data"}
 
 
 def test_stream_resumes_after_last_event_id(env, client) -> None:
