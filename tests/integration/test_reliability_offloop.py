@@ -98,8 +98,10 @@ class _KeepTicks(dict):
 
 
 def test_a_busy_events_database_does_not_stall_the_heartbeat_timer(tmp_path):
-    """A second connection holds `BEGIN IMMEDIATE` on the events database for 3 s: event writes
-    wait, but the per-run heartbeat timer keeps its period (L-I37; L-J2; review M1)."""
+    """Test (2) of P4-05r N1: a second connection holds `BEGIN IMMEDIATE` on the events
+    database for 3 s. The run's own event writes wait for it, off the loop, while the heartbeat
+    task on the same loop keeps its period: the tick gaps stay under 2 intervals (L-I37; L-J2;
+    review M1)."""
     import sqlite3
     import threading
 
@@ -107,13 +109,16 @@ def test_a_busy_events_database_does_not_stall_the_heartbeat_timer(tmp_path):
     h = make_harness(tmp_path, heartbeat=interval)
     h.orch._ticks = _KeepTicks()  # noqa: SLF001
     locked = threading.Event()
+    held: dict[str, float] = {}
 
     def hold_lock() -> None:
         conn = sqlite3.connect(h.writer.layout.db_path, isolation_level=None, timeout=10)
         conn.execute("BEGIN IMMEDIATE")
+        held["start"] = time.monotonic()
         locked.set()
         time.sleep(3.0)
         conn.execute("ROLLBACK")
+        held["end"], held["end_wall"] = time.monotonic(), time.time()
         conn.close()
 
     holder = threading.Thread(target=hold_lock)
@@ -132,6 +137,18 @@ def test_a_busy_events_database_does_not_stall_the_heartbeat_timer(tmp_path):
             return real_health(run_id)
 
     h.orch._sandbox = LockingSandbox()  # noqa: SLF001
+    writes: list[tuple[str, float, float, int]] = []  # (type, began, returned, thread)
+    real_write = h.orch._write  # noqa: SLF001
+
+    def timed_write(run_id, state, etype, *rest):
+        began = time.monotonic()
+        try:
+            return real_write(run_id, state, etype, *rest)
+        finally:
+            writes.append((etype.value, began, time.monotonic(), threading.get_ident()))
+
+    h.orch._write = timed_write  # noqa: SLF001
+    loop_thread = threading.get_ident()  # `start_run` runs the run's loop in this thread
     run_id, outcome = h.run(fixed_script())
     holder.join()
     assert outcome is Outcome.FIXED, h.outcome_event(run_id)
@@ -139,5 +156,12 @@ def test_a_busy_events_database_does_not_stall_the_heartbeat_timer(tmp_path):
     assert len(ticks) >= 8, len(ticks)  # the run spans the 3 s lock
     gaps = [b - a for a, b in zip(ticks, ticks[1:], strict=False)]
     assert max(gaps) < 2 * interval, max(gaps)
+    # Not vacuous: the loop ticked while the lock was held, and the run's own first transition
+    # (written right after the health check) was persisted only once the lock was gone.
+    during = [t for t in ticks if held["start"] + 0.3 < t < held["end"] - 0.3]
+    assert len(during) >= 6, (len(during), held)
+    first = next(w for w in writes if w[0] == "state.transition")
+    assert first[1] < held["start"] + 0.5 and first[2] >= held["end"] - 0.05, (first, held)
+    assert first[3] != loop_thread  # it waited in a worker thread, not on the loop
     beats = [e for e in h.events(run_id) if e["type"] == "heartbeat"]
     assert beats  # the beats are written once the database is free again

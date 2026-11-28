@@ -9,7 +9,8 @@ the decisions: which failure is retried, how long to wait, and the cancel-aware 
 Values are planning defaults (L-I22), re-set from measurements and never reported as measured.
 
 Classes (forge, L-I53):
-- transient: a `GithubTransientError` (5xx, connection error, timeout, secondary rate limit), and
+- transient: a `GithubTransientError` (5xx, connection error, timeout; a 429 or 403 rate limit
+  only with a `retry-after`; any `retry-after` at most the 30 s cap, L240, P4-05r N3), and
   an unknown `open_pr` outcome (`ForgeInDoubt`). The second is safe to retry only because
   `open_pr` lists the PRs of the item's branch BEFORE any POST: an existing exact PR is reused
   and recorded COMMITTED, never created twice (03 §9).
@@ -56,7 +57,9 @@ class ForgeRetryPolicy:
 
     def delay(self, retry_number: int, *, retry_after_s: float | None,
               rng: random.Random) -> float:
-        """Equal jitter in [base / 2, base]; a `retry-after` wins (capped at the backoff cap)."""
+        """Equal jitter in [base / 2, base]; a `retry-after` wins, exactly as the server asked.
+        `classify_forge_error` refuses one above the cap, and the caller one that does not fit
+        the run's remaining wall time, so the wait is at most min(cap, remaining wall time)."""
         if retry_number < 1:
             raise ValueError("retries are numbered from 1")
         if retry_after_s is not None and retry_after_s >= 0:
@@ -74,20 +77,23 @@ def classify_forge_error(
 ) -> ForgeFailureClass:
     """Fails closed: an unknown exception is permanent.
 
-    A 429 or 403 rate-limit answer is permanent (decision L240) unless it carries `retry-after`
-    and that is at most `max_retry_after_s` (the cap, and the caller also checks the remaining
-    wall time): then it is retried after exactly the wait the server asked for. A primary limit
-    (`x-ratelimit-remaining: 0`, no `retry-after`) is never retried."""
+    A 429 or 403 rate-limit answer is permanent (decision L240) unless it carries `retry-after`:
+    a primary limit (`x-ratelimit-remaining: 0`, no `retry-after`) is never retried. For every
+    status, a `retry-after` above `max_retry_after_s` (the 30 s cap) is permanent too (P4-05r
+    N3): the layer never sleeps less than the server asked, so a 503 asking for 30 minutes is
+    not retried at all. The caller also checks the run's remaining wall time, so a retried wait
+    is at most min(30 s, the remaining wall time) and exactly what the server asked for."""
     from sentinel.forge import ForgeInDoubt, ForgeKilled
     from sentinel.forge.github_api import GithubTransientError
 
     if isinstance(error, ForgeKilled):
         return ForgeFailureClass.KILLED
     if isinstance(error, GithubTransientError):
-        if error.status in RATE_LIMIT_STATUSES:
-            asked = retry_after_of(error)
-            if asked is None or asked > max_retry_after_s:
-                return ForgeFailureClass.PERMANENT
+        asked = retry_after_of(error)
+        if error.status in RATE_LIMIT_STATUSES and asked is None:
+            return ForgeFailureClass.PERMANENT
+        if asked is not None and asked > max_retry_after_s:
+            return ForgeFailureClass.PERMANENT
         return ForgeFailureClass.TRANSIENT
     if isinstance(error, ForgeInDoubt) and action is CodeAction.OPEN_PR:
         return ForgeFailureClass.TRANSIENT

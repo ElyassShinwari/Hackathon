@@ -35,6 +35,7 @@ If an event or blob for an answered attempt cannot be persisted, the answer is n
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -236,7 +237,9 @@ class ModelClient:
                     ):
                         # The wait would outlive the run: fail now, sleep never (L-I22).
                         return self._error_result(outcome.model, state, outcome.error.error_class)
-                    if not self._write_retry(request, outcome, state.attempts, delay):
+                    if not await asyncio.to_thread(
+                        self._write_retry, request, outcome, state.attempts, delay
+                    ):
                         return self._error_result(outcome.model, state, ErrorClass.PERMANENT)
                     if not await self._wait(delay, cancel):
                         return self._error_result(outcome.model, state, ErrorClass.CANCELLED)
@@ -263,8 +266,12 @@ class ModelClient:
         sha = prompt_sha256(params)
         key = (request.run_id, request.role.value, model, sha)
         worst_case = worst_case_usd(model, self._tracker.input_bound(key, params), route.max_tokens)
-        try:
-            admission = self._gate.admit_model_attempt(
+        # Off the loop (L-I37; P4-05r N1): the gate's entry reserves under the ledger's file
+        # locks and reads SQLite, and every settle and event write below does I/O too, so each
+        # runs through `asyncio.to_thread` and the call awaits its persisted result.
+        admit = asyncio.ensure_future(
+            asyncio.to_thread(
+                self._gate.admit_model_attempt,
                 ModelAttempt(
                     run_id=request.run_id,
                     state=request.state,
@@ -276,19 +283,41 @@ class ModelClient:
                     prompt_sha256=sha,
                     worst_case_usd=worst_case,
                     provenance=self._provenance,
-                )
+                ),
             )
+        )
+        try:
+            admission = await asyncio.shield(admit)
+        except asyncio.CancelledError:
+            # Cancelled while the gate was admitting: a reservation it made is settled in full
+            # and logged, as a cancel during the send would be (L36), then the cancel goes on.
+            with contextlib.suppress(BaseException):
+                admitted = await asyncio.shield(admit)
+                if (admitted.decision.decision is Decision.ALLOW
+                        and admitted.reservation is not None):
+                    await asyncio.shield(
+                        asyncio.to_thread(
+                            self._settle_cancelled,
+                            request,
+                            admitted.reservation,
+                            shown,
+                            attempt,
+                            state,
+                        )
+                    )
+            raise
         except Exception:
             # The gate failed: nothing is sent (fail closed).
             return _Outcome(kind="gate", model=shown, error_class=ErrorClass.PERMANENT)
         if admission.decision.decision is not Decision.ALLOW or admission.reservation is None:
-            return self._refused(request, admission, shown, attempt, state)
+            return await asyncio.to_thread(self._refused, request, admission, shown, attempt, state)
         reservation = admission.reservation
 
         if cancel.is_cancelled():
             # The kill re-check right before sending (03 §3.1 step 7): never sent, so released.
-            self._budget.release(reservation)
-            self._write_attempt(
+            await asyncio.to_thread(self._budget.release, reservation)
+            await asyncio.to_thread(
+                self._write_attempt,
                 request,
                 shown,
                 attempt,
@@ -305,45 +334,31 @@ class ModelClient:
         try:
             message = await self._send(params, cancel, route.timeout_s)
         except _Cancelled:
-            usd = self._settle(request, reservation, None)
-            self._write_attempt(
-                request,
-                shown,
-                attempt,
-                state,
-                "cancelled",
-                ErrorClass.CANCELLED,
-                None,
-                None,
-                usd,
-                settled_at_reservation=True,
+            usd = await asyncio.to_thread(
+                self._settle_cancelled, request, reservation, shown, attempt, state
             )
             return _Outcome(
                 kind="cancelled", model=shown, usd=usd, error_class=ErrorClass.CANCELLED
             )
         except asyncio.CancelledError:
             # Cancelled from outside (the run's task): settle in full, log the attempt (best
-            # effort: `_write` never raises; L36, R2-05), then propagate.
-            usd = self._settle(request, reservation, None)
-            self._write_attempt(
-                request,
-                shown,
-                attempt,
-                state,
-                "cancelled",
-                ErrorClass.CANCELLED,
-                None,
-                None,
-                usd,
-                settled_at_reservation=True,
-            )
+            # effort: `_write` never raises; L36, R2-05), then propagate. One thread call does
+            # both and is shielded, so a second cancellation cannot leave the attempt unsettled.
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(
+                    asyncio.to_thread(
+                        self._settle_cancelled, request, reservation, shown, attempt, state
+                    )
+                )
             raise
         except Exception as exc:
             error = classify_error(exc)
-            usd = self._settle(request, reservation, None)
+            usd = await asyncio.to_thread(self._settle, request, reservation, None)
             if error.budget_stop is not None:
-                self._budget.engage_budget_stop(
-                    error.budget_stop, f"provider spend limit: HTTP {error.http_status}"
+                await asyncio.to_thread(
+                    self._budget.engage_budget_stop,
+                    error.budget_stop,
+                    f"provider spend limit: HTTP {error.http_status}",
                 )
             if error.error_class is ErrorClass.RAMP_LIMIT:
                 self.ramp_limit_signals += 1
@@ -352,7 +367,8 @@ class ModelClient:
                         self._on_ramp_limit()
                     except Exception:
                         pass  # a signal that fails never changes the call's own outcome
-            self._write_attempt(
+            await asyncio.to_thread(
+                self._write_attempt,
                 request,
                 shown,
                 attempt,
@@ -367,11 +383,35 @@ class ModelClient:
             return _Outcome(
                 kind="error", model=shown, usd=usd, request_id=error.request_id, error=error
             )
-        return self._answered(
+        return await self._answered(
             request, route, model, shown, key, params, reservation, message, state
         )
 
-    def _answered(
+    def _settle_cancelled(
+        self,
+        request: LlmCallRequest,
+        reservation: Any,
+        shown: str,
+        attempt: int,
+        state: _CallState,
+    ) -> Decimal:
+        """A cancelled send: settled at its full reservation, then its `llm.attempt` (L36)."""
+        usd = self._settle(request, reservation, None)
+        self._write_attempt(
+            request,
+            shown,
+            attempt,
+            state,
+            "cancelled",
+            ErrorClass.CANCELLED,
+            None,
+            None,
+            usd,
+            settled_at_reservation=True,
+        )
+        return usd
+
+    async def _answered(
         self,
         request: LlmCallRequest,
         route: Route,
@@ -391,8 +431,9 @@ class ModelClient:
             usd = self._cost(model, message, counts)
         except Exception:
             # No usable usage object: the attempt settles at its full reservation (L36).
-            usd = self._settle(request, reservation, None)
-            self._write_attempt(
+            usd = await asyncio.to_thread(self._settle, request, reservation, None)
+            await asyncio.to_thread(
+                self._write_attempt,
                 request,
                 shown,
                 attempt,
@@ -411,7 +452,7 @@ class ModelClient:
                 request_id=request_id,
                 error=ClassifiedError(ErrorClass.PERMANENT, request_id=request_id),
             )
-        usd = self._settle(request, reservation, usd)
+        usd = await asyncio.to_thread(self._settle, request, reservation, usd)
         turn = self._tracker.record(key, params, counts.prompt_tokens)
 
         # The label check (05 §1 rule 3): a scripted answer never carries an Anthropic ID.
@@ -419,7 +460,8 @@ class ModelClient:
         if self._provenance is Provenance.SCRIPTED and (
             not isinstance(answered_model, str) or is_anthropic_model_id(answered_model)
         ):
-            self._write_attempt(
+            await asyncio.to_thread(
+                self._write_attempt,
                 request,
                 shown,
                 attempt,
@@ -447,7 +489,8 @@ class ModelClient:
         category = self._category(message) if stop is StopReason.REFUSAL else None
         if stop is None:
             # L37: an unknown stop reason is an ERROR; its output is never used.
-            self._write_attempt(
+            await asyncio.to_thread(
+                self._write_attempt,
                 request,
                 shown,
                 attempt,
@@ -485,13 +528,16 @@ class ModelClient:
                 ColdCacheMark(request.run_id, request.role.value, shown, key[3])
             )
         try:
-            blob = self._sink.put_blob(canonical_json_bytes(list(content)))
+            blob = await asyncio.to_thread(
+                self._sink.put_blob, canonical_json_bytes(list(content))
+            )
         except Exception:
             blob = None
         if blob is None or blob.status is not WriteStatus.PERSISTED or blob.sha256 is None:
             # The exact output is not in the audit: it is never returned (fail closed). The
             # billed attempt still gets its `llm.attempt` event (L36; R2-05).
-            self._write_attempt(
+            await asyncio.to_thread(
+                self._write_attempt,
                 request,
                 shown,
                 attempt,
@@ -504,7 +550,8 @@ class ModelClient:
                 settled_at_reservation=False,
             )
             return _Outcome(kind="audit", model=shown, usd=usd, error_class=ErrorClass.PERMANENT)
-        written = self._write(
+        written = await asyncio.to_thread(
+            self._write,
             request,
             EventType.LLM_RESPONSE,
             Actor.AGENT,
@@ -523,7 +570,8 @@ class ModelClient:
             ),
         )
         outcome = "refusal" if stop is StopReason.REFUSAL else "ok"
-        written &= self._write_attempt(
+        written &= await asyncio.to_thread(
+            self._write_attempt,
             request,
             shown,
             attempt,

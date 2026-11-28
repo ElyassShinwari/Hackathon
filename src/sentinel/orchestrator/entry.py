@@ -17,7 +17,9 @@ provenance is `run_provenance(model_adapter)`, never the adapter's own claim (L4
 
 from __future__ import annotations
 
+import inspect
 import threading
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -252,20 +254,51 @@ def _creator(proc: _Process) -> Orchestrator:
 
 
 _LEDGERS: dict[str, Any] = {}
-_RAMP_HANDLER: Callable[[], object] | None = None
+#: Every registered ramp-limit handler (P4-05r N5). A bound method is held weakly, so a run
+#: manager that is gone drops out by itself; any other callable is held as given.
+_RAMP_HANDLERS: list[Callable[[], Callable[[], object] | None]] = []
+_RAMP_LOCK = threading.Lock()
 
 
-def register_ramp_limit_handler(handler: Callable[[], object] | None) -> None:
-    """The run manager's `note_ramp_limit`, called on every ramp-limit 429 of any run of this
-    process (L37; L-I22). One handler per process; `make_run_manager` registers it."""
-    global _RAMP_HANDLER
-    _RAMP_HANDLER = handler
+def register_ramp_limit_handler(handler: Callable[[], object] | None) -> Callable[[], None]:
+    """Add a run manager's `note_ramp_limit` to the handlers that every ramp-limit 429 of any run
+    of this process calls (L37; L-I22). Every registered handler is called, never only the last
+    one registered (P4-05r N5): the provider's limit is shared by all of the process's runs.
+    The same handler registered twice is called once. `make_run_manager` registers it. Returns
+    the function that removes it; `None` removes every handler."""
+    with _RAMP_LOCK:
+        if handler is None:
+            _RAMP_HANDLERS.clear()
+            return lambda: None
+        for ref in _RAMP_HANDLERS:
+            if ref() == handler:
+                return lambda: _remove_ramp_limit_handler(handler)
+        if inspect.ismethod(handler):
+            _RAMP_HANDLERS.append(weakref.WeakMethod(handler))
+        else:
+            _RAMP_HANDLERS.append(lambda h=handler: h)
+    return lambda: _remove_ramp_limit_handler(handler)
+
+
+def _remove_ramp_limit_handler(handler: Callable[[], object]) -> None:
+    with _RAMP_LOCK:
+        _RAMP_HANDLERS[:] = [ref for ref in _RAMP_HANDLERS if ref() not in (None, handler)]
+
+
+def ramp_limit_handlers() -> tuple[Callable[[], object], ...]:
+    """The live registered handlers, in registration order."""
+    with _RAMP_LOCK:
+        live = [h for h in (ref() for ref in _RAMP_HANDLERS) if h is not None]
+        _RAMP_HANDLERS[:] = [ref for ref in _RAMP_HANDLERS if ref() is not None]
+    return tuple(live)
 
 
 def _ramp_limit_signal() -> None:
-    handler = _RAMP_HANDLER
-    if handler is not None:
-        handler()
+    for handler in ramp_limit_handlers():
+        try:
+            handler()
+        except Exception:
+            pass  # one failing handler never keeps the signal from the others
 
 
 def process_ledger(settings: Any, *, state_store: Any, events: Any) -> Any:

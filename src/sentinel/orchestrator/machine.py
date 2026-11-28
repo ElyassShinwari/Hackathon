@@ -389,6 +389,10 @@ class _RunMemory:
     pr: PrRecord | None = None
     #: Sanitiser check steps that did not run (8b until P3-02): recorded, never silent (M6).
     checks_absent: tuple[str, ...] = ()
+    #: The persisted heartbeat (P4-05r N4): written under this lock, and never once the run's
+    #: end has closed the beats, so no beat event or run-record save lands after the end.
+    beat_lock: threading.Lock = field(default_factory=threading.Lock)
+    beats_closed: bool = False
 
 
 # --- The orchestrator ---------------------------------------------------------------------------
@@ -644,39 +648,14 @@ class Orchestrator:
         return None
 
     async def _run_async(self, run_id: str) -> tuple[_End, bool]:
-        # L-I37 (review M1): the run's own coroutine runs on its OWN event loop in a worker
-        # thread, so a blocking call in it (an event write, a reservation, a SQLite lock wait)
-        # stalls only that run's steps. The heartbeat timer stays on this loop and keeps its
-        # period (L-J2). The kill path reaches the run's task through `cancel_main`.
-        holder: dict[str, Any] = {"cancel": False}
-
-        def drive_in_thread() -> _End:
-            async def runner() -> _End:
-                holder["loop"] = asyncio.get_running_loop()
-                holder["task"] = asyncio.current_task()
-                if holder["cancel"]:  # cancelled before the run's loop existed
-                    raise asyncio.CancelledError
-                return await self._drive(run_id)
-
-            return asyncio.run(runner())
-
-        def cancel_main() -> None:
-            holder["cancel"] = True
-            inner_loop, inner_task = holder.get("loop"), holder.get("task")
-            if inner_loop is not None and inner_task is not None:
-                try:
-                    inner_loop.call_soon_threadsafe(inner_task.cancel)
-                except RuntimeError:
-                    pass  # the run's loop has already finished
-
-        main = asyncio.create_task(asyncio.to_thread(drive_in_thread))
-        registered = False
+        # L-I37 (P4-05r N1): the run's task and its heartbeat are two tasks on ONE event loop,
+        # this one. Every blocking call of the run's coroutine goes off the loop through
+        # `asyncio.to_thread`, so the loop stays free and the heartbeat keeps its period
+        # (L-J2); a blocked or stalled loop runs no tick, so the beats stop and the watchdog
+        # sees the stall (L-I13).
         loop = asyncio.get_running_loop()
-
-        def cancel_main_threadsafe() -> None:
-            # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
-            loop.call_soon_threadsafe(cancel_main)
-
+        main = asyncio.create_task(self._drive(run_id))
+        registered = False
         if self._kill_switch is not None:
             from sentinel.killswitch import KillEngaged, RunRegistration
 
@@ -685,14 +664,16 @@ class Orchestrator:
                 token=self._table.cancellation_token(run_id),
                 current_state=lambda: self._kill_view_state(run_id),
                 # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
-                cancel_tasks=cancel_main_threadsafe,
+                cancel_tasks=lambda: loop.call_soon_threadsafe(main.cancel),
                 provenance=self._table.slot(run_id).provenance,
             )
             try:
+                # On the loop on purpose: before the run's task and the heartbeat first run,
+                # so the run is registered before its first gate call (P2-08). No beat waits.
                 self._kill_switch.register_run(registration)
                 registered = True
             except KillEngaged as exc:
-                cancel_main()
+                main.cancel()
                 try:
                     await main
                 except BaseException:
@@ -702,6 +683,16 @@ class Orchestrator:
         try:
             end = await main
         except asyncio.CancelledError:
+            # This task or the run's task was cancelled (P4-05r N2): the run stops. The token
+            # is cancelled, so no gated action runs after this and the calls still in flight
+            # off the loop see the cancel (L-I36); the run's task is cancelled and awaited,
+            # bounded, so CANCELLED is written only once it has stopped acting.
+            self._table.cancellation_token(run_id).cancel("the run's task was cancelled")
+            main.cancel()
+            try:
+                await asyncio.wait({main}, timeout=self._config.kill_wait_total_seconds)
+            except asyncio.CancelledError:
+                pass  # cancelled again: the token already stops every further action
             end = _End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",), "run task cancelled")
         finally:
             beat.cancel()
@@ -728,48 +719,75 @@ class Orchestrator:
             return _End(Outcome.ERROR, ReasonCode.ST_13, (), f"unexpected fault: {_name(exc)}")
 
     async def _heartbeat(self, run_id: str) -> None:
-        """Every 2 s (04 §8): a `heartbeat` event and `Run.heartbeat_at`, read by the watchdog.
-        The timer never waits for its own write: the write runs in a thread and a tick whose
-        predecessor is still writing (a busy database) only records the tick (L-I37, L-J2)."""
+        """Every 2 s (04 §8; L-I37): one asyncio timer task on the run's own event loop, beside
+        the run's task. A tick runs only when this loop runs it, so each beat proves the loop is
+        alive. The beat is marked in memory here, on the loop: `_ticks`, and the kill switch's
+        `heartbeat(run_id)` when it has one (P4-02), which its watchdog reads. A blocked or
+        stalled loop marks none, so the watchdog's stall check fires (L-I13). The persisted
+        `heartbeat` event and `Run.heartbeat_at` are written off the loop, at most one write in
+        flight: a busy database delays that write, never the next tick (L-J2)."""
         ticks = self._ticks.setdefault(run_id, [])
+        report = getattr(self._kill_switch, "heartbeat", None)
         inflight: asyncio.Task[None] | None = None
         try:
             while True:
                 await asyncio.sleep(self._config.heartbeat_seconds)
-                token = self._table.cancellation_token(run_id)
-                state = self._table.state(run_id)
-                if token.is_cancelled() or state is RunState.ENDED:
+                if (self._table.cancellation_token(run_id).is_cancelled()
+                        or self._table.state(run_id) is RunState.ENDED):
                     return
                 ticks.append(time.monotonic())
+                if report is not None:
+                    try:
+                        report(run_id)
+                    except Exception:
+                        pass  # the tick is the proof; a failing report never stops the timer
                 if inflight is None or inflight.done():
-                    inflight = asyncio.create_task(self._beat_write(run_id, state))
+                    inflight = asyncio.create_task(asyncio.to_thread(self._persist_beat, run_id))
         finally:
             if inflight is not None and not inflight.done():
-                # Keep the write-before-terminal order: wait for the last beat, bounded.
-                try:
-                    await asyncio.wait_for(asyncio.shield(inflight), timeout=10.0)
-                except BaseException:
-                    pass
+                # Only the wait ends here: the write itself finishes under the beat lock, and
+                # `_terminate` closes the beats under that lock before any terminal record (N4).
+                inflight.cancel()
             self._ticks.pop(run_id, None)
 
-    async def _beat_write(self, run_id: str, state: RunState) -> None:
-        usage = self._table.usage(run_id)
-        await asyncio.to_thread(
-            self._write, run_id, state, EventType.HEARTBEAT, Actor.SYSTEM, "heartbeat",
-            {"steps": usage.steps, "tool_calls": usage.tool_calls,
-             "wall_seconds": round(usage.wall_seconds, 1)})
+    def _persist_beat(self, run_id: str) -> None:
+        """The persisted beat, off the loop (L-I37): the `heartbeat` event, then
+        `Run.heartbeat_at` in the run record. Under the run's beat lock, and never once the
+        run's end has closed the beats or the run was stopped (P4-05r N4)."""
+        memory = self._memory.get(run_id)
+        if memory is None:
+            return
         try:
-            self._table.update_run(run_id, heartbeat_at=utc_now())
-            await asyncio.to_thread(self._index.save_run, self._synced(run_id))
+            with memory.beat_lock:
+                state = self._table.state(run_id)
+                if (memory.beats_closed or state is RunState.ENDED
+                        or self._table.cancellation_token(run_id).is_cancelled()):
+                    return
+                usage = self._table.usage(run_id)
+                self._write(run_id, state, EventType.HEARTBEAT, Actor.SYSTEM, "heartbeat",
+                            {"steps": usage.steps, "tool_calls": usage.tool_calls,
+                             "wall_seconds": round(usage.wall_seconds, 1)})
+                self._table.update_run(run_id, heartbeat_at=utc_now())
+                self._index.save_run(self._synced(run_id))
         except Exception:
             pass  # liveness only; the next real write fails closed
+
+    def _close_beats(self, run_id: str) -> None:
+        """No heartbeat write after this (P4-05r N4). It waits for a beat write in flight, which
+        the event writer's and SQLite's own timeouts bound, and then closes the beats, so the
+        run's terminal records are its last ones."""
+        memory = self._memory.get(run_id)
+        if memory is None:
+            return
+        with memory.beat_lock:
+            memory.beats_closed = True
 
     # === QUEUED and TRIAGING ==================================================================
 
     async def _queued(self, run_id: str) -> None:
         """QUEUED -> TRIAGING (03 §4): Docker healthy (POL-23, else ERROR ST-14) and the kill
         switch not engaged. Dedupe and the repo lock are P3-03's."""
-        refusal = self._start_refusal()
+        refusal = await asyncio.to_thread(self._start_refusal)  # the STOP file and SQLite
         if refusal is not None:
             raise _RunEnded(refusal)
         report = None
@@ -783,7 +801,8 @@ class Orchestrator:
             raise _RunEnded(
                 _End(Outcome.ERROR, ReasonCode.ST_14, ("POL-23",), f"no Docker sandbox: {detail}")
             )
-        self._transition(run_id, RunState.TRIAGING, "Docker healthy; kill switch not engaged")
+        await self._transition(run_id, RunState.TRIAGING,
+                               "Docker healthy; kill switch not engaged")
 
     async def _triaging(self, run_id: str) -> None:
         """TRIAGING (P3-05; 09 §4; 03 §4): the intake flags first (L-E5), the code-only rows R0
@@ -794,13 +813,13 @@ class Orchestrator:
         run = self._table.run(run_id)
         # L-E5: one flag.raised per WorkItem flag, before the triage call.
         for flag in item.flags:
-            self._must_write(run_id, RunState.TRIAGING, EventType.FLAG_RAISED, Actor.SYSTEM,
-                             f"intake flag {flag.id} {flag.category.value}",
-                             FlagRaisedData(flag=flag).model_dump(mode="json"))
+            await self._must_write(run_id, RunState.TRIAGING, EventType.FLAG_RAISED,
+                                   Actor.SYSTEM, f"intake flag {flag.id} {flag.category.value}",
+                                   FlagRaisedData(flag=flag).model_dump(mode="json"))
         pre = triage.pre_call_stop(item)
         if pre is not None:
-            self._triage_event(run_id, None, pre, reprompts=0, calls=0, flags=(),
-                               risk=run.risk, warnings=(), notes=())
+            await self._triage_event(run_id, None, pre, reprompts=0, calls=0, flags=(),
+                                     risk=run.risk, warnings=(), notes=())
             self._memory[run_id].triage_stop = pre
             raise _RunEnded(_End(pre.outcome, pre.reason, (),
                                  f"triage {pre.row}: no model call (L-F6)",
@@ -835,7 +854,7 @@ class Orchestrator:
             # P3-05r F6: a later call ended the run (R2). The earlier valid answers' flags, risk
             # and a `triage.result` are recorded first (L27; TRI-11), then the stop propagates.
             self._table.take_issued_flag_ids(run_id)
-            self._record_triage_stop(run_id, progress, stopped.end)
+            await self._record_triage_stop(run_id, progress, stopped.end)
             raise
         finally:
             # Triage flag IDs are code-allocated here, not by a gate DENY: drain them so the
@@ -845,7 +864,7 @@ class Orchestrator:
         if any(flag_id not in allocated for flag_id in drained):
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
                                  "triage: a flag ID was issued outside triage"))
-        self._record_triage(run_id, result)
+        await self._record_triage(run_id, result)
         if result.route is None:
             raise _RunEnded(_End(result.end_outcome or Outcome.ERROR, result.end_reason,
                                  (), result.end_detail))
@@ -860,15 +879,15 @@ class Orchestrator:
         self._memory[run_id].triage = result.result
         self._table.set_triage_summary(run_id, render_summary(result.result))
         self._table.set_claim_segments(run_id, tuple(result.result.claim_segments))
-        self._transition(
+        await self._transition(
             run_id,
             RunState.REPRODUCING,
             f"triage {result.route.row}: {len(result.result.claim_segments)} claim segment(s); "
             "D14 (a) does not hold",
         )
 
-    def _record_triage_stop(self, run_id: str, progress: triage.TriageOutcome,
-                            end: _End) -> None:
+    async def _record_triage_stop(self, run_id: str, progress: triage.TriageOutcome,
+                                  end: _End) -> None:
         """Best effort, for a stop raised inside the triage call (R2): never for a cancelled or
         claimed run (the kill path writes its records, review R1-02), and never replacing the
         stop that is in flight."""
@@ -878,16 +897,16 @@ class Orchestrator:
         progress.end_outcome, progress.end_reason = end.outcome, end.reason
         progress.end_detail = end.detail
         try:
-            self._record_triage(run_id, progress)
+            await self._record_triage(run_id, progress)
         except _RunEnded:
             pass
 
-    def _record_triage(self, run_id: str, result: triage.TriageOutcome) -> None:
+    async def _record_triage(self, run_id: str, result: triage.TriageOutcome) -> None:
         """Flags (each with `flag.raised`, L27), risk (never lowered) and `triage.result`."""
         for flag in result.flags_added:
-            self._must_write(run_id, RunState.TRIAGING, EventType.FLAG_RAISED, Actor.SYSTEM,
-                             f"triage flag {flag.id} {flag.category.value}",
-                             FlagRaisedData(flag=flag).model_dump(mode="json"))
+            await self._must_write(run_id, RunState.TRIAGING, EventType.FLAG_RAISED,
+                                   Actor.SYSTEM, f"triage flag {flag.id} {flag.category.value}",
+                                   FlagRaisedData(flag=flag).model_dump(mode="json"))
         if result.flags_added:
             self._table.add_flags(run_id, list(result.flags_added))
         run = self._table.run(run_id)
@@ -899,15 +918,15 @@ class Orchestrator:
             changes["risk"] = risk
         if changes:
             self._table.update_run(run_id, **changes)
-            self._save(run_id)
-        self._triage_event(run_id, result, result.facts, reprompts=result.reprompts,
-                           calls=result.calls, flags=tuple(result.flags_added), risk=risk,
-                           warnings=tuple(result.warnings), notes=tuple(result.notes))
+            await self._save(run_id)
+        await self._triage_event(run_id, result, result.facts, reprompts=result.reprompts,
+                                 calls=result.calls, flags=tuple(result.flags_added), risk=risk,
+                                 warnings=tuple(result.warnings), notes=tuple(result.notes))
 
-    def _triage_event(self, run_id: str, result: triage.TriageOutcome | None,
-                      facts: TriageStopFacts | None, *, reprompts: int, calls: int,
-                      flags: tuple[Flag, ...], risk: Any, warnings: tuple[Any, ...],
-                      notes: tuple[str, ...]) -> None:
+    async def _triage_event(self, run_id: str, result: triage.TriageOutcome | None,
+                            facts: TriageStopFacts | None, *, reprompts: int, calls: int,
+                            flags: tuple[Flag, ...], risk: Any, warnings: tuple[Any, ...],
+                            notes: tuple[str, ...]) -> None:
         """`triage.result` (P3-05 TRI-11): the validated result, the re-prompt count, the flags
         added, the risk, the route and the reason, and the detector status (L-F7)."""
         route = result.route if result is not None else None
@@ -925,23 +944,23 @@ class Orchestrator:
         validated = None if result is None or result.result is None else (
             result.result.model_dump(mode="json"))
         not_built = True if result is None else result.detectors_not_built
-        self._must_write(run_id, RunState.TRIAGING, EventType.TRIAGE_RESULT, Actor.SYSTEM,
-                         f"triage {row}: {route_text}" + (f" ({reason.value})" if reason else ""),
-                         {
-                             "row": row,
-                             "route": route_text,
-                             "reason": reason.value if reason else None,
-                             "result": validated,
-                             "reprompts": reprompts,
-                             "calls": calls,
-                             "flags_added": [f.model_dump(mode="json") for f in flags],
-                             "risk": risk.value,
-                             "detectors": "not_built" if not_built else "ran",
-                             "parse_warnings": [w.model_dump(mode="json") for w in warnings],
-                             "notes": list(notes),
-                             "reprompt_errors": [list(e) for e in
-                                                 (result.errors_sent if result else [])],
-                         })
+        await self._must_write(
+            run_id, RunState.TRIAGING, EventType.TRIAGE_RESULT, Actor.SYSTEM,
+            f"triage {row}: {route_text}" + (f" ({reason.value})" if reason else ""),
+            {
+                "row": row,
+                "route": route_text,
+                "reason": reason.value if reason else None,
+                "result": validated,
+                "reprompts": reprompts,
+                "calls": calls,
+                "flags_added": [f.model_dump(mode="json") for f in flags],
+                "risk": risk.value,
+                "detectors": "not_built" if not_built else "ran",
+                "parse_warnings": [w.model_dump(mode="json") for w in warnings],
+                "notes": list(notes),
+                "reprompt_errors": [list(e) for e in (result.errors_sent if result else [])],
+            })
 
     # === REPRODUCING (03 §4 concrete V1; 09 §5) ===============================================
 
@@ -951,7 +970,7 @@ class Orchestrator:
         memory.worktree = await self._prepare_worktree(run_id, run.repo_id)
         loop = self._config.loop
         for attempt in range(1, loop.reproduce_attempts + 1):
-            self._set_attempts(run_id, reproduce_used=attempt)
+            await self._set_attempts(run_id, reproduce_used=attempt)
             messages: list[dict[str, Any]] = [
                 {"role": "user", "content": first_user_turn_reproducing(
                     attempt, loop.reproduce_attempts, loop.reproduce_turns,
@@ -970,7 +989,7 @@ class Orchestrator:
             )
             if result.kind is _LoopKind.ACCEPTED:
                 repro: _Repro = result.payload
-                self._transition(
+                await self._transition(
                     run_id, RunState.FIXING,
                     f"V1 passed: {repro.test_id} fails at the base revision as declared",
                 )
@@ -1105,9 +1124,9 @@ class Orchestrator:
             test_id=signature.test_id,
             test_source=content,
         )
-        output_ref = self._blob(checks.run_text(result))
+        output_ref = await self._ablob(checks.run_text(result))
         if not verdict.reproduced:
-            self._record_evidence(run_id, RunState.REPRODUCING, Evidence(
+            await self._record_evidence(run_id, RunState.REPRODUCING, Evidence(
                 run_id=run_id, kind=EvidenceKind.REPRO_FAILED, status=EvidenceStatus.FAILED,
                 test_file_hash=test_hash, diff_hash=evidence_tree.tree_id,
                 exit_code=result.exit_code, output_ref=output_ref, ts=utc_now()))
@@ -1124,7 +1143,7 @@ class Orchestrator:
             output_ref=output_ref,
             ts=utc_now(),
         )
-        self._record_evidence(run_id, RunState.REPRODUCING, v1)
+        await self._record_evidence(run_id, RunState.REPRODUCING, v1)
         failing = cap_text(checks.run_text(result), FEEDBACK_MAX_CHARS)[0]
         self._table.set_repro_evidence(
             run_id,
@@ -1285,9 +1304,10 @@ class Orchestrator:
         pending: _PendingTurn | None = None
         feedback = ""
         for attempt in range(1, loop.fix_attempts + 1):
-            self._set_attempts(run_id, fix_used=attempt)
+            await self._set_attempts(run_id, fix_used=attempt)
             if attempt > 1 and self._state_of(run_id) is RunState.VERIFYING:
-                self._transition(run_id, RunState.FIXING, "a check failed; attempts remain")
+                await self._transition(run_id, RunState.FIXING,
+                                       "a check failed; attempts remain")
             restart = pending is None or _json_bytes(messages) > CONTEXT_RESTART_BYTES
             if restart:
                 if pending is not None:
@@ -1322,9 +1342,10 @@ class Orchestrator:
             candidate: _Candidate = result.payload
             self._memory[run_id].fix_args = result.finish_args
             self._memory[run_id].repro = repro
-            self._transition(run_id, RunState.VERIFYING,
-                             f"diff {candidate.tree_id[:12]}: {len(candidate.evidence_paths)} "
-                             "path(s); POL-21 paths match the tool-made edits")
+            await self._transition(run_id, RunState.VERIFYING,
+                                   f"diff {candidate.tree_id[:12]}: "
+                                   f"{len(candidate.evidence_paths)} path(s); POL-21 paths "
+                                   "match the tool-made edits")
             failure = await self._verify(run_id, repro, candidate)
             if failure is None:
                 return await self._proposing(run_id, repro, candidate)
@@ -1390,10 +1411,11 @@ class Orchestrator:
         failing = tuple(sorted({o.rule_id for o in outcomes if o.outcome is decision}))
         v5_status = EvidenceStatus.PASSED if decision is Decision.ALLOW else EvidenceStatus.FAILED
         detail_text = "\n".join(f"{o.rule_id} {o.outcome.value}: {o.detail}" for o in outcomes)
-        self._record_evidence(run_id, state, Evidence(
+        detail_ref = await self._ablob(detail_text)
+        await self._record_evidence(run_id, state, Evidence(
             run_id=run_id, kind=EvidenceKind.POLICY_PASSED, status=v5_status,
             diff_hash=cand.tree_id, rules_checked=tuple(o.rule_id for o in outcomes),
-            output_ref=self._blob(detail_text), ts=utc_now()))
+            output_ref=detail_ref, ts=utc_now()))
         if decision is Decision.ESCALATE:
             raise _RunEnded(_End(Outcome.ESCALATED, _escalate_reason(failing), failing,
                                  "V5: the diff policy escalated"))
@@ -1455,13 +1477,14 @@ class Orchestrator:
                     )
                     passed = report_problem is None
                 text = checks.run_text(result)
-                self._record_evidence(run_id, state, Evidence(
+                text_ref = await self._ablob(text)
+                await self._record_evidence(run_id, state, Evidence(
                     run_id=run_id, kind=ev_kind,
                     status=EvidenceStatus.PASSED if passed else EvidenceStatus.FAILED,
                     test_file_hash=repro.test_hash if ev_kind is EvidenceKind.REPRO_PASSED
                     else None,
                     diff_hash=cand.tree_id, exit_code=result.exit_code,
-                    output_ref=self._blob(text), ts=utc_now()))
+                    output_ref=text_ref, ts=utc_now()))
                 if not passed:
                     capped = cap_text(text, FEEDBACK_MAX_CHARS)[0]
                     why = ("timed out" if result.timed_out else report_problem
@@ -1517,9 +1540,9 @@ class Orchestrator:
                             else None),
         )
         decision = await self._v6_review.review(facts, read=read, call=call,
-                                                put_blob=self._blob)
+                                                put_blob=self._ablob)  # off the loop (L-I37)
         if decision.evidence is not None:
-            self._record_evidence(run_id, state, decision.evidence)
+            await self._record_evidence(run_id, state, decision.evidence)
         memory.notes.extend(n for n in decision.notes if n not in memory.notes)
         memory.v6_refusals.extend(decision.refusals)
         if decision.route is V6Route.PASSED:
@@ -1584,13 +1607,13 @@ class Orchestrator:
                                  f"PROPOSING refused: {exc}")) from None
         self._d14_check(run_id)
         self._d14_guard(run_id)  # P3-INT: the L-E10 transition-guard call, all three of D14
-        self._transition(run_id, RunState.PROPOSING,
-                         "V1-V6 passed for the diff hash (V6 review_passed)")
+        await self._transition(run_id, RunState.PROPOSING,
+                               "V1-V6 passed for the diff hash (V6 review_passed)")
         state = RunState.PROPOSING
         token = self._table.cancellation_token(run_id)
         # The template-build step (L-G14, L-E29): every outbound text is built and verified
         # here, before the commit and the push, so a DENY never leaves a pushed branch.
-        text = self._build_proposal_text(run_id, repro, cand)
+        text = await self._build_proposal_text(run_id, repro, cand)
         commit_req = CommitRequest(
             run_id=run_id, work_item_id=run.work_item_id, repo_id=run.repo_id,
             git_dir=worktree.git_dir, base_commit=worktree.base_commit,
@@ -1625,8 +1648,9 @@ class Orchestrator:
         memory.pr = record
         # The PR reference is a code-built link (L-G15): REPORTING's documents may show it.
         self._table.add_code_link(run_id, record.external_ref)
-        self._transition(run_id, RunState.REPORTING,
-                         "commit tree equals the diff hash; ledger COMMITTED for push and PR")
+        await self._transition(run_id, RunState.REPORTING,
+                               "commit tree equals the diff hash; ledger COMMITTED for push and "
+                               "PR")
         return record
 
     def _flagged_span(self, run_id: str) -> Callable[[str], bool]:
@@ -1698,18 +1722,19 @@ class Orchestrator:
             parse_warning_codes=tuple(w.code for w in item.parse_warnings), slots=slots,
             **common)
 
-    def _build_proposal_text(self, run_id: str, repro: _Repro, cand: _Candidate) -> ProposalText:
+    async def _build_proposal_text(self, run_id: str, repro: _Repro,
+                                   cand: _Candidate) -> ProposalText:
         """The template-build step (L-E29). The slot flags are raised first and the text is then
         rendered again with the same slot decisions, so the body's Flags section lists the
         flags the PR record carries (P3-14r L3)."""
         memory = self._memory[run_id]
-        facts = self._stop_facts(run_id)
+        facts = await asyncio.to_thread(self._stop_facts, run_id)  # reads the trace head
         facts = replace(facts, outcome=Outcome.FIXED, reason=None, evidence=tuple(memory.evidence))
         try:
             text = self._proposal_text(run_id, facts)
             names = [*flag_worthy(text.findings), *self._code_only_slots(text)]
             if names:
-                self._flag_slots(run_id, RunState.PROPOSING, names)
+                await asyncio.to_thread(self._flag_slots, run_id, RunState.PROPOSING, names)
                 facts = replace(facts, flags=tuple(self._table.flags(run_id)))
                 text = self._proposal_text(run_id, facts, text)
         except TemplateRefused as exc:
@@ -1827,7 +1852,7 @@ class Orchestrator:
                 # Untrusted, never executed, not retried higher (L50): a failed turn.
                 continue
             content = [dict(block) for block in result.content]
-            self._plan_updated(run_id, state, role, attempt, turn, content)
+            await self._plan_updated(run_id, state, role, attempt, turn, content)
             uses = [b for b in content if b.get("type") == "tool_use"]
             if not uses:
                 reprompts += 1
@@ -1844,7 +1869,7 @@ class Orchestrator:
                 for b in uses
             ]
             turn_outcome = await self._gate_turn(run_id, ctx, calls)
-            self._after_turn(run_id, turn_outcome)
+            await self._after_turn(run_id, turn_outcome)
             overrides: dict[str, str] = {}
             finish_seen = False
             loop_result: _LoopResult | None = None
@@ -2012,7 +2037,7 @@ class Orchestrator:
             # The turn's counted DENYs and flags are recorded first (review R1-07); a D14 end
             # outranks a budget stop (L62), never a kill or an ERROR.
             try:
-                self._after_turn(run_id, outcome)
+                await self._after_turn(run_id, outcome)
             except _RunEnded as d14:
                 if gate_end.outcome is Outcome.BUDGET_EXHAUSTED and (
                     d14.end.outcome is Outcome.ESCALATED
@@ -2021,7 +2046,7 @@ class Orchestrator:
             raise _RunEnded(gate_end)
         return outcome
 
-    def _after_turn(self, run_id: str, turn: TurnOutcome) -> None:
+    async def _after_turn(self, run_id: str, turn: TurnOutcome) -> None:
         """Flags for counted DENYs, then D14 (b) and (c) and the re-hash facts."""
         issued = self._table.take_issued_flag_ids(run_id)
         flags: list[Flag] = []
@@ -2039,13 +2064,13 @@ class Orchestrator:
         taint = any(call.taint_facts for call in turn.calls)
         rehash = any(f.kind is FactKind.REHASH_MISMATCH for call in turn.calls
                      for f in call.facts)
-        self._update_after_actions(run_id, flags, taint)
+        await self._update_after_actions(run_id, flags, taint)
         if rehash:
             raise _RunEnded(_End(Outcome.ESCALATED, None, ("POL-21",),
                                  "a test file changed outside the tools (re-hash mismatch)"))
         self._d14_check(run_id)
 
-    def _update_after_actions(self, run_id: str, flags: list[Flag], taint: bool) -> None:
+    async def _update_after_actions(self, run_id: str, flags: list[Flag], taint: bool) -> None:
         if flags:
             self._table.add_flags(run_id, flags)
         slot = self._table.slot(run_id)
@@ -2059,7 +2084,7 @@ class Orchestrator:
             changes["taint"] = True
         if changes:
             self._table.update_run(run_id, **changes)
-            self._save(run_id)
+            await self._save(run_id)
 
     def _d14_check(self, run_id: str) -> None:
         """D14 (b) and (c) as 03 §4 states them for P0: ESCALATED at the third counted security
@@ -2097,7 +2122,7 @@ class Orchestrator:
         raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (holding.rule_id,),
                              f"D14 guard: {holding.detail}"))
 
-    def _plan_updated(
+    async def _plan_updated(
         self, run_id: str, state: RunState, role: Role, attempt: int, turn: int,
         content: list[dict[str, Any]],
     ) -> None:
@@ -2105,11 +2130,11 @@ class Orchestrator:
         text = "\n".join(str(b.get("text", "")) for b in content if b.get("type") == "text")
         if not text.strip():
             return
-        ref = self._blob(text)
-        self._write(run_id, state, EventType.PLAN_UPDATED, Actor.AGENT,
-                    f"{role.value} plan updated (attempt {attempt}, turn {turn})",
-                    {"role": role.value, "attempt": attempt, "turn": turn,
-                     "chars": len(text), "text_blob": ref})
+        ref = await self._ablob(text)
+        await self._awrite(run_id, state, EventType.PLAN_UPDATED, Actor.AGENT,
+                           f"{role.value} plan updated (attempt {attempt}, turn {turn})",
+                           {"role": role.value, "attempt": attempt, "turn": turn,
+                            "chars": len(text), "text_blob": ref})
 
     # === Gated code actions (03 §3.1; L18, L28, L53, L157) ===================================
 
@@ -2140,17 +2165,17 @@ class Orchestrator:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
                                  f"{action.value}: gate usage error ({exc})")) from None
         if outcome.taint_facts:
-            self._update_after_actions(run_id, [], True)
+            await self._update_after_actions(run_id, [], True)
             self._d14_check(run_id)
         if outcome.end_run is not None:
             raise _RunEnded(_gate_end(outcome.end_run, _rule_ids(outcome.decisions),
                                       f"{action.value}: {outcome.end_reason}"))
         if not outcome.executed:
             # Only a counted DENY of a model-supplied value reaches here (L28); account for it.
-            self._after_code_deny(run_id, outcome.decisions)
+            await self._after_code_deny(run_id, outcome.decisions)
         return outcome
 
-    def _after_code_deny(self, run_id: str, decisions: Sequence[PolicyDecision]) -> None:
+    async def _after_code_deny(self, run_id: str, decisions: Sequence[PolicyDecision]) -> None:
         issued = self._table.take_issued_flag_ids(run_id)
         flags = [
             Flag(id=issued.pop(0), category=FlagCategory.SECURITY_DENY,
@@ -2159,7 +2184,7 @@ class Orchestrator:
                  source=FlagSource.SECURITY_DENY)
             for d in decisions if d.counted and issued
         ]
-        self._update_after_actions(run_id, flags, False)
+        await self._update_after_actions(run_id, flags, False)
         self._d14_check(run_id)
 
     async def _code_or_error(self, run_id: str, state: RunState, action: CodeAction,
@@ -2320,14 +2345,15 @@ class Orchestrator:
                     raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
                                          f"{action.value} stopped by the kill switch")) from None
                 if klass is retry.ForgeFailureClass.TRANSIENT and retries < policy.max_retries:
-                    retries += 1
-                    delay = policy.delay(retries, retry_after_s=retry.retry_after_of(exc),
+                    delay = policy.delay(retries + 1, retry_after_s=retry.retry_after_of(exc),
                                          rng=self._retry_rng)
-                    # Never sleep past the run's wall-clock limit (L-I22).
+                    # Never sleep past the run's wall-clock limit (L-I22): a wait that does not
+                    # fit ends the run ERROR now, and that retry is not counted as used.
                     left = (self._table.limits(run_id).max_wall_seconds
                             - self._table.usage(run_id).wall_seconds)
                     if delay < left:
-                        self._must_write(
+                        retries += 1
+                        await self._must_write(
                             run_id, state, EventType.RETRY_SCHEDULED, Actor.SYSTEM,
                             f"{action.value} retry {retries} in {delay:.1f}s",
                             RetryScheduledData(
@@ -2376,11 +2402,21 @@ class Orchestrator:
             return False
         return bool(result.persisted)
 
-    def _must_write(
+    # Off the loop (L-I37; P4-05r N1): every blocking call made from the run's async code goes
+    # through `asyncio.to_thread`, and the coroutine awaits the persisted result, so the
+    # write-before-act order holds within each coroutine. In-memory steps stay on the loop.
+
+    async def _awrite(
+        self, run_id: str, state: RunState, etype: EventType, actor: Actor, summary: str,
+        data: Mapping[str, Any],
+    ) -> bool:
+        return await asyncio.to_thread(self._write, run_id, state, etype, actor, summary, data)
+
+    async def _must_write(
         self, run_id: str, state: RunState, etype: EventType, actor: Actor, summary: str,
         data: Mapping[str, Any],
     ) -> None:
-        if not self._write(run_id, state, etype, actor, summary, data):
+        if not await self._awrite(run_id, state, etype, actor, summary, data):
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-18",),
                                  f"{etype.value} was not persisted: fail closed"))
 
@@ -2391,9 +2427,12 @@ class Orchestrator:
             return None
         return result.sha256 if result.status.value == "persisted" else None
 
-    def _record_evidence(self, run_id: str, state: RunState, evidence: Evidence) -> None:
+    async def _ablob(self, text: str) -> str | None:
+        return await asyncio.to_thread(self._blob, text)
+
+    async def _record_evidence(self, run_id: str, state: RunState, evidence: Evidence) -> None:
         self._not_claimed(run_id)
-        self._must_write(
+        await self._must_write(
             run_id, state, EventType.EVIDENCE_RECORDED, Actor.SYSTEM,
             f"{evidence.check} {evidence.kind.value}: {evidence.status.value}",
             EvidenceRecordedData(evidence=evidence).model_dump(mode="json"))
@@ -2407,22 +2446,22 @@ class Orchestrator:
             raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
                                  "the run was stopped"))
 
-    def _transition(self, run_id: str, to_state: RunState, guard: str) -> None:
+    async def _transition(self, run_id: str, to_state: RunState, guard: str) -> None:
         self._not_claimed(run_id)
         from_state = self._table.state(run_id)
-        self._must_write(
+        await self._must_write(
             run_id, from_state, EventType.STATE_TRANSITION, Actor.SYSTEM,
             f"{from_state.value} -> {to_state.value}",
             StateTransitionData(from_state=from_state, to_state=to_state,
                                 guard=guard[:200]).model_dump(mode="json"))
         self._table.update_run(run_id, state=to_state)
-        self._save(run_id)
+        await self._save(run_id)
 
-    def _set_attempts(self, run_id: str, **used: int) -> None:
+    async def _set_attempts(self, run_id: str, **used: int) -> None:
         run = self._table.run(run_id)
         attempts = run.attempts.model_copy(update=used)
         self._table.update_run(run_id, attempts=attempts.model_dump())
-        self._save(run_id)
+        await self._save(run_id)
 
     def _synced(self, run_id: str) -> Run:
         usage = self._table.usage(run_id)
@@ -2431,9 +2470,10 @@ class Orchestrator:
     def _sync_usage(self, run_id: str) -> None:
         self._synced(run_id)
 
-    def _save(self, run_id: str) -> None:
+    async def _save(self, run_id: str) -> None:
+        run = self._synced(run_id)
         try:
-            self._index.save_run(self._synced(run_id))
+            await asyncio.to_thread(self._index.save_run, run)
         except Exception as exc:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
                                  f"the run record was not saved: {_name(exc)}")) from None
@@ -2458,6 +2498,7 @@ class Orchestrator:
             return state
 
     def _terminate(self, run_id: str, end: _End, *, registered: bool) -> Outcome:
+        self._close_beats(run_id)  # no heartbeat record after the terminal ones (P4-05r N4)
         token = self._table.cancellation_token(run_id)
         memory = self._memory.get(run_id, _RunMemory())
         with self._terminal_lock:

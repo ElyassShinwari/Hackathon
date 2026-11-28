@@ -56,7 +56,7 @@ def test_m5_make_run_manager_settles_through_the_process_ledger_and_registers_th
     assert deps.settle_reservations.__self__ is ledger  # the SAME instance the runs reserve through
     assert deps.unattributed_reservations.__self__ is ledger
     assert deps.ledger is writer.index
-    assert entry._RAMP_HANDLER == manager.note_ramp_limit  # noqa: SLF001
+    assert manager.note_ramp_limit in entry.ramp_limit_handlers()
     before = manager.limit
     entry._ramp_limit_signal()  # noqa: SLF001
     assert manager.limit == max(1, before // 2)
