@@ -37,8 +37,12 @@ Hardening, applied to every call (each item only restricts, L131):
 * Moving objects: `protocol.allow=never` stays, and an object-moving call allows exactly one
   protocol: `file` between SENTINEL's own repositories, or `https` for the GitHub push only.
 
-The GitHub token path (`GIT_ASKPASS` reading an inherited descriptor) belongs to the forge
-tasks and is added through this module when they need it (P2-06b-1 item 6; L189 N3).
+The GitHub token path (P3-04a; 14 L196): `push_with_askpass` is the one operation that gives a
+git process a secret. The token sits in an anonymous in-memory file (`memfd`, close-on-exec),
+passed to that one process with `pass_fds`; the environment gains only `GIT_ASKPASS=<helper>` and
+`SENTINEL_ASKPASS_FD=<number>`, neither a secret. The helper reads `/proc/self/fd/<n>`. The token
+is never in argv, a URL, a git config file or the environment. Https calls also carry
+`credential.helper=` (empty) and `http.followRedirects=false`.
 """
 
 from __future__ import annotations
@@ -54,7 +58,7 @@ import stat
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -66,6 +70,7 @@ __all__ = [
     "DiffEntry",
     "GitCommandFailed",
     "GitNotFound",
+    "GitNotStarted",
     "GitObject",
     "GitOutputLimit",
     "GitRefused",
@@ -135,6 +140,10 @@ class HostGitError(Exception):
 
 class GitRefused(HostGitError):
     """An argument was refused before any git process started."""
+
+
+class GitNotStarted(GitRefused):
+    """The process never started, so no effect happened (a ledger FAILED, never IN_DOUBT)."""
 
 
 class GitVersionError(HostGitError):
@@ -499,6 +508,8 @@ class HostGit:
         max_output: int | None = None,
         git_dir_in_work_tree: bool = False,
         literal_pathspecs: bool = True,
+        extra_env: Mapping[str, str] | None = None,
+        pass_fds: tuple[int, ...] = (),
     ) -> _Result:
         git_dir = _check_dir_arg(git_dir)
         argv: list[str] = [self._git, *HARDENING_ARGS]
@@ -508,6 +519,17 @@ class HostGit:
             if protocol not in _PROTOCOLS:
                 raise _refuse("protocol not allowed")
             argv += ["-c", f"protocol.{protocol}.allow=always"]
+            if protocol == "https":
+                argv += [
+                    "-c",
+                    "credential.helper=",
+                    "-c",
+                    "http.followRedirects=false",
+                    "-c",
+                    "http.sslVerify=true",
+                    "-c",
+                    "http.proxy=",
+                ]
         for item in config:
             argv += ["-c", item]
         argv.append(f"--git-dir={git_dir}")
@@ -529,7 +551,12 @@ class HostGit:
         env = self._base_env()
         if index_file is not None:
             env["GIT_INDEX_FILE"] = str(_check_dir_arg(index_file))
-        result = self._execute(op, argv, env, stdin, max_output)
+        if extra_env:
+            env.update(extra_env)
+        if pass_fds:
+            result = self._execute(op, argv, env, stdin, max_output, pass_fds=pass_fds)
+        else:
+            result = self._execute(op, argv, env, stdin, max_output)
         if result.returncode not in ok_codes:
             raise GitCommandFailed(op, result.returncode, result.stderr)
         return result
@@ -541,10 +568,12 @@ class HostGit:
         env: dict[str, str],
         stdin: bytes | None,
         max_output: int | None,
+        *,
+        pass_fds: tuple[int, ...] = (),
     ) -> _Result:
         limit = self._max_output if max_output is None else min(max_output, self._max_output)
         if any(os.scandir(self._cwd)):
-            raise HostGitError("the runner's working directory is not empty")
+            raise GitNotStarted("the runner's working directory is not empty")
         try:
             proc = _popen(
                 argv,
@@ -554,11 +583,12 @@ class HostGit:
                 env=env,
                 cwd=self._cwd,
                 close_fds=True,
+                pass_fds=pass_fds,
                 start_new_session=True,
                 shell=False,
             )
         except OSError:
-            raise HostGitError(f"git {op} could not be started") from None
+            raise GitNotStarted(f"git {op} could not be started") from None
         out = _Capture(proc.stdout, limit, lambda: _kill_group(proc))
         err = _Capture(proc.stderr, MAX_STDERR_BYTES, None)
         threads: list[threading.Thread] = [out, err]
@@ -684,6 +714,19 @@ class HostGit:
     ) -> None:
         """Push one commit to `dst_ref` (never forced). `file`: a SENTINEL repository path;
         `https`: a github.com repository URL without credentials (REG T-10)."""
+        self._push(git_dir, remote, oid, dst_ref, protocol=protocol)
+
+    def _push(
+        self,
+        git_dir: Path,
+        remote: Path | str,
+        oid: str,
+        dst_ref: str,
+        *,
+        protocol: Protocol,
+        extra_env: Mapping[str, str] | None = None,
+        pass_fds: tuple[int, ...] = (),
+    ) -> None:
         if protocol == "file":
             if not isinstance(remote, Path):
                 raise _refuse("a file push needs a local repository path")
@@ -714,7 +757,67 @@ class HostGit:
             ],
             git_dir=git_dir,
             protocol=protocol,
+            extra_env=extra_env,
+            pass_fds=pass_fds,
         )
+
+    def push_with_askpass(
+        self,
+        git_dir: Path,
+        remote: str,
+        oid: str,
+        dst_ref: str,
+        *,
+        secret: str,
+        helper: Path,
+    ) -> None:
+        """`push(..., protocol="https")` with a token for the GitHub push only (REG T-10).
+
+        `helper` is the absolute, executable GIT_ASKPASS program (it holds no secret). The secret
+        is handed over through an inherited in-memory descriptor, closed again afterwards."""
+        if not isinstance(secret, str) or not secret:
+            raise _refuse("no token for the push")
+        helper = _check_dir_arg(helper)
+        if not helper.is_absolute() or not helper.is_file() or not os.access(helper, os.X_OK):
+            raise _refuse("the askpass helper is missing or not executable")
+        info = helper.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o002:
+            raise _refuse("the askpass helper is not owned by us or is world-writable")
+        self._refuse_redirecting_config(git_dir)
+        try:
+            fd = os.memfd_create("sentinel-askpass")
+        except (AttributeError, OSError):
+            raise GitNotStarted("an in-memory descriptor is not available") from None
+        try:
+            os.write(fd, secret.encode("utf-8"))
+            # The secret is per call: these two arguments exist only for this one process, and
+            # no other operation can supply them.
+            self._push(
+                git_dir,
+                remote,
+                oid,
+                dst_ref,
+                protocol="https",
+                extra_env={"GIT_ASKPASS": str(helper), "SENTINEL_ASKPASS_FD": str(fd)},
+                pass_fds=(fd,),
+            )
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _refuse_redirecting_config(git_dir: Path) -> None:
+        """The push clone's own config must not redirect or re-route the push (T-10): any
+        `url.*`, `http.*` or `credential.*` section is refused before the token is handed over."""
+        try:
+            text = (_check_dir_arg(git_dir) / "config").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError:
+            return
+        for line in text.splitlines():
+            head = line.strip().lower()
+            if head.startswith(("[url", "[http", "[credential")):
+                raise _refuse("the clone's configuration redirects or re-routes the push")
 
     # ------------------------------------------------------------------ creating repositories
 

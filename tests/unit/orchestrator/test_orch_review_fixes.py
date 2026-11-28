@@ -21,6 +21,7 @@ from orch_harness import (
     fix_turns,
     make_harness,
     reproduce_turns,
+    triage_turn,
 )
 
 from sentinel.domain.common import Actor
@@ -105,7 +106,7 @@ def _kill_run(tmp_path, mode: str):
         script = Script()
         script.turn(("read_work_item", {"part": "excerpt"}))
         script.raw(ScriptedHang())
-        model = ScriptedModel(script.steps)
+        model = ScriptedModel([triage_turn(), *script.steps])
         h.models.append(model)
         handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
 
@@ -151,7 +152,7 @@ def test_r1_04_one_call_left_runs_one_and_stops_the_rest(tmp_path):
     script = Script().turn(("repo_read", {"path": SOURCE_PATH}),
                            ("repo_read", {"path": SOURCE_PATH}),
                            ("repo_read", {"path": SOURCE_PATH}))
-    model = ScriptedModel(script.steps)
+    model = ScriptedModel([triage_turn(), *script.steps])
     h.models.append(model)
     handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
     run = h.table.run(handle.run_id)
@@ -202,7 +203,7 @@ def test_r1_07_a_turn_ending_at_the_budget_still_records_its_denies_and_escalate
     h = make_harness(tmp_path)
     script = Script().turn(*[("repo_read", {"path": ".env"})] * 3,
                            ("repo_read", {"path": SOURCE_PATH}))
-    model = ScriptedModel(script.steps)
+    model = ScriptedModel([triage_turn(), *script.steps])
     h.models.append(model)
     handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
     run = h.table.run(handle.run_id)
