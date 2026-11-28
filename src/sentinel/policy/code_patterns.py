@@ -270,6 +270,10 @@ _REFUSED_ATTR_NAMES: Final = frozenset(
         "system", "popen", "Popen", "fork", "forkpty",
         "socket", "subprocess", "ctypes", "CDLL", "cdll", "pickle", "_pickle", "marshal",
         "_create_fn", "BaseConfigurator", "DictConfigurator", "dictConfig", "fileConfig",
+        # Round 4 re-check: `logging.config.dictConfigClass` is DictConfigurator, and the
+        # Converting* containers resolve `ext://` names through a configurator.
+        "dictConfigClass", "ConvertingMixin", "ConvertingDict", "ConvertingList",
+        "ConvertingTuple",
         "Bdb", "bdb", "pdb", "runpy", "run_path", "run_module", "resolve_name", "locate",
         "create_connection", "create_server", "create_datagram_endpoint", "open_connection",
         "start_server", "urlopen", "load_extension", "enable_load_extension",

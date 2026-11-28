@@ -113,6 +113,23 @@ def test_l249_literal_row_4_names_keep_their_row_4_escalation(label, source):
     assert "refused attribute name system" in result.detail
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import logging.config\nlogging.config.dictConfigClass({}).configure()\n",
+        "def f(c):\n    return c.dictConfigClass\n",
+        "import logging.config\nd = logging.config.ConvertingDict({'x': 'ext://os.system'})\n",
+        "from logging.config import dictConfigClass\n",
+    ],
+)
+def test_round4_dict_config_class_and_converting_containers_are_denied(source):
+    """`logging.config.dictConfigClass` is DictConfigurator (re-check round 4), and the
+    Converting* containers resolve `ext://` names through a configurator: refused names."""
+    result = check_code_patterns(PATH, None, source)
+    assert result.outcome is Decision.DENY, result.detail
+    assert "refused" in result.detail
+
+
 @pytest.mark.parametrize("module", ["venv", "ensurepip"])
 def test_l249_venv_and_ensurepip_join_row_3(module):
     result = check_code_patterns(PATH, None, f"import {module}\n")
