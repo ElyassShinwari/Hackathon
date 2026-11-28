@@ -57,8 +57,9 @@ Honest limits (04 §9 Claim):
   PR records and kill reports is not detected on this host.
 - A REBUILT anchor was derived by the writer from the same JSONL file (J-12), so it is not
   independent evidence; a cut made before the rebuild is not seen through it.
-- The system trace has no off-host anchor: removing all of it, its SQLite row and every kill
-  report leaves nothing on this host that shows it existed.
+- The system trace has no off-host anchor: a wiped and restarted data directory that holds only
+  a system trace cannot be told from a fresh one (the accepted RT-REC-02 limit, L254). Every
+  `--system` output says so (`SYSTEM_RESTART_LIMIT`).
 
 The system trace's existence (lead decision L254; review M2). A missing or empty system trace
 in a data directory that shows any activity (a run trace, an index row, a run record, a report,
@@ -136,6 +137,11 @@ LIMITS: Final = (
 ROLLBACK_LIMIT: Final = (
     "limits: a host-side anchor can be rolled back: an earlier sealed anchor row restored with a "
     "trace cut back to it is not detected on this host"
+)
+#: The accepted RT-REC-02 limit (L254), printed with every `--system` result.
+SYSTEM_RESTART_LIMIT: Final = (
+    "limits: a wiped and restarted data directory that holds only a system trace cannot be told "
+    "from a fresh one"
 )
 OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
 NO_KEY_LABEL: Final = "HMAC not checked (no key), structure only:"
@@ -1050,10 +1056,12 @@ def _system_missing(settings: Settings, out: _Out, report: _Report, why: str) ->
         report.anchors.append(("System trace", "MISMATCH", message))
         out.say(f"FAILED: {message}")
         out.say(LIMITS)
+        out.say(SYSTEM_RESTART_LIMIT)
         return EXIT_DEFECT
     report.anchors.append(("System trace", "ABSENT", "no system event yet: a fresh data directory"))
     out.say("chain: no event yet; this data directory is fresh and empty, so nothing is missing")
     out.say(LIMITS)
+    out.say(SYSTEM_RESTART_LIMIT)
     return EXIT_OK
 
 
@@ -1240,3 +1248,5 @@ def _print(
         out.say("NOTE FIXED run without a PR record anchor.")
     out.say(LIMITS)
     out.say(ROLLBACK_LIMIT)
+    if system:
+        out.say(SYSTEM_RESTART_LIMIT)

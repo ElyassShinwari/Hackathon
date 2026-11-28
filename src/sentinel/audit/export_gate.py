@@ -897,11 +897,14 @@ _MAX_DECODE_PASSES: Final = 8
 _INVISIBLE_EXTRA: Final = (
     (0x115F, 0x1160), (0x2800, 0x2800), (0x3164, 0x3164), (0xFFA0, 0xFFA0),
 )
-#: H1 (RT-REC-21): complete terminal escape sequences (CSI, OSC, and the two-byte ESC forms),
-#: removed from the joined view before the remaining controls.
+#: H1 (RT-REC-21): every ECMA-48 escape form, removed from the joined view before the remaining
+#: controls: CSI (7- and 8-bit), the control strings OSC, DCS, SOS, PM and APC up to their
+#: terminator (BEL or ST), and every other escape, ESC + intermediates + one final byte
+#: (`\x1b[ -/]*[0-~]`: `ESC 7`, `ESC c`, `ESC =`, `ESC # 8`, `ESC ( B`, `ESC M` ...).
 _ANSI_RE: Final = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]"
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]"
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
+    r"|\x1b[ -/]*[0-~]"
 )
 #: Every C0 and C1 control except the line break, removed from the joined view (a tab becomes
 #: a space first: a value split by whitespace is the documented REC-4.11 limit).
@@ -1020,6 +1023,9 @@ class _Views:
     joined: str
     bare: str
     rounds: tuple[str, ...]
+    #: The joined and bare views of every earlier decode round (RT-REC-21 r2): a later round
+    #: can decode part of a value away, so each round's text is joined too.
+    earlier: tuple[str, ...] = ()
 
 
 def _views(text: str) -> _Views:
@@ -1038,12 +1044,25 @@ def _views(text: str) -> _Views:
         current = step
     if current == text:
         return _Views(text, text, text, tuple(rounds))
-    spaced = current.replace("\t", " ")
-    joined = _JOIN_CONTROL_RE.sub("", _ANSI_RE.sub("", spaced))
-    bare = _JOIN_CONTROL_RE.sub("", spaced)
+    joined, bare = _join(current)
+    earlier: list[str] = []
+    for step in rounds[1:-1]:
+        for view in _join(step):
+            if view not in (joined, bare, *earlier):
+                earlier.append(view)
     # Control characters (decoded tab, ESC, NUL ...) become line breaks, as in the
     # decoded JSON view, so that no token boundary of the scanner is hidden by one.
-    return _Views(_VIEW_CONTROL_RE.sub("\n", current), joined, bare, tuple(rounds))
+    return _Views(
+        _VIEW_CONTROL_RE.sub("\n", current), joined, bare, tuple(rounds), tuple(earlier)
+    )
+
+
+def _join(text: str) -> tuple[str, str]:
+    """(joined, bare) of one decoded text: every escape sequence and then every other control
+    removed; and only the controls removed (a lone ESC before a letter of a value). A tab is a
+    space in both (a value split by whitespace is the REC-4.11 limit)."""
+    spaced = text.replace("\t", " ")
+    return _JOIN_CONTROL_RE.sub("", _ANSI_RE.sub("", spaced)), _JOIN_CONTROL_RE.sub("", spaced)
 
 
 def _normalised(text: str) -> str:
@@ -1321,7 +1340,9 @@ def _scan(
             add_part(views.joined, None, _without_line(item.finding))  # H1
         if views.bare not in (text, views.normal, views.joined):
             add_part(views.bare, None, _without_line(item.finding))  # H1
-        hex_texts = (*views.rounds, views.normal, views.joined, views.bare)
+        for earlier in views.earlier:  # RT-REC-21 r2: every decode round joined
+            add_part(earlier, None, _without_line(item.finding))
+        hex_texts = (*views.rounds, views.normal, views.joined, views.bare, *views.earlier)
         findings.extend(item.finding(rule) for rule in _hex_hits(hex_texts, hex_needles))
     if names is not None:
         by_line = {n: it for n, it in enumerate(items, start=1)}
