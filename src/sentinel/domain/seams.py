@@ -10,6 +10,7 @@ a clear message when one is missing; a missing seam is never a silent no-op (14 
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Protocol, TypeAlias
 
@@ -17,7 +18,7 @@ from sentinel.domain.common import Actor, ContractModel, Provenance, UtcDatetime
 from sentinel.domain.events import EventSink
 from sentinel.domain.grammars import ProfileName, RepoId, Token, Ulid
 from sentinel.domain.llm import ModelAdapter
-from sentinel.domain.run import Outcome
+from sentinel.domain.run import KillChannel, KillScope, Outcome
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
 from sentinel.domain.workitem import Channel, WorkItem
 
@@ -112,6 +113,27 @@ def run_provenance(model_adapter: ModelAdapter | None) -> Provenance:
     return Provenance.SCRIPTED
 
 
+class RequestKill(Protocol):
+    """L-I50 (P4-02, `killswitch/channels.py`): the one entry for every kill channel and scope.
+    Step 1 runs before any I/O; the request is persisted before it returns (bound 2 s). It
+    returns a truthy `KillReceipt` (request ID, receipt time, scope, run ID, channel), and any
+    failure raises `KillRequestFailed`: it never returns a falsy value (14 L80). P4-03's
+    dashboard and HTTP route calls it with the channel `dashboard` or `http` (L-J3)."""
+
+    def __call__(
+        self,
+        scope: KillScope,
+        run_id: str | None,
+        channel: KillChannel,
+        actor: Actor,
+        received_at: datetime,
+        *,
+        reason: str = "kill requested",
+        settings: Any = None,
+        switch: Any = None,
+    ) -> Any: ...
+
+
 class KillSwitchArm(Protocol):
     """P2-16 `killswitch.arm()`: starts the kill thread and installs the SIGINT and SIGTERM
     handlers; `ingest` calls it before `start_run` (14 L140)."""
@@ -168,4 +190,5 @@ SEAM_PATHS: Final[dict[str, str]] = {
     "create_app": "sentinel.monitor:create_app",
     "make_event_sink": "sentinel.wiring:make_event_sink",
     "build_image": "sentinel.sandbox.builder:build_image",
+    "request_kill": "sentinel.killswitch.channels:request_kill",
 }
