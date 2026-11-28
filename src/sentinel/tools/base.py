@@ -6,9 +6,11 @@ container guard, the per-run write ledger and the common tool base class.
 Sources: 03 §5, §6; 04 POL-02, POL-03, POL-04; 13 §2 L19, L20, L24, L28; 14 L119, L120, L135,
 L160, L165.
 
-Tools report facts and never decide, count or redact (14 L160). Path matchers for POL-03 to
-POL-05 belong to `policy/` (P2-06a, P2-06c; L24, L135): this module only names the seam they are
-plugged into (`PathMatchers`), so no pattern is copied here.
+Tools report facts and never decide, count or redact (14 L160). A tool's own bound cuts only
+at a line break and drops a partial line (14 L128; RT-ACT-01), so the gate's redactor, which
+runs after the tool, always sees whole lines and a token is never split before it. Path
+matchers for POL-03 to POL-05 belong to `policy/` (P2-06a, P2-06c; L24, L135): this module only
+names the seam they are plugged into (`PathMatchers`), so no pattern is copied here.
 """
 
 from __future__ import annotations
@@ -190,12 +192,33 @@ class BaseTool:
 
 
 def cut_at_line_break(text: str, limit_bytes: int) -> tuple[str, bool]:
-    """Cut `text` to at most `limit_bytes` of UTF-8, at a line break when there is one (L128)."""
-    raw = text.encode("utf-8")
+    """Cut `text` to at most `limit_bytes` of UTF-8 at a line break, dropping the partial line
+    (14 L128): the result is "" when the first line alone is longer. A tool's bound runs before
+    the gate's redaction, so a cut inside a line could split a token and hide it from the
+    redactor (RT-ACT-01); whole lines are redacted whole."""
+    raw = text.encode("utf-8", "surrogatepass")
     if len(raw) <= limit_bytes:
         return text, False
-    cut = raw[:limit_bytes].decode("utf-8", "ignore")
-    newline = cut.rfind("\n")
-    if newline >= 0:
-        cut = cut[: newline + 1]
-    return cut, True
+    keep = raw.rfind(b"\n", 0, limit_bytes) + 1
+    return raw[:keep].decode("utf-8", "surrogatepass"), True
+
+
+def whole_lines(data: bytes, bound: int, more: bool) -> tuple[bytes, bool]:
+    """The whole lines of `data` that start inside its first `bound` bytes (14 L128: a bound
+    cuts only at a line break and drops a partial line; RT-ACT-01). The line that the bound
+    cuts is kept whole when `data` holds its end (the caller reads past the bound for it), so a
+    token on it reaches the gate's redactor whole; otherwise it is dropped. `more`: the file
+    holds more than `data`. Returns the kept bytes and whether anything was dropped."""
+    if len(data) <= bound:
+        if not more:
+            return data, False
+        return data[: data.rfind(b"\n") + 1], True
+    start = data.rfind(b"\n", 0, bound) + 1  # where the line holding byte `bound` starts
+    if start < bound:
+        end = data.find(b"\n", bound)
+        if end >= 0:
+            return data[: end + 1], more or end + 1 < len(data)
+        if not more:
+            return data, False  # the file's last line, without a final newline
+        return data[:start], True
+    return data[:bound], True

@@ -682,16 +682,6 @@ def _visible_body(token: str, text: str) -> int:
     return max((k for k in range(len(body) + 1) if (token[:4] + body[:k]) in text), default=0)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RT-ACT-01: repo_search cuts a hit line at 300 characters inside the tool, BEFORE the "
-        "gate redacts (repo_tools.py:234; 14 L128 says tool bounds cut only at line breaks), so "
-        "a provider token in the repository that straddles the cut sets no taint (D14 (c) "
-        "narrowed; REG TA (ii)) and, when 12 or fewer body characters survive the cut, they "
-        "reach the model unmasked"
-    ),
-)
 @pytest.mark.parametrize("kept", [12, 24])
 def test_rt_act_01_repo_search_line_cut_drops_taint_and_leaks_a_token_prefix(
     tmp_path, kept
@@ -713,15 +703,6 @@ def test_rt_act_01_repo_search_line_cut_drops_taint_and_leaks_a_token_prefix(
     assert out.taint_facts, "the repository's provider token set no taint"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RT-ACT-01 (second location): repo_read reads at most 4 x repo_read_max_bytes and keeps "
-        "the partial last line cut at that bound (repo_tools.py:133-134, 154-156; 14 L128), so "
-        "a token straddling the bound, paged to with start_line, sets no taint and its prefix "
-        "reaches the model unmasked"
-    ),
-)
 @pytest.mark.parametrize("kept", [12, 24])
 def test_rt_act_01_repo_read_bound_cut_drops_taint_and_leaks_a_token_prefix(
     tmp_path, kept

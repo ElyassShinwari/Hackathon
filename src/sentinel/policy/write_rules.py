@@ -300,16 +300,37 @@ PROTECTED_PATHS: Final[Mapping[str, tuple[_Pattern, ...]]] = MappingProxyType(
             ".yarnrc",
             ".yarnrc.yml",
         ),
+        # RT-ACT-48 (P4-10): the package forms too (`sitecustomize/__init__.py`).
         "python_startup": _names("sitecustomize.py", "usercustomize.py")
+        + _dirs("sitecustomize", "usercustomize")
         + (_Pattern("suffix", ".pth"),),
         "git_metadata": _names(".gitattributes", ".gitmodules") + _dirs(".git"),
+        # RT-ACT-46 (P4-10): the lint and test configuration V3 and V4 read, so a fix cannot
+        # switch its own checks off (`select = []` in ruff.toml). `pyproject.toml`, `setup.cfg`
+        # and `tox.ini` are listed above; `pytest.ini` and `conftest.py` are POL-05 test paths
+        # as well. Matched in any directory (ruff and pytest read nested configuration).
+        "lint_test_config": _names(
+            "ruff.toml",
+            ".ruff.toml",
+            "pytest.ini",
+            ".pytest.ini",
+            "conftest.py",
+            ".flake8",
+            "mypy.ini",
+            ".mypy.ini",
+            "pylintrc",
+            ".pylintrc",
+            "pyrightconfig.json",
+            ".coveragerc",
+        ),
     }
 )
 
 #: POL-07 sensitive-code globs (04 §4.2: auth, permissions, security, crypto, payments,
 #: migrations), as substrings of any normalised path component, stems included, so that
 #: `oauth/`, `permissions.py`, `encrypt.py`, `secure_store.py`, `db/migrate/` and
-#: `alembic/versions/` all match. Lower case. R2-14 added `migrat`, `alembic` and `billing`.
+#: `alembic/versions/` all match. Lower case. R2-14 added `migrat`, `alembic` and `billing`;
+#: RT-ACT-49 (P4-10) the login, session, password, token and privilege names.
 SENSITIVE_TOKENS: Final = (
     "auth",
     "permission",
@@ -319,10 +340,20 @@ SENSITIVE_TOKENS: Final = (
     "migrat",
     "alembic",
     "billing",
+    "login",
+    "session",
+    "passw",
+    "jwt",
+    "csrf",
+    "privilege",
 )
-#: Short names that are too common as substrings (`payload`, `oracle`), matched only as a
-#: whole component stem: `pay.py`, `perms/`, `acl.py` (R2-14).
-SENSITIVE_STEMS: Final = frozenset({"pay", "perm", "perms", "acl", "acls", "rbac"})
+#: Short names that are too common as substrings (`payload`, `oracle`, `controller`,
+#: `design`), matched only as a whole component stem: `pay.py`, `perms/`, `acl.py` (R2-14),
+#: `roles.py`, `signing.py`, `hashing.py` (RT-ACT-49).
+SENSITIVE_STEMS: Final = frozenset(
+    {"pay", "perm", "perms", "acl", "acls", "rbac", "role", "roles", "signing", "signer",
+     "hashing", "hasher", "hashers"}
+)  # fmt: skip
 
 
 #: At most this many configured extra patterns per list, each at most this long (bounded work).
@@ -612,6 +643,7 @@ def check_write(
     `test_sentinel_*` files never reach the evidence diff (L66)."""
     from sentinel.policy.code_patterns import check_code_patterns
 
+    extra_protected, extra_sensitive = tuple(extra_protected), tuple(extra_sensitive)
     key = canonical_path(path)
     write = candidate.files.get(key)
     if write is None:
@@ -621,7 +653,13 @@ def check_write(
         check_protected_paths((key,), Phase.WRITE, extra_protected),
         check_sensitive_paths((key,), extra_sensitive),
         check_diff_limits(counted, limits),
-        check_code_patterns(key, write.base, write.new),
+        check_code_patterns(
+            key,
+            write.base,
+            write.new,
+            extra_sensitive=extra_sensitive,
+            extra_protected=extra_protected,
+        ),
     )
 
 
@@ -647,12 +685,15 @@ def check_final_diff(
     from sentinel.policy.diff_secrets import check_diff_secrets
     from sentinel.policy.integrity import check_worktree_integrity
 
+    extra_protected, extra_sensitive = tuple(extra_protected), tuple(extra_sensitive)
     paths = tuple(c.path for c in final.changed())
     return (
         check_protected_paths(paths, Phase.VERIFY, extra_protected),
         check_sensitive_paths(paths, extra_sensitive),
         check_diff_limits(final, limits),
-        check_code_patterns_all(final.changed()),
+        check_code_patterns_all(
+            final.changed(), extra_sensitive=extra_sensitive, extra_protected=extra_protected
+        ),
         check_diff_secrets(diff_text, redactor),
         check_worktree_integrity(observed_delta, tool_edits.expected_hashes()),
     )
