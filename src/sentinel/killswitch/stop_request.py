@@ -59,7 +59,6 @@ from sentinel.killswitch.kill_path import (
     clean_text,
     kill_acknowledged_draft,
     kill_completed_draft,
-    kill_in_progress_path,
     kill_record_for,
     kill_requested_draft,
     load_dependencies,
@@ -498,6 +497,7 @@ def execute_stop(
                 "3, 5, 6 and 7 run in each run's kill thread"
             ),
             origin=_ORIGIN,
+            request=request,
         )
         job = writer.submit(lambda: write_event(sink, completed))
         if not (job.wait(STOP_FINISH_WAIT_S) and job.result is not None and job.result.persisted):
@@ -657,6 +657,7 @@ def execute_run_stop(
                 "5, 6 and 7 run in the run's kill thread, or at the next startup if it is dead"
             ),
             origin=_ORIGIN,
+            request=request,
         )
         job = writer.submit(lambda: write_event(sink, completed))
         if not (job.wait(STOP_FINISH_WAIT_S) and job.result is not None and job.result.persisted):
@@ -694,7 +695,9 @@ def rearm_blockers(*, stop_file: Path, host_stop_file: Path | None) -> tuple[str
     if host_stop_file is not None and stop_file_present(host_stop_file):
         blockers.append("the host-level STOP file exists (stop --all-instances); remove it first")
     data_dir = Path(stop_file).parent
-    if stop_file_present(kill_in_progress_path(data_dir)):
+    from sentinel.killswitch.reconciler import kill_in_progress
+
+    if kill_in_progress(data_dir):
         try:
             alive = runner_alive(data_dir)
         except OSError:

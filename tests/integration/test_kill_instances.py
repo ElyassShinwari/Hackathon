@@ -25,7 +25,7 @@ from sentinel.domain.sandbox import ContainerScope
 from sentinel.killswitch import KillSwitch, RunRegistration
 from sentinel.killswitch.kill_path import Dependencies
 from sentinel.killswitch.reconciler import reconcile_startup
-from sentinel.killswitch.stop_request import execute_stop
+from sentinel.killswitch.stop_request import execute_run_stop, execute_stop
 from sentinel.sandbox.docker_sandbox import DockerSandbox
 from sentinel.storage.layout import StorageLayout
 from support.faults.kill_fakes import write_run_created
@@ -150,6 +150,13 @@ def test_m_run_global_and_startup_kills_in_a_leave_b_running_the_host_stop_stops
     outcome = switch.wait_run_done(run_a, 30)
     assert outcome is not None and outcome.ok, outcome and outcome.failures
     assert _wait_gone(rig, a_box) and _running(rig, b_box), "B's container was touched"
+
+    # 1b. A's run-scoped sweep aimed at B's run ID leaves B running: the run sweep also
+    #     filters on this instance (P4-02r L10; L-I28).
+    report = execute_run_stop(
+        b_run, "wrong instance", Actor.OPERATOR, stop_file=a.data / "STOP", deps=a.deps()
+    )
+    assert report.containers.killed == () and _running(rig, b_box), "B's run was touched"
 
     # 2. A global kill in A: only `sentinel.instance=<A>`.
     run_a2 = new_ulid()

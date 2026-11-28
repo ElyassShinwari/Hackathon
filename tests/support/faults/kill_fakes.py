@@ -102,11 +102,16 @@ class FakeLabelKiller:
 
 
 class FakeLedger:
-    """LedgerReader double with INTENT and COMMITTED entries."""
+    """LedgerReader double with INTENT and COMMITTED entries, and the run index's `read_run`
+    (P2-03's SqliteIndex serves both) over `runs`, the run IDs this data directory holds."""
 
     def __init__(self, entries: tuple[LedgerEntry, ...] = ()) -> None:
         self.entries = entries
         self.error: Exception | None = None
+        self.runs: set[str] = set()
+
+    def read_run(self, run_id: str) -> object | None:
+        return object() if run_id in self.runs else None
 
     def open_intents(self) -> tuple[LedgerEntry, ...]:
         if self.error is not None:
@@ -181,9 +186,9 @@ class KillRig:
         ledger: FakeLedger | None = None,
     ) -> None:
         self.data_dir = tmp_path / "data"
-        self.data_dir.mkdir(mode=0o700, exist_ok=True)
+        self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.host_dir = tmp_path / "host-cache"
-        self.host_dir.mkdir(mode=0o700, exist_ok=True)
+        self.host_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.stop_file = self.data_dir / "STOP"
         self.host_stop_file = self.host_dir / "STOP"
         self.store = FakeStateStore()

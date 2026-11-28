@@ -317,8 +317,6 @@ def test_p_two_processes_append_to_the_system_trace_as_one_gap_free_chain(tmp_pa
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
         )  # fmt: skip
         # Meanwhile the runner writes its own system events: each run kill it sees.
-        for run_id in targets:
-            assert rig.switch.wait_run_done(run_id, DONE_S) is not None or True
         out, err = child.communicate(timeout=60)
         assert child.returncode == 0, err[-2000:]
         assert "done" in out

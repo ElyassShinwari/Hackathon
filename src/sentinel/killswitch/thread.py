@@ -35,7 +35,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import FrameType
 from typing import Any, Final
@@ -47,6 +47,7 @@ from sentinel.domain.grammars import INSTANCE_ID_RE, matches
 from sentinel.domain.run import KillChannel, KillFlag, KillScope, StateStore
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.killswitch.children import ProcessGroupRegistry, parse_children
+from sentinel.killswitch.inflight import InFlightRegistry
 from sentinel.killswitch.kill_path import (
     KillOutcome,
     KillPath,
@@ -62,7 +63,6 @@ from sentinel.killswitch.stop_request import (
     KillEngaged,
     RunStopContent,
     host_stop_file,
-    pending_run_stops,
     read_run_stop,
     read_stop_file,
     run_stop_path,
@@ -100,6 +100,9 @@ class _Trigger:
     run_id: str | None = None
     #: Which STOP file a pending STOP-file trigger came from (attribution only).
     stop_path: Path | None = None
+    #: Monotonic time step 1 already ran on the requesting thread (flag or token), if it did;
+    #: the kill path's close time and the pending-call window start there (L-I35).
+    closed_mono_ns: int | None = None
 
 
 @dataclass
@@ -148,6 +151,9 @@ class KillSwitch:
         self._exit_grace_s = signal_exit_grace_s
         self._exit_fn = exit_fn
         self._watchdog = watchdog if watchdog is not None else Watchdog()
+        self._ledger_reader = ledger_reader
+        #: The in-flight call registry the gate registers into (M4; L-I35).
+        self._inflight = InFlightRegistry()
         self._writer = OrderedWriter()
         self._path = KillPath(
             flag=self._flag,
@@ -163,6 +169,7 @@ class KillSwitch:
             worktree_root=worktree_root,
             stop_file=stop_file,
             instance_id=instance_id,
+            inflight=self._inflight,
         )
         self._lock = threading.Lock()
         self._runs: dict[str, RunRegistration] = {}
@@ -197,6 +204,25 @@ class KillSwitch:
     def outcome(self) -> KillOutcome | None:
         """The global kill's outcome; None until it ran."""
         return self._outcome
+
+    @property
+    def inflight(self) -> InFlightRegistry:
+        """The registry the production gate is built with (`ToolGate(inflight=...)`)."""
+        return self._inflight
+
+    def knows_run(self, run_id: str) -> bool | None:
+        """P4-02r M2: True when the run is registered here or is in this data directory's run
+        index; False when the index says it does not exist; None when that cannot be told."""
+        with self._lock:
+            if run_id in self._runs or run_id in self._meta:
+                return True
+        read_run = getattr(self._ledger_reader, "read_run", None)
+        if read_run is None:
+            return None
+        try:
+            return read_run(run_id) is not None
+        except Exception:
+            return None
 
     @property
     def stop_file(self) -> Path:
@@ -307,6 +333,7 @@ class KillSwitch:
             registration = self._runs.get(run_id)
         if registration is not None:
             registration.token.cancel(f"kill switch: {channel.value}")
+            trigger = replace(trigger, closed_mono_ns=time.monotonic_ns())
         self._run_triggers.put(trigger)
         self._wake.set()
 
@@ -350,6 +377,22 @@ class KillSwitch:
         self._done.wait(timeout)
         return self._outcome
 
+    def wait_kill(self, run_id: str, timeout: float | None = None) -> KillOutcome | None:
+        """The kill that ends this run: its run kill or the global kill, whichever finishes
+        first (P4-02r M1, for P2-08's `_cancelled`); None when neither finished in time."""
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        while True:
+            if self._done.is_set():
+                return self._outcome
+            with self._lock:
+                meta = self._meta.get(run_id)
+            if meta is not None and meta.done.is_set():
+                return meta.outcome
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return None
+            self._done.wait(0.02 if remaining is None else min(0.02, remaining))
+
     def wait_run_done(self, run_id: str, timeout: float | None = None) -> KillOutcome | None:
         """Wait for a run kill of `run_id` to finish; None if none ran (yet)."""
         with self._lock:
@@ -374,7 +417,7 @@ class KillSwitch:
     def _request(self, trigger: _Trigger) -> None:
         self._flag.engage()
         if self._pending is None:
-            self._pending = trigger
+            self._pending = replace(trigger, closed_mono_ns=time.monotonic_ns())
         self._wake.set()
 
     def _on_signal(self, signum: int, frame: FrameType | None) -> None:
@@ -383,6 +426,10 @@ class KillSwitch:
             channel, actor, name = KillChannel.SIGINT, Actor.OPERATOR, "SIGINT"
         else:
             channel, actor, name = KillChannel.SIGTERM, Actor.SYSTEM, "SIGTERM"
+        if self._global_done.is_set():
+            self._flag.engage()
+            self._exit_fn(128 + signum)  # "kill path, then exit": the path already ran
+            return
         self._request(
             _Trigger(
                 channel, actor, f"{name} received", time.time_ns(), "the signal handler", signum
@@ -428,7 +475,9 @@ class KillSwitch:
                     return
                 run_trigger = self._next_run_trigger()
                 if run_trigger is not None:
-                    self._kill_run(run_trigger, time.time_ns(), time.monotonic_ns())
+                    # Step 1 here, steps 2-7 on the run kill's own thread (P4-02r M3), so the
+                    # STOP files and the watchdog keep their 100 ms poll during a run kill.
+                    self._start_run_kill(run_trigger, time.time_ns(), time.monotonic_ns())
                     continue  # look again at once: a global trigger may be waiting
                 self._wake.wait(self._poll_s)
                 self._wake.clear()
@@ -516,20 +565,16 @@ class KillSwitch:
                 break
             if self._run_pending(trigger.run_id):
                 return trigger
-        try:
-            requested = pending_run_stops(self._stop_file)
-        except OSError as exc:
-            self._pending = self._pending or _Trigger(
-                KillChannel.WATCHDOG,
-                Actor.SYSTEM,
-                f"per-run kill requests unreadable ({type(exc).__name__}): fail closed",
-                time.time_ns(),
-                "the failed listing of the per-run kill requests",
-            )
-            self._flag.engage()
-            return None
-        for run_id in requested:
-            if self._run_pending(run_id):
+        # One lstat per registered run not killed yet (P4-02r L3): O(active runs), and a
+        # check that cannot complete counts as a request for that run (fail closed).
+        with self._lock:
+            candidates = [
+                run_id
+                for run_id, meta in self._meta.items()
+                if run_id in self._runs and not meta.killed
+            ]
+        for run_id in candidates:
+            if run_stop_present(self._stop_file, run_id):
                 return self._attribute_run_file(run_id)
         return None
 
@@ -561,31 +606,54 @@ class KillSwitch:
             run_id=run_id,
         )
 
-    def _kill_run(self, trigger: _Trigger, detected_wall: int, detected_mono: int) -> None:
-        """A run kill (L-I12): the same seven steps for one run; the flag is not touched."""
+    def _start_run_kill(self, trigger: _Trigger, detected_wall: int, detected_mono: int) -> None:
+        """A run kill (L-I12): claim the run and close its gate here (step 1, no I/O), then run
+        steps 2-7 on a thread of its own. Run kills are disjoint from each other and from the
+        global kill, which skips runs already claimed."""
         run_id = trigger.run_id
-        assert run_id is not None
+        if run_id is None:
+            return
         with self._lock:
             registration = self._runs.get(run_id)
             meta = self._meta.get(run_id)
             if registration is None or meta is None or meta.killed:
                 return
             meta.killed = True
-        runs = (registration,)
         gate_closed = self._path.close_gate(
-            runs, f"kill switch: {trigger.channel.value}", scope=KillScope.RUN
+            (registration,), f"kill switch: {trigger.channel.value}", scope=KillScope.RUN
         )
-        request = KillRequest(
-            channel=trigger.channel,
-            actor=trigger.actor,
-            reason=trigger.reason,
-            requested_at_ns=trigger.requested_at_ns,
-            time_source=trigger.time_source,
-            scope=KillScope.RUN,
-            run_id=run_id,
-            containers=ContainerScope.RUN,
-        )
+        if trigger.closed_mono_ns is not None:  # step 1 already ran on the requesting thread
+            gate_closed = min(gate_closed, trigger.closed_mono_ns)
+        threading.Thread(
+            target=self._kill_run,
+            args=(trigger, registration, meta, detected_wall, detected_mono, gate_closed),
+            name=f"sentinel-kill-run-{run_id}",
+            daemon=True,
+        ).start()
+
+    def _kill_run(
+        self,
+        trigger: _Trigger,
+        registration: RunRegistration,
+        meta: _RunMeta,
+        detected_wall: int,
+        detected_mono: int,
+        gate_closed: int,
+    ) -> None:
+        """Steps 2-7 of a run kill; a failure here escalates to the global kill (fail closed)."""
+        run_id = registration.run_id
+        runs = (registration,)
         try:
+            request = KillRequest(
+                channel=trigger.channel,
+                actor=trigger.actor,
+                reason=trigger.reason,
+                requested_at_ns=trigger.requested_at_ns,
+                time_source=trigger.time_source,
+                scope=KillScope.RUN,
+                run_id=run_id,
+                containers=ContainerScope.RUN,
+            )
             meta.outcome = self._path.execute(
                 request,
                 runs,
@@ -593,6 +661,17 @@ class KillSwitch:
                 detected_mono_ns=detected_mono,
                 gate_closed_mono_ns=gate_closed,
             )
+        except BaseException as exc:  # never silently: the whole instance stops
+            self._flag.engage()
+            if self._pending is None:
+                self._pending = _Trigger(
+                    KillChannel.WATCHDOG,
+                    Actor.SYSTEM,
+                    f"a run kill failed ({type(exc).__name__}): fail closed",
+                    time.time_ns(),
+                    "the failed run kill",
+                )
+            self._wake.set()
         finally:
             meta.done.set()
 
@@ -604,9 +683,12 @@ class KillSwitch:
             runs = tuple(
                 reg for run_id, reg in self._runs.items() if not self._meta[run_id].killed
             )
+            swept = [self._meta[reg.run_id] for reg in runs]
             for run_id in self._runs:
                 self._meta[run_id].killed = True
         gate_closed = self._path.close_gate(runs, f"kill switch: {trigger.channel.value}")
+        if trigger.closed_mono_ns is not None:  # the flag was engaged on the requesting thread
+            gate_closed = min(gate_closed, trigger.closed_mono_ns)
         request = self._attribute(trigger, detected_wall)
         try:
             self._outcome = self._path.execute(
@@ -617,6 +699,9 @@ class KillSwitch:
                 gate_closed_mono_ns=gate_closed,
             )
         finally:
+            for meta in swept:  # `wait_run_done` returns for runs this kill ended too (M1)
+                meta.outcome = self._outcome
+                meta.done.set()
             self._global_done.set()
             self._done.set()
         if trigger.signum is not None and not self._shutdown.wait(self._exit_grace_s):
