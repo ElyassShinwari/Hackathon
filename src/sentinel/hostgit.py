@@ -37,8 +37,12 @@ Hardening, applied to every call (each item only restricts, L131):
 * Moving objects: `protocol.allow=never` stays, and an object-moving call allows exactly one
   protocol: `file` between SENTINEL's own repositories, or `https` for the GitHub push only.
 
-The GitHub token path (`GIT_ASKPASS` reading an inherited descriptor) belongs to the forge
-tasks and is added through this module when they need it (P2-06b-1 item 6; L189 N3).
+The GitHub token path (P3-04a; 14 L196): `push_with_askpass` is the one operation that gives a
+git process a secret. The token sits in an anonymous in-memory file (`memfd`, close-on-exec),
+passed to that one process with `pass_fds`; the environment gains only `GIT_ASKPASS=<helper>` and
+`SENTINEL_ASKPASS_FD=<number>`, neither a secret. The helper reads `/proc/self/fd/<n>`. The token
+is never in argv, a URL, a git config file or the environment. Https calls also carry
+`credential.helper=` (empty) and `http.followRedirects=false`.
 """
 
 from __future__ import annotations
@@ -416,6 +420,9 @@ class HostGit:
         self._empty_work_tree = self._private_empty_dir(state_dir / "empty")
         self._tmp_root = self._private_dir(state_dir / "tmp")
         self._git = self._resolve_git(git_path)
+        self._askpass_fd: int | None = None
+        self._askpass_helper: Path | None = None
+        self._askpass_lock = threading.Lock()
         self.version = self._check_version()
 
     # ------------------------------------------------------------------ setup
@@ -473,6 +480,16 @@ class HostGit:
             "PATH": FIXED_PATH,
             "LC_ALL": "C",
             "GIT_TERMINAL_PROMPT": "0",
+            **self._askpass_env(),
+        }
+
+    def _askpass_env(self) -> dict[str, str]:
+        """Only inside `push_with_askpass`: the helper path and the descriptor number."""
+        if self._askpass_fd is None or self._askpass_helper is None:
+            return {}
+        return {
+            "GIT_ASKPASS": str(self._askpass_helper),
+            "SENTINEL_ASKPASS_FD": str(self._askpass_fd),
         }
 
     def _remote_side(self, program: Literal["receive-pack", "upload-pack"]) -> str:
@@ -508,6 +525,8 @@ class HostGit:
             if protocol not in _PROTOCOLS:
                 raise _refuse("protocol not allowed")
             argv += ["-c", f"protocol.{protocol}.allow=always"]
+            if protocol == "https":
+                argv += ["-c", "credential.helper=", "-c", "http.followRedirects=false"]
         for item in config:
             argv += ["-c", item]
         argv.append(f"--git-dir={git_dir}")
@@ -554,6 +573,7 @@ class HostGit:
                 env=env,
                 cwd=self._cwd,
                 close_fds=True,
+                pass_fds=() if self._askpass_fd is None else (self._askpass_fd,),
                 start_new_session=True,
                 shell=False,
             )
@@ -715,6 +735,40 @@ class HostGit:
             git_dir=git_dir,
             protocol=protocol,
         )
+
+    def push_with_askpass(
+        self,
+        git_dir: Path,
+        remote: str,
+        oid: str,
+        dst_ref: str,
+        *,
+        secret: str,
+        helper: Path,
+    ) -> None:
+        """`push(..., protocol="https")` with a token for the GitHub push only (REG T-10).
+
+        `helper` is the absolute, executable GIT_ASKPASS program (it holds no secret). The secret
+        is handed over through an inherited in-memory descriptor, closed again afterwards."""
+        if not isinstance(secret, str) or not secret:
+            raise _refuse("no token for the push")
+        helper = _check_dir_arg(helper)
+        if not helper.is_absolute() or not helper.is_file() or not os.access(helper, os.X_OK):
+            raise _refuse("the askpass helper is missing or not executable")
+        with self._askpass_lock:
+            try:
+                fd = os.memfd_create("sentinel-askpass")
+            except (AttributeError, OSError):
+                raise HostGitError("an in-memory descriptor is not available") from None
+            try:
+                os.write(fd, secret.encode("utf-8"))
+                self._askpass_fd = fd
+                self._askpass_helper = helper
+                self.push(git_dir, remote, oid, dst_ref, protocol="https")
+            finally:
+                self._askpass_fd = None
+                self._askpass_helper = None
+                os.close(fd)
 
     # ------------------------------------------------------------------ creating repositories
 

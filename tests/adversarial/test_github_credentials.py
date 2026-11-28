@@ -24,8 +24,8 @@ from pydantic import SecretStr
 from forge_support import GIT, Harness, tree_files
 from github_forge_support import build_github_harness
 from sentinel.forge import ForgeFailed, ForgeInDoubt
-from sentinel.forge.github_git import ASKPASS_HELPER, AskpassHostGit, TokenPusher
-from sentinel.hostgit import HostGitError
+from sentinel.forge.github_git import ASKPASS_HELPER, TokenPusher
+from sentinel.hostgit import HostGit, HostGitError
 
 pytestmark = pytest.mark.skipif(GIT is None, reason="git not installed on the fixed PATH")
 
@@ -59,12 +59,12 @@ exit {exit_code}
     return script, log
 
 
-def push_once(tmp: Path, token: str, **fake: object) -> tuple[Path, AskpassHostGit]:
+def push_once(tmp: Path, token: str, **fake: object) -> tuple[Path, HostGit]:
     script, log = fake_git(tmp, **fake)  # type: ignore[arg-type]
-    git = AskpassHostGit(tmp / "state", git_path=str(script), timeout_s=20.0)
+    git = HostGit(tmp / "state", git_path=str(script), timeout_s=20.0)
     git_dir = tmp / "clone.git"
     git_dir.mkdir()
-    git.push_with_token(git_dir, URL, OID, REF, token=SecretStr(token))
+    git.push_with_askpass(git_dir, URL, OID, REF, secret=token, helper=ASKPASS_HELPER)
     return log, git
 
 
@@ -124,11 +124,11 @@ def test_the_helper_holds_no_secret_and_fails_without_a_descriptor() -> None:
 
 def test_an_empty_token_or_a_non_github_url_never_starts_a_process(tmp_path: Path) -> None:
     script, log = fake_git(tmp_path)
-    git = AskpassHostGit(tmp_path / "state", git_path=str(script))
+    git = HostGit(tmp_path / "state", git_path=str(script))
     clone = tmp_path / "c.git"
     clone.mkdir()
     with pytest.raises(HostGitError):
-        git.push_with_token(clone, URL, OID, REF, token=SecretStr(""))
+        git.push_with_askpass(clone, URL, OID, REF, secret="", helper=ASKPASS_HELPER)
     for bad in (
         "http://github.com/example-org/r.git",
         "https://user:pw@github.com/example-org/r.git",
@@ -137,11 +137,13 @@ def test_an_empty_token_or_a_non_github_url_never_starts_a_process(tmp_path: Pat
         "file:///tmp/x",
     ):
         with pytest.raises(HostGitError):
-            git.push_with_token(clone, bad, OID, REF, token=SecretStr("tk" + secrets.token_hex(8)))
+            git.push_with_askpass(
+                clone, bad, OID, REF, secret="tk" + secrets.token_hex(8), helper=ASKPASS_HELPER
+            )
     for bad_ref in ("refs/heads/--force", "refs/tags/x", "HEAD", "+refs/heads/x"):
         with pytest.raises(HostGitError):
-            git.push_with_token(
-                clone, URL, OID, bad_ref, token=SecretStr("tk" + secrets.token_hex(8))
+            git.push_with_askpass(
+                clone, URL, OID, bad_ref, secret="tk" + secrets.token_hex(8), helper=ASKPASS_HELPER
             )
     assert not (log / "argv").exists()
 
@@ -149,7 +151,7 @@ def test_an_empty_token_or_a_non_github_url_never_starts_a_process(tmp_path: Pat
 def test_a_forced_push_failure_leaves_the_token_nowhere(tmp_path: Path) -> None:
     token = "tk" + secrets.token_hex(16)
     script, _log = fake_git(tmp_path, exit_code=128, stderr="fatal: the remote end hung up")
-    git = AskpassHostGit(tmp_path / "state", git_path=str(script), timeout_s=20.0)
+    git = HostGit(tmp_path / "state", git_path=str(script), timeout_s=20.0)
     h: Harness = build_github_harness(
         tmp_path / "h", token=SecretStr(token), pusher=TokenPusher(git, SecretStr(token))
     )
@@ -169,7 +171,7 @@ def test_a_forced_push_failure_leaves_the_token_nowhere(tmp_path: Path) -> None:
 def test_a_git_refusal_names_a_class_and_never_git_stderr(tmp_path: Path) -> None:
     token = "tk" + secrets.token_hex(16)
     script, _ = fake_git(tmp_path, exit_code=128, stderr="fatal: Authentication failed for 'x'")
-    git = AskpassHostGit(tmp_path / "state", git_path=str(script), timeout_s=20.0)
+    git = HostGit(tmp_path / "state", git_path=str(script), timeout_s=20.0)
     h = build_github_harness(
         tmp_path / "h", token=SecretStr(token), pusher=TokenPusher(git, SecretStr(token))
     )
