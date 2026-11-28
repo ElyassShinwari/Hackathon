@@ -278,6 +278,14 @@ ADMIT_DECISION = {
     "code_derived_deny": False,
 }
 RUN_CONTEXT = {"run_id": RUN_ID, "repo_id": "roombook", "state": "FIXING", "worktree": WORKTREE}
+INTAKE_REFUSED = {
+    "rule_id": "POL-26:label",
+    "reason": "label_not_applied_by_a_maintainer",
+    "repository": "owner/repo",
+    "issue_number": 7,
+    "updated_at": "2026-11-27T18:30:00Z",
+    "sender": "octocat",
+}
 
 _EXAMPLES: dict[type, dict[str, Any]] = {
     # workitem
@@ -599,6 +607,20 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
         "test_command": ["python", "-m", "pytest"],
         "lint_command": ["ruff", "check", "."],
     },
+    # P3-LC: intake refusal and run-manager payloads
+    events.IntakeRefusedData: INTAKE_REFUSED,
+    events.ManagerQueuedData: {"repo_id": "roombook", "channel": "eml", "idempotency_key": SHA},
+    events.ManagerAdmittedData: {"repo_id": "roombook", "active_runs": 1, "concurrency_limit": 1},
+    events.ManagerDuplicateData: {
+        "first_work_item_id": ITEM_ID,
+        "first_run_id": RUN_ID,
+        "idempotency_key": SHA,
+        "duplicate_record": 1,
+    },
+    events.ManagerRejectedData: {"code": "hard_link"},
+    events.ManagerSkippedData: {"reason": "kill", "cancelled_queued_runs": [RUN_ID]},
+    events.ManagerBackpressureData: {"queue_depth": 50, "max_queue": 50},
+    events.ManagerRecoveredData: {"interrupted_runs": [RUN_ID]},
 }
 
 

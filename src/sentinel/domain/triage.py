@@ -6,10 +6,14 @@ Phase 2 triage is code only (13 §2 L51); the model call arrives with P3-05. The
 now so P3-05 and P3-06b need no contract change (15 L-F8, L-F32). Every field is an enum, an ID
 or a capped string; there is no free-form instruction field (T-09). Caps are enforced here,
 not in the API schema, which cannot express them (12 §3).
+
+The L-F8 contracts at the end (P3-LC) are P3-05's `TriageStopFacts` and `render_summary`,
+moved here unchanged: the stop-facts record for REPORTING and the one `triage.summary` renderer.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
 
@@ -17,7 +21,8 @@ from pydantic import field_validator, model_validator
 
 from sentinel.domain.common import ContractModel
 from sentinel.domain.grammars import PyIdentifier, RepoId, SegmentId, TriageRevision
-from sentinel.domain.run import Risk
+from sentinel.domain.run import Outcome, ReasonCode, Risk
+from sentinel.domain.workitem import Flag
 
 
 class TriageCategory(StrEnum):
@@ -166,3 +171,52 @@ class TriageResult(ContractModel):
         if len(self.contradictions) > 4:
             raise ValueError("contradictions: at most 4")
         return self
+
+
+# --- The L-F8 contracts (15 L-F8), taken unchanged from P3-05 (P3-LC) -------------------------
+# The stop-facts record REPORTING passes to the templates, and the one `triage.summary` renderer
+# that `read_work_item`, V6a and the PR title use, so flagged text is kept out in one place.
+
+
+@dataclass(frozen=True)
+class TriageStopFacts:
+    """What REPORTING needs for a triage stop (09 §8; 15 L-F8): code facts only."""
+
+    outcome: Outcome
+    reason: ReasonCode | None
+    row: str
+    category: str | None
+    #: Flags by ID, category and location only, never the flagged text (09 §8).
+    flags: tuple[Flag, ...] = ()
+    missing_information: tuple[str, ...] = ()
+    parse_warning_codes: tuple[str, ...] = ()
+    #: For ST-05: the segment IDs of both sides of each contradiction (S11).
+    contradictions: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
+    #: For ST-06: the weakening kind and its segment IDs.
+    security_weakening_kind: str | None = None
+    security_weakening_segments: tuple[str, ...] = ()
+
+
+def render_summary(result: TriageResult) -> str:
+    """The one `triage.summary` rendering of the validated fields (15 L-F8; 09 §2, §4): code
+    decides every line; free text appears only once the validator screened it (it is null
+    before P3-02's detectors are wired, L-F7). The caller tags it model-derived and untrusted."""
+    def text(value: str | None) -> str:
+        return " ".join(value.split()) if value else "(not given)"
+
+    lines = [
+        f"Category: {result.category.value}",
+        f"Repository: {result.repo_id or '(none)'}",
+        f"Component hint: {text(result.component_hint)}",
+        f"Summary: {text(result.summary)}",
+        f"Expected behaviour: {text(result.expected_behaviour)}",
+        f"Actual behaviour: {text(result.actual_behaviour)}",
+    ]
+    if result.repro_steps:
+        lines += [f"Step {i}: {text(step)}" for i, step in enumerate(result.repro_steps, 1)]
+    else:
+        lines.append("Steps: (not given)")
+    lines.append("Exception types named in the report: "
+                 + (", ".join(result.reported_exception_types) or "none"))
+    lines.append("Claim segments: " + (", ".join(result.claim_segments) or "none"))
+    return "\n".join(lines)

@@ -91,6 +91,18 @@ INSTANCE_ID_RE: Final = _compile(r"[0-9a-f]{32}")
 #: spell words, so anything published (flag categories) uses a closed enum instead (09 §8).
 TOKEN_RE: Final = _compile(r"[a-z][a-z0-9_]{0,47}")
 
+#: A GitHub `owner/repo` (P3-LC, for `intake.refused`): owner letters, digits and `-`; repository
+#: letters, digits, `.`, `_` and `-`. No spaces and no markup, so it cannot carry issue text.
+GITHUB_REPOSITORY_RE: Final = _compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+
+#: A GitHub login as a sender key (P3-LC; L-H8): letters, digits, `-` and `_` (managed-user
+#: suffixes), an optional `[bot]` suffix. A claim about the sender, never an identity.
+GITHUB_LOGIN_RE: Final = _compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}(?:\[bot\])?")
+
+#: The prefixes an intake refusal's rule ID may carry besides a POL rule ID (P3-04b; L-H8,
+#: L-H20): `INTAKE` (size, empty, listing) and `INTAKE-CAP` (per-sender and queue caps).
+INTAKE_RULE_PREFIXES: Final = frozenset({"INTAKE", "INTAKE-CAP"})
+
 
 def matches(grammar: re.Pattern[str], value: str) -> bool:
     """True when `value` fully matches `grammar` (L135 full-match semantics)."""
@@ -117,6 +129,21 @@ def _check_rule_id(value: str) -> str:
     return value
 
 
+def is_intake_rule_id(value: str) -> bool:
+    """An intake refusal rule (P3-04b): a known POL rule ID or `INTAKE`/`INTAKE-CAP`, optionally
+    followed by `:` and one snake_case token, for example `POL-26:label`, `INTAKE-CAP:queue_depth`."""
+    prefix, sep, check = value.partition(":")
+    if sep and not matches(TOKEN_RE, check):
+        return False
+    return is_rule_id(prefix) or prefix in INTAKE_RULE_PREFIXES
+
+
+def _check_intake_rule_id(value: str) -> str:
+    if not is_intake_rule_id(value):
+        raise ValueError("not an intake rule ID (POL-NN, INTAKE or INTAKE-CAP, optional :token)")
+    return value
+
+
 # Annotated string types for pydantic models. Each one validates with the grammar above.
 NodeId = Annotated[str, AfterValidator(_checker(NODE_ID_RE, "pytest node ID"))]
 GitHistoryRevision = Annotated[
@@ -137,3 +164,8 @@ ProfileName = Annotated[str, AfterValidator(_checker(PROFILE_RE, "profile name")
 PermitId = Annotated[str, AfterValidator(_checker(PERMIT_ID_RE, "permit ID"))]
 InstanceId = Annotated[str, AfterValidator(_checker(INSTANCE_ID_RE, "instance ID"))]
 Token = Annotated[str, AfterValidator(_checker(TOKEN_RE, "snake_case token"))]
+GithubRepository = Annotated[
+    str, AfterValidator(_checker(GITHUB_REPOSITORY_RE, "GitHub owner/repo"))
+]
+GithubLogin = Annotated[str, AfterValidator(_checker(GITHUB_LOGIN_RE, "GitHub login"))]
+IntakeRuleId = Annotated[str, AfterValidator(_check_intake_rule_id)]

@@ -8,7 +8,7 @@ All text in a WorkItem is untrusted data. It never enters a system prompt (09 §
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Self
+from typing import Final, Self
 
 from pydantic import Field, model_validator
 
@@ -38,6 +38,15 @@ class Channel(StrEnum):
     PDF = "pdf"
     TRANSCRIPT = "transcript"
     GITHUB_ISSUE = "github_issue"
+    #: P3-LC (P3-01 request 4): a file no adapter reads (audio, `.docx`, an unknown extension),
+    #: so it is no longer labelled `text`. Such an item has no segment and carries the
+    #: `unsupported_format` warning (02 §3; 15 L-G13, L-F6); triage row R0 ends it NO_ACTION.
+    UNSUPPORTED = "unsupported"
+
+
+#: The parse-warning code of an input no adapter can read (02 §3, §12; 15 L-G13). Equal to
+#: `ReasonCode.UNSUPPORTED_FORMAT`; P3-01 writes it, P3-05's row R0 reads it (P3-05 request 5).
+UNSUPPORTED_FORMAT_WARNING: Final = "unsupported_format"
 
 
 class SegmentKind(StrEnum):
@@ -179,6 +188,9 @@ class FlagSource(StrEnum):
     POL09_FLAG = "pol09_flag"
     TRIAGE_VALIDATOR = "triage_validator"
     SANITISER = "sanitiser"
+    #: P3-LC (P3-01 request 4): the intake parser itself, for example a hidden-text segment
+    #: (CSS, tag characters, an HTML alternative), where no detector span exists.
+    PARSER = "parser"
 
 
 class FlagCategory(StrEnum):
@@ -287,6 +299,9 @@ class WorkItem(ContractModel):
     #: Where the raw bytes are stored, under a content-hash name in the data directory.
     raw_path: str = Field(min_length=1, max_length=4096)
     github: GithubItemMeta | None = None
+    #: P3-LC (P3-01 request 4; 09 §2 wrapper attribute): intake cut the input at a cap. The
+    #: `[intake: input truncated]` meta segment and the truncation warnings say where.
+    truncated: bool = False
 
     @model_validator(mode="after")
     def _references_resolve(self) -> Self:
@@ -308,4 +323,10 @@ class WorkItem(ContractModel):
                 raise ValueError("injection signal cites an unknown segment")
         if (self.channel is Channel.GITHUB_ISSUE) != (self.github is not None):
             raise ValueError("github metadata is required for, and only for, GitHub issues")
+        if self.channel is Channel.UNSUPPORTED and (
+            self.segments
+            or UNSUPPORTED_FORMAT_WARNING not in {w.code for w in self.parse_warnings}
+        ):
+            # 15 L-G13, L-F6: no text of an unreadable input reaches triage, and R0 can see why.
+            raise ValueError("an unsupported item has no segment and the unsupported_format warning")
         return self
