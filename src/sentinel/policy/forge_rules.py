@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
-"""POL-12, minimal: the forge rules checked at gate step 5 of every forge action (04 POL-12;
-06 P3-12; P3-12 brief item 5; 15 L-E11, L-E12). The full version is P4-01's.
+"""POL-12: the forge rules checked at gate step 5 of every forge action (04 POL-12; 06 P3-12,
+P4-01; 15 L-E11, L-E12; 16 L-I4, L-I22, L-I33, L-I44). P3-12 built checks 1-6 (minimal);
+P4-01 adds checks 7-9 (full).
 
-The six checks, for `commit`, `push_branch` and `open_pr`:
+The checks, for `commit`, `push_branch` and `open_pr`:
 1. PROPOSING only (gate step 4's POL-01 refuses a forge action in any other state first; this
    check is the second layer);
 2. V1-V6 evidence for the current `diff_hash`: V2-V6 carry that hash, V1's `test_file_hash` is
@@ -14,7 +15,25 @@ The six checks, for `commit`, `push_branch` and `open_pr`:
    L-G28), and the request belongs to this run and work item;
 5. never the default branch;
 6. never force-push, never merge: the contract has neither capability, and a request of any
-   other shape is refused.
+   other shape is refused;
+7. one open PR per work item: no forge action while an open PR for this work item exists (the
+   lookup and the reuse of that PR are P4-05's PROPOSING layer, matrix row 9; L-I44);
+8. a PR rate limit: `PR_RATE_LIMIT_PER_HOUR` (planning defaults, L-I22: 5 per hour on the
+   GitHub forge, 60 on the local forge; a configuration can only lower them, L24);
+9. never a protected branch: the configured list (glob patterns, case-insensitive) as well as
+   the default branch (check 5).
+
+Checks 7 and 8 read the `PrFacts` of the gate request (L-I44: the existing PR reference and
+the PRs of the last hour, contract items the lead adds), built from the forge ledger by
+`pr_facts_from_ledger`. Lead decision L239: the existing-PR fact of check 7 comes ONLY from a
+COMMITTED `open_pr` ledger entry for the work item. The PROPOSING retry layer re-issues `open_pr`
+after IN_DOUBT under the same idempotency key (`<work item>:open_pr`) and the forge reuses an
+exact existing PR, so a same-key retry with no COMMITTED entry is never a second PR and never a
+counted DENY; nor does its own attempt count against the rate of check 8. They hold on all three
+actions, so a refusal never leaves a pushed branch without its PR (15 L-E29). Facts that a wired source
+cannot give (it raised, or gave another type) are refused on every forge (fail closed). Until
+the lead wires the source (`RunTable.pr_facts`), every ALLOW detail says "(7, 8) not checked",
+so the gap is visible in every `policy.decision`; a strict expected-failure test names it.
 
 A POL-12 DENY counts toward POL-24 whenever it denies (13 §2 L28; `pol24_counts`), and the gate
 raises its `flag.raised`. When the same decision also holds a D14 ESCALATE or an ERROR, that
@@ -26,13 +45,23 @@ existing code path). Details carry IDs and hashes only.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import fnmatch
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Any, Final
 
 from sentinel.domain.actions import CodeAction
 from sentinel.domain.common import branch_name, is_ulid
-from sentinel.domain.evidence import Evidence, EvidenceKind, EvidenceStatus
+from sentinel.domain.evidence import (
+    Evidence,
+    EvidenceKind,
+    EvidenceStatus,
+    LedgerAction,
+    LedgerEntry,
+    LedgerStatus,
+)
 from sentinel.domain.forge import CommitRequest, ForgeKind, OpenPrRequest, PushRequest
 from sentinel.domain.policy import Decision, RuleOutcome
 from sentinel.domain.run import RunState
@@ -40,10 +69,126 @@ from sentinel.policy.rules import rule_outcome
 
 __all__ = [
     "FORGE_EFFECT_ACTIONS",
+    "PR_RATE_LIMIT_PER_HOUR",
+    "PR_RATE_WINDOW",
     "ForgeFacts",
+    "PrFacts",
     "evidence_problem",
+    "open_pr_key",
     "pol12_forge",
+    "pr_facts_from_ledger",
+    "pr_rate_limit",
 ]
+
+#: Check 8, planning defaults (16 L-I22): PRs per hour per forge, never reported as measured.
+PR_RATE_LIMIT_PER_HOUR: Final[Mapping[ForgeKind, int]] = MappingProxyType(
+    {ForgeKind.GITHUB: 5, ForgeKind.LOCAL: 60}
+)
+
+
+def pr_rate_limit(forge_kind: ForgeKind, configured: int | None = None) -> int:
+    """The PR rate limit of a forge: the planning default, or a lower configured value
+    (stricter only, 13 §2 L24). A higher or a non-positive value raises (fail closed)."""
+    default = PR_RATE_LIMIT_PER_HOUR[ForgeKind(forge_kind)]
+    if configured is None:
+        return default
+    if isinstance(configured, bool) or not isinstance(configured, int):
+        raise ValueError("the PR rate limit is a whole number")
+    if not 1 <= configured <= default:
+        raise ValueError("the PR rate limit can only be lowered (L24)")
+    return configured
+
+
+@dataclass(frozen=True)
+class PrFacts:
+    """The PR facts of a forge gate request (16 L-I44; contract items the lead adds): code-held
+    facts from the forge's ledger, never from the model."""
+
+    #: The external reference of an open PR for this work item, or None when there is none.
+    existing_open_pr: str | None
+    #: PRs this forge opened in the last hour, every run and work item included.
+    opened_last_hour: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.opened_last_hour, bool) or not isinstance(self.opened_last_hour, int):
+            raise ValueError("opened_last_hour is a count")
+        if self.opened_last_hour < 0:
+            raise ValueError("opened_last_hour is a count")
+
+
+#: Check 8's window (16 L-I22: "PRs per hour").
+PR_RATE_WINDOW: Final = timedelta(hours=1)
+#: When one key has several entries with the same `updated_at`, the later status in this order
+#: is its latest (a terminal status outranks an open one).
+_STATUS_RANK: Final = {
+    LedgerStatus.INTENT: 0,
+    LedgerStatus.IN_DOUBT: 1,
+    LedgerStatus.FAILED: 2,
+    LedgerStatus.COMMITTED: 3,
+    LedgerStatus.COMPENSATED: 4,
+}
+
+
+def open_pr_key(work_item_id: str) -> str:
+    """The `open_pr` idempotency key of a work item, as the forge ledger writes it
+    (`forge.ledger.idempotency_key`; a test asserts that both agree)."""
+    return f"{work_item_id}:{LedgerAction.OPEN_PR.value}"
+
+
+def pr_facts_from_ledger(
+    entries: Iterable[LedgerEntry],
+    *,
+    work_item_id: str,
+    now: datetime,
+    window: timedelta = PR_RATE_WINDOW,
+) -> PrFacts:
+    """The PR facts of checks 7 and 8 from forge ledger entries (16 L-I44; lead decision L239).
+
+    - Check 7: the existing PR is ONLY a COMMITTED `open_pr` entry of this work item's key that
+      no later COMPENSATED entry closed (fail closed, whatever came after it). An INTENT or
+      IN_DOUBT entry under that key (a same-key retry after IN_DOUBT) is never an existing PR.
+    - Check 8: the other `open_pr` keys with an entry in the window whose latest status is not
+      FAILED: each counts once, an in-flight or in-doubt attempt included (it may have opened a
+      PR). This work item's own key never counts against itself.
+
+    Entries of other actions are ignored. Pure; the caller (the run table, lead) passes the
+    entries of this key and of the window."""
+    key = open_pr_key(work_item_id)
+    since = now - window
+    latest: dict[str, LedgerEntry] = {}
+    recent: set[str] = set()
+    own_entries: list[LedgerEntry] = []
+    for entry in entries:
+        if entry.action is not LedgerAction.OPEN_PR:
+            continue
+        if entry.idempotency_key == key:
+            own_entries.append(entry)
+        held = latest.get(entry.idempotency_key)
+        if held is None or (entry.updated_at, _STATUS_RANK[entry.status]) > (
+            held.updated_at,
+            _STATUS_RANK[held.status],
+        ):
+            latest[entry.idempotency_key] = entry
+        if entry.created_at >= since or entry.updated_at >= since:
+            recent.add(entry.idempotency_key)
+    # P4-01r L5 (b), fail closed: any COMMITTED entry of this key that no later COMPENSATED
+    # entry closed is an existing PR, whatever came after it.
+    committed = [e for e in own_entries if e.status is LedgerStatus.COMMITTED]
+    existing = None
+    if committed:
+        last = max(committed, key=lambda e: e.updated_at)
+        closed = any(
+            e.status is LedgerStatus.COMPENSATED and e.updated_at >= last.updated_at
+            for e in own_entries
+        )
+        if not closed:
+            existing = last.external_ref or last.target
+    opened = sum(
+        1
+        for other in recent
+        if other != key and latest[other].status is not LedgerStatus.FAILED
+    )
+    return PrFacts(existing_open_pr=existing, opened_last_hour=opened)
 
 #: The forge actions with an effect that POL-12 governs (03 §9; 04 POL-12). `find_pr` is a read
 #: of the forge's own record; compensation is human-only and in no state (14 L86).
@@ -84,6 +229,16 @@ class ForgeFacts:
     #: The tree of this run's gated commit of the commit ID a push or an open_pr names; None
     #: when no such commit went through the gate (P3-12r H1; P3-04 N2).
     committed_tree: str | None = None
+    #: Check 9: the configured protected branches (glob patterns; the default branch is always
+    #: protected by check 5). Empty: only the default branch.
+    protected_branches: frozenset[str] = frozenset()
+    #: Checks 7 and 8: the PR facts of the gate request (L-I44); None when none were given.
+    pr_facts: PrFacts | None = None
+    #: Whether a PR-facts source is wired (the run table's `pr_facts`). Wired but no facts:
+    #: refused (fail closed). Not wired: "not checked" in the ALLOW detail (L-I44 pending).
+    pr_facts_wired: bool = False
+    #: Check 8: the PR rate limit for this forge (`pr_rate_limit`).
+    pr_rate_limit: int | None = None
 
 
 def _latest(evidence: Sequence[Evidence]) -> dict[EvidenceKind, Evidence]:
@@ -150,6 +305,35 @@ def _capability_problem(action: CodeAction, request: Any) -> str | None:
     return None
 
 
+def _protected(branch: str, patterns: Iterable[str]) -> str | None:
+    """The configured pattern a branch matches, case-insensitively (L24: stricter), or None."""
+    folded = branch.casefold()
+    for pattern in sorted(patterns):
+        if fnmatch.fnmatchcase(folded, pattern.casefold()):
+            return pattern
+    return None
+
+
+def _pr_problems(facts: ForgeFacts) -> tuple[list[str], str]:
+    """Checks 7 and 8 (P4-01): the problems found, and the note for an ALLOW detail."""
+    limit = facts.pr_rate_limit
+    if limit is None:
+        limit = PR_RATE_LIMIT_PER_HOUR.get(facts.forge_kind, min(PR_RATE_LIMIT_PER_HOUR.values()))
+    pr = facts.pr_facts
+    if pr is None:
+        if not facts.pr_facts_wired:
+            return [], "(7, 8) not checked: no PR facts in the gate request yet (L-I44)"
+        return (["(7, 8) the PR facts could not be read: refused (fail closed)"], "")
+    problems: list[str] = []
+    if pr.existing_open_pr is not None:
+        problems.append("(7) an open PR already exists for this work item: reuse it")
+    if pr.opened_last_hour >= limit:
+        problems.append(
+            f"(8) PR rate limit: {pr.opened_last_hour} PR(s) in the last hour, limit {limit}"
+        )
+    return problems, f"one open PR per work item and {pr.opened_last_hour} of {limit} PRs per hour"
+
+
 def pol12_forge(facts: ForgeFacts, request: Any) -> RuleOutcome:
     """POL-12 on one forge request: ALLOW, or DENY naming every failed check by number."""
     problems: list[str] = []
@@ -175,6 +359,8 @@ def pol12_forge(facts: ForgeFacts, request: Any) -> RuleOutcome:
             problems.append("(3) the branch is not sentinel/<this work item's ULID>")
         if branch is not None and branch == facts.default_branch:
             problems.append("(5) the target is the default branch")
+        if isinstance(branch, str) and _protected(branch, facts.protected_branches) is not None:
+            problems.append("(9) the target is a protected branch")
     # (4) A PR targets the bound repository's default branch, nothing else (P3-12r L9).
     if isinstance(request, OpenPrRequest) and request.base_branch != facts.default_branch:
         problems.append("(4) the PR does not target the bound repository's default branch")
@@ -197,12 +383,16 @@ def pol12_forge(facts: ForgeFacts, request: Any) -> RuleOutcome:
             request.evidence, facts.evidence
         ):
             problems.append("(2) the PR's evidence is not the run's recorded evidence")
+    # (7) and (8): one open PR per work item and the PR rate limit (P4-01; L-I44).
+    pr_problems, pr_note = _pr_problems(facts)
+    problems += pr_problems
     if problems:
         return rule_outcome("POL-12", Decision.DENY, "; ".join(problems))
     detail = (
         f"{facts.action.value} on {facts.repo_id} ({facts.forge_kind.value} forge): PROPOSING, "
         f"V1-V6 recorded for diff {facts.diff_hash}, this run's work item and repository, "
-        f"sentinel/<ULID> branch, not the default branch, no force-push or merge"
+        f"sentinel/<ULID> branch, not the default or a protected branch, no force-push or "
+        f"merge; {pr_note}"
     )
     return rule_outcome("POL-12", Decision.ALLOW, detail)
 

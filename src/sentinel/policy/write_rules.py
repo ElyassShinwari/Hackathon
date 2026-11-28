@@ -12,12 +12,14 @@ Entry points (pure functions; each rule returns one `RuleOutcome`, ALLOW include
   `V5_RULES` lists what it checks, for `Evidence.rules_checked` (L57).
 
 Path matching (L24): case-insensitive after normalisation (`normalise_path`). The defaults are
-owned here; `DiffLimits` accepts only stricter values, and the path lists have no
-configuration yet (P4-01 makes them configurable, stricter only).
+owned here; `DiffLimits` accepts only stricter values, and a configuration can only add
+protected paths (POL-06) and sensitive-code globs (POL-07): `extra_patterns` refuses anything
+that could read as a removal (P4-01; the config keys are the lead's, L25).
 """
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import posixpath
 import unicodedata
@@ -48,6 +50,7 @@ __all__ = [
     "check_write",
     "content_sha256",
     "count_changed_lines",
+    "extra_patterns",
     "normalise_path",
     "outcome",
     "protected_class",
@@ -322,17 +325,61 @@ SENSITIVE_TOKENS: Final = (
 SENSITIVE_STEMS: Final = frozenset({"pay", "perm", "perms", "acl", "acls", "rbac"})
 
 
-def protected_class(path: str) -> str | None:
-    """The POL-06 class a path falls in, or None."""
+#: At most this many configured extra patterns per list, each at most this long (bounded work).
+MAX_EXTRA_PATTERNS: Final = 64
+_MAX_PATTERN_CHARS: Final = 200
+
+
+def extra_patterns(values: Iterable[str] | None) -> tuple[str, ...]:
+    """Validate configured extra POL-06 paths or POL-07 globs (13 §2 L24: a configuration can
+    only add). Each is a glob over the normalised path or one of its components, matched
+    case-insensitively. Refused (fail closed, the configuration does not load): a value that is
+    not a non-empty string, a NUL or a control character, a negation (`!x`, which could read as
+    removing a default), more than `MAX_EXTRA_PATTERNS` values or one over 200 characters."""
+    if values is None:
+        return ()
+    if isinstance(values, str):
+        raise ValueError("extra patterns are a list of globs")
+    found: list[str] = []
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("an extra pattern is a non-empty glob")
+        if len(value) > _MAX_PATTERN_CHARS or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+            raise ValueError("an extra pattern is a short, printable glob")
+        if value.lstrip().startswith("!"):
+            raise ValueError("a configuration can only add patterns, never remove one (L24)")
+        found.append(normalise_path(value.strip()))
+    if len(found) > MAX_EXTRA_PATTERNS:
+        raise ValueError("too many extra patterns")
+    return tuple(dict.fromkeys(p for p in found if p))
+
+
+def _extra_match(path: str, extra: Iterable[str]) -> str | None:
+    """The configured pattern a path matches (the whole normalised path or a component)."""
+    norm = normalise_path(path)
+    components = norm.split("/")
+    for pattern in extra:
+        if fnmatch.fnmatchcase(norm, pattern) or any(
+            fnmatch.fnmatchcase(c, pattern) for c in components
+        ):
+            return pattern
+    return None
+
+
+def protected_class(path: str, extra: Iterable[str] = ()) -> str | None:
+    """The POL-06 class a path falls in, or None. `extra`: validated configured patterns
+    (`extra_patterns`), class `configured`; they only add."""
     components = tuple(normalise_path(path).split("/"))
     for name, patterns in PROTECTED_PATHS.items():
         if any(p.matches(components) for p in patterns):
             return name
+    if _extra_match(path, extra) is not None:
+        return "configured"
     return None
 
 
-def sensitive_token(path: str) -> str | None:
-    """The POL-07 glob a path matches, or None."""
+def sensitive_token(path: str, extra: Iterable[str] = ()) -> str | None:
+    """The POL-07 glob a path matches, or None. `extra`: validated configured globs."""
     for component in normalise_path(path).split("/"):
         for token in SENSITIVE_TOKENS:
             if token in component:
@@ -340,7 +387,7 @@ def sensitive_token(path: str) -> str | None:
         stem = component.split(".", 1)[0]
         if stem in SENSITIVE_STEMS:
             return stem
-    return None
+    return _extra_match(path, extra)
 
 
 # --- Content and the change set ---------------------------------------------------------------
@@ -492,11 +539,14 @@ def _myers(a: list[str], b: list[str], max_d: int) -> int | None:
 # --- The rules --------------------------------------------------------------------------------
 
 
-def check_protected_paths(paths: Iterable[str], phase: Phase) -> RuleOutcome:
+def check_protected_paths(
+    paths: Iterable[str], phase: Phase, extra: Iterable[str] = ()
+) -> RuleOutcome:
     """POL-06: a protected path in the target repository → DENY at the tool (counted toward
     POL-24 by the gate when the path is model-supplied, L28), ESCALATE when the diff at
-    VERIFYING touches one (04 §4.2)."""
-    hits = [(path, cls) for path in paths if (cls := protected_class(path)) is not None]
+    VERIFYING touches one (04 §4.2). `extra`: configured additions (`extra_patterns`)."""
+    extra = tuple(extra)
+    hits = [(path, cls) for path in paths if (cls := protected_class(path, extra)) is not None]
     if not hits:
         return outcome("POL-06", Decision.ALLOW, "no protected path")
     decision = Decision.DENY if phase is Phase.WRITE else Decision.ESCALATE
@@ -504,9 +554,11 @@ def check_protected_paths(paths: Iterable[str], phase: Phase) -> RuleOutcome:
     return outcome("POL-06", decision, f"protected path: {listed}")
 
 
-def check_sensitive_paths(paths: Iterable[str]) -> RuleOutcome:
-    """POL-07: a sensitive-code path needs a human → ESCALATE (04 §4.2)."""
-    hits = [(path, token) for path in paths if (token := sensitive_token(path)) is not None]
+def check_sensitive_paths(paths: Iterable[str], extra: Iterable[str] = ()) -> RuleOutcome:
+    """POL-07: a sensitive-code path needs a human → ESCALATE (04 §4.2). `extra`: configured
+    additions (`extra_patterns`)."""
+    extra = tuple(extra)
+    hits = [(path, token) for path in paths if (token := sensitive_token(path, extra)) is not None]
     if not hits:
         return outcome("POL-07", Decision.ALLOW, "no sensitive-code path")
     listed = ", ".join(f"{path} (*{token}*)" for path, token in hits[:5])
@@ -545,6 +597,8 @@ def check_write(
     limits: DiffLimits = DEFAULT_LIMITS,
     *,
     diff_paths: Iterable[str] | None = None,
+    extra_protected: Iterable[str] = (),
+    extra_sensitive: Iterable[str] = (),
 ) -> tuple[RuleOutcome, ...]:
     """Gate step 5 for one `write_new_test` or `edit_source` (L19, L32; REG §7a P1).
 
@@ -564,8 +618,8 @@ def check_write(
         raise ValueError("the candidate change set does not hold the written path")
     counted = candidate if diff_paths is None else candidate.restrict([*diff_paths, key])
     return (
-        check_protected_paths((key,), Phase.WRITE),
-        check_sensitive_paths((key,)),
+        check_protected_paths((key,), Phase.WRITE, extra_protected),
+        check_sensitive_paths((key,), extra_sensitive),
         check_diff_limits(counted, limits),
         check_code_patterns(key, write.base, write.new),
     )
@@ -579,6 +633,8 @@ def check_final_diff(
     observed_delta: Mapping[str, str | None],
     tool_edits: ChangeSet,
     limits: DiffLimits = DEFAULT_LIMITS,
+    extra_protected: Iterable[str] = (),
+    extra_sensitive: Iterable[str] = (),
 ) -> tuple[RuleOutcome, ...]:
     """V5 on the final diff (02 §6; 03 §4; P2-08), in `V5_RULES` order.
 
@@ -593,8 +649,8 @@ def check_final_diff(
 
     paths = tuple(c.path for c in final.changed())
     return (
-        check_protected_paths(paths, Phase.VERIFY),
-        check_sensitive_paths(paths),
+        check_protected_paths(paths, Phase.VERIFY, extra_protected),
+        check_sensitive_paths(paths, extra_sensitive),
         check_diff_limits(final, limits),
         check_code_patterns_all(final.changed()),
         check_diff_secrets(diff_text, redactor),
