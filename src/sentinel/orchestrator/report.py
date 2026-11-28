@@ -34,6 +34,7 @@ from sentinel.policy.outbound import (
     SecretScanner,
     Slot,
     SlotOrigin,
+    mask_entropy_in_derived_slots,
     verify_outbound,
 )
 from sentinel.report import (
@@ -54,11 +55,14 @@ from sentinel.report.renderers import CODE_SEGMENT
 
 __all__ = [
     "DRAFT_NAMES",
+    "ENTROPY_SLOT_SUFFIX",
     "FLAGGED_STEPS",
     "ProposalText",
     "ReportFacts",
     "TemplateRefused",
     "artefact_of",
+    "mask_derived",
+    "shipped_text",
     "build_proposal_text",
     "contradiction_quote",
     "flag_worthy",
@@ -206,6 +210,28 @@ class ProposalText:
     omitted: frozenset[str] = frozenset()
     #: Artefacts rendered code-facts-only because residue sat across their slots.
     code_only: frozenset[ArtefactKind] = frozenset()
+    #: Model- or report-derived slots whose entropy-only strings were masked before the
+    #: verifier ran (P4-INTr M2; P4-10a item 4): an `entropy_secret` "template slot" flag each.
+    entropy_masked: tuple[str, ...] = ()
+
+
+def mask_derived(
+    artefacts: Sequence[Artefact], scanner: SecretScanner
+) -> tuple[list[Artefact], tuple[str, ...]]:
+    """P4-INTr M2 (P4-10a item 4): `mask_entropy_in_derived_slots` on the outbound artefacts,
+    before `verify_outbound`. Code slots are untouched; an entropy-only run in a model- or
+    report-derived slot becomes `[REDACTED:entropy]`; a run that the exact values or provider
+    patterns cover stays, so the verifier still DENIES it (POL-10, L-I29). Returns the
+    artefacts and the masked slot names (in order, each once)."""
+    result = mask_entropy_in_derived_slots(artefacts, scanner=scanner)
+    names = tuple(dict.fromkeys(name for _kind, name in result.masked_slots))
+    return list(result.artefacts), names
+
+
+def shipped_text(artefact: Artefact) -> str:
+    """The text that ships for a verified artefact: its slots joined (`artefact_of` refused any
+    slot map that does not join to the rendered text, so an unmasked artefact is unchanged)."""
+    return "".join(slot.text for slot in artefact.slots)
 
 
 def trace_link(run_id: str) -> str:
@@ -277,13 +303,18 @@ def build_proposal_text(
             artefact_of(ArtefactKind.PR_TITLE, title),
             artefact_of(ArtefactKind.PR_BODY, body),
         ]
+        # P4-INTr M2: entropy-only strings in derived slots are masked before the verifier, and
+        # the masked text is the text that ships (its permits bind to it, L-E29).
+        artefacts, masked = mask_derived(artefacts, scanner)
         verdict = verify_outbound(artefacts, scanner=scanner, context=context)
         if not verdict.rule_ids:
             return ProposalText(
-                title=title.text, body=body.text, message=message,
+                title=shipped_text(artefacts[1]), body=shipped_text(artefacts[2]),
+                message=message,
                 findings=(*title.findings, *body.findings), links=links,
                 checks_absent=tuple(sorted({*title.checks_absent, *body.checks_absent})),
-                omitted=frozenset(omitted), code_only=frozenset(whole))
+                omitted=frozenset(omitted), code_only=frozenset(whole),
+                entropy_masked=masked)
         derived = {a.kind: _derived(a) for a in artefacts}
         new_omit: set[str] = set()
         across: set[ArtefactKind] = set()
@@ -358,6 +389,10 @@ def flagged_span_check(item: WorkItem, flags: Sequence[Flag]) -> FlaggedSpanChec
     return one_definition(item, tuple(flags))
 
 
+#: The suffix `render_stop_documents` puts on an entropy-masked slot's name, so the caller
+#: raises an `entropy_secret` "template slot" flag for it, not a `slot_sanitised` one.
+ENTROPY_SLOT_SUFFIX = ":entropy"
+
 #: Which documents a stop writes, by outcome (L-F8): the maintainer summary always; the
 #: escalation report for ESCALATED and FAILED; the reporter's drafts for FIXED, NO_ACTION
 #: (reply) and NEEDS_INFO (clarification). Drafts are local files and never sent (POL-13).
@@ -375,8 +410,10 @@ def render_stop_documents(
     """REPORTING: the template documents of one stop, by name. Each is verified by
     `verify_outbound` with its real slots (P3-14r H1); a failing one is replaced by its
     code-facts-only variant (L-E12, L-G33), and the failing slot names come back for the
-    "template slot" flags. Returns (documents, findings, failing slot names, refused documents
-    with the reason), so every refused document is recorded (P3-14r M2)."""
+    "template slot" flags. Entropy-only strings in derived slots are masked before the verifier
+    (P4-INTr M2); those slot names come back with a ":entropy" suffix, for an `entropy_secret`
+    flag each. Returns (documents, findings, failing slot names, refused documents with the
+    reason), so every refused document is recorded (P3-14r M2)."""
     plan: list[tuple[str, ArtefactKind, Any]] = [
         ("maintainer_summary", ArtefactKind.MAINTAINER_SUMMARY, render_maintainer_summary)
     ]
@@ -396,8 +433,8 @@ def render_stop_documents(
     for name, kind, render in plan:
         try:
             rendered: Rendered = render(facts, checks=checks)
-            verdict = verify_outbound([artefact_of(kind, rendered)], scanner=scanner,
-                                      context=context)
+            artefacts, masked = mask_derived([artefact_of(kind, rendered)], scanner)
+            verdict = verify_outbound(artefacts, scanner=scanner, context=context)
         except (ReportRefused, TemplateRefused) as exc:
             refused[name] = f"the facts do not allow this artefact: {type(exc).__name__}"
             continue
@@ -405,16 +442,17 @@ def render_stop_documents(
             failing.extend("*" if r.slot == CODE_SEGMENT else r.slot for r in verdict.residue)
             try:
                 rendered = render(facts, code_facts_only=True, checks=checks)
-                again = verify_outbound([artefact_of(kind, rendered)], scanner=scanner,
-                                        context=context)
+                artefacts, masked = mask_derived([artefact_of(kind, rendered)], scanner)
+                again = verify_outbound(artefacts, scanner=scanner, context=context)
             except (ReportRefused, TemplateRefused) as exc:
                 refused[name] = f"the code-facts-only variant failed: {type(exc).__name__}"
                 continue
             if again.rule_ids:  # even the code-facts-only text fails: write nothing of it
                 refused[name] = "refused: " + ", ".join(again.rule_ids)
                 continue
-        documents[name] = rendered.text
+        documents[name] = shipped_text(artefacts[0])
         findings.extend(rendered.findings)
+        failing.extend(f"{slot}{ENTROPY_SLOT_SUFFIX}" for slot in masked)
     return documents, tuple(findings), tuple(dict.fromkeys(failing)), refused
 
 

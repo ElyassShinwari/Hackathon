@@ -165,6 +165,7 @@ from sentinel.orchestrator.limits import (
 from sentinel.orchestrator.recovery import refuse_resume
 from sentinel.orchestrator.report import (
     DRAFT_NAMES,
+    ENTROPY_SLOT_SUFFIX,
     ProposalText,
     ReportFacts,
     TemplateRefused,
@@ -1887,7 +1888,8 @@ class Orchestrator:
         facts = replace(facts, outcome=Outcome.FIXED, reason=None, evidence=tuple(memory.evidence))
         try:
             text = self._proposal_text(run_id, facts)
-            names = [*flag_worthy(text.findings), *self._code_only_slots(text)]
+            names = [*flag_worthy(text.findings), *self._code_only_slots(text),
+                     *(f"{slot}{ENTROPY_SLOT_SUFFIX}" for slot in text.entropy_masked)]
             if names:
                 await asyncio.to_thread(self._flag_slots, run_id, RunState.PROPOSING, names)
                 facts = replace(facts, flags=tuple(self._table.flags(run_id)))
@@ -1931,9 +1933,15 @@ class Orchestrator:
 
     def _flag_slots(self, run_id: str, state: RunState, slots: Sequence[str]) -> None:
         """A flag with the location "template slot" for each omitted or refused slot (L-E15);
-        it never counts for D14 (a) (L-F27). The PR still ships."""
+        it never counts for D14 (a) (L-F27). The PR still ships. A name with the entropy
+        suffix is a slot whose entropy-only string was masked (P4-INTr M2): its flag has the
+        category `entropy_secret` (risk raised; never a decision, L-I5, L-I6)."""
         for name in dict.fromkeys(slots):
-            flag = slot_flag(self._table.new_flag_id(run_id), name)
+            flag = slot_flag(self._table.new_flag_id(run_id), name.removesuffix(
+                ENTROPY_SLOT_SUFFIX))
+            if name.endswith(ENTROPY_SLOT_SUFFIX):
+                flag = Flag(id=flag.id, category=FlagCategory.ENTROPY_SECRET,
+                            location=flag.location, source=FlagSource.ENTROPY_REDACTION)
             self._table.take_issued_flag_ids(run_id)
             self._table.add_flags(run_id, [flag])
             self._write(run_id, state, EventType.FLAG_RAISED, Actor.SYSTEM,
