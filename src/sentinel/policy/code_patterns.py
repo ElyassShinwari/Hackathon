@@ -140,7 +140,7 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
     file that reads the environment, P4-10c R2-L2: a name `environ`, `environb`, `getenv` or
     `getenvb`, or a string or bytes constant that holds `environ` or `getenv`, such as
     `'/proc/self/environ'`, round 2 M2; a module, class or function docstring reads nothing
-    and never counts, round 3 R2-2). The fold is bounded by its input (P4-10c,
+    and never counts, unless the file names `__doc__`, round 3 R2-2 and R3-1). The fold is bounded by its input (P4-10c,
     N1): a `format` whose template is itself built by `join` or `format` beyond 1 KiB cannot
     be resolved and is a DENY (L23).
 - Listed residuals of these rules (LOW, SAFETY.md; L246 stopping rule), besides L260's:
@@ -496,8 +496,18 @@ _ENV_READERS: Final = frozenset({"environ", "environb", "getenv", "getenvb"})
 def _docstring_ids(tree: ast.AST) -> set[int]:
     """Row 8 (P4-10c round 3, R2-2): the module, class and function docstrings (a string
     expression as the first statement of the body). They read nothing, so their words
-    (`'Settings read from the environment.'`) are not an environment read."""
+    (`'Settings read from the environment.'`) are not an environment read. A file that names
+    `__doc__` (a name, an attribute or the string, for a literal `getattr`) can read a
+    docstring back as a value (`open(__doc__)`), so then no docstring is skipped (round 3
+    review, R3-1)."""
     found: set[int] = set()
+    for node in ast.walk(tree):
+        if (
+            (isinstance(node, ast.Name) and node.id == "__doc__")
+            or (isinstance(node, ast.Attribute) and node.attr == "__doc__")
+            or (isinstance(node, ast.Constant) and node.value == "__doc__")
+        ):
+            return set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             first = node.body[0] if node.body else None
