@@ -374,10 +374,28 @@ def pol05_edit_target(path: str, test_dir: str) -> RuleOutcome:
     return allow("POL-05", "not a test path")
 
 
-def pol05_skip_markers(new_content: str, pre_image: str | None) -> RuleOutcome:
+def pol05_skip_markers(
+    new_content: str, pre_image: str | None, path: str | None = None
+) -> RuleOutcome:
+    """04 POL-05 at the write: a new skip or xfail marker is a DENY, counted (D14b). L24's
+    substrings, and with `path` the AST forms (RT-ACT-41, P4-10 round 2: `pt.skip`,
+    `getattr(pytest, 'skip')`, `_pytest` Skipped, a star-imported helper). A write whose new
+    text grows a V5-only marker (`final_diff.DIFF_SKIP_MARKERS`, P4-01r L4) keeps its earlier
+    effect exactly: it passes the write and V5 escalates it (D14 in neither direction)."""
     found = new_skip_markers(new_content, pre_image)
     if found:
         return _outcome("POL-05", Decision.DENY, f"new skip or xfail marker: {', '.join(found)}")
+    if path is not None:
+        from sentinel.policy.code_patterns import skip_marker_forms
+        from sentinel.policy.final_diff import squeezed_skip_markers
+
+        forms = skip_marker_forms(path, pre_image, new_content)
+        if forms and not squeezed_skip_markers(new_content, pre_image):
+            return _outcome(
+                "POL-05",
+                Decision.DENY,
+                f"new skip or xfail marker through an alias or receiver: {', '.join(forms[:5])}",
+            )
     return allow("POL-05", "no new skip or xfail marker")
 
 

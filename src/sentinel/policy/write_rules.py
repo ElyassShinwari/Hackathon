@@ -22,6 +22,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import posixpath
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -329,8 +330,7 @@ PROTECTED_PATHS: Final[Mapping[str, tuple[_Pattern, ...]]] = MappingProxyType(
 #: POL-07 sensitive-code globs (04 §4.2: auth, permissions, security, crypto, payments,
 #: migrations), as substrings of any normalised path component, stems included, so that
 #: `oauth/`, `permissions.py`, `encrypt.py`, `secure_store.py`, `db/migrate/` and
-#: `alembic/versions/` all match. Lower case. R2-14 added `migrat`, `alembic` and `billing`;
-#: RT-ACT-49 (P4-10) the login, session, password, token and privilege names.
+#: `alembic/versions/` all match. Lower case. R2-14 added `migrat`, `alembic` and `billing`.
 SENSITIVE_TOKENS: Final = (
     "auth",
     "permission",
@@ -340,20 +340,22 @@ SENSITIVE_TOKENS: Final = (
     "migrat",
     "alembic",
     "billing",
-    "login",
-    "session",
-    "passw",
-    "jwt",
-    "csrf",
-    "privilege",
 )
-#: Short names that are too common as substrings (`payload`, `oracle`, `controller`,
-#: `design`), matched only as a whole component stem: `pay.py`, `perms/`, `acl.py` (R2-14),
-#: `roles.py`, `signing.py`, `hashing.py` (RT-ACT-49).
-SENSITIVE_STEMS: Final = frozenset(
-    {"pay", "perm", "perms", "acl", "acls", "rbac", "role", "roles", "signing", "signer",
+#: Short names that are too common as substrings (`payload`, `oracle`), matched only as a
+#: whole component stem: `pay.py`, `perms/`, `acl.py` (R2-14).
+SENSITIVE_STEMS: Final = frozenset({"pay", "perm", "perms", "acl", "acls", "rbac"})
+#: RT-ACT-49 (P4-10): the password, token and privilege names as substrings, and the login,
+#: session, role, signing and hashing names as a whole stem or one of its `_`/`-` separated
+#: parts (`user_session.py`, `login.py`, `roles.py`; never `concessions.py` or `blogin.py`).
+#: They protect source modules: they never match the run's own new regression test
+#: (`test_sentinel_*.py`, round 2), so a test named after a session bug does not escalate.
+SENSITIVE_TOKENS_P410: Final = ("passw", "jwt", "csrf", "privilege")
+SENSITIVE_WORDS_P410: Final = frozenset(
+    {"login", "logins", "session", "sessions", "role", "roles", "signing", "signer",
      "hashing", "hasher", "hashers"}
 )  # fmt: skip
+_NEW_TEST_NAME: Final = re.compile(r"test_sentinel_[a-z0-9_-]+\.py")
+_WORD_SPLIT: Final = re.compile(r"[_-]")
 
 
 #: At most this many configured extra patterns per list, each at most this long (bounded work).
@@ -411,13 +413,23 @@ def protected_class(path: str, extra: Iterable[str] = ()) -> str | None:
 
 def sensitive_token(path: str, extra: Iterable[str] = ()) -> str | None:
     """The POL-07 glob a path matches, or None. `extra`: validated configured globs."""
-    for component in normalise_path(path).split("/"):
+    components = normalise_path(path).split("/")
+    new_test = _NEW_TEST_NAME.fullmatch(components[-1]) is not None
+    for component in components:
         for token in SENSITIVE_TOKENS:
             if token in component:
                 return token
         stem = component.split(".", 1)[0]
         if stem in SENSITIVE_STEMS:
             return stem
+        if new_test:
+            continue  # RT-ACT-49's names protect source modules only (round 2)
+        for token in SENSITIVE_TOKENS_P410:
+            if token in component:
+                return token
+        for word in (stem, *_WORD_SPLIT.split(stem)):
+            if word in SENSITIVE_WORDS_P410:
+                return word
     return _extra_match(path, extra)
 
 

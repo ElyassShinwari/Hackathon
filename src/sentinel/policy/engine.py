@@ -462,7 +462,7 @@ class PolicyEngine:
             old_text, new_text = args.old_text, args.new_text
         outcomes = [
             rules.pol04_prepared_write(tool, norm, prepared.pre_image_sha256, created_by_run),
-            rules.pol05_skip_markers(prepared.new_content, prepared.pre_image),
+            rules.pol05_skip_markers(prepared.new_content, prepared.pre_image, path=norm),
         ]
         check = WriteCheck(
             ctx=ctx,
