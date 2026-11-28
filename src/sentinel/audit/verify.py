@@ -67,6 +67,7 @@ from typing import Any, Final
 from pydantic import ValidationError
 
 from sentinel.audit.chain import Chain, ChainKeyError
+from sentinel.audit.keyproof import key_vouched_by_index
 from sentinel.audit.render import safe_line
 from sentinel.audit.safeio import StrictJSONError, UnsafeFile, open_regular, strict_loads
 from sentinel.config import Settings
@@ -313,6 +314,8 @@ def _check_chain(
     torn_offset: int | None,
     torn_bytes: int,
     report: _Report,
+    *,
+    vouched: bool = False,
 ) -> list[tuple[_Line, Event]]:
     """Run every chain check; return the structurally valid (line, event) pairs in file order.
     With `chain=None` (--no-key) the HMAC, genesis and fingerprint checks are skipped."""
@@ -332,7 +335,8 @@ def _check_chain(
                 claimed = event.data.get("key_fingerprint")
                 break
         ours = (
-            any(hmac_ok)
+            vouched
+            or any(hmac_ok)
             or (bool(valid) and valid[0][1].prev_hash == genesis)
             or claimed == chain.fingerprint()
         )
@@ -347,8 +351,8 @@ def _check_chain(
                 "edit",
                 first_created.seq,
                 None,
-                "run.created: the key fingerprint is not this key's, yet events of this trace "
-                "verify under this key: the fingerprint was changed",
+                "run.created: the key fingerprint is not this key's, yet this host's index is "
+                "sealed under this key: the fingerprint was changed",
             )
 
     _line_findings(lines, valid, torn_offset, torn_bytes, report)
@@ -761,7 +765,8 @@ def verify_trace(
     except OSError:
         out.say("cannot verify: the trace file cannot be read")
         return EXIT_CANNOT_RUN
-    valid = _check_chain(lines, chain, trace_id, torn_offset, torn_bytes, report)
+    vouched = chain is not None and key_vouched_by_index(settings.data_dir, chain, trace_id)
+    valid = _check_chain(lines, chain, trace_id, torn_offset, torn_bytes, report, vouched=vouched)
     if report.other_key:
         _print_other_key(out, trace_id, size, report)
         return EXIT_OTHER_KEY

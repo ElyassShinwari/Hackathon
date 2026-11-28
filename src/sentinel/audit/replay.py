@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Final
 from pydantic import ValidationError
 
 from sentinel.audit.chain import Chain, ChainKeyError
+from sentinel.audit.keyproof import key_vouched_by_index
 from sentinel.audit.render import render_event, safe_line
 from sentinel.audit.safeio import UnsafeFile, open_regular, strict_loads
 from sentinel.domain.events import Event, EventScope, EventType
@@ -212,12 +213,17 @@ def _chain_status(settings: Settings, trace: _Trace, *, no_key: bool = False) ->
         None,
     )
     ours = (
-        any(hmac_ok) or first.prev_hash == chain.genesis(trace_id) or claimed == chain.fingerprint()
+        any(hmac_ok)
+        or key_vouched_by_index(settings.data_dir, chain, trace_id)
+        or first.prev_hash == chain.genesis(trace_id)
+        or claimed == chain.fingerprint()
     )
     if not ours:
         return (
             f"{NOT_CHECKED}: structure intact; {OTHER_KEY_TEXT} "
-            "(recorded under another audit key; use --no-key to skip the HMAC check)"
+            "(no keyed value of this trace verifies under the configured key, and this data "
+            "directory holds no anchor sealed under it; a trace in which every keyed value was "
+            "changed looks the same; use --no-key for the structure-only check)"
         )
     for event, ok in zip(trace.events, hmac_ok, strict=True):
         if not ok:
