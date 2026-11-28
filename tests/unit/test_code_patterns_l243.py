@@ -65,13 +65,13 @@ COMPUTED_NAMES = [
 #: H2: resolvers and match patterns.
 RESOLVERS = [
     ("match class row 4", "def f(m):\n    match m:\n        case object(system=run):\n            run('x')\n",
-     "system read through a match pattern"),
+     "refused attribute name system in a match pattern"),
     ("match class dunder", "def f(m):\n    match m:\n        case object(__dict__=d):\n            pass\n",
      "__dict__ read through a match pattern"),
     ("match class module", "def f(m):\n    match m:\n        case object(os=o):\n            pass\n",
      "os read through a match pattern"),
     ("match mapping key", "def f(m):\n    match m:\n        case {'__builtins__': b}:\n            pass\n",
-     "__builtins__ read through a match pattern"),
+     "refused attribute name __builtins__ in a match pattern"),
     ("formatter get_field", "import string\nv = string.Formatter().get_field('0.x', (1,), {})\n",
      "string.Formatter.get_field"),
     ("formatter vformat", "import string\ndef f(fmt):\n    return string.Formatter().vformat(fmt, (), {})\n",
@@ -107,9 +107,9 @@ CHAINS = [
      "process or network starter SocketHandler"),
     ("SocketHandler import", "from logging.handlers import SocketHandler\n", "import SocketHandler"),
     ("open_connection", "import asyncio\nasyncio.open_connection('h', 1)\n",
-     "open_connection (network or process starter)"),
+     "refused attribute name open_connection"),
     ("loop.subprocess_shell", "def f(loop):\n    return loop.subprocess_shell(None, 'x')\n",
-     "subprocess_shell (network or process starter)"),
+     "refused attribute name subprocess_shell"),
     ("load_module", "def f(loader):\n    return loader.load_module('x')\n",
      "process or network starter load_module"),
 ]  # fmt: skip
