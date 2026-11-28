@@ -39,7 +39,6 @@ from sentinel.domain.workitem import (
     FlagCategory,
     FlagLocationKind,
     Segment,
-    SegmentKind,
 )
 from sentinel.policy.rules import rule_outcome
 
@@ -77,14 +76,14 @@ class D14InputError(ValueError):
 
 
 def flagged_segment_ids(segments: Iterable[Segment], flags: Iterable[Flag]) -> frozenset[str]:
-    """The segment IDs that count as flagged for D14 (a):
-    - every hidden segment (REG D14a: "hidden segments are always flagged");
-    - every segment that carries a flag of its own (`Segment.flags`, set at intake);
-    - every segment a run flag names with a segment location (triage and later flags).
-    Flags located at a triage field, a template slot, a hunk or a rule never count (L-F27)."""
-    flagged = {s.id for s in segments if s.kind is SegmentKind.HIDDEN or s.flags}
-    flagged |= {f.location.ref for f in flags if f.location.counts_for_d14a}
-    return frozenset(flagged)
+    """The segment IDs that count as flagged for D14 (a): the one definition, P3-05's
+    `policy.d14a.flagged_segment_ids` (P3-12r R7; L-E7), which the triage router also uses:
+    hidden segments; a segment whose own flag IDs resolve to a segment-located flag (an
+    unknown ID counts, fail closed); a segment a segment-located run flag names. Flags located
+    at a triage field, a template slot, a hunk or a rule never count (L-F27)."""
+    from sentinel.policy.d14a import flagged_segment_ids as one_definition
+
+    return one_definition(tuple(segments), flags)
 
 
 def overlap_holds(

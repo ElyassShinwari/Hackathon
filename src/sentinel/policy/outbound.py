@@ -368,13 +368,31 @@ def _reference_residue(text: str, derived: bool, context: OutboundContext) -> st
     return None
 
 
+def _link_syntax_residue(text: str, context: OutboundContext) -> bool:
+    """Code text (and the joined text, P3-12r R4) may use Markdown link syntax only to point at
+    a code-built link: `](dest)` and `[label]: dest` need `dest` in `code_links`, and a
+    reference-style use `][` is never built by code. Bounded scans from each marker (T-07)."""
+    for match in _LINK_DEST_RE.finditer(text):
+        marker = match.group(0)
+        if marker == "][":
+            return True
+        rest = text[match.end() : match.end() + 2100]
+        if marker == "](":
+            dest = rest.split(")", 1)[0].strip()
+        else:
+            dest = (rest.strip().split(None, 1) or [""])[0]
+        if dest.rstrip(".,;:!?") not in context.code_links:
+            return True
+    return False
+
+
 def _url_residue(text: str, derived: bool, context: OutboundContext) -> bool:
     urls = [m.group(0) for m in _URL_RE.finditer(text)]
     if derived:
         return bool(urls) or _LINK_DEST_RE.search(text) is not None
     if any(url.rstrip(".,;:!?") not in context.code_links for url in urls):
         return True
-    return _LINK_DEST_RE.search(text) is not None and not urls
+    return _link_syntax_residue(text, context)
 
 
 def _anywhere_residue(raw: str, text: str, context: OutboundContext) -> list[str]:
@@ -408,6 +426,10 @@ def _slot_residue(slot: Slot, context: OutboundContext) -> list[str]:
     if text is None:
         return ["no_fixpoint"]
     found = _anywhere_residue(raw, text, context)
+    if derived and "@" in text and "mention" not in found:
+        # P3-12r R3: any `@` in a derived slot, as the sanitiser strips every `@` (`@` plus a
+        # letter with a combining mark still pings the one-letter user on GitHub).
+        found.append("mention")
     if derived and _ENTITY_RE.search(raw):
         found.append("entity")
     if derived and not slot.fenced and (_LINE_BREAK_RE.search(raw) or _TAB_RE.search(raw)):

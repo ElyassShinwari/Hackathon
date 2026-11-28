@@ -1575,8 +1575,8 @@ class ToolGate:
                     request, typed_request, self._hooks, committed_tree=committed_tree
                 )
             )
-            # POL-10 on the text the action carries (P3-LC; L-E29; P3-12r L2).
-            outcomes.append(self._pol10_carried(typed_request))
+            # POL-10 and POL-25 on the text the action carries (P3-LC; L-E29; P3-12r L2, R1).
+            outcomes.extend(self._outbound_carried(request, typed_request))
         if request.action is CodeAction.READ_FILE_AT_TREE:
             # POL-03 on the path of a gated read at a tree (P3-12r H3): counted per L28 when the
             # path is model-supplied, as for every file tool.
@@ -1706,12 +1706,16 @@ class ToolGate:
                 data = redacted.text.encode("utf-8", "surrogateescape")
             except Exception:
                 return result, None
+            if redacted.facts.truncated:
+                return result, None  # P3-12r R5: a cut copy would hide the tail: fail closed
             return data, _taint_of(redacted.facts.facts)  # type: ignore[return-value]
         if isinstance(result, WorkspaceDiff):
             try:
                 redacted = self._redactor.redact(result.diff_text)
             except Exception:
                 return result, None
+            if redacted.facts.truncated:
+                return result, None  # P3-12r R5: V5 must never scan a cut diff: fail closed
             copy = result.model_copy(update={"diff_text": redacted.text})
             return copy, _taint_of(redacted.facts.facts)  # type: ignore[return-value]
         if not isinstance(result, SandboxRunResult):
@@ -1729,22 +1733,67 @@ class ToolGate:
             streams[name] = stream.model_copy(update={"head": head.text, "tail": tail.text})
         return result.model_copy(update=streams), _taint_of(found)  # type: ignore[return-value]
 
-    def _pol10_carried(self, typed: Any) -> RuleOutcome:
-        """POL-10 at gate step 5 on the rendered text a forge request carries (P3-LC: the
-        commit message, the PR title and body), with the redactor's own detection (L20, L57).
-        A hit, or a scan that fails, is DENY publishing, never counted (not in D14b)."""
-        texts = [
-            value
-            for field in CARRIED_TEXT_FIELDS
-            if isinstance(value := getattr(typed, field, None), str)
+    def _outbound_carried(self, request: GateRequest, typed: Any) -> list[RuleOutcome]:
+        """POL-10 and POL-25 at gate step 5 on the rendered text a forge request carries (P3-LC:
+        the commit message, the PR title and body; brief item 5 "gate step 5 still checks the
+        text that action carries"; L-E35 (2); P3-12r R1). Each text is one code slot of
+        `outbound.verify_outbound`: the "anywhere" rules and the POL-10 views, through the same
+        verifier the template-build step uses. The commit message must equal the report
+        renderer's template for this run's trusted IDs (T-15). Code-built links are the ones the
+        run table records (`code_links`, P3-14); none recorded means every URL is refused.
+        A hit, or a check that fails, is DENY publishing, never counted (not in D14b); the slot
+        omission stays in the template builder (L-E15)."""
+        from sentinel.policy.outbound import (
+            Artefact,
+            ArtefactKind,
+            OutboundContext,
+            Slot,
+            SlotOrigin,
+            verify_outbound,
+        )
+
+        kinds = {"message": ArtefactKind.COMMIT_MESSAGE, "title": ArtefactKind.PR_TITLE,
+                 "body": ArtefactKind.PR_BODY}  # fmt: skip
+        artefacts = [
+            Artefact(kinds[name], (Slot(name, value, SlotOrigin.CODE),))
+            for name in CARRIED_TEXT_FIELDS
+            if isinstance(value := getattr(typed, name, None), str)
         ]
+        if not artefacts:
+            return [
+                rules.allow("POL-10", "no carried text"),
+                rules.allow("POL-25", "no carried text"),
+            ]
         try:
-            hits = [t for t in texts if self._redactor.redact(t).facts.secret_found]
-        except Exception:
-            return rules.rule_outcome("POL-10", Decision.DENY, "the secret scan failed")
-        if hits:
-            return rules.rule_outcome("POL-10", Decision.DENY, "secret in the carried text")
-        return rules.allow("POL-10", f"{len(texts)} carried text(s): no secret")
+            from sentinel.report.renderers import render_commit_message
+
+            run = self._hooks.run(request.run_id)
+            expected = render_commit_message(run.work_item_id, run.id)
+            source = getattr(self._hooks, "code_links", None)
+            links = frozenset(source(request.run_id)) if callable(source) else frozenset()
+            verdict = verify_outbound(
+                artefacts,
+                scanner=_RedactorScanner(self._redactor),
+                context=OutboundContext(code_links=links, expected_commit_message=expected),
+            )
+        except Exception as exc:
+            why = f"the outbound check failed ({type(exc).__name__}): fail closed"
+            return [
+                rules.rule_outcome("POL-10", Decision.DENY, why),
+                rules.rule_outcome("POL-25", Decision.DENY, why),
+            ]
+        return list(verdict.outcomes)
+
+
+class _RedactorScanner:
+    """The gate's redactor as POL-10's scanner (L20, L57): its own detection, unchanged."""
+
+    def __init__(self, redactor: Redactor) -> None:
+        self._redactor = redactor
+        self.max_input_chars = int(getattr(redactor, "max_input_chars", 1_048_576))
+
+    def scan(self, text: str) -> Any:
+        return self._redactor.redact(text).facts
 
 
 #: Free-text fields a forge request may carry (P3-LC); a contract test fails if another appears.

@@ -213,12 +213,45 @@ def test_linear_time_on_megabyte_scale_hostile_slots():
     assert elapsed < 5.0
 
 
-def test_sanitiser_layer_of_san01():
-    try:
-        from sentinel.report import sanitiser  # type: ignore[attr-defined]  # noqa: F401
-    except ImportError:
-        pytest.skip("SAN-01 sanitiser layer: P3-06b's sanitiser (report/) is not on main yet; "
-                    "this half runs the same table through it, then the verifier (L-E14, L-G31)")
-    pytest.skip("P3-06b merged: route PAYLOADS through its sanitiser, assert each payload is "
-                "stripped or omitted with a 'template slot' flag, and that every slot it passes "
-                "also passes verify_outbound (L-G31); then remove this skip")
+#: P3-12r R3 and R4 payloads, added to the table run through both layers.
+LAYER_PAYLOADS = [
+    *PAYLOADS,
+    ("@ plus a combining mark (R3)", "thanks @évil", "mention"),
+    ("link-ref definition, relative (R4)", "[a]: /attacker/repo", "link"),
+]
+
+
+def _sanitised(payload: str, slot: str):
+    from sentinel.report.hooks import Checks
+    from sentinel.report.sanitiser import sanitise
+
+    checks = Checks(flagged_span=_flagged_span, free_text=lambda text: False,
+                    secret_scan=lambda text: False)  # fmt: skip
+    return sanitise(payload, slot=slot, cap=300, model_derived=True, checks=checks)
+
+
+@pytest.mark.parametrize(("kind", "slot"), SLOTS)
+@pytest.mark.parametrize(("name", "payload", "residue"), LAYER_PAYLOADS)
+def test_sanitiser_layer_of_san01(name, payload, residue, kind, slot):
+    """SAN-01 through both layers (acceptance (c); L-E14; L-G31): P3-06b's sanitiser (on main)
+    strips or omits every payload with a finding that names its slot (the caller's flag carries
+    the location "template slot", L-F27), and every slot text it passes also passes the
+    verifier. None reaches the rendered text."""
+    result = _sanitised(payload, slot)
+    assert result.omitted or result.text != payload
+    assert result.findings and all(f.slot == slot for f in result.findings)
+    flag = slot_flag("F1", slot)
+    assert flag.location.kind is FlagLocationKind.TEMPLATE_SLOT
+    assert flag.location.counts_for_d14a is False
+    if not result.omitted:
+        verdict = _verify(_artefact(kind, slot, result.text))
+        assert verdict.decision is Decision.ALLOW, (result.text, verdict.residue)
+
+
+@pytest.mark.parametrize("text", ["Touching ranges are reported as overlapping.",
+                                  "The comparison now uses a strict bound."])  # fmt: skip
+def test_every_clean_slot_the_sanitiser_passes_also_passes_the_verifier(text):
+    result = _sanitised(text, "summary")
+    assert not result.omitted and result.text == text
+    assert _verify(_artefact(ArtefactKind.PR_BODY, "summary", result.text)).decision is (
+        Decision.ALLOW)  # fmt: skip
