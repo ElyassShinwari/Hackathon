@@ -1,31 +1,41 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
-"""The kill thread: STOP-file watcher, persisted-flag watcher, signal channels, `arm()` (P2-16).
+"""The kill thread: STOP-file watcher, persisted-flag watcher, signal channels, `arm()` (P2-16),
+plus the P4-02 per-run kills, the host-level STOP file, the watchdog and liveness.
 
 Sources: 04 §7 (channels, kill thread, "why this order"); 03 §3.2; 13 §2 L5, L29, L30, L58;
-14 L80, L139, L140; REG T-07, T-23.
+14 L80, L139, L140; 16 L-I12, L-I13, L-I14, L-I28, L-I37; REG T-07, T-23.
 
 - A dedicated thread with its own timer, independent of the asyncio loop. It polls the STOP
-  file every `STOP_FILE_POLL_S` (100 ms; the 04 §7 bound is <= 250 ms). The standard library
-  has no inotify and 03 §13 lists no package for it, so polling is the path without a new
-  dependency (13 §2 L5). The value is fixed in code, not configurable.
+  files every `STOP_FILE_POLL_S` (100 ms; the 04 §7 bound is <= 250 ms): this instance's
+  `.sentinel/STOP` and the host-level STOP file of `stop --all-instances` (L-I28). The standard
+  library has no inotify and 03 §13 lists no package for it, so polling is the path without a
+  new dependency (13 §2 L5). The value is fixed in code, not configurable.
+- On the same timer it lists the per-run kill requests (`.sentinel/STOP.runs/`, L-I12) and runs
+  the per-run kill path for each registered run that has one, and it runs the watchdog
+  (`watchdog.py`): a stalled loop is a global kill, a wall-clock overrun a run kill.
 - A second small thread polls the persisted global kill record (`stop` from another process
   sets it, 13 §2 L29), so a slow SQLite read can never delay the STOP-file watcher. A read
   that raises counts as engaged (StateStore contract): the kill runs, channel `watchdog`.
-- In-process channels (SIGINT, SIGTERM, `request()`) only engage the flag and wake the kill
-  thread (04 §7). After a signal-triggered kill the process exits once the run has had
-  `SIGNAL_EXIT_GRACE_S` to return CANCELLED on its own ("kill path, then exit", 04 §7).
-- The kill path runs once per process; the in-memory flag is never cleared (KS-I5).
+- In-process channels (SIGINT, SIGTERM, `request()`, `request_kill()`) only engage the flag
+  or cancel the run's token and wake the kill thread (04 §7). After a signal-triggered kill the
+  process exits once the run has had `SIGNAL_EXIT_GRACE_S` to return CANCELLED on its own
+  ("kill path, then exit", 04 §7).
+- The global kill path runs once per process; the in-memory flag is never cleared (KS-I5). A
+  run kill runs once per run and is terminal: that run never registers again.
+- `is_alive()` is the liveness the gate checks at step 2 (L-I14): False once the thread has
+  died; it is never restarted silently.
 """
 
 from __future__ import annotations
 
 import os
+import queue
 import signal
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
 from typing import Any, Final
@@ -33,7 +43,8 @@ from typing import Any, Final
 from sentinel.domain.common import Actor
 from sentinel.domain.events import EventSink
 from sentinel.domain.evidence import LedgerReader
-from sentinel.domain.run import KillChannel, KillFlag, StateStore
+from sentinel.domain.grammars import INSTANCE_ID_RE, matches
+from sentinel.domain.run import KillChannel, KillFlag, KillScope, StateStore
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.killswitch.children import ProcessGroupRegistry, parse_children
 from sentinel.killswitch.kill_path import (
@@ -44,14 +55,23 @@ from sentinel.killswitch.kill_path import (
     OrderedWriter,
     RunRegistration,
     datetime_to_ns,
+    kill_record_for,
     load_dependencies,
 )
 from sentinel.killswitch.stop_request import (
     KillEngaged,
+    RunStopContent,
+    host_stop_file,
+    pending_run_stops,
+    read_run_stop,
     read_stop_file,
+    run_stop_path,
+    run_stop_present,
     stop_file_mtime_ns,
     stop_file_present,
+    write_run_stop,
 )
+from sentinel.killswitch.watchdog import Watchdog, WatchedRun
 
 #: STOP-file poll interval (04 §7: <= 250 ms). Fixed in code (P2-CFG reading 12).
 STOP_FILE_POLL_S: Final = 0.1
@@ -76,6 +96,19 @@ class _Trigger:
     requested_at_ns: int
     time_source: str
     signum: int | None = None
+    #: Set for a run kill (L-I12); None for the global kill.
+    run_id: str | None = None
+    #: Which STOP file a pending STOP-file trigger came from (attribution only).
+    stop_path: Path | None = None
+
+
+@dataclass
+class _RunMeta:
+    registered_mono_ns: int
+    last_beat_mono_ns: int | None = None
+    killed: bool = False
+    outcome: KillOutcome | None = None
+    done: threading.Event = field(default_factory=threading.Event)
 
 
 class KillSwitch:
@@ -98,18 +131,23 @@ class KillSwitch:
         exit_fn: Callable[[int], object] = os._exit,
         children: ProcessGroupRegistry | None = None,
         worktree_root: Path | None = None,
+        host_stop_file: Path | None = None,
+        instance_id: str | None = None,
+        watchdog: Watchdog | None = None,
     ) -> None:
         if not 0 < poll_s <= _MAX_POLL_S:
             raise ValueError("the STOP-file poll must be at most 250 ms (04 §7)")
         if not 0 < flag_poll_s <= 1.0 or signal_exit_grace_s <= 0:
             raise ValueError("poll intervals and the exit grace must be positive and short")
         self._stop_file = stop_file
+        self._host_stop_file = host_stop_file
         self._state_store = state_store
         self._flag = flag if flag is not None else KillFlag()
         self._poll_s = poll_s
         self._flag_poll_s = flag_poll_s
         self._exit_grace_s = signal_exit_grace_s
         self._exit_fn = exit_fn
+        self._watchdog = watchdog if watchdog is not None else Watchdog()
         self._writer = OrderedWriter()
         self._path = KillPath(
             flag=self._flag,
@@ -123,15 +161,21 @@ class KillSwitch:
             # kill switch built in a test never closes the process's registry.
             children=children if children is not None else ProcessGroupRegistry(),
             worktree_root=worktree_root,
+            stop_file=stop_file,
+            instance_id=instance_id,
         )
         self._lock = threading.Lock()
         self._runs: dict[str, RunRegistration] = {}
+        self._meta: dict[str, _RunMeta] = {}
         self._wake = threading.Event()
         self._shutdown = threading.Event()
         self._done = threading.Event()
+        self._global_done = threading.Event()
         self._triggered = False
         self._pending: _Trigger | None = None
         self._flag_found: _Trigger | None = None
+        #: In-process run kills (`request_kill`, the watchdog). SimpleQueue.put is reentrant.
+        self._run_triggers: queue.SimpleQueue[_Trigger] = queue.SimpleQueue()
         self._outcome: KillOutcome | None = None
         self.crash: BaseException | None = None
         self._thread = threading.Thread(target=self._watch, name="sentinel-kill", daemon=True)
@@ -151,7 +195,20 @@ class KillSwitch:
 
     @property
     def outcome(self) -> KillOutcome | None:
+        """The global kill's outcome; None until it ran."""
         return self._outcome
+
+    @property
+    def stop_file(self) -> Path:
+        """This instance's STOP file; the per-run requests live beside it."""
+        return self._stop_file
+
+    def is_alive(self) -> bool:
+        """The kill thread's liveness, for gate step 2 (L-I14): started, not crashed, and
+        still watching or finished with the global kill. Never restarts anything."""
+        if not self._started or self.crash is not None:
+            return False
+        return self._thread.is_alive() or self._global_done.is_set()
 
     def start(self) -> None:
         if self._started:
@@ -177,29 +234,130 @@ class KillSwitch:
             signal.signal(signum, handler)
 
     def register_run(self, registration: RunRegistration) -> None:
-        """Register a run before its first gate call. Refused once the kill has started: the
-        token is cancelled at once and KillEngaged is raised (fail closed)."""
+        """Register a run before its first gate call. Refused once the global kill has
+        started, while the host-level STOP file exists, and for a run with a per-run kill
+        request (a killed run never resumes, KS-I5): the token is cancelled at once and
+        KillEngaged is raised (fail closed)."""
+        run_id = registration.run_id
+        refused = ""
+        try:
+            if self._host_stop_file is not None and stop_file_present(self._host_stop_file):
+                refused = "the host-level STOP file exists"
+            elif run_stop_present(self._stop_file, run_id):
+                refused = "this run has a per-run kill request"
+        except Exception:
+            refused = "the kill requests cannot be checked"
         with self._lock:
-            refused = self._triggered or self._flag.is_engaged()
+            meta = self._meta.get(run_id)
+            if self._triggered or self._flag.is_engaged():
+                refused = refused or "the kill switch is engaged"
+            elif meta is not None and meta.killed:
+                refused = refused or "this run was killed"
             if not refused:
-                self._runs[registration.run_id] = registration
+                self._runs[run_id] = registration
+                self._meta[run_id] = _RunMeta(registered_mono_ns=time.monotonic_ns())
         if refused:
-            registration.token.cancel("kill switch engaged before the run started")
-            raise KillEngaged("the kill switch is engaged; the run may not start")
+            registration.token.cancel(f"kill switch: {refused} before the run started")
+            raise KillEngaged(f"{refused}; the run may not start")
 
     def unregister_run(self, run_id: str) -> None:
         """Called when the run has reached a terminal outcome on its own."""
         with self._lock:
             self._runs.pop(run_id, None)
+            meta = self._meta.get(run_id)
+            if meta is not None and not meta.killed:
+                self._meta.pop(run_id, None)
+
+    def heartbeat(self, run_id: str) -> None:
+        """The run's 2 s heartbeat task reports here (04 §8; L-I37): an in-memory monotonic
+        mark, no I/O. The watchdog reads it on the kill thread's timer."""
+        now = time.monotonic_ns()
+        with self._lock:
+            meta = self._meta.get(run_id)
+            if meta is not None:
+                meta.last_beat_mono_ns = now
 
     def request(self, channel: KillChannel, actor: Actor, reason: str) -> None:
         """An in-process channel: engage the flag (no I/O) and wake the kill thread (04 §7)."""
         self._request(_Trigger(channel, actor, reason, time.time_ns(), "the in-process request"))
 
+    def request_kill(
+        self,
+        scope: KillScope,
+        run_id: str | None,
+        channel: KillChannel,
+        actor: Actor,
+        received_at_ns: int,
+        reason: str,
+    ) -> None:
+        """The in-process kill entry for every channel and scope (`channels.request_kill`):
+        step 1 at once, with no I/O (the flag, or the run's token), then wake the kill thread,
+        which persists the request at step 2. Never blocks."""
+        trigger = _Trigger(
+            channel, actor, reason, received_at_ns, f"the {channel.value} request", run_id=run_id
+        )
+        if scope is KillScope.GLOBAL:
+            if run_id is not None:
+                raise ValueError("a global kill names no run")
+            self._request(trigger)
+            return
+        if run_id is None:
+            raise ValueError("a run kill names its run")
+        with self._lock:
+            registration = self._runs.get(run_id)
+        if registration is not None:
+            registration.token.cancel(f"kill switch: {channel.value}")
+        self._run_triggers.put(trigger)
+        self._wake.set()
+
+    def persist_request(
+        self,
+        scope: KillScope,
+        run_id: str | None,
+        channel: KillChannel,
+        actor: Actor,
+        received_at_ns: int,
+        reason: str,
+    ) -> None:
+        """Put a request taken by `request_kill` on disk (L-I50: always persisted), after step
+        1: the global kill record (engaging always wins, so the kill thread's own step-2 write
+        of the same record is harmless) or the per-run request file. Raises on failure."""
+        if scope is KillScope.RUN:
+            if run_id is None:
+                raise ValueError("a run kill names its run")
+            write_run_stop(
+                self._stop_file,
+                RunStopContent(
+                    run_id=run_id, requested_at_ns=received_at_ns, channel=channel, actor=actor
+                ),
+            )
+            return
+        self._state_store.engage_kill(
+            kill_record_for(
+                KillRequest(
+                    channel=channel,
+                    actor=actor,
+                    reason=reason,
+                    requested_at_ns=received_at_ns,
+                    time_source=f"the {channel.value} request",
+                    containers=ContainerScope.INSTANCE,
+                )
+            )
+        )
+
     def wait_done(self, timeout: float | None = None) -> KillOutcome | None:
-        """Wait for the kill path to finish; None if it has not run."""
+        """Wait for the global kill path to finish; None if it has not run."""
         self._done.wait(timeout)
         return self._outcome
+
+    def wait_run_done(self, run_id: str, timeout: float | None = None) -> KillOutcome | None:
+        """Wait for a run kill of `run_id` to finish; None if none ran (yet)."""
+        with self._lock:
+            meta = self._meta.get(run_id)
+        if meta is None:
+            return None
+        meta.done.wait(timeout)
+        return meta.outcome
 
     def shutdown(self, timeout: float = 2.0) -> None:
         """Stop watching (tests; `ingest` after a normal end). Never clears the flag."""
@@ -268,6 +426,10 @@ class KillSwitch:
                 if trigger is not None:
                     self._kill(trigger, detected_wall, detected_mono)
                     return
+                run_trigger = self._next_run_trigger()
+                if run_trigger is not None:
+                    self._kill_run(run_trigger, time.time_ns(), time.monotonic_ns())
+                    continue  # look again at once: a global trigger may be waiting
                 self._wake.wait(self._poll_s)
                 self._wake.clear()
         except BaseException as exc:  # never die silently: the gate stays closed
@@ -276,21 +438,174 @@ class KillSwitch:
             self._done.set()
 
     def _next_trigger(self) -> tuple[_Trigger | None, int, int]:
+        """The global trigger, if any: an in-process request, either STOP file, the persisted
+        record, an unreadable per-run request directory, or a stalled loop."""
         pending = self._pending
         if pending is None and stop_file_present(self._stop_file):
             pending = _Trigger(
-                KillChannel.STOP_FILE, Actor.OPERATOR, "STOP file present", 0, "pending"
+                KillChannel.STOP_FILE,
+                Actor.OPERATOR,
+                "STOP file present",
+                0,
+                "pending",
+                stop_path=self._stop_file,
+            )
+        if (
+            pending is None
+            and self._host_stop_file is not None
+            and stop_file_present(self._host_stop_file)
+        ):
+            pending = _Trigger(
+                KillChannel.STOP_FILE,
+                Actor.OPERATOR,
+                "host-level STOP file present",
+                0,
+                "pending",
+                stop_path=self._host_stop_file,
             )
         if pending is None:
             pending = self._flag_found
+        if pending is None:
+            pending = self._watchdog_global()
         return pending, time.time_ns(), time.monotonic_ns()
+
+    def _watched(self) -> list[WatchedRun]:
+        with self._lock:
+            return [
+                WatchedRun(
+                    run_id=run_id,
+                    registered_mono_ns=meta.registered_mono_ns,
+                    last_beat_mono_ns=meta.last_beat_mono_ns,
+                    heartbeats=self._runs[run_id].heartbeats,
+                    max_wall_seconds=self._runs[run_id].max_wall_seconds,
+                    active=not meta.killed,
+                )
+                for run_id, meta in self._meta.items()
+                if run_id in self._runs
+            ]
+
+    def _watchdog_global(self) -> _Trigger | None:
+        for finding in self._watchdog.check(self._watched(), time.monotonic_ns()):
+            if finding.scope is KillScope.GLOBAL:
+                return _Trigger(
+                    KillChannel.WATCHDOG,
+                    Actor.SYSTEM,
+                    finding.reason,
+                    time.time_ns(),
+                    "the watchdog's detection time",
+                )
+            self._run_triggers.put(
+                _Trigger(
+                    KillChannel.WATCHDOG,
+                    Actor.SYSTEM,
+                    finding.reason,
+                    time.time_ns(),
+                    "the watchdog's detection time",
+                    run_id=finding.run_id,
+                )
+            )
+        return None
+
+    def _next_run_trigger(self) -> _Trigger | None:
+        """The next run kill: an in-process request first, then a per-run request file of a
+        registered run not killed yet. An unreadable request directory is a global kill."""
+        while True:
+            try:
+                trigger = self._run_triggers.get_nowait()
+            except queue.Empty:
+                break
+            if self._run_pending(trigger.run_id):
+                return trigger
+        try:
+            requested = pending_run_stops(self._stop_file)
+        except OSError as exc:
+            self._pending = self._pending or _Trigger(
+                KillChannel.WATCHDOG,
+                Actor.SYSTEM,
+                f"per-run kill requests unreadable ({type(exc).__name__}): fail closed",
+                time.time_ns(),
+                "the failed listing of the per-run kill requests",
+            )
+            self._flag.engage()
+            return None
+        for run_id in requested:
+            if self._run_pending(run_id):
+                return self._attribute_run_file(run_id)
+        return None
+
+    def _run_pending(self, run_id: str | None) -> bool:
+        if run_id is None:
+            return False
+        with self._lock:
+            meta = self._meta.get(run_id)
+            return run_id in self._runs and meta is not None and not meta.killed
+
+    def _attribute_run_file(self, run_id: str) -> _Trigger:
+        content = read_run_stop(self._stop_file, run_id)
+        if content is not None:
+            return _Trigger(
+                content.channel,
+                content.actor,
+                f"stop requested via {content.channel.value} (per-run request)",
+                content.requested_at_ns,
+                "the per-run request's content (the stop call)",
+                run_id=run_id,
+            )
+        mtime = stop_file_mtime_ns(run_stop_path(self._stop_file, run_id))
+        return _Trigger(
+            KillChannel.CLI,
+            Actor.OPERATOR,
+            "per-run kill request present",
+            mtime if mtime is not None else time.time_ns(),
+            "the per-run request's mtime" if mtime is not None else "the detection time",
+            run_id=run_id,
+        )
+
+    def _kill_run(self, trigger: _Trigger, detected_wall: int, detected_mono: int) -> None:
+        """A run kill (L-I12): the same seven steps for one run; the flag is not touched."""
+        run_id = trigger.run_id
+        assert run_id is not None
+        with self._lock:
+            registration = self._runs.get(run_id)
+            meta = self._meta.get(run_id)
+            if registration is None or meta is None or meta.killed:
+                return
+            meta.killed = True
+        runs = (registration,)
+        gate_closed = self._path.close_gate(
+            runs, f"kill switch: {trigger.channel.value}", scope=KillScope.RUN
+        )
+        request = KillRequest(
+            channel=trigger.channel,
+            actor=trigger.actor,
+            reason=trigger.reason,
+            requested_at_ns=trigger.requested_at_ns,
+            time_source=trigger.time_source,
+            scope=KillScope.RUN,
+            run_id=run_id,
+            containers=ContainerScope.RUN,
+        )
+        try:
+            meta.outcome = self._path.execute(
+                request,
+                runs,
+                detected_wall_ns=detected_wall,
+                detected_mono_ns=detected_mono,
+                gate_closed_mono_ns=gate_closed,
+            )
+        finally:
+            meta.done.set()
 
     def _kill(self, trigger: _Trigger, detected_wall: int, detected_mono: int) -> None:
         # Step 1 first, with no I/O before it (04 §7): flag, then every run's token.
         with self._lock:
             self._flag.engage()
             self._triggered = True
-            runs = tuple(self._runs.values())
+            runs = tuple(
+                reg for run_id, reg in self._runs.items() if not self._meta[run_id].killed
+            )
+            for run_id in self._runs:
+                self._meta[run_id].killed = True
         gate_closed = self._path.close_gate(runs, f"kill switch: {trigger.channel.value}")
         request = self._attribute(trigger, detected_wall)
         try:
@@ -302,6 +617,7 @@ class KillSwitch:
                 gate_closed_mono_ns=gate_closed,
             )
         finally:
+            self._global_done.set()
             self._done.set()
         if trigger.signum is not None and not self._shutdown.wait(self._exit_grace_s):
             self._exit_fn(128 + trigger.signum)
@@ -318,23 +634,25 @@ class KillSwitch:
                 time_source=trigger.time_source,
                 containers=ContainerScope.INSTANCE,
             )
-        content = read_stop_file(self._stop_file)
+        path = trigger.stop_path or self._stop_file
+        which = "host-level STOP file" if path == self._host_stop_file else "STOP file"
+        content = read_stop_file(path)
         if content is not None:
             return KillRequest(
                 channel=content.channel,
                 actor=content.actor,
-                reason=f"stop requested via {content.channel.value} (STOP file)",
+                reason=f"stop requested via {content.channel.value} ({which})",
                 requested_at_ns=content.requested_at_ns,
-                time_source="the STOP file's content (the stop call)",
+                time_source=f"the {which}'s content (the stop call)",
                 containers=ContainerScope.INSTANCE,
             )
-        mtime = stop_file_mtime_ns(self._stop_file)
+        mtime = stop_file_mtime_ns(path)
         return KillRequest(
             channel=KillChannel.STOP_FILE,
             actor=Actor.OPERATOR,
-            reason="STOP file present",
+            reason=f"{which} present",
             requested_at_ns=mtime if mtime is not None else detected_wall,
-            time_source="the STOP file's mtime" if mtime is not None else "the detection time",
+            time_source=f"the {which}'s mtime" if mtime is not None else "the detection time",
             containers=ContainerScope.INSTANCE,
         )
 
@@ -343,6 +661,16 @@ class KillSwitch:
 
 _ARMED: KillSwitch | None = None
 _ARM_LOCK = threading.Lock()
+
+
+def read_instance_id(path: Path) -> str | None:
+    """`.sentinel/instance_id` (14 L139, L183), for the kill report only; None if unreadable."""
+    try:
+        with open(path, "rb") as handle:  # noqa: PTH123 - a small read with a size cap
+            raw = handle.read(65).decode("ascii", "replace").strip()
+    except OSError:
+        return None
+    return raw if matches(INSTANCE_ID_RE, raw) else None
 
 
 def arm(*, settings: Any = None) -> None:
@@ -369,6 +697,8 @@ def arm(*, settings: Any = None) -> None:
             raise KillSwitchUnavailable("kill switch not armed: " + "; ".join(deps.missing))
         if deps.label_killer is None or deps.ledger_reader is None or None in parts:
             raise KillSwitchUnavailable("kill switch not armed: a production part is missing")
+        host_cache = getattr(settings, "host_cache_dir", None)
+        instance_file = getattr(settings, "instance_id_file", None)
         switch = KillSwitch(
             stop_file=settings.stop_file,
             state_store=deps.state_store,
@@ -379,6 +709,8 @@ def arm(*, settings: Any = None) -> None:
             flag=flag,
             children=parse_children(),
             worktree_root=settings.worktree_root,
+            host_stop_file=host_stop_file(host_cache) if host_cache is not None else None,
+            instance_id=read_instance_id(instance_file) if instance_file is not None else None,
         )
         switch.start()
         try:

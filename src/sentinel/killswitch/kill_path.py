@@ -21,6 +21,14 @@ writer delays neither the container sweep nor the end of the kill path (K14). La
 measured here, never assumed: the request time comes from the channel (the `stop` call, the
 STOP file, the signal handler or the persisted record), the time it was seen from the wall
 clock, and every later step from the monotonic clock (04 §7 step 7; KS-I6).
+
+P4-02 (16 L-I12, L-I15, L-I28, L-I35): the same seven steps for one run (scope `run`): step 1
+cancels only that run's token (the global flag stays as it is), step 2 persists the per-run
+request, step 4 sweeps `sentinel.run=<id>`, step 5 reports that run's open intents, step 6
+cancels that run. Every kill marks itself in progress on disk from step 2 to the end of step 7
+(`kill_in_progress_path`), so `rearm` can refuse during a live kill and the next startup can
+finish a kill that a dead process left (L-I15). The report lists the actions already
+COMMITTED, with the compensation a human may run (KS-I4; 03 §9; never run here).
 """
 
 from __future__ import annotations
@@ -65,7 +73,13 @@ from sentinel.domain.run import (
     StateStore,
 )
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
-from sentinel.killswitch.reconciler import in_doubt_draft, open_intents_as_in_doubt
+from sentinel.killswitch.reconciler import (
+    committed_entries,
+    compensation_for,
+    in_doubt_draft,
+    kill_in_progress_path,
+    open_intents_as_in_doubt,
+)
 
 if TYPE_CHECKING:
     from sentinel.killswitch.children import ProcessGroupRegistry
@@ -154,17 +168,29 @@ class KillRequest:
     requested_at_ns: int
     #: Where `requested_at_ns` came from, for the report (CL rule 3).
     time_source: str
-    #: v0 kills are global (13 §2 L29); a per-run kill is P4-02.
+    #: Global (the whole instance) or one run (P4-02; L-I12, L-I28).
     scope: KillScope = KillScope.GLOBAL
-    #: The container sweep this request asks for (14 L139).
+    #: The killed run, for scope `run` only.
+    run_id: str | None = None
+    #: The container sweep this request asks for (14 L139): `run` exactly for a run kill.
     containers: ContainerScope = ContainerScope.INSTANCE
 
     def __post_init__(self) -> None:
-        if self.scope is not KillScope.GLOBAL:
-            raise ValueError("v0 kills are global; per-run stop arrives in P4-02 (13 §2 L29)")
-        if self.containers is ContainerScope.RUN:
-            raise ValueError("a global kill sweeps an instance or every instance (14 L139)")
+        if self.scope is KillScope.RUN:
+            if self.run_id is None or not is_ulid(self.run_id):
+                raise ValueError("a run kill names the run's ULID")
+            if self.containers is not ContainerScope.RUN:
+                raise ValueError("a run kill sweeps only that run's containers (L-I28)")
+        else:
+            if self.run_id is not None:
+                raise ValueError("a global kill names no run")
+            if self.containers is ContainerScope.RUN:
+                raise ValueError("a global kill sweeps an instance or every instance (14 L139)")
         object.__setattr__(self, "reason", clean_text(self.reason, _REASON_MAX))
+
+    @property
+    def is_run_kill(self) -> bool:
+        return self.scope is KillScope.RUN
 
 
 @dataclass(frozen=True)
@@ -174,6 +200,11 @@ class RunRegistration:
     `cancel_tasks` is step 3: it only signals, for example
     `loop.call_soon_threadsafe(main_task.cancel)`, and must not block; it is never awaited.
     `current_state` is a thread-safe read of the run's state, for the CANCELLED transition.
+
+    P4-02 watchdog (L-I13, L-I22, L-I37): `max_wall_seconds` is the run's POL-16 wall-clock
+    limit (None: not watched for an overrun); `heartbeats` says the run's heartbeat task calls
+    `KillSwitch.heartbeat(run_id)` every 2 s, so its stale clock starts at registration (False:
+    not counted by the stalled-loop check until its first beat).
     """
 
     run_id: str
@@ -181,10 +212,14 @@ class RunRegistration:
     current_state: Callable[[], RunState]
     cancel_tasks: Callable[[], object] | None
     provenance: Provenance
+    max_wall_seconds: float | None = None
+    heartbeats: bool = False
 
     def __post_init__(self) -> None:
         if not is_ulid(self.run_id):
             raise ValueError("a run registers with its ULID")
+        if self.max_wall_seconds is not None and not self.max_wall_seconds > 0:
+            raise ValueError("max_wall_seconds is positive")
 
 
 @dataclass
@@ -229,6 +264,11 @@ class KillOutcome:
     children_killed: tuple[str, ...] = ()
     #: Worktrees of the affected runs that remain on disk (14 L130; R1b-07).
     kept_worktrees: tuple[str, ...] = ()
+    #: Ledger entries of the affected runs already COMMITTED: reported as done, with the
+    #: compensation a human may run (KS-I4; 03 §9). None when the ledger could not be read.
+    committed: tuple[LedgerEntry, ...] | None = ()
+    #: This data directory's instance ID, for the report (KS-I6); None when unknown.
+    instance_id: str | None = None
 
     def ms_after_request(self, mono_ns: int | None) -> int | None:
         """Milliseconds from the request to a monotonic mark: the wall clock covers request ->
@@ -402,6 +442,7 @@ def kill_record_for(request: KillRequest) -> KillSwitchRecord:
     """The persisted kill record (scope, reason, actor, channel, time; 04 §7 step 2)."""
     return KillSwitchRecord(
         scope=request.scope,
+        run_id=request.run_id,
         engaged=True,
         reason=request.reason,
         actor=request.actor,
@@ -410,10 +451,17 @@ def kill_record_for(request: KillRequest) -> KillSwitchRecord:
     )
 
 
+def scope_label(request: KillRequest) -> str:
+    if request.run_id is not None:
+        return f"run {request.run_id}"
+    return f"global ({request.containers.value})"
+
+
 def kill_requested_draft(request: KillRequest, *, origin: str) -> EventDraft:
     payload = KillRequestedData(
         channel=request.channel,
         scope=request.scope,
+        run_id=request.run_id,
         containers=request.containers,
         actor=request.actor,
         reason=request.reason,
@@ -423,7 +471,10 @@ def kill_requested_draft(request: KillRequest, *, origin: str) -> EventDraft:
         scope=EventScope.SYSTEM,
         type=EventType.KILL_REQUESTED,
         actor=request.actor,
-        summary=f"kill requested via {request.channel.value} ({origin})",
+        summary=clean_text(
+            f"kill requested via {request.channel.value} ({origin}); scope {scope_label(request)}",
+            300,
+        ),
         data=payload.model_dump(mode="json"),
     )
 
@@ -446,6 +497,8 @@ def kill_completed_draft(
     containers: LabelKillReport | None,
     measured_how: str,
     origin: str,
+    request: KillRequest | None = None,
+    instance_id: str | None = None,
 ) -> EventDraft:
     payload = KillCompletedData(
         backend="docker",
@@ -455,7 +508,16 @@ def kill_completed_draft(
         measured_how=clean_text(measured_how, _MEASURED_HOW_MAX),
     )
     failed = [s.step for s in steps if not s.ok]
-    summary = f"kill completed ({origin})" + (
+    # KS-I6: channel, scope, instance and the number killed, in the one line the contract has
+    # room for until `KillCompletedData` carries them as fields (requested from the lead).
+    facts = ""
+    if request is not None:
+        killed = len(containers.killed) if containers else 0
+        facts = (
+            f"; via {request.channel.value}; scope {scope_label(request)}; "
+            f"instance {instance_id or 'unknown'}; {killed} container(s) killed"
+        )
+    summary = f"kill completed ({origin}){facts}" + (
         f"; failed steps: {', '.join(failed)}" if failed else ""
     )
     return EventDraft(
@@ -507,6 +569,8 @@ class KillPath:
         origin: str = "kill thread",
         children: ProcessGroupRegistry | None = None,
         worktree_root: Path | None = None,
+        stop_file: Path | None = None,
+        instance_id: str | None = None,
     ) -> None:
         self._flag = flag
         self._state_store = state_store
@@ -518,18 +582,34 @@ class KillPath:
         self._origin = origin
         self._children = children
         self._worktree_root = worktree_root
+        #: The instance STOP file: its directory holds the per-run requests and the marker.
+        self._stop_file = stop_file
+        self._instance_id = instance_id
 
     # Step 1 ------------------------------------------------------------------------------------
 
-    def close_gate(self, runs: Sequence[RunRegistration], reason: str) -> int:
-        """Step 1: engage the flag, cancel every run's token. No I/O (04 §7); the token's
-        callbacks only signal (P2-02 CancellationToken). Returns the monotonic time."""
-        self._flag.engage()
-        if self._children is not None:
-            self._children.close()  # later parse children are refused (04 §7 step 4)
+    def close_gate(
+        self,
+        runs: Sequence[RunRegistration],
+        reason: str,
+        *,
+        scope: KillScope = KillScope.GLOBAL,
+    ) -> int:
+        """Step 1: engage the flag (global kill only), cancel the affected runs' tokens. No
+        I/O (04 §7); the token's callbacks only signal (P2-02 CancellationToken). A run kill
+        passes only its own run and leaves the flag and the parse-child registry as they are.
+        Returns the monotonic time."""
+        if scope is KillScope.GLOBAL:
+            self._flag.engage()
+            if self._children is not None:
+                self._children.close()  # later parse children are refused (04 §7 step 4)
         for run in runs:
             run.token.cancel(reason)
         return time.monotonic_ns()
+
+    @property
+    def marker_path(self) -> Path | None:
+        return None if self._stop_file is None else kill_in_progress_path(self._stop_file.parent)
 
     # Steps 2-7 ---------------------------------------------------------------------------------
 
@@ -542,13 +622,19 @@ class KillPath:
         detected_mono_ns: int,
         gate_closed_mono_ns: int | None = None,
     ) -> KillOutcome:
+        if request.is_run_kill:
+            # A run kill acts on its own run only, whatever else is registered (L-I28).
+            runs = tuple(r for r in runs if r.run_id == request.run_id)
         if gate_closed_mono_ns is None:
-            gate_closed_mono_ns = self.close_gate(runs, f"kill switch: {request.channel.value}")
+            gate_closed_mono_ns = self.close_gate(
+                runs, f"kill switch: {request.channel.value}", scope=request.scope
+            )
         outcome = KillOutcome(
             request=request,
             detected_wall_ns=detected_wall_ns,
             detected_mono_ns=detected_mono_ns,
             gate_closed_mono_ns=gate_closed_mono_ns,
+            instance_id=self._instance_id,
         )
         outcome.steps["gate_closed"] = StepResult(
             "gate_closed",
@@ -560,7 +646,7 @@ class KillPath:
         self._guarded(outcome, "tasks_cancelled", self._step3, outcome, runs)
         self._guarded(outcome, "containers_killed", self._step4, outcome)
         budget_end = time.monotonic_ns() + int(LATER_WRITES_BUDGET_S * 1e9)
-        self._guarded(outcome, "in_doubt_reported", self._step5, outcome, budget_end)
+        self._guarded(outcome, "in_doubt_reported", self._step5, outcome, runs, budget_end)
         self._guarded(outcome, "runs_cancelled", self._step6, outcome, runs, budget_end)
         self._guarded(outcome, "report_written", self._step7, outcome, runs, record_job, budget_end)
         return outcome
@@ -581,6 +667,49 @@ class KillPath:
         remaining = (budget_end - time.monotonic_ns()) / 1e9
         return job.wait(min(LATER_WRITE_WAIT_S, remaining))
 
+    def _persist_run_request(self, request: KillRequest) -> None:
+        """A run kill's record is the per-run request file (L-I12): the StateStore keeps only
+        the global record. Already on disk when `stop <run>` sent it."""
+        from sentinel.killswitch.stop_request import (
+            RunStopContent,
+            run_stop_present,
+            write_run_stop,
+        )
+
+        if self._stop_file is None or request.run_id is None:
+            raise RuntimeError("no data directory for the per-run kill request")
+        if run_stop_present(self._stop_file, request.run_id):
+            return
+        write_run_stop(
+            self._stop_file,
+            RunStopContent(
+                run_id=request.run_id,
+                requested_at_ns=request.requested_at_ns,
+                channel=request.channel,
+                actor=request.actor,
+            ),
+        )
+
+    def _mark_in_progress(self, outcome: KillOutcome) -> None:
+        marker = self.marker_path
+        if marker is None:
+            return
+        try:
+            write_small_file(marker, f"{outcome.request.requested_at_ns}\n")
+        except OSError as exc:
+            outcome.failures.append(f"step 2: kill-in-progress marker not written: {exc.strerror}")
+
+    def _clear_in_progress(self, outcome: KillOutcome) -> None:
+        marker = self.marker_path
+        if marker is None:
+            return
+        try:
+            os.unlink(marker)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            outcome.failures.append(f"step 7: kill-in-progress marker not removed: {exc.strerror}")
+
     def _step2(self, outcome: KillOutcome, runs: Sequence[RunRegistration]) -> Job[_RecordStep]:
         request = outcome.request
         record = kill_record_for(request)
@@ -589,7 +718,10 @@ class KillPath:
         def persist() -> _RecordStep:
             result = _RecordStep()
             try:
-                self._state_store.engage_kill(record)
+                if request.is_run_kill:
+                    self._persist_run_request(request)
+                else:
+                    self._state_store.engage_kill(record)
                 result.persisted = True
             except Exception as exc:
                 result.error = f"kill record not persisted: {type(exc).__name__}"
@@ -604,6 +736,8 @@ class KillPath:
 
         outcome.step2_started_mono_ns = time.monotonic_ns()
         job = self._writer.submit(persist)
+        # After the record, on the same ordered thread, outside the 200 ms bound (L-I15).
+        self._writer.submit(lambda: self._mark_in_progress(outcome))
         finished = job.wait(KILL_RECORD_WAIT_S)
         step = job.result if finished else None
         if (
@@ -660,7 +794,8 @@ class KillPath:
         # no labelled container remains or LABEL_KILL_DEADLINE_S passes (L210). Under host load
         # a container that is already being removed can still be listed for a moment, so two
         # back-to-back sweeps could report a false "remaining".
-        if self._children is not None:
+        request = outcome.request
+        if self._children is not None and not request.is_run_kill:
             try:
                 outcome.children_killed = self._children.kill_all()
             except Exception as exc:
@@ -673,7 +808,10 @@ class KillPath:
         while True:
             sweeps += 1
             try:
-                report = self._label_killer.kill_by_label(outcome.request.containers)
+                if request.is_run_kill:  # `sentinel.run=<id>` only (L-I28)
+                    report = self._label_killer.kill_by_label(ContainerScope.RUN, request.run_id)
+                else:
+                    report = self._label_killer.kill_by_label(request.containers)
                 error = ""
             except Exception as exc:
                 error = f"label kill failed: {type(exc).__name__}"
@@ -702,7 +840,14 @@ class KillPath:
             "containers_killed", time.monotonic_ns() if ok else None, ok, detail
         )
 
-    def _step5(self, outcome: KillOutcome, budget_end: int) -> None:
+    def _step5(
+        self, outcome: KillOutcome, runs: Sequence[RunRegistration], budget_end: int
+    ) -> None:
+        request = outcome.request
+        affected = sorted({r.run_id for r in runs} | ({request.run_id} if request.run_id else set()))
+        committed = call_bounded(
+            lambda: committed_entries(self._ledger_reader, affected), "sentinel-kill-ledger-done"
+        )
         read = call_bounded(
             lambda: open_intents_as_in_doubt(self._ledger_reader), "sentinel-kill-ledger-read"
         )
@@ -713,8 +858,17 @@ class KillPath:
             outcome.steps["in_doubt_reported"] = StepResult(
                 "in_doubt_reported", None, False, detail
             )
+            outcome.committed = None
             return
-        outcome.in_doubt = read.result
+        in_doubt = read.result
+        if request.is_run_kill:  # a run kill reports its own run's open intents only
+            in_doubt = tuple(e for e in in_doubt if e.run_id == request.run_id)
+        outcome.in_doubt = in_doubt
+        if committed.wait(max(0.0, LEDGER_READ_WAIT_S / 2)) and committed.error is None:
+            outcome.committed = committed.result
+        else:
+            outcome.committed = None
+            outcome.failures.append("step 5: COMMITTED entries not read; done actions unknown")
         drafts = [in_doubt_draft(entry) for entry in outcome.in_doubt]
         jobs = [
             self._writer.submit(lambda d=draft: write_event(self._event_sink, d))
@@ -860,11 +1014,24 @@ class KillPath:
             containers=outcome.containers,
             measured_how=measured_how(outcome),
             origin=self._origin,
+            request=outcome.request,
+            instance_id=self._instance_id,
         )
         job = self._writer.submit(lambda: write_event(self._event_sink, completed))
+
+        def clear_marker() -> None:
+            # Only a kill whose kill.completed is persisted is finished (L-I15). Queued after it
+            # on the ordered writer, so a write that missed the bound still clears the marker
+            # once it lands; otherwise the marker stays and the next startup finishes the kill.
+            if job.done and _persisted(job.result):
+                self._clear_in_progress(outcome)
+
+        clear_job = self._writer.submit(clear_marker)
         outcome.completed_event_written = self._wait(job, budget_end) and _persisted(job.result)
         if not outcome.completed_event_written:
             outcome.failures.append("step 7: kill.completed not confirmed")
+        else:
+            self._wait(clear_job, budget_end)
         digest = sha256_hex(text.encode("utf-8"))
         for run in runs:
             result = next((r for r in outcome.runs if r.run_id == run.run_id), None)
@@ -932,10 +1099,11 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
     with the system-trace head as an anchor for `trace verify --system` (14 L184)."""
     request = outcome.request
     lines = [
-        "SENTINEL kill report (v0)",
+        "SENTINEL kill report (v2)",
         "outcome: CANCELLED (ST-12)",
         f"channel: {request.channel.value}; actor: {request.actor.value}; scope: "
-        f"{request.scope.value}; containers: {request.containers.value}",
+        f"{scope_label(request)}; containers: {request.containers.value}",
+        f"backend: docker; instance: {outcome.instance_id or 'unknown'}",
         "reason: in kill.requested in the system trace (redacted by the event sink, L64)",
         f"requested at: {ns_to_datetime(request.requested_at_ns).isoformat()} "
         f"(from {request.time_source})",
@@ -985,6 +1153,21 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
             f"  {entry.run_id} {entry.action.value} {clean_text(entry.target, 200)} "
             f"key {clean_text(entry.idempotency_key, 120)}"
         )
+    lines += [
+        "",
+        "done before the kill (ledger COMMITTED, accepted remotely; KS-I4). Compensation runs "
+        "only on a human command (03 §9) and is never run by SENTINEL:",
+    ]
+    if outcome.committed is None:
+        lines.append("  unknown: the ledger could not be read")
+    elif not outcome.committed:
+        lines.append("  none")
+    for entry in outcome.committed or ():
+        ref = f" ({clean_text(entry.external_ref, 200)})" if entry.external_ref else ""
+        lines.append(
+            f"  {entry.run_id} {entry.action.value} {clean_text(entry.target, 200)}{ref}: DONE"
+        )
+        lines.append(f"    compensation: {clean_text(compensation_for(entry), 300)}")
     lines += ["", "parse children killed (process groups, 04 §7 step 4):"]
     lines += [f"  {clean_text(c, 200)}" for c in outcome.children_killed] or ["  none"]
     lines += ["", "kept worktrees (inert files, kept after the kill; 14 L130):"]
@@ -1000,6 +1183,21 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
     lines += [f"  {clean_text(f, 300)}" for f in outcome.failures] or ["  none"]
     lines.append("")
     return "\n".join(lines)
+
+
+def write_small_file(path: Path, text: str) -> None:
+    """Write a small owner-only file atomically and sync it (the kill-in-progress marker)."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def write_report_file(report_dir: Path, text: str) -> Path:

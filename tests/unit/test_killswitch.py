@@ -193,6 +193,12 @@ class FakeLedger:
             raise self.error
         return self.intents
 
+    def entries_for_run(self, run_id: str) -> tuple[LedgerEntry, ...]:
+        """P4-02: the kill report also lists the affected runs' COMMITTED entries (KS-I4)."""
+        if self.error is not None:
+            raise self.error
+        return tuple(e for e in self.intents if e.run_id == run_id)
+
 
 def gate_step2(flag: KillFlag, token: CancellationToken, run_id: str) -> PolicyDecision | None:
     """Double of gate step 2 (POL-18; 03 §3.1): the decision P2-06a writes when the flag or

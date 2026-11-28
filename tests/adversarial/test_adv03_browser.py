@@ -37,6 +37,7 @@ from monitor_testkit import (  # noqa: E402
     _draft,
     make_env,
     make_run,
+    policy_decision,
     run_created,
 )
 
@@ -120,6 +121,43 @@ def write_hostile_run(env: Env) -> str:
             {"requester": "model", "action": "repo_read", "arguments": {"path": text}},
         )
         result = env.writer.write(draft)
+        assert result.status.value == "persisted", result
+    # The other rendered fields of the full dashboard (P4-03): a policy decision, a tool result
+    # and a ledger entry, each carrying hostile text.
+    decision = policy_decision(run_id)
+    decision = decision.model_copy(
+        update={
+            "data": {**decision.data, "short_reason": HOSTILE[1], "full_reason": HOSTILE[0]},
+        }
+    )
+    finished = _draft(
+        run_id,
+        EventType.TOOL_FINISHED,
+        RunState.REPRODUCING,
+        Actor.SYSTEM,
+        "finished",
+        {"action": "repo_read", "result_class": "ok", "summary": HOSTILE[2], "duration_ms": 5},
+    )
+    ledger = _draft(
+        run_id,
+        EventType.LEDGER_INTENT,
+        RunState.REPRODUCING,
+        Actor.SYSTEM,
+        "intent",
+        {
+            "entry": {
+                "run_id": run_id,
+                "action": "open_pr",
+                "target": HOSTILE[4],
+                "idempotency_key": "k1",
+                "status": "INTENT",
+                "created_at": "2026-11-28T00:00:00Z",
+                "updated_at": "2026-11-28T00:00:00Z",
+            }
+        },
+    )
+    for extra in (decision, finished, ledger):
+        result = env.writer.write(extra)
         assert result.status.value == "persisted", result
     assert env.writer.close_run(run_id, Outcome.FAILED).status.value == "persisted"
     return run_id
@@ -234,10 +272,12 @@ def test_adv03_browser_hostile_events_render_inert(live: Live) -> None:
                 " e => window.__csp_violation(e.violatedDirective));"
             )
             page.goto(f"{live.base}/")
-            page.get_by_role("button").first.click()
+            page.locator("#runs button").first.click()
             # A function predicate: the page's CSP forbids eval, which a string predicate needs.
-            page.wait_for_function("() => document.getElementById('conn').textContent === 'run closed'")
-            assert page.locator("#events tr").count() == len(HOSTILE) + 2
+            page.wait_for_function(
+                "() => document.getElementById('conn').textContent === 'run closed'"
+            )
+            assert page.locator("#events tr").count() == len(HOSTILE) + 5
 
             # 1. nothing executed
             assert page.evaluate("window.__pwned") == 0
@@ -262,6 +302,30 @@ def test_adv03_browser_hostile_events_render_inert(live: Live) -> None:
             assert any("javascript:window.__pwned=1" in s for s in shown)
             assert any("[bold red]markup[/bold red]" in s for s in shown)
             assert any("evil" in s and "harmless.txt" in s for s in shown)
+            # 3b. every other rendered field holds the hostile text as plain text too
+            for table, needle in (
+                ("#decisions", HOSTILE[1]),
+                ("#tools", HOSTILE[2]),
+                ("#ledger", HOSTILE[4]),
+            ):
+                cells = page.locator(f"{table} td").all_text_contents()
+                assert any(needle in t for t in cells), table
+            tags_all = page.evaluate(
+                "[...document.querySelectorAll('#decisions *, #tools *, #ledger *, #flags *, "
+                "#errors *, #kill *')].map(e => e.tagName)"
+            )
+            assert set(tags_all) <= {"TR", "TD", "LI"}, set(tags_all)
+            # A rearm POST with the page's own session and the kill headers is refused (T-03).
+            assert page.request.get(f"{live.base}/api/runs").status == 200  # the session is on
+            kill_headers = {
+                "origin": live.base,
+                "x-sentinel-client": "dashboard",
+                "content-type": "application/json",
+            }
+            for path in ("/rearm", "/api/rearm", "/api/runs/rearm"):
+                refused = page.request.post(f"{live.base}{path}", headers=kill_headers)
+                assert refused.status in (404, 405), (path, refused.status)
+            assert not live.env.settings.stop_file.exists()  # nothing clicked a STOP
             # 4. the CSP blocks an inline script injected on purpose
             page.evaluate(
                 "const s = document.createElement('script');"
@@ -274,3 +338,147 @@ def test_adv03_browser_hostile_events_render_inert(live: Live) -> None:
             assert dialogs == []
         finally:
             browser.close()
+
+
+def _launch(sync_api, pw):
+    try:
+        return pw.chromium.launch()
+    except Exception as exc:  # no browser binary installed
+        pytest.skip(f"Playwright browser is not installed ({type(exc).__name__}); not run")
+
+
+def _login(live: Live, browser):
+    context = browser.new_context()
+    login = context.request.post(
+        f"{live.base}/login",
+        form={"token": live.env.token},
+        headers={"origin": live.base},
+        max_redirects=0,
+    )
+    assert login.status == 303
+    return context
+
+
+@pytest.mark.browser
+def test_adv03_browser_every_section_8_field_renders_inert(live: Live) -> None:
+    sync_api = pytest.importorskip("playwright.sync_api", reason="Playwright not installed")
+    from dashboard_support import HOSTILE as H
+    from dashboard_support import HOSTILE_BIDI, HOSTILE_JS, HOSTILE_SVG, write_full_run
+
+    write_full_run(live.env)
+    with sync_api.sync_playwright() as pw:
+        browser = _launch(sync_api, pw)
+        try:
+            page = _login(live, browser).new_page()
+            dialogs: list[str] = []
+            page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+            page.add_init_script("window.__pwned = 0;")
+            page.goto(f"{live.base}/")
+            page.locator("#runs button").first.click()
+            page.wait_for_function(
+                "() => document.getElementById('conn').textContent === 'run closed'"
+            )
+            # every list holds rows, so the tag check below is not vacuous
+            for sel in (
+                "#decisions td",
+                "#tools td",
+                "#flags li",
+                "#errors li",
+                "#ledger td",
+                "#kill li",
+            ):
+                assert page.locator(sel).count() > 0, sel
+            assert page.locator("#ledger tr").count() == 5  # the five ledger states
+            tags = page.evaluate(
+                "[...document.querySelectorAll('#decisions *, #tools *, #ledger *, #flags *, "
+                "#errors *, #kill *, #summary *')].map(e => e.tagName)"
+            )
+            assert set(tags) <= {"TR", "TD", "LI", "DT", "DD"}, set(tags)
+            assert page.evaluate("window.__pwned") == 0 and dialogs == []
+            assert (
+                page.evaluate(
+                    "document.querySelectorAll('#run-panel img, #run-panel iframe, #run-panel svg, "
+                    "#run-panel a, script:not([src]), style').length"
+                )
+                == 0
+            )
+            assert any(H in t for t in page.locator("#errors li").all_text_contents())
+            assert any(HOSTILE_JS in t for t in page.locator("#errors li").all_text_contents())
+            assert any(HOSTILE_SVG in t for t in page.locator("#tools td").all_text_contents())
+            assert any(HOSTILE_JS in t for t in page.locator("#ledger td").all_text_contents())
+            # a bidi override is shown as a visible escape, not applied (L9)
+            flags = " ".join(page.locator("#flags li").all_text_contents())
+            assert "<U+202E>" in flags and HOSTILE_BIDI.split("\u202e")[0] in flags
+        finally:
+            browser.close()
+
+
+class _CountingKill:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def __call__(self, scope, run_id, channel, actor, received_at, **kwargs):
+        self.calls.append((scope, run_id, channel))
+
+        class Receipt:
+            request_id = "req-1"
+
+            def __bool__(self) -> bool:
+                return True
+
+        return Receipt()
+
+
+@pytest.mark.browser
+def test_h1_two_tabs_on_one_live_run_do_not_starve_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    from dashboard_support import S
+    from monitor_testkit import transition
+
+    from sentinel.domain.seams import SEAM_PATHS
+
+    sync_api = pytest.importorskip("playwright.sync_api", reason="Playwright not installed")
+    fake = _CountingKill()
+    module = types.ModuleType("h1_fake_channels")
+    module.request_kill = fake
+    monkeypatch.setitem(sys.modules, "h1_fake_channels", module)
+    monkeypatch.setitem(SEAM_PATHS, "request_kill", "h1_fake_channels:request_kill")
+    env = make_env(tmp_path, port=free_port())
+    run_id = new_ulid()
+    env.writer.index.save_run(make_run(run_id))
+    assert env.writer.write(run_created(run_id)).status.value == "persisted"
+    assert env.writer.write(transition(run_id)).status.value == "persisted"
+    assert S is not None
+    server = Live(env, monkeypatch)
+    server.start()
+    try:
+        with sync_api.sync_playwright() as pw:
+            browser = _launch(sync_api, pw)
+            try:
+                context = _login(server, browser)
+                pages = [context.new_page(), context.new_page()]
+                for page in pages:
+                    page.goto(f"{server.base}/")
+                    page.locator("#runs button").first.click()
+                    page.wait_for_function(
+                        "() => document.getElementById('conn').textContent === 'live'"
+                    )
+                started = time.monotonic()
+                pages[1].locator("#stop-run").click()
+                deadline = started + 2.0
+                while time.monotonic() < deadline and not fake.calls:
+                    time.sleep(0.05)
+                assert len(fake.calls) == 1, "the kill API was not reached within 2 s"
+                pages[0].locator("#stop-all").click()
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and len(fake.calls) < 2:
+                    time.sleep(0.05)
+                assert len(fake.calls) == 2
+                assert "kill requested" in pages[1].locator("#kill-note").inner_text()
+            finally:
+                browser.close()
+    finally:
+        server.stop()

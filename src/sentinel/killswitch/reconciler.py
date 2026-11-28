@@ -10,14 +10,28 @@ REG T-25; 13 §2 L29, L61; 14 L78, L139, L189 N7.
   nothing is claimed as done or undone (D12: the automatic forge check is P1; KS-I4).
 - `reconcile_startup` is the same reconciler before work is accepted: it reaps this instance's
   labelled containers through the permit-exempt `reap_startup` (13 §2 L18), reports IN_DOUBT
-  and records whether the global kill is still engaged. Marking runs INTERRUPTED belongs to
-  the run manager (P3-03, P4-02); v0 records none.
+  and records whether the global kill is still engaged.
+
+P4-02 (16 L-I10, L-I11, L-I15, L-I39, L-I50; 15 L-G29; K06, K12): `run_startup` is the one
+startup sequence. Holding the data directory's runner lock, before any work is accepted, it
+- reaps every container labelled `sentinel.instance=<this instance>` (never another's, L-I28);
+- finishes a kill that a dead process left unfinished (its in-progress marker): the reaping,
+  the IN_DOUBT report and the run recovery below are that kill's missing steps; it then
+  writes the kill's `kill.completed` and clears the marker (L-I15);
+- reports every INTENT without COMMITTED as IN_DOUBT; keeps a persisted global kill engaged;
+- calls `recover_interrupted(run_id, reaped)` (P4-05's function, behind `StartupRuns`, L-I50)
+  for each admitted run left non-terminal, which writes INTERRUPTED and frees its claim; a
+  QUEUED run stays QUEUED, except under a persisted global kill, a STOP file or its own
+  per-run kill request, where it is CANCELLED (15 L-G29; KS-I5);
+- writes `startup.reconciled` with the counts (L61).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from sentinel.domain.common import Actor, utc_now
@@ -26,13 +40,15 @@ from sentinel.domain.events import (
     EventScope,
     EventSink,
     EventType,
+    KillStepTiming,
     LedgerEventData,
     StartupReconciledData,
     WriteResult,
 )
-from sentinel.domain.evidence import LedgerEntry, LedgerReader, LedgerStatus
-from sentinel.domain.run import StateStore
+from sentinel.domain.evidence import LedgerAction, LedgerEntry, LedgerReader, LedgerStatus
+from sentinel.domain.run import RunState, StateStore
 from sentinel.domain.sandbox import LabelKillReport
+from sentinel.killswitch.runner_lock import RunnerLock, acquire_runner_lock
 
 
 class StartupReaper(Protocol):
@@ -56,6 +72,39 @@ def open_intents_as_in_doubt(ledger_reader: LedgerReader) -> tuple[LedgerEntry, 
     return tuple(as_in_doubt(entry) for entry in ledger_reader.open_intents())
 
 
+def committed_entries(
+    ledger_reader: LedgerReader, run_ids: Sequence[str]
+) -> tuple[LedgerEntry, ...]:
+    """The entries of these runs whose latest status is COMMITTED: external actions already
+    accepted, reported as done (KS-I4). A read failure propagates (never "nothing done")."""
+    found: list[LedgerEntry] = []
+    for run_id in run_ids:
+        found.extend(
+            e for e in ledger_reader.entries_for_run(run_id) if e.status is LedgerStatus.COMMITTED
+        )
+    return tuple(found)
+
+
+def compensation_for(entry: LedgerEntry) -> str:
+    """The compensation a human may run for a COMMITTED action (03 §9; D12). Text only: the
+    kill path never runs it, and nothing is claimed as undone."""
+    ref = entry.external_ref or entry.target
+    if entry.action is LedgerAction.OPEN_PR:
+        return f"close the pull request {ref}, then delete its branch"
+    if entry.action is LedgerAction.PUSH_BRANCH:
+        return f"delete the pushed branch {entry.target}"
+    return f"delete the reply draft {ref} if it should not be sent"
+
+
+#: The marker of a kill in progress, in the data directory (L-I15): written with the kill
+#: record at step 2, removed at the end of step 7. Content: the request time; never free text.
+KILL_IN_PROGRESS_NAME = "KILL_IN_PROGRESS"
+
+
+def kill_in_progress_path(data_dir: Path) -> Path:
+    return Path(data_dir) / KILL_IN_PROGRESS_NAME
+
+
 def in_doubt_draft(entry: LedgerEntry) -> EventDraft:
     """A system-trace `ledger.in_doubt` event for one entry (13 §2 L68: system scope)."""
     return EventDraft(
@@ -65,6 +114,32 @@ def in_doubt_draft(entry: LedgerEntry) -> EventDraft:
         summary=f"ledger {entry.action.value} reported IN_DOUBT: INTENT without COMMITTED",
         data=LedgerEventData(entry=entry).model_dump(mode="json"),
     )
+
+
+@dataclass(frozen=True)
+class OpenRun:
+    """A run the data directory holds that has no terminal outcome (15 L-G29)."""
+
+    run_id: str
+    state: RunState
+    #: Past QUEUED or holding a claim: admitted to work (15 L-G29).
+    admitted: bool
+
+
+class StartupRuns(Protocol):
+    """What the run manager and P4-05 give the reconciler (L-I10, L-I39, L-I50). The lead
+    wires it; the reconciler is the only caller of `recover_interrupted` at startup."""
+
+    def open_runs(self) -> Sequence[OpenRun]: ...
+
+    def recover_interrupted(self, run_id: str, reaped: tuple[str, ...]) -> object:
+        """P4-05: INTERRUPTED, the recovery report, the settled reservations and the freed
+        POL-19 claim; never resumes the run (L-I25, L-I47)."""
+        ...
+
+    def cancel_queued(self, run_id: str) -> object:
+        """A QUEUED run that must not start: CANCELLED, never started (KS-I5; L-I38)."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -78,6 +153,10 @@ class StartupReconcileResult:
     kill_engaged: bool
     event_written: bool
     errors: tuple[str, ...]
+    runs_interrupted: tuple[str, ...] = ()
+    queued_cancelled: tuple[str, ...] = ()
+    #: True when a kill left by a dead process was finished here (L-I15).
+    unfinished_kill_finished: bool = False
 
     @property
     def ok(self) -> bool:
@@ -91,6 +170,18 @@ def _write(event_sink: EventSink, draft: EventDraft) -> WriteResult | None:
         return None
 
 
+def _stopped(stop_file: Path | None, host_stop_file: Path | None) -> bool:
+    from sentinel.killswitch.stop_request import stop_file_present
+
+    return any(p is not None and stop_file_present(p) for p in (stop_file, host_stop_file))
+
+
+def _run_requested(stop_file: Path | None, run_id: str) -> bool:
+    from sentinel.killswitch.stop_request import run_stop_present
+
+    return stop_file is not None and run_stop_present(stop_file, run_id)
+
+
 def reconcile_startup(
     *,
     reaper: StartupReaper,
@@ -98,29 +189,43 @@ def reconcile_startup(
     state_store: StateStore,
     event_sink: EventSink,
     write: Callable[[EventDraft], WriteResult | None] | None = None,
+    runs: StartupRuns | None = None,
+    stop_file: Path | None = None,
+    host_stop_file: Path | None = None,
 ) -> StartupReconcileResult:
     """Run before `start_run` accepts work (03 §3.2; 04 §7 Startup). Each part runs even when
-    another fails, and every failure is listed; the caller refuses work unless `ok`."""
+    another fails, and every failure is listed; the caller refuses work unless `ok`. The
+    caller holds the runner lock (`run_startup`). `stop_file` locates this data directory's
+    kill marker and per-run requests; without `runs` no run is recovered (v0 behaviour)."""
     writer = write or (lambda draft: _write(event_sink, draft))
     errors: list[str] = []
+    marker = None if stop_file is None else kill_in_progress_path(Path(stop_file).parent)
+    unfinished_at_ns = _marker_time(marker) if marker is not None else None
 
     reaped: tuple[str, ...] = ()
     remaining: tuple[str, ...] = ()
+    reap_ok = False
     try:
         report = reaper.reap_startup()
         reaped, remaining = report.killed, report.remaining
+        reap_ok = not remaining
     except Exception as exc:
         errors.append(f"startup reaping failed: {type(exc).__name__}")
+    reaped_mono = time.monotonic_ns()
 
     in_doubt: tuple[LedgerEntry, ...] = ()
+    ledger_ok = False
     try:
         in_doubt = open_intents_as_in_doubt(ledger_reader)
+        ledger_ok = True
     except Exception as exc:
         errors.append(f"ledger not readable: {type(exc).__name__}")
     for entry in in_doubt:
         result = writer(in_doubt_draft(entry))
         if result is None or not result.persisted:
+            ledger_ok = False
             errors.append(f"ledger.in_doubt not persisted for {entry.idempotency_key}")
+    in_doubt_mono = time.monotonic_ns()
 
     try:
         record = state_store.read_kill_switch()
@@ -129,9 +234,53 @@ def reconcile_startup(
         kill_engaged = True  # StateStore rule: a raised read counts as engaged
         errors.append(f"kill record not readable: {type(exc).__name__}")
 
+    interrupted: list[str] = []
+    cancelled: list[str] = []
+    if runs is not None:
+        try:
+            stopped = kill_engaged or _stopped(stop_file, host_stop_file)
+        except Exception:
+            stopped = True  # fail closed: nothing queued starts by itself
+        try:
+            open_runs = tuple(runs.open_runs())
+        except Exception as exc:
+            open_runs = ()
+            errors.append(f"open runs not listed: {type(exc).__name__}")
+        for run in open_runs:
+            try:
+                if run.admitted:
+                    runs.recover_interrupted(run.run_id, reaped)
+                    interrupted.append(run.run_id)
+                elif stopped or _run_requested(stop_file, run.run_id):
+                    runs.cancel_queued(run.run_id)
+                    cancelled.append(run.run_id)
+            except Exception as exc:
+                errors.append(f"run {run.run_id} not recovered: {type(exc).__name__}")
+    runs_mono = time.monotonic_ns()
+
+    finished = False
+    if unfinished_at_ns is not None:
+        finished = _finish_unfinished_kill(
+            writer,
+            marker,
+            requested_at_ns=unfinished_at_ns,
+            marks=(
+                ("containers_killed", reaped_mono, reap_ok, f"reaped {len(reaped)} at startup"),
+                ("in_doubt_reported", in_doubt_mono, ledger_ok, f"{len(in_doubt)} IN_DOUBT"),
+                (
+                    "runs_cancelled",
+                    runs_mono,
+                    runs is not None,
+                    f"{len(interrupted)} run(s) INTERRUPTED at startup (03 §4), "
+                    f"{len(cancelled)} queued run(s) CANCELLED",
+                ),
+            ),
+            errors=errors,
+        )
+
     payload = StartupReconciledData(
         containers_reaped=reaped,
-        runs_interrupted=(),
+        runs_interrupted=tuple(interrupted),
         ledger_in_doubt=tuple(entry.idempotency_key for entry in in_doubt),
         kill_engaged=kill_engaged,
     )
@@ -142,7 +291,9 @@ def reconcile_startup(
             actor=Actor.SYSTEM,
             summary=(
                 f"startup reconciled: {len(reaped)} container(s) reaped, "
-                f"{len(in_doubt)} ledger entr(ies) IN_DOUBT, kill engaged: {kill_engaged}"
+                f"{len(in_doubt)} ledger entr(ies) IN_DOUBT, {len(interrupted)} run(s) "
+                f"INTERRUPTED, {len(cancelled)} queued run(s) CANCELLED, kill engaged: "
+                f"{kill_engaged}" + ("; an unfinished kill was finished" if finished else "")
             ),
             data=payload.model_dump(mode="json"),
         )
@@ -157,4 +308,112 @@ def reconcile_startup(
         kill_engaged=kill_engaged,
         event_written=written,
         errors=tuple(errors),
+        runs_interrupted=tuple(interrupted),
+        queued_cancelled=tuple(cancelled),
+        unfinished_kill_finished=finished,
     )
+
+
+def _marker_time(marker: Path) -> int | None:
+    """The request time in a kill-in-progress marker; 0 when the marker exists but cannot be
+    read (still unfinished), None when there is no marker."""
+    from sentinel.killswitch.stop_request import stop_file_present
+
+    if not stop_file_present(marker):
+        return None
+    try:
+        raw = marker.read_bytes()[:32].decode("ascii", "replace").strip()
+    except OSError:
+        return 0
+    return int(raw) if raw.isdigit() else 0
+
+
+def _finish_unfinished_kill(
+    writer: Callable[[EventDraft], WriteResult | None],
+    marker: Path | None,
+    *,
+    requested_at_ns: int,
+    marks: tuple[tuple[str, int, bool, str], ...],
+    errors: list[str],
+) -> bool:
+    """Write the dead process's missing `kill.completed` from what startup did, then clear the
+    marker (L-I15). The times are wall clock from the marker's request time across the restart
+    (unknown when the marker could not be read), and the event says so."""
+    from sentinel.killswitch.kill_path import kill_completed_draft
+
+    wall_now, mono_now = time.time_ns(), time.monotonic_ns()
+
+    def at(mono: int) -> int | None:
+        if requested_at_ns <= 0:
+            return None
+        return max(0, round((wall_now - (mono_now - mono) - requested_at_ns) / 1e6))
+
+    steps = tuple(
+        KillStepTiming(step=name, at_ms=at(mono) if ok else None, ok=ok, detail=detail)  # type: ignore[arg-type]
+        for name, mono, ok, detail in marks
+    )
+    draft = kill_completed_draft(
+        steps=steps,
+        containers=None,
+        measured_how=(
+            "startup reconciler: finished a kill left by a dead process; wall clock from the "
+            "marker's request time across the restart (unknown if unreadable)"
+        ),
+        origin="startup reconciler",
+    )
+    result = writer(draft)
+    if result is None or not result.persisted:
+        errors.append("kill.completed of the unfinished kill not persisted")
+        return False
+    if not all(ok for _, _, ok, _ in marks) or marker is None:
+        errors.append("the unfinished kill is not finished: a step failed at startup")
+        return False
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError as exc:
+        errors.append(f"kill-in-progress marker not removed: {exc.strerror}")
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class StartupOutcome:
+    """`run_startup`: the held runner lock and what reconciliation did."""
+
+    lock: RunnerLock
+    result: StartupReconcileResult
+
+    @property
+    def ok(self) -> bool:
+        return self.result.ok
+
+
+def run_startup(
+    *,
+    data_dir: Path,
+    reaper: StartupReaper,
+    ledger_reader: LedgerReader,
+    state_store: StateStore,
+    event_sink: EventSink,
+    runs: StartupRuns | None,
+    stop_file: Path,
+    host_stop_file: Path | None,
+) -> StartupOutcome:
+    """The single startup sequence (L-I10): take the runner lock (RunnerLocked propagates: a
+    second runner refuses, L-I11), then reconcile while holding it. The caller accepts work
+    only when `ok`, and keeps the lock for the runner's life."""
+    lock = acquire_runner_lock(data_dir)
+    try:
+        result = reconcile_startup(
+            reaper=reaper,
+            ledger_reader=ledger_reader,
+            state_store=state_store,
+            event_sink=event_sink,
+            runs=runs,
+            stop_file=stop_file,
+            host_stop_file=host_stop_file,
+        )
+    except BaseException:
+        lock.release()
+        raise
+    return StartupOutcome(lock=lock, result=result)

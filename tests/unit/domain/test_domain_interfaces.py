@@ -97,6 +97,7 @@ def test_seam_paths_name_owned_modules() -> None:
         "create_app",
         "make_event_sink",
         "build_image",
+        "request_kill",
     }
     for path in seams.SEAM_PATHS.values():
         module, _, attribute = path.partition(":")
