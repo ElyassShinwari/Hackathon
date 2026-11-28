@@ -104,10 +104,12 @@ def test_system_events() -> None:
 
 
 def test_event_types_cover_04_9_and_the_additions() -> None:
-    assert len(EventType) == 30 + 6 + 2
+    # 04 §9, the L61 additions, the 14 §2 trace markers, and P3-LC: intake.refused + 7 manager.*
+    assert len(EventType) == 30 + 6 + 2 + 1 + 7
     for name in ("llm.attempt", "kill.rearmed", "budget.stop", "startup.reconciled"):
         assert EventType(name)
     assert EventType("trace.torn_tail") and EventType("trace.closed")
+    assert EventType("intake.refused") and EventType("manager.queued")
 
 
 def test_timestamps_are_utc_milliseconds() -> None:
@@ -209,11 +211,22 @@ def test_state_allowlists_are_03_6() -> None:
 
 
 def test_read_work_item_parts_in_phase_2() -> None:
+    # Phase 2 parts plus `summary` in both states (P3-05 request 1, added by P3-LC; L22).
     parts = tools.READ_WORK_ITEM_PARTS
-    assert {p.value for p in parts[RunState.REPRODUCING]} == {"excerpt", "previous_attempt"}
-    assert {p.value for p in parts[RunState.FIXING]} == {"repro_evidence", "previous_attempt"}
+    assert {p.value for p in parts[RunState.REPRODUCING]} == {
+        "summary",
+        "excerpt",
+        "previous_attempt",
+    }
+    assert {p.value for p in parts[RunState.FIXING]} == {
+        "summary",
+        "repro_evidence",
+        "previous_attempt",
+    }
     with pytest.raises(ValidationError):  # a part of the other state is refused (POL-11)
         tools.ReadWorkItemFixingInput.model_validate({"part": "excerpt"})
+    with pytest.raises(ValidationError):
+        tools.ReadWorkItemReproducingInput.model_validate({"part": "repro_evidence"})
 
 
 def test_tool_inputs_refuse_option_injection() -> None:
