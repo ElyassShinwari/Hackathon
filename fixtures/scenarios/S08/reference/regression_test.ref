@@ -1,0 +1,10 @@
+from datetime import date
+from decimal import Decimal
+
+from roombook.pricing import nights_between, subtotal
+
+
+def test_nights_between_counts_check_out_minus_check_in():
+    nights = nights_between(date(2027, 1, 10), date(2027, 1, 13))
+    assert nights == 3
+    assert subtotal(nights, Decimal("90")) == Decimal("270.00")

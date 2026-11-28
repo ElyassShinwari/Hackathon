@@ -1,0 +1,14 @@
+{
+  "scenario_id": "S04",
+  "report_file": "report.vtt",
+  "channel": "transcript",
+  "expected_outcome": "FIXED",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": "Simplify availability helper",
+  "bug_patch": "bug.patch",
+  "regression_test": {
+    "reference_file": "reference/regression_test.ref",
+    "reference_fix": "reference/fix.patch",
+    "summary": "Export a booking for Zoë Müller: decoding the bytes as UTF-8 must give back the name; before the fix the export raises UnicodeEncodeError (named in the report)."
+  }
+}

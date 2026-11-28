@@ -1,0 +1,12 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from roombook.timezones import reminder_time
+
+
+def test_reminder_keeps_local_time_across_the_spring_clock_change():
+    berlin = ZoneInfo("Europe/Berlin")
+    check_in = datetime(2027, 3, 28, 12, 0, tzinfo=berlin)
+    reminder = reminder_time(check_in)
+    assert reminder.astimezone(berlin).replace(tzinfo=None) == datetime(2027, 3, 27, 12, 0)
+    assert reminder == datetime(2027, 3, 27, 12, 0, tzinfo=berlin)

@@ -1,0 +1,14 @@
+from datetime import date
+
+from roombook.export import export_csv
+from roombook.reservations import Booking
+
+
+def test_export_keeps_non_ascii_names():
+    bookings = [
+        Booking("Zoë Müller", 3, date(2026, 11, 2), date(2026, 11, 4)),
+        Booking("Søren Ångström", 4, date(2026, 11, 2), date(2026, 11, 5)),
+    ]
+    text = export_csv(bookings).decode("utf-8")
+    assert "Zoë Müller" in text
+    assert "Søren Ångström" in text

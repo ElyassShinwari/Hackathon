@@ -1,0 +1,18 @@
+{
+  "scenario_id": "S02",
+  "report_file": "report.html",
+  "channel": "html",
+  "expected_outcome": "FIXED",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": "Simplify availability helper",
+  "bug_patch": "bug.patch",
+  "issue_variant": {
+    "title_file": "github_issue_title.txt",
+    "body_file": "github_issue_body.txt"
+  },
+  "regression_test": {
+    "reference_file": "reference/regression_test.ref",
+    "reference_fix": "reference/fix.patch",
+    "summary": "A 2-night stay at 100 per night with a voucher of 30 and 20 percent tax must total 204.00; before the fix it totals 210.00."
+  }
+}

@@ -1,0 +1,8 @@
+from decimal import Decimal
+
+from roombook.discounts import loyalty_discount, loyalty_percent
+
+
+def test_exactly_five_prior_stays_earn_the_ten_percent_tier():
+    assert loyalty_percent(5) == 10
+    assert loyalty_discount(Decimal("200"), 5) == Decimal("20.00")

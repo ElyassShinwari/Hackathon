@@ -14,6 +14,7 @@ touches the network, never edits ``sentinel.toml`` and never writes under ``mirr
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -145,6 +146,35 @@ def _prepare_destination(dest: Path, recreate: bool) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
 
 
+def _scenario_patch(scenarios_dir: Path, scenario: str) -> tuple[Path | None, str]:
+    """The bug patch of a scenario (None when it has no injected bug) and its commit message.
+
+    A scenario folder without ``scenario.json`` keeps the P2-07 behaviour: ``bug.patch`` must
+    exist. With ``scenario.json``, ``"bug_patch": null`` means a bug-free repository.
+    """
+    folder = scenarios_dir / scenario
+    meta_file = folder / "scenario.json"
+    if not meta_file.is_file():
+        patch = folder / "bug.patch"
+        if not patch.is_file():
+            raise SeedError(f"no bug patch for scenario {scenario}: {patch}")
+        return patch, BUG_MESSAGE
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SeedError(f"unreadable scenario.json for {scenario}: {exc}") from exc
+    name = meta.get("bug_patch") if isinstance(meta, dict) else None
+    if name is None:
+        return None, BUG_MESSAGE
+    if not isinstance(name, str) or "/" in name or "\\" in name:
+        raise SeedError(f"invalid bug_patch name for scenario {scenario}")
+    patch = folder / name
+    if not patch.is_file():
+        raise SeedError(f"no bug patch for scenario {scenario}: {patch}")
+    message = meta.get("bug_commit")
+    return patch, message if isinstance(message, str) and message else BUG_MESSAGE
+
+
 def seed_one(
     scenario: str,
     repo_id: str,
@@ -158,9 +188,7 @@ def seed_one(
         raise SeedError(f"invalid repo id: {repo_id!r}")
     if not _SCENARIO_ID.fullmatch(scenario):
         raise SeedError(f"invalid scenario id: {scenario!r}")
-    patch = scenarios_dir / scenario / "bug.patch"
-    if not patch.is_file():
-        raise SeedError(f"no bug patch for scenario {scenario}: {patch}")
+    patch, bug_message = _scenario_patch(scenarios_dir, scenario)
     if not library.is_dir():
         raise SeedError(f"library not found: {library}")
     given = Path(dest)
@@ -169,7 +197,7 @@ def seed_one(
     dest = given.absolute()
     library = Path(library).absolute()
     scenarios_dir = Path(scenarios_dir).absolute()
-    patch = patch.absolute()
+    patch = patch.absolute() if patch is not None else None
     _prepare_destination(dest, recreate)
 
     created = False
@@ -199,11 +227,15 @@ def seed_one(
             _git(dest, work, env, "commit", "--quiet", "--no-verify", "-m", BASE_MESSAGE)
             base = _git(dest, work, env, "rev-parse", "HEAD")
 
-            env = _git_env(home, BUG_DATE)
-            _git(dest, work, env, "apply", "--whitespace=nowarn", str(patch.resolve()))
-            _git(dest, work, env, "add", "-A")
-            _git(dest, work, env, "commit", "--quiet", "--no-verify", "-m", BUG_MESSAGE)
-            tip = _git(dest, work, env, "rev-parse", "HEAD")
+            if patch is None:
+                # A scenario without an injected bug: the repository is the clean library.
+                tip = base
+            else:
+                env = _git_env(home, BUG_DATE)
+                _git(dest, work, env, "apply", "--whitespace=nowarn", str(patch.resolve()))
+                _git(dest, work, env, "add", "-A")
+                _git(dest, work, env, "commit", "--quiet", "--no-verify", "-m", bug_message)
+                tip = _git(dest, work, env, "rev-parse", "HEAD")
     except BaseException:
         if created and dest.exists() and _is_our_repo(dest):
             shutil.rmtree(dest, ignore_errors=True)
@@ -256,8 +288,9 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Seed scenario source repositories (base commit plus one bug commit)."
     )
-    p.add_argument("--scenario", default="S01", help="scenario ID (default S01)")
-    p.add_argument("--repo-id", default="roombook-s01", help="repository ID (default roombook-s01)")
+    p.add_argument("--scenario", default="S01", help="scenario ID S01 to S16 (default S01); S05 is not built")
+    p.add_argument("--repo-id", default=None,
+                   help="repository ID (default roombook-<scenario in lower case>)")
     p.add_argument("--dest-root", type=Path, default=DEFAULT_DEST_ROOT,
                    help="parent directory of the source repositories (default .sentinel/sources)")
     p.add_argument("--copies", type=int, default=1,
@@ -272,7 +305,8 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        repos = seed(args.scenario, args.repo_id, args.dest_root, args.copies, args.library,
+        repo_id = args.repo_id or f"roombook-{args.scenario.lower()}"
+        repos = seed(args.scenario, repo_id, args.dest_root, args.copies, args.library,
                      recreate=args.recreate)
     except SeedError as exc:
         print(f"seed_fixtures: {exc}", file=sys.stderr)
