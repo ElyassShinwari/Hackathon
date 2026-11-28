@@ -59,6 +59,35 @@ def _v6_evidence(h, run_id) -> list[dict]:
     return [e for e in h.evidence(run_id) if e["kind"] == "review_passed"]
 
 
+# --- (a) the views come from the evidence tree, through the gated read (L-E24, L66) -----------
+
+
+def test_a_the_views_are_built_from_the_evidence_tree_through_the_gated_read(tmp_path):
+    h = make_harness(tmp_path)
+    script = Script()
+    script.turn(("write_new_test", {"path": "tests/test_sentinel_draft.py",
+                                    "content": "def test_draft():\n    assert True\n"}))
+    fix_turns(reproduce_turns(script))
+    run_id, outcome = _run(h, script, v6_answer(), v6_answer())
+    assert outcome is Outcome.FIXED
+    v6a, v6b = _v6_requests(h)
+    for request in (v6a, v6b):
+        assert "test_sentinel_draft" not in str(request["messages"])  # not in the evidence tree
+        assert "f1 roombook/core.py" in str(request["messages"])
+    (v6,) = _v6_evidence(h, run_id)
+    tree = h.repo.trees[v6["diff_hash"]]
+    assert "tests/test_sentinel_draft.py" not in tree
+    # V6's reads (after V4's evidence) all went through the gate as reads of the base tree or the
+    # evidence tree, one pair per evidence path.
+    v4_seq = [e["seq"] for e in h.of_type(run_id, "evidence.recorded")
+              if e["data"]["evidence"]["kind"] == "lint_passed"][-1]
+    reads = [e["data"]["arguments"] for e in h.of_type(run_id, "tool.requested")
+             if e["seq"] > v4_seq and e["data"]["action"] == "read_file_at_tree"]
+    assert {r["tree_id"] for r in reads} == {h.repo.base_tree, v6["diff_hash"]}
+    assert len(reads) == 4  # two evidence paths, each at both trees
+    assert "(none)" in str(v6b["messages"])  # V6b is called with an empty view (L-E28)
+
+
 # --- (c) the routing table ----------------------------------------------------------------------
 
 
