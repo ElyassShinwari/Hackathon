@@ -308,6 +308,12 @@ _HASH_NUMBER_RE: Final = re.compile(r"#[0-9]")
 _GH_NUMBER_RE: Final = re.compile(r"(?i:\bgh-[0-9])")
 _REPO_CHARS: Final = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
 _REPO_PART_MAX: Final = 100
+#: Node-ID name characters (the ASCII `\w` of the POL-11 node-ID grammar) and the characters
+#: that may continue a name after `::` (`[\w\[\]-]`), for the link rule's node-ID exemption.
+_NODE_NAME_CHARS: Final = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+)
+_NODE_CONTINUATION: Final = _NODE_NAME_CHARS | frozenset("[]-")
 #: A closing keyword right before a reference (close, closes, closed, fix, fixes, fixed,
 #: resolve, resolves, resolved), separated by at most a few punctuation or space characters.
 _CLOSING_BEFORE_RE: Final = re.compile(
@@ -368,14 +374,45 @@ def _reference_residue(text: str, derived: bool, context: OutboundContext) -> st
     return None
 
 
+def _after_node_name(text: str, close: int) -> bool:
+    """True when the `]` at `close` ends one or more bracket groups that directly follow a
+    node-ID name character, as in `test_x[a]` or `test_x[a][b]` (P3-12r re-check 4). Bounded:
+    at most 16 groups of at most 200 characters, no line break (T-07)."""
+    end = close
+    for _ in range(16):
+        start = text.rfind("[", max(0, end - 200), end)
+        if start <= 0 or "\n" in text[start:end] or "]" in text[start + 1 : end]:
+            return False
+        before = text[start - 1]
+        if before == "]":
+            end = start - 1
+            continue
+        return before in _NODE_NAME_CHARS
+    return False
+
+
 def _link_syntax_residue(text: str, context: OutboundContext) -> bool:
     """Code text (and the joined text, P3-12r R4) may use Markdown link syntax only to point at
-    a code-built link: `](dest)` and `[label]: dest` need `dest` in `code_links`, and a
-    reference-style use `][` is never built by code. Bounded scans from each marker (T-07)."""
+    a code-built link: every inline link `](dest)`, every `]:` and every `][` need a code-built
+    destination, wherever they stand (list items, block quotes and nested containers included;
+    P3-12r re-check 3). The pytest node-ID forms are exempt and nothing else (P3-12r N2,
+    re-check 4): `][` and `]::` directly after a node-ID name character (`test_x[a][b]`,
+    `test_x[a]::test_b`), and `]::` only when a node-ID name continues it; anything else after
+    `]::` is a link definition and refused. Bounded scans from each marker (T-07)."""
     for match in _LINK_DEST_RE.finditer(text):
         marker = match.group(0)
         if marker == "][":
-            return True
+            if _after_node_name(text, match.start()):
+                continue  # `test_x[a][b]`: node-ID parameters, no destination
+            return True  # a reference use outside a node ID
+        follow = text[match.end() : match.end() + 2]
+        if (
+            marker == "]:"
+            and follow[:1] == ":"
+            and follow[1:2] in _NODE_CONTINUATION
+            and _after_node_name(text, match.start())
+        ):
+            continue  # `Test[a]::test_b`: the pytest node-ID separator
         rest = text[match.end() : match.end() + 2100]
         if marker == "](":
             dest = rest.split(")", 1)[0].strip()

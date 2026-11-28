@@ -68,7 +68,7 @@ from sentinel.domain.events import (
     ToolResultData,
     ToolStartedData,
 )
-from sentinel.domain.forge import CommitResult, OpenPrRequest, PushRequest
+from sentinel.domain.forge import CommitRequest, CommitResult, OpenPrRequest, PushRequest
 from sentinel.domain.policy import (
     Decision,
     GateRequest,
@@ -551,6 +551,8 @@ class ToolGate:
         self._created: dict[str, dict[str, str]] = {}
         #: Per run: commit ID -> tree ID of the commits made through this gate (P3-12r H1).
         self._commits: dict[str, dict[str, str]] = {}
+        #: Per run: paths whose tree read was cut at the redactor's cap (P3-12r N3).
+        self._cut_reads: dict[str, set[str]] = {}
 
     # --- events -----------------------------------------------------------------------------
 
@@ -1577,6 +1579,15 @@ class ToolGate:
             )
             # POL-10 and POL-25 on the text the action carries (P3-LC; L-E29; P3-12r L2, R1).
             outcomes.extend(self._outbound_carried(request, typed_request))
+            if isinstance(typed_request, CommitRequest):
+                with self._lock:
+                    cut = self._cut_reads.get(request.run_id, set()) & set(typed_request.paths)
+                if cut:
+                    # P3-12r N3: fail closed for the PR; uncounted (not in D14b).
+                    outcomes.append(rules.rule_outcome(
+                        "POL-10", Decision.DENY,
+                        f"{len(cut)} file(s) of this commit were read past the scan cap",
+                    ))  # fmt: skip
         if request.action is CodeAction.READ_FILE_AT_TREE:
             # POL-03 on the path of a gated read at a tree (P3-12r H3): counted per L28 when the
             # path is model-supplied, as for every file tool.
@@ -1707,7 +1718,13 @@ class ToolGate:
             except Exception:
                 return result, None
             if redacted.facts.truncated:
-                return result, None  # P3-12r R5: a cut copy would hide the tail: fail closed
+                # P3-12r N3 (bounded): the first cap is scanned and returned with the redactor's
+                # over-cap mark, and the path is recorded; a commit that names it is refused at
+                # step 5 (POL-10, fail closed for the PR). A large base module read for V1's
+                # symbol check no longer ends the run.
+                path = request.arguments.get("path")
+                with self._lock:
+                    self._cut_reads.setdefault(request.run_id, set()).add(str(path))
             return data, _taint_of(redacted.facts.facts)  # type: ignore[return-value]
         if isinstance(result, WorkspaceDiff):
             try:
