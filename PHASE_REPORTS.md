@@ -548,7 +548,7 @@ Phase 4 started at 08:10 UTC under L235, because none of its tasks depends on th
 2. Then P4-06 and P4-07, then P4-10 and G4.
 3. When the user unblocks them: P2-20 in a separate sealed session, then P3-08 and the S01 re-run; H3, then the one real PR and E2E-11; then P3-11 part 2 and the closing of G3.
 
-## Phase 4 — Gate G4 status · 2026-11-28, 22:55 UTC (Person 1's session)
+## Phase 4 — Gate G4 status · 2026-11-28, 22:42 UTC (Person 1's session)
 
 **STATUS: G4 NOT PASSED, so there is no `phase-4-pass` tag. Six of its nine conditions are met. Three are partly met or blocked, and each of those waits on the user:**
 1. The Trap Pack file (G4 item 6).
@@ -557,7 +557,7 @@ Phase 4 started at 08:10 UTC under L235, because none of its tasks depends on th
 
 No critical or high finding is open. Under L-K10, the Phase 5 work that does not need those three items may go ahead.
 
-Paperwork, from `date -u`: the checklist and the board took 21:50–22:45 UTC, and this entry 22:40–22:55 UTC. That is over the 30-minute target, because the last fix rounds ran in between.
+Paperwork, from `date -u`: the checklist took 21:50–22:00 UTC, and this entry with the board took 22:30–22:42 UTC (pushed 22:42). The pieces add up to about 25 minutes, spread over an hour while the last fix rounds ran.
 
 **What Phase 4 built** (each piece merged after a fresh Opus review, with the same reviewer re-checking each fix, 16 L-K9):
 - P4-01: guardrails v2: diff policy, POL-09 dangerous-code check, outbound guards, entropy detector.

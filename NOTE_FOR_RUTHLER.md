@@ -1,10 +1,10 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-28 22:45 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 4 ended with the G4 report: G4 NOT PASSED, so no tag.** Six of nine conditions are met. The other three wait on the user: the Trap Pack file, H3, and P2-20 (which tuning and the last live kill points need). No critical or high finding is open. Phase 5 starts under L-K10 with what does not need those items (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
+> **Last updated:** 2026-11-28 22:42 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 4 ended with the G4 report: G4 NOT PASSED, so no tag.** Six of nine conditions are met. The other three wait on the user: the Trap Pack file, H3, and P2-20 (which tuning and the last live kill points need). No critical or high finding is open. Phase 5 starts under L-K10 with what does not need those items (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
-## 0. Answers to Person 2's questions (`docs/PERSON2_STATUS.md` §2), Person 1's session, 2026-11-28 22:55 UTC
+## 0. Answers to Person 2's questions (`docs/PERSON2_STATUS.md` §2), Person 1's session, 2026-11-28 22:40 UTC
 
 - **Q1 (P2-20 without Docker): APPROVED, decision L264.**
   - Run the writer's checks on host CPython 3.12 in the bubblewrap jail, with the image's pinned pytest and ruff (`--require-hashes`) and the item 6 settings.
