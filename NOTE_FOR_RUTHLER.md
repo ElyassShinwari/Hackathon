@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 23:46 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-28 22:45 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 4 ended with the G4 report: G4 NOT PASSED, so no tag.** Six of nine conditions are met. The other three wait on the user: the Trap Pack file, H3, and P2-20 (which tuning and the last live kill points need). No critical or high finding is open. Phase 5 starts under L-K10 with what does not need those items (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -153,14 +153,14 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | Task | What | Owner | Status |
 |---|---|---|---|
 | P4-01 | Guardrails v2 | Person 1 | merged 27e0257 and 39507e0 (5 review rounds; L243, L246, L248, L249) |
-| P4-02 | Kill switch v2 | Person 1 | merged 9e3c178, aed19a2 and the K10 fix 80bc599; P4-02b (`drill kill`, latency harness) running |
+| P4-02 | Kill switch v2 | Person 1 | merged 9e3c178, aed19a2 and the K10 fix 80bc599; P4-02b (`drill kill`) merged ba82844; live G4 drill 20/20 PASS (434fa4a) |
 | P4-03 | Live monitoring v2 | Person 1 (L237) | merged b932418 and b1c7b6c |
 | P4-04 | Audit v2 | Person 1 (L237) | merged 6db63c3 (4 review rounds; L244) |
 | P4-05 | Reliability | Person 1 | merged 56aa000 (3 review rounds) |
-| P4-06 | Reliability matrix and K-tests | Person 1 (L237) | planned (after P4-02, P4-05) |
-| P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | 4 group attacks merged f4b8cfa; 9 live attacks run by the lead (docs/verification/P4-07-live-attacks.md, babaf25, $0.387); audit pass running (p1/P4-07-audit) |
+| P4-06 | Reliability matrix and K-tests | Person 1 (L237) | merged de47754; every matrix row passes (K15 fixed by P4-10a, a19e601) |
+| P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | done: 4 group attacks f4b8cfa; 9 live attacks babaf25; independent audit fc0e873, re-rated after P4-10c dfe2f20: MET 23, PARTLY 2 (GUARD-4 waits on H3; KILL-4 live push/PR in flight waits on P2-20), NOT MET 0 |
 | P4-08 | Trap Pack full run and POL-27 export gate | Person 1 (L237) | POL-27 gate merged 6bd6352 and 8431ea6 (L242, L247, L250); the Trap Pack run waits for the file (user) |
 | P4-INT | Integration of P4-01 to P4-08 | Person 1 (Opus) | merged fa3388a; fresh review MERGE |
-| P4-10 | Fix findings, report, G4 | Person 1 (lead) | P4-10a, P4-10b (in, act, rec), P4-10c-rec merged; P4-10c running: in, act, ops, orch (in review), rec2; decisions L256, L257 |
+| P4-10 | Fix findings, report, G4 | Person 1 (lead) | done: P4-10a, P4-10b, P4-10c (in, act, act3, ops, orch, rec, rec2, rec3) merged after fresh reviews; decisions L256-L263; G4 report in PHASE_REPORTS.md: NOT PASSED (Trap Pack file, H3, P2-20), no tag |
 | P2-15b | ADV-03 browser test | Person 1 (L218) | merged 8330bb0 (ADV-03 browser test passes, L219) |
 
