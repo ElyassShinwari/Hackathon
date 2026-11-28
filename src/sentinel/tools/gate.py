@@ -115,7 +115,9 @@ from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocat
 from sentinel.killswitch.inflight import InFlightRegistry
 from sentinel.killswitch.stop_request import RUN_STOP_DIR_NAME
 from sentinel.policy import rules
+from sentinel.policy.approval import RUN_OUTCOME as APPROVAL_RUN_OUTCOME
 from sentinel.policy.engine import PolicyEngine, UncountableDenyError, WriteCheck, decide
+from sentinel.policy.entropy import ENTROPY_FLAG_RULE
 from sentinel.policy.forge_rules import FORGE_EFFECT_ACTIONS
 from sentinel.policy.redactor import Redacted
 from sentinel.policy.taint import AFTER_STEP_NOTE, pol15_taint
@@ -165,7 +167,13 @@ _DECISION_END: Final = {
     Decision.ESCALATE: Outcome.ESCALATED,
     Decision.ERROR: Outcome.ERROR,
     Decision.BUDGET_EXHAUSTED: Outcome.BUDGET_EXHAUSTED,
+    # P4-01 call site 2 (16 L-I8): the approval flow is not built (P1), so a REQUIRE_APPROVAL
+    # never runs the action and ends the run ESCALATED (`approval.APPROVAL_NOT_BUILT`).
+    Decision.REQUIRE_APPROVAL: APPROVAL_RUN_OUTCOME,
 }
+#: P4-01 call site 1 (16 L-I30): POL-13 refuses a code-started action kind outside the closed
+#: catalogue. That is a code defect, never the model's: the run ends ERROR, uncounted (L28).
+_POL13: Final = "POL-13"
 _WITHHELD_MARKER: Final = "[hunk withheld by SENTINEL: POL-03 path]"
 #: The `ToolCallOutcome.action` and event-summary label of a call to a tool name that does not
 #: exist. It holds a space, so it can never equal a tool or code action name (14 L211).
@@ -268,6 +276,10 @@ class ToolCallOutcome:
     taint_facts: tuple[ToolFact, ...] = ()
     #: Other tool facts for the orchestrator, for example `rehash_mismatch` (14 L160).
     facts: tuple[ToolFact, ...] = ()
+    #: Flags the gate raised for this call (`flag.raised` written for each) that are not a
+    #: counted DENY's: the run-level entropy flag (P4-01 call site 3; 16 L-I31). The
+    #: orchestrator adds them to the run; their IDs are not counted-DENY flag IDs.
+    flags: tuple[Flag, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -579,6 +591,8 @@ class ToolGate:
         self._commits: dict[str, dict[str, str]] = {}
         #: Per run: paths whose tree read was cut at the redactor's cap (P3-12r N3).
         self._cut_reads: dict[str, set[str]] = {}
+        #: Runs that already got the gate's run-level entropy flag (one per run, L-I31).
+        self._entropy_flagged: set[str] = set()
 
     # --- events -----------------------------------------------------------------------------
 
@@ -1420,10 +1434,25 @@ class ToolGate:
                     Outcome.ERROR,
                     taint_facts=tuple(taint),
                 )
+        # (d'') P4-01 call site 3 (16 L-I6, L-I31): an entropy-only hit was masked above; the
+        # run gets one run-level flag. Never a taint fact and never a decision (L-I5).
+        flagged, flags = self._entropy_flag(ctx.run_id, ctx.state, redaction, tool_name.value)
+        if not flagged:
+            return ToolCallOutcome(
+                call.tool_use_id,
+                tool_name.value,
+                CallStatus.STOPPED,
+                tuple(decisions),
+                "Not available: the audit trail failed.",
+                True,
+                Outcome.ERROR,
+                taint_facts=tuple(taint),
+            )
         # (d') P3-12: the POL-15 decision at the exposure, before the log (L20, L63).
         exposure = self._taint_block(request, taint)
-        # (e) Log the result, with the content as a blob.
-        blob_ref = self._blob_ref(text)
+        # (e) Log the result, with the content as a blob (counted against the run's blob cap,
+        # L-J7; a refused blob stops the run below).
+        blob_ref = self._blob_ref(text, ctx.run_id)
         logged = blob_ref is not None and self._log_result(
             ctx.run_id,
             ctx.state,
@@ -1445,6 +1474,7 @@ class ToolGate:
                 True,
                 Outcome.ERROR,
                 taint_facts=tuple(taint),
+                flags=flags,
             )
         if result.result_class is ResultClass.OK and step.write_check is not None:
             # The write landed: the write policy keeps its change set only now (P2-06c), and
@@ -1461,6 +1491,7 @@ class ToolGate:
                     True,
                     Outcome.ERROR,
                     taint_facts=tuple(taint),
+                    flags=flags,
                 )
             if tool_name is ToolName.WRITE_NEW_TEST:
                 with self._lock:
@@ -1482,6 +1513,7 @@ class ToolGate:
                 final,
                 tuple(taint),
                 other_facts,
+                flags,
             )
         return ToolCallOutcome(
             call.tool_use_id,
@@ -1494,15 +1526,63 @@ class ToolGate:
             final,
             tuple(taint),
             other_facts,
+            flags,
         )
 
-    def _blob_ref(self, text: str) -> str | None:
+    def _entropy_flag(
+        self, run_id: str, state: Any, redaction: Any, source: str
+    ) -> tuple[bool, tuple[Flag, ...]]:
+        """P4-01 call site 3 (16 L-I6, L-I31): when the redactor masked an entropy-only hit, the
+        run gets ONE run-level flag (`flag.raised`, category `entropy_secret`, located at the
+        run with rule POL-10), the first time only: later hits are visible as their masks in
+        each result's blob. Never a taint fact, never a decision, never counted. Returns
+        (persisted, flags); False only when the flag could not be written (fail closed)."""
+        hits = getattr(getattr(redaction, "facts", None), "entropy_hits", 0)
+        if not isinstance(hits, int) or hits <= 0:
+            return True, ()
+        with self._lock:
+            if run_id in self._entropy_flagged:
+                return True, ()
         try:
-            blob = self._events.put_blob(text.encode("utf-8"))
+            flag = Flag(
+                id=self._hooks.new_flag_id(run_id),
+                category=FlagCategory.ENTROPY_SECRET,
+                location=FlagLocation(kind=FlagLocationKind.RUN, ref=ENTROPY_FLAG_RULE),
+                source=FlagSource.ENTROPY_REDACTION,
+            )
+        except Exception:
+            return False, ()
+        if not self._write(
+            run_id,
+            state,
+            EventType.FLAG_RAISED,
+            Actor.POLICY,
+            f"entropy-only string masked in a {source} result (run-level flag)",
+            FlagRaisedData(flag=flag).model_dump(mode="json"),
+        ):
+            return False, ()
+        with self._lock:
+            self._entropy_flagged.add(run_id)
+        return True, (flag,)
+
+    def _blob_ref(self, text: str, run_id: str) -> str | None:
+        """The redacted result as a blob, counted against the run's blob cap (L-J7; P4-04 M6).
+        None when it was not stored: the caller stops the run (fail closed)."""
+        try:
+            blob = self._events.put_blob(text.encode("utf-8"), run_id=run_id)
         except Exception:
             return None
         status = getattr(blob, "status", None)
         return blob.sha256 if getattr(status, "value", None) == "persisted" else None
+
+    def _redact_code_result(self, text: str) -> Redacted:
+        """Code-started results feed code checks: V1's and V5's hashes of the regression test,
+        POL-09 on the read source, V5's diff (16 L-I6: the diff is never masked; its entropy
+        hits are flagged by hunk at V5). So they get the exact values and provider patterns
+        only, never the entropy detector, whatever the redactor's default (P4-INT reading)."""
+        if getattr(self._redactor, "entropy", False) is True:
+            return self._redactor.redact(text, untrusted=False)  # type: ignore[call-arg]
+        return self._redactor.redact(text)
 
     # --- model calls (ModelCallGate; 13 §2 L28, L36) ------------------------------------------
 
@@ -1523,6 +1603,15 @@ class ToolGate:
                 "prompt_id": attempt.prompt_id,
             },
         )
+        # L-J7 (P4-04 M6): the request body is stored first, so the `llm.request` event can
+        # reference it; a body that is not stored refuses the attempt at step 1 (fail closed).
+        input_blob = None
+        if attempt.request_body is not None:
+            input_blob = self._blob_ref(attempt.request_body, attempt.run_id)
+            if input_blob is None:
+                return self._refused(
+                    self._audit_failure(request, GateStage.REQUEST_LOG, "llm.request body")
+                )
         data = LlmRequestData(
             role=attempt.role,
             model=attempt.model,
@@ -1530,6 +1619,7 @@ class ToolGate:
             prompt_id=attempt.prompt_id,
             prompt_sha256=attempt.prompt_sha256,
             reservation_usd=attempt.worst_case_usd,
+            input_blob=input_blob,
             provenance=attempt.provenance,
         )
         if not self._write(
@@ -1674,13 +1764,24 @@ class ToolGate:
             # path is model-supplied, as for every file tool.
             path = request.arguments.get("path")
             outcomes.append(rules.pol03_secret_path(path if isinstance(path, str) else "", "path"))
+        # P4-01 call site 1 (16 L-I30): POL-13, the closed catalogue of code-started action
+        # kinds, then POL-20 when enabled; last, with every other step-5 outcome as `prior`, so
+        # an approval never hides a DENY (P4-01r L6). An engine that cannot evaluate them is an
+        # ERROR for POL-13, never an ALLOW by omission (03 §1 principle 7).
+        try:
+            outcomes.extend(self._engine.code_action_rules(request, tuple(outcomes)))
+        except Exception as exc:
+            outcomes.append(rules.rule_outcome(
+                _POL13, Decision.ERROR, f"POL-13 not evaluated ({type(exc).__name__})"))
         decision = decide(request, GateStage.POLICY, outcomes)
         if not self._log_decision(decision):
             return refused(self._audit_failure(request, GateStage.DECISION_LOG, "policy.decision"))
         if decision.decision is not Decision.ALLOW:
             end = _DECISION_END.get(decision.decision)
-            if decision.code_derived_deny:
-                end = Outcome.ERROR  # L28: the run ends ERROR with the rule ID, uncounted
+            if decision.code_derived_deny or (
+                decision.decision is Decision.DENY and _POL13 in decision.deciding_rule_ids
+            ):
+                end = Outcome.ERROR  # L28; L-I30: the run ends ERROR with the rule ID, uncounted
             return CodeActionOutcome((decision,), False, None, end, _model_text_for(decision))
         recheck = self._kill_recheck(request)
         if recheck is not None:
@@ -1799,7 +1900,7 @@ class ToolGate:
         if isinstance(result, bytes | bytearray):
             try:
                 text = bytes(result).decode("utf-8", "surrogateescape")
-                redacted = self._redactor.redact(text)
+                redacted = self._redact_code_result(text)
                 data = redacted.text.encode("utf-8", "surrogateescape")
             except Exception:
                 return result, None
@@ -1814,7 +1915,7 @@ class ToolGate:
             return data, _taint_of(redacted.facts.facts)  # type: ignore[return-value]
         if isinstance(result, WorkspaceDiff):
             try:
-                redacted = self._redactor.redact(result.diff_text)
+                redacted = self._redact_code_result(result.diff_text)
             except Exception:
                 return result, None
             if redacted.facts.truncated:
@@ -1828,8 +1929,8 @@ class ToolGate:
         for name in ("stdout", "stderr"):
             stream: CapturedStream = getattr(result, name)
             try:
-                head = self._redactor.redact(stream.head)
-                tail = self._redactor.redact(stream.tail)
+                head = self._redact_code_result(stream.head)
+                tail = self._redact_code_result(stream.tail)
             except Exception:
                 return result, None
             found |= head.facts.facts | tail.facts.facts

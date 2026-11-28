@@ -116,17 +116,15 @@ def test_enabled_pol20_through_the_gate_the_action_does_not_run(tmp_path):
     assert world.tools[ToolName.REPO_READ].calls == []  # the action never runs (L-I8)
 
 
-@pytest.mark.xfail(strict=True, reason="call site for the lead: tools/gate.py maps "
-                   "REQUIRE_APPROVAL to approval.RUN_OUTCOME (ESCALATED, L-I8)")  # fmt: skip
 def test_enabled_pol20_ends_the_run_escalated(tmp_path):
+    """Call site 2, applied at P4-INT: REQUIRE_APPROVAL ends the run ESCALATED (L-I8)."""
     world = _gate_with(tmp_path, {"approval": ApprovalConfig(frozenset({"repo_read"}))})
     turn = world.gate.run_model_turn(ctx(), [ModelToolCall("repo_read", {"path": "roombook/x.py"})])
     assert turn.calls[0].end_run is Outcome.ESCALATED
 
 
-@pytest.mark.xfail(strict=True, reason="call site for the lead: tools/gate.py adds "
-                   "engine.code_action_rules(request) at step 5 of run_code_action (L-I30)")  # fmt: skip
 def test_the_gate_evaluates_pol13_on_code_actions(tmp_path):
+    """Call site 1, applied at P4-INT: step 5 of every code action lists POL-13 (L-I30)."""
     world = _gate_with(tmp_path, {})
     request = _code_request(CodeAction.WORKSPACE_DIFF).model_copy(
         update={"state": RunState.FIXING})
