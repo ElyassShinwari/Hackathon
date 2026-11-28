@@ -61,11 +61,17 @@ def test_stop_all_instances_scope(project, monkeypatch) -> None:
     assert spy.calls[0][2] is ContainerScope.ALL_INSTANCES
 
 
-def test_stop_rejects_a_run_argument(project, monkeypatch) -> None:
+def test_a_run_argument_is_a_run_stop_never_the_global_stop(project, monkeypatch) -> None:
+    """P4-INT E: `stop <run>` goes through `request_kill` (P4-02); the global stop is not
+    called (the per-run tests are in `test_cli_p4int.py`)."""
     spy = StopSpy()
     fake(monkeypatch, "stop_request", spy)
+    calls: list = []
+    fake(monkeypatch, "request_kill",
+         lambda *args, **kwargs: calls.append(args) or type("R", (), {"request_id": "r"})())
     result = runner.invoke(cli.app, ["stop", "01JDQ8Z5V3W6X7Y8Z9ABCDEFGH"])
-    assert result.exit_code == 2 and "P4-02" in result.output and spy.calls == []
+    assert result.exit_code == 0, result.output
+    assert spy.calls == [] and len(calls) == 1
 
 
 def test_stop_reason_is_capped_and_stripped(project, monkeypatch) -> None:
