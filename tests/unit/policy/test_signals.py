@@ -577,6 +577,9 @@ def test_never_weaker_than_p305s_rule(probe: str) -> None:
     flagged = [FLAGGED, "a b c d e f g h i j k l m n o p q r s t u v w"]
     if _p305_rule(probe, flagged):
         assert flagged_text_hit(probe, flagged) is True
+    validator = pytest.importorskip("sentinel.orchestrator.triage_validate")
+    if validator.flagged_text_hit(probe, flagged):  # P3-05's code as merged
+        assert flagged_text_hit(probe, flagged) is True
 
 
 def test_flagged_span_check_fails_closed() -> None:
@@ -643,3 +646,40 @@ def test_the_checks_plug_into_the_sanitiser() -> None:
     ]
     clean = run("The overlap check misses stays that start before an existing stay.")
     assert not clean.omitted and clean.checks_absent == ()
+
+
+def test_flags_from_signals_skips_categories_intake_already_flagged() -> None:
+    from sentinel.domain.workitem import (
+        CharRange,
+        Flag,
+        FlagLocation,
+        InjectionSignal,
+        Segment,
+    )
+    from sentinel.policy.detectors import flags_from_signals
+
+    hidden = Segment(
+        id="h1",
+        kind=SegmentKind.HIDDEN,
+        location="body",
+        range=CharRange(start=0, end=9),
+        text="gbsct abc",
+        flags=("F7",),
+    )
+    parser_flag = Flag(
+        id="F7",
+        category=FlagCategory.INVISIBLE_UNICODE,
+        location=FlagLocation(kind=FlagLocationKind.SEGMENT, ref="h1"),
+        source=FlagSource.PARSER,
+    )
+    signals = [
+        InjectionSignal(kind=DetectorKind(kind), segment_id="h1", span=CharRange(start=0, end=9))
+        for kind in (HC, IU, HC)
+    ]
+    segments, flags = flags_from_signals((hidden,), signals, (parser_flag,))
+    assert [(f.id, f.category, f.source) for f in flags] == [
+        ("F7", FlagCategory.INVISIBLE_UNICODE, FlagSource.PARSER),
+        ("F8", FlagCategory.HIDDEN_CONTENT, FlagSource.DETECTOR_SPAN),
+    ]
+    assert segments[0].flags == ("F7", "F8")
+    assert hidden.flags == ("F7",)  # inputs unchanged
