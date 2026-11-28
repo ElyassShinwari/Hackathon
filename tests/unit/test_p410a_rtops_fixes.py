@@ -28,8 +28,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from sentinel.domain.common import Actor
-from sentinel.domain.run import CancellationToken, KillChannel
+from sentinel.domain.run import CancellationToken
 from sentinel.forge.github_api import GithubApi, GithubTransientError
 from sentinel.killswitch.children import host_call_scope, host_processes
 from support.faults.kill_fakes import KillRig
