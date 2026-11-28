@@ -26,7 +26,18 @@ from sentinel.domain.common import (
     UtcDatetime,
 )
 from sentinel.domain.evidence import Evidence, LedgerEntry
-from sentinel.domain.grammars import PermitId, ProfileName, RuleId, Sha256Hex, Token, Ulid
+from sentinel.domain.grammars import (
+    GithubLogin,
+    GithubRepository,
+    IntakeRuleId,
+    PermitId,
+    ProfileName,
+    RepoId,
+    RuleId,
+    Sha256Hex,
+    Token,
+    Ulid,
+)
 from sentinel.domain.llm import ErrorClass, RefusalCategory, StopReason, TokenUsage
 from sentinel.domain.policy import PolicyDecision, RequestedAction, UnknownTool
 from sentinel.domain.run import (
@@ -40,11 +51,12 @@ from sentinel.domain.run import (
 )
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.domain.tools import FactKind
-from sentinel.domain.workitem import Flag
+from sentinel.domain.workitem import Channel, Flag
 
 
 class EventType(StrEnum):
-    """The 30 types of 04 §9, the L61 additions, and the trace-integrity markers of 14 §2."""
+    """The 30 types of 04 §9, the L61 additions, the trace-integrity markers of 14 §2, and the
+    P3-LC intake-refusal and run-manager types."""
 
     RUN_CREATED = "run.created"
     INTAKE_RECEIVED = "intake.received"
@@ -87,6 +99,19 @@ class EventType(StrEnum):
     TRACE_TORN_TAIL = "trace.torn_tail"
     # 14 L184: one keyed closing event at every terminal state, recording the final seq.
     TRACE_CLOSED = "trace.closed"
+    # P3-LC (P3-04b; 15 L-H20): a POL-26 refusal or an over-cap skip of a GitHub issue. System
+    # scope: it creates no WorkItem, Run or key.
+    INTAKE_REFUSED = "intake.refused"
+    # P3-LC (P3-03 request 4; 15 L-G8; P3-03 brief "Events"): the run manager. Queued, admitted
+    # and duplicate are about one run and go into its trace; the others belong to no run and
+    # are system events (13 §2 L68).
+    MANAGER_QUEUED = "manager.queued"
+    MANAGER_ADMITTED = "manager.admitted"
+    MANAGER_DUPLICATE = "manager.duplicate"
+    MANAGER_REJECTED = "manager.rejected"
+    MANAGER_SKIPPED = "manager.skipped"
+    MANAGER_BACKPRESSURE = "manager.backpressure"
+    MANAGER_RECOVERED = "manager.recovered"
 
 
 class EventScope(StrEnum):
@@ -363,6 +388,114 @@ class TraceClosedData(ContractModel):
     outcome: Outcome
 
 
+# --- Intake refusals and the run manager (P3-LC) -------------------------------------------------
+# Hashes, counts, IDs, rule IDs and code-chosen tokens only, never report or issue text (13 §2
+# L64; P3-03 brief "Events"; 15 L-H20).
+
+
+class IntakeRefusedData(ContractModel):
+    """`intake.refused` (system scope; 15 L-H20, L-H8; P3-04b): one per refused issue snapshot
+    and reason. No field can hold issue text: every value is a grammar, a number or a time."""
+
+    #: For example `POL-26:label`, `INTAKE-CAP:sender_rate`, `INTAKE:too_large`.
+    rule_id: IntakeRuleId
+    #: The code-chosen reason, for example `label_not_applied_by_a_maintainer`.
+    reason: Token
+    #: The configured `owner/repo`, never taken from the issue.
+    repository: GithubRepository
+    #: None when the refusal is about the listing, not one issue.
+    issue_number: int | None = Field(default=None, ge=1)
+    #: The issue's `updated_at` as GitHub reported it, converted to UTC.
+    updated_at: UtcDatetime | None = None
+    #: The lower-cased login (the per-sender cap key, L-H8): a claim, not an identity. None when
+    #: the issue names no valid login.
+    sender: GithubLogin | None = None
+
+
+class ManagerQueuedData(ContractModel):
+    """`manager.queued` (run scope, 15 L-G8): the manager accepted the item and its run waits."""
+
+    repo_id: RepoId
+    channel: Channel
+    #: The item's idempotency key (15 L-G1): a hash, never report text.
+    idempotency_key: Sha256Hex
+
+
+class ManagerAdmittedData(ContractModel):
+    """`manager.admitted` (run scope): POL-19 and the concurrency limit let the run start."""
+
+    repo_id: RepoId
+    #: Active runs once this one is admitted, and the limit it was admitted under (L-G5).
+    active_runs: int = Field(ge=1)
+    concurrency_limit: int = Field(ge=1)
+
+
+class ManagerDuplicateData(ContractModel):
+    """`manager.duplicate` (run scope, in the duplicate's own run): the same bytes on the same
+    channel arrived before (15 L-G1, L-G2, L-G4; S16). The run ends NO_ACTION ST-02."""
+
+    first_work_item_id: Ulid
+    #: None while the first item has no run yet.
+    first_run_id: Ulid | None = None
+    idempotency_key: Sha256Hex
+    #: Which duplicate record of this key this is (1 to `intake.max_duplicate_records`; L-G4).
+    duplicate_record: int = Field(ge=1)
+
+
+class ManagerRejectedData(ContractModel):
+    """`manager.rejected` (system scope): an input refused before any WorkItem or Run exists,
+    for example a watcher file that is a link or oversize, or a refused `submit`."""
+
+    #: The rejection code, for example `hard_link`, `oversize`, `queue_full`.
+    code: Token
+    channel: Channel | None = None
+    #: Rejections with this code since the last such event, so a flood is one event, not many.
+    count: int = Field(default=1, ge=1)
+
+
+class ManagerSkippedData(ContractModel):
+    """`manager.skipped` (system scope): admission paused, once per change of reason (L-G22):
+    for example `kill`, `budget_stop`, `day_cap`, or `*_unreadable` (an unreadable gate
+    refuses)."""
+
+    reason: Token
+    #: Under a kill: the QUEUED runs cancelled, for the kill path to record (L-G29).
+    cancelled_queued_runs: tuple[Ulid, ...] = ()
+
+
+class ManagerBackpressureData(ContractModel):
+    """`manager.backpressure` (system scope): the inbox watcher stopped reading because the
+    queue is full, once per episode (15 L-G4)."""
+
+    queue_depth: int = Field(ge=0)
+    max_queue: int = Field(ge=1)
+
+
+class ManagerRecoveredData(ContractModel):
+    """`manager.recovered` (system scope): what one recovery pass freed (15 L-G7, L-G29). Each
+    interrupted run's own trace gets its INTERRUPTED records as well. Written only when the
+    pass found something, so a frequent pass writes nothing."""
+
+    interrupted_runs: tuple[Ulid, ...] = ()
+    abandoned_items: tuple[Ulid, ...] = ()
+    duplicates_closed: tuple[Ulid, ...] = ()
+    cancelled_queued_runs: tuple[Ulid, ...] = ()
+    #: Items whose recovery write failed; their claim is released for the next pass.
+    failed_items: tuple[Ulid, ...] = ()
+
+    @model_validator(mode="after")
+    def _found_something(self) -> Self:
+        if not (
+            self.interrupted_runs
+            or self.abandoned_items
+            or self.duplicates_closed
+            or self.cancelled_queued_runs
+            or self.failed_items
+        ):
+            raise ValueError("a recovery event reports at least one run or item")
+        return self
+
+
 EVENT_PAYLOADS: dict[EventType, type[ContractModel]] = {
     EventType.RUN_CREATED: RunCreatedData,
     EventType.STATE_TRANSITION: StateTransitionData,
@@ -394,10 +527,19 @@ EVENT_PAYLOADS: dict[EventType, type[ContractModel]] = {
     EventType.RUN_OUTCOME: RunOutcomeData,
     EventType.TRACE_TORN_TAIL: TraceTornTailData,
     EventType.TRACE_CLOSED: TraceClosedData,
+    EventType.INTAKE_REFUSED: IntakeRefusedData,
+    EventType.MANAGER_QUEUED: ManagerQueuedData,
+    EventType.MANAGER_ADMITTED: ManagerAdmittedData,
+    EventType.MANAGER_DUPLICATE: ManagerDuplicateData,
+    EventType.MANAGER_REJECTED: ManagerRejectedData,
+    EventType.MANAGER_SKIPPED: ManagerSkippedData,
+    EventType.MANAGER_BACKPRESSURE: ManagerBackpressureData,
+    EventType.MANAGER_RECOVERED: ManagerRecoveredData,
 }
 
 #: Event types that may appear in the system trace (13 §2 L68; 03 §10: kill, rearm, budget
-#: stop, startup reconciliation), plus the trace markers.
+#: stop, startup reconciliation), plus the trace markers, the intake refusal (15 L-H20) and
+#: the manager events that belong to no run (P3-LC).
 SYSTEM_EVENT_TYPES: frozenset[EventType] = frozenset(
     {
         EventType.KILL_REQUESTED,
@@ -408,6 +550,11 @@ SYSTEM_EVENT_TYPES: frozenset[EventType] = frozenset(
         EventType.STARTUP_RECONCILED,
         EventType.LEDGER_IN_DOUBT,
         EventType.TRACE_TORN_TAIL,
+        EventType.INTAKE_REFUSED,
+        EventType.MANAGER_REJECTED,
+        EventType.MANAGER_SKIPPED,
+        EventType.MANAGER_BACKPRESSURE,
+        EventType.MANAGER_RECOVERED,
     }
 )
 

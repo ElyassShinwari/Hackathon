@@ -53,6 +53,10 @@ class CodeAction(StrEnum):
     READ_FILE_AT_TREE = "read_file_at_tree"
     #: Every model call: the gate's kill and budget steps, not POL-01 (13 §2 L28, L36).
     LLM_CALL = "llm.call"
+    #: P3-LC (P3-03 request 4): the run manager's admission of a QUEUED run (04 POL-19), so a
+    #: wait is a real `policy.decision` QUEUE with rule POL-19 (L27, L62, L63; 15 L-G8). A
+    #: decision in the manager, not an effect of a forge or sandbox: no permit.
+    ADMIT = "admit"
 
 
 #: Any action the gate evaluates.
@@ -64,7 +68,8 @@ _V = CodeAction
 #: their own per-state allowlist, L28). Anything else is a POL-01 DENY of a code-started action,
 #: which is a bug and ends the run ERROR (L28). Sources: 03 §4 guards and §6; 13 §2 L53, L66.
 CODE_ACTIONS_BY_STATE: dict[RunState, frozenset[CodeAction]] = {
-    RunState.QUEUED: frozenset(),
+    # Admission (POL-19) is the one code action of a QUEUED run (P3-LC; 15 L-G8).
+    RunState.QUEUED: frozenset({_V.ADMIT}),
     RunState.TRIAGING: frozenset({_V.LLM_CALL}),
     # The worktree, the V1 evidence tree (base + test file) and V1's re-run on it (L66). V1 also
     # reads files at the base tree to check that every symbol the test uses exists there (02 §6;
@@ -106,8 +111,8 @@ CODE_ACTIONS_BY_STATE: dict[RunState, frozenset[CodeAction]] = {
 WRITE_ACTIONS: frozenset[ToolName] = frozenset({ToolName.WRITE_NEW_TEST, ToolName.EDIT_SOURCE})
 
 #: Actions that need a gate-issued single-use permit (13 §2 L18): the state-changing tools and
-#: every sandbox and forge action. Workspace reads and model calls need none (L53).
+#: every sandbox and forge action. Workspace reads, model calls and admission need none (L53).
 PERMIT_ACTIONS: frozenset[GatedAction] = frozenset(
     {ToolName.WRITE_NEW_TEST, ToolName.EDIT_SOURCE, ToolName.RUN_TESTS}
-    | (set(CodeAction) - {_V.WORKSPACE_DIFF, _V.READ_FILE_AT_TREE, _V.LLM_CALL})
+    | (set(CodeAction) - {_V.WORKSPACE_DIFF, _V.READ_FILE_AT_TREE, _V.LLM_CALL, _V.ADMIT})
 )
