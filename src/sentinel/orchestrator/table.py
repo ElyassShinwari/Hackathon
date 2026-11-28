@@ -63,6 +63,9 @@ class RunSlot:
     #: claim, which the D14 (a) re-check at PROPOSING reads (P3-12r M1). Empty means none was
     #: recorded, which the re-check refuses (POL-14 ERROR).
     claim_segments: tuple[str, ...] = ()
+    #: Links code built for this run's outbound text (the trace link, the PR reference): the
+    #: only URLs POL-25 lets through (L-G15; P3-14).
+    code_links: set[str] = field(default_factory=set)
 
 
 class EvidenceSource(Protocol):
@@ -173,6 +176,16 @@ class RunTable:
     def set_claim_segments(self, run_id: str, claim: tuple[str, ...]) -> None:
         with self._lock:
             self._slots[run_id].claim_segments = tuple(claim)
+
+    def add_code_link(self, run_id: str, link: str) -> None:
+        with self._lock:
+            self._slots[run_id].code_links.add(link)
+
+    def code_links(self, run_id: str) -> frozenset[str]:
+        """RunHooks (P3-14): the links code recorded for this run; the gate's POL-25 step reads
+        them. None recorded means every URL is refused."""
+        with self._lock:
+            return frozenset(self._slots[run_id].code_links)
 
     # --- RunHooks (P2-06a) -----------------------------------------------------------------
 

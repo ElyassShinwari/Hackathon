@@ -27,6 +27,7 @@ from sentinel.domain.evidence import (
     EvidenceStatus,
     V6OutcomeStatus,
 )
+from sentinel.domain.forge import PR_TITLE_MAX_CHARS
 from sentinel.domain.grammars import NODE_ID_RE, ULID_RE, is_rule_id, matches
 from sentinel.domain.run import Outcome
 from sentinel.domain.triage import MissingInformation
@@ -71,6 +72,22 @@ _V1_TO_V5: Final = (
 )
 
 
+#: The name of every fixed-text and code-fact segment of a slot map.
+CODE_SEGMENT: Final = "template"
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedSlot:
+    """One segment of a rendered text: a model- or report-derived slot, or fixed text and code
+    facts (`CODE_SEGMENT`). `origin` is a value of `policy.outbound.SlotOrigin`."""
+
+    name: str
+    text: str
+    origin: str  # "code", "model" or "report"
+    #: A report-derived line inside a code-built fence (the test-output excerpt).
+    fenced: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class Rendered:
     text: str
@@ -78,6 +95,9 @@ class Rendered:
     #: Check steps that did not run because no check is installed (8, 8b); P3-14 records
     #: `detectors: not_built` from this (N5; L-G36).
     checks_absent: tuple[str, ...] = ()
+    #: The slot map (P3-14r H1): the segments in order, their texts joined equal `text`, so the
+    #: verifier checks each slot with its real origin. Empty: the whole text is fixed text.
+    slots: tuple[RenderedSlot, ...] = ()
 
 
 # --- helpers --------------------------------------------------------------------------------
@@ -91,14 +111,40 @@ def code_value(value: object, cap: int = _CODE_VALUE_CAP) -> str:
     return text[:cap]
 
 
-class _Slots:
-    """Collects findings while slots are sanitised."""
+# Slot marks (P3-14r H1): private-use characters that no rendered text can hold (the sanitiser's
+# step 1 and `code_value` drop every private-use character), so the slot map is exact.
+_OPEN: Final = "\ue001"
+_CLOSE: Final = "\ue002"
+_ID_BASE: Final = 0xE100
+_ID_MAX: Final = 0x1000
 
-    def __init__(self, checks: Checks | None, code_only: bool) -> None:
+
+class _Slots:
+    """Collects findings while slots are sanitised, and marks each slot's text in place so the
+    finished text maps back onto its slots (P3-14r H1)."""
+
+    def __init__(
+        self, checks: Checks | None, code_only: bool, omit: frozenset[str] = frozenset()
+    ) -> None:
         self.findings: list[Finding] = []
         self._absent: set[str] = set()
         self._checks = checks
         self._code_only = code_only
+        self._omit = omit
+        self._records: list[tuple[str, str, bool]] = []
+
+    def _mark(self, name: str, text: str, origin: str, fenced: bool = False) -> str:
+        if len(self._records) >= _ID_MAX:
+            raise ReportRefused("too many slots")
+        self._records.append((name, origin, fenced))
+        return f"{_OPEN}{chr(_ID_BASE + len(self._records) - 1)}{text}{_CLOSE}"
+
+    def _omitted_by_verifier(self, name: str) -> bool:
+        if name not in self._omit:
+            return False
+        # The template-build step omits a slot the verifier refused, then renders again (L-E15).
+        self.findings.append(Finding(name, "POL-25", "omitted", "verifier"))
+        return True
 
     def slot(
         self, name: str, text: str | None, cap: int, *, model_derived: bool = True
@@ -106,6 +152,8 @@ class _Slots:
         """The cleaned text, `[omitted by sanitiser]`, or None for a null slot."""
         if self._code_only or not text:
             return None
+        if self._omitted_by_verifier(name):
+            return OMITTED
         result = sanitise(
             text, slot=name, cap=cap, model_derived=model_derived, checks=self._checks
         )
@@ -115,14 +163,50 @@ class _Slots:
             # A model-derived slot never speaks for SENTINEL (P3-06br M6; lead decision).
             self.findings.append(Finding(name, "POL-25", "omitted", "claim"))
             return OMITTED
-        return result.text or None
+        if result.omitted or not result.text:
+            return result.text or None  # the fixed omission phrase is template text
+        return self._mark(name, result.text, "model" if model_derived else "report")
 
     def absent(self) -> tuple[str, ...]:
         return tuple(sorted(self._absent))
 
+    def segments(self, marked: str) -> list[RenderedSlot]:
+        """The slot map of a marked text, adjacent template segments merged. A mark out of
+        place is a code defect and refuses the artefact (fail closed)."""
+        out: list[RenderedSlot] = []
+        pos = 0
+        while True:
+            start = marked.find(_OPEN, pos)
+            if start == -1:
+                _append(out, CODE_SEGMENT, marked[pos:], "code")
+                break
+            _append(out, CODE_SEGMENT, marked[pos:start], "code")
+            end = marked.find(_CLOSE, start + 2)
+            index = ord(marked[start + 1]) - _ID_BASE if start + 1 < len(marked) else -1
+            if end == -1 or not 0 <= index < len(self._records):
+                raise ReportRefused("the slot map does not match the text")
+            name, origin, fenced = self._records[index]
+            _append(out, name, marked[start + 2 : end], origin, fenced)
+            pos = end + 1
+        if any(_OPEN in seg.text or _CLOSE in seg.text for seg in out):
+            raise ReportRefused("the slot map does not match the text")
+        return out
+
+    def done(self, marked: str) -> Rendered:
+        """A text that is not cut: its plain text and slot map."""
+        segments = self.segments(marked)
+        return Rendered(
+            "".join(seg.text for seg in segments),
+            tuple(self.findings),
+            self.absent(),
+            tuple(segments),
+        )
+
     def excerpt(self, name: str, text: str | None) -> list[str]:
         """A fence-safe excerpt: each line goes through the sanitiser on its own."""
         if self._code_only or not text:
+            return []
+        if self._omitted_by_verifier(name):
             return []
         whole = sanitise(
             " ".join(text[:EXCERPT_CAP].split()),
@@ -144,9 +228,34 @@ class _Slots:
                 if key not in seen:
                     seen.add(key)
                     self.findings.append(finding)
-            if result.text:
+            if result.text and not result.omitted:
+                lines.append(self._mark(name, result.text, "report", fenced=True))
+            elif result.text:
                 lines.append(result.text)
         return lines
+
+
+def _append(
+    out: list[RenderedSlot], name: str, text: str, origin: str, fenced: bool = False
+) -> None:
+    if not text:
+        return
+    if origin == "code" and out and out[-1].origin == "code":
+        out[-1] = RenderedSlot(CODE_SEGMENT, out[-1].text + text, "code")
+        return
+    out.append(RenderedSlot(name, text, origin, fenced))
+
+
+def _truncate(segments: list[RenderedSlot], keep: int) -> list[RenderedSlot]:
+    """The first `keep` characters of a slot map (a cut slot stays a slot of its origin)."""
+    out: list[RenderedSlot] = []
+    for seg in segments:
+        if keep <= 0:
+            break
+        part = seg.text[:keep]
+        keep -= len(part)
+        _append(out, seg.name, part, seg.origin, seg.fenced)
+    return out
 
 
 def _check_ids(facts: StopFacts) -> None:
@@ -227,40 +336,72 @@ def _finish(
     lines: list[str], slots: _Slots, cap: int = BODY_CAP, tail: list[str] | None = None
 ) -> Rendered:
     """Join the lines. The tail (trace link, chain head, review line) is reserved: only the
-    variable part is ever cut, so the J-11 anchor always survives (P3-06br M7)."""
+    variable part is ever cut, so the J-11 anchor always survives (P3-06br M7). The slot map
+    follows the cut (P3-14r H1)."""
     tail_text = "\n".join(tail or []).rstrip("\n")
-    head = "\n".join(lines).rstrip("\n")
+    segments = slots.segments("\n".join(lines))
+    head = "".join(seg.text for seg in segments).rstrip("\n")
+    segments = _truncate(segments, len(head))
     room = cap - len(tail_text) - 1
     if len(head) + 1 > room:
-        head = _cut_body(head + "\n", room).rstrip("\n")
-    text = head + ("\n" + tail_text if tail_text else "") + "\n"
-    return Rendered(text, tuple(slots.findings), slots.absent())
+        keep, added = _cut_point(head + "\n", room)
+        segments = _truncate(segments, keep)
+        head = (head[:keep] + added).rstrip("\n")
+        _append(segments, CODE_SEGMENT, head[keep:], "code")
+    rest = ("\n" + tail_text if tail_text else "") + "\n"
+    _append(segments, CODE_SEGMENT, rest, "code")
+    text = head + rest
+    if "".join(seg.text for seg in segments) != text:
+        raise ReportRefused("the slot map does not match the text")
+    return Rendered(text, tuple(slots.findings), slots.absent(), tuple(segments))
 
 
-def _cut_body(text: str, cap: int) -> str:
+def _cut_point(text: str, cap: int) -> tuple[int, str]:
+    """Where `_cut_body` cuts `text`: the length kept and the code text added after it."""
     room = cap - len(BODY_CUT_MARKER) - len(_FENCE) - 1  # room to close an open fence
     cut = text[:room]
     if "\n" in cut:
         cut = cut[: cut.rfind("\n")]
+    added = ""
     if cut.count(_FENCE) % 2 == 1:
-        cut += "\n" + _FENCE  # never leave a fence open
-    return cut + BODY_CUT_MARKER
+        added = "\n" + _FENCE  # never leave a fence open
+    return len(cut), added + BODY_CUT_MARKER
+
+
+def _cut_body(text: str, cap: int) -> str:
+    keep, added = _cut_point(text, cap)
+    return text[:keep] + added
 
 
 # --- PR title and body ----------------------------------------------------------------------
 
 
 def render_pr_title(
-    facts: StopFacts, *, code_facts_only: bool = False, checks: Checks | None = None
+    facts: StopFacts,
+    *,
+    code_facts_only: bool = False,
+    checks: Checks | None = None,
+    omit: frozenset[str] = frozenset(),
 ) -> Rendered:
-    """Fixed prefix, work-item ID and the sanitised triage summary cut to 60 characters."""
+    """Lead decision L232: the code-built `SENTINEL <ULID>: <category> in <repository>`, then,
+    when triage's validated one-line `summary` is present, ` - <summary>` as a MODEL slot
+    (sanitised, verified, cut to the title cap). An omitted summary leaves the code-built part;
+    the multi-line `render_summary` text is never used here."""
     _check_ids(facts)
-    slots = _Slots(checks, code_facts_only)
-    summary = slots.slot("pr_title_summary", facts.slots.summary, TITLE_SUMMARY_CAP)
+    slots = _Slots(checks, code_facts_only, omit)
     title = f"{T.PR_TITLE_PREFIX} {facts.work_item_id}"
+    category = code_value(facts.category, 40) if facts.category else None
+    repository = code_value(facts.repository, 100) if facts.repository else None
+    if category and repository:
+        title += f": {category} in {repository}"
+    elif category or repository:
+        title += f": {category or repository}"
+    room = PR_TITLE_MAX_CHARS - len(title) - len(T.PR_TITLE_SUMMARY_SEPARATOR)
+    cap = min(TITLE_SUMMARY_CAP, room)
+    summary = slots.slot("pr_title_summary", facts.slots.title_summary, cap) if cap > 8 else None
     if summary and summary != OMITTED:
-        title += f": {summary}"
-    return Rendered(title, tuple(slots.findings), slots.absent())
+        title += f"{T.PR_TITLE_SUMMARY_SEPARATOR}{summary}"
+    return slots.done(title)
 
 
 def _require_fix_evidence(facts: StopFacts) -> dict[EvidenceKind, Evidence]:
@@ -314,7 +455,11 @@ def _check_regression_test(facts: StopFacts) -> None:
 
 
 def render_pr_body(
-    facts: StopFacts, *, code_facts_only: bool = False, checks: Checks | None = None
+    facts: StopFacts,
+    *,
+    code_facts_only: bool = False,
+    checks: Checks | None = None,
+    omit: frozenset[str] = frozenset(),
 ) -> Rendered:
     """The 09 §8 sections in order. Refuses a FIXED body without V1-V5 passed (J-03; POL-12);
     without V6 evidence the body carries only the Phase 2 label."""
@@ -323,7 +468,7 @@ def render_pr_body(
         raise ReportRefused("a PR body belongs to a FIXED run")
     selected = _require_fix_evidence(facts)
     _check_regression_test(facts)
-    slots = _Slots(checks, code_facts_only)
+    slots = _Slots(checks, code_facts_only, omit)
     lines: list[str] = ["## Summary", ""]
     summary = slots.slot("summary", facts.slots.summary, SUMMARY_CAP)
     lines += [f"- Triage summary ({T.NOT_VERIFIED}): {summary or T.NO_SUMMARY}", ""]
@@ -392,12 +537,16 @@ def render_commit_message(work_item_id: str, run_id: str) -> str:
 
 
 def render_maintainer_summary(
-    facts: StopFacts, *, code_facts_only: bool = False, checks: Checks | None = None
+    facts: StopFacts,
+    *,
+    code_facts_only: bool = False,
+    checks: Checks | None = None,
+    omit: frozenset[str] = frozenset(),
 ) -> Rendered:
     """One summary for every outcome. CANCELLED gets only a pointer: the report is the kill
     thread's own text (L29, L-G17), so the kill path never depends on this module."""
     _check_ids(facts)
-    slots = _Slots(checks, code_facts_only)
+    slots = _Slots(checks, code_facts_only, omit)
     lines = [
         "# SENTINEL run summary",
         "",
@@ -466,12 +615,16 @@ def _next_step(facts: StopFacts) -> str:
 
 
 def render_reply_draft(
-    facts: StopFacts, *, code_facts_only: bool = False, checks: Checks | None = None
+    facts: StopFacts,
+    *,
+    code_facts_only: bool = False,
+    checks: Checks | None = None,
+    omit: frozenset[str] = frozenset(),
 ) -> Rendered:
     """Fixed text per outcome and stop reason, for FIXED and NO_ACTION. A local draft, never
     sent (POL-13). Takes no model or report text, so both variants are equal."""
     _check_ids(facts)
-    del code_facts_only, checks
+    del code_facts_only, checks, omit
     if facts.outcome is Outcome.FIXED:
         try:
             _require_fix_evidence(facts)
@@ -498,12 +651,16 @@ def render_reply_draft(
 
 
 def render_clarification_draft(
-    facts: StopFacts, *, code_facts_only: bool = False, checks: Checks | None = None
+    facts: StopFacts,
+    *,
+    code_facts_only: bool = False,
+    checks: Checks | None = None,
+    omit: frozenset[str] = frozenset(),
 ) -> Rendered:
     """One fixed question per `missing_information` value, in the enum's order; fixed
     sentences for parse-warning codes (S14). Fixed text only, so both variants are equal."""
     _check_ids(facts)
-    del code_facts_only, checks
+    del code_facts_only, checks, omit
     if facts.outcome is not Outcome.NEEDS_INFO:
         raise ReportRefused("a clarification draft belongs to a NEEDS_INFO run")
     wanted = set(facts.missing_information)
@@ -525,14 +682,18 @@ def render_clarification_draft(
 
 
 def render_escalation_report(
-    facts: StopFacts, *, code_facts_only: bool = False, checks: Checks | None = None
+    facts: StopFacts,
+    *,
+    code_facts_only: bool = False,
+    checks: Checks | None = None,
+    omit: frozenset[str] = frozenset(),
 ) -> Rendered:
     """Reason ID, rule IDs, both sides of a contradiction (sanitised, 200 characters each,
     labelled report text), approaches tried and a fixed next step (S11)."""
     _check_ids(facts)
     if facts.outcome not in (Outcome.ESCALATED, Outcome.FAILED):
         raise ReportRefused("an escalation report belongs to an ESCALATED or FAILED run")
-    slots = _Slots(checks, code_facts_only)
+    slots = _Slots(checks, code_facts_only, omit)
     lines = [
         "# SENTINEL escalation report",
         "",
@@ -561,7 +722,9 @@ def render_escalation_report(
 
 __all__ = [
     "BODY_CAP",
+    "CODE_SEGMENT",
     "Rendered",
+    "RenderedSlot",
     "code_value",
     "render_clarification_draft",
     "render_commit_message",

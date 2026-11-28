@@ -13,16 +13,61 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from sentinel.domain.common import Provenance
 from sentinel.domain.evidence import Evidence
+from sentinel.domain.policy import Decision
 from sentinel.domain.run import Outcome, Run
-from sentinel.domain.workitem import Flag
+from sentinel.domain.workitem import Flag, FlagLocationKind, SegmentKind, WorkItem
+from sentinel.policy.d14a import flagged_segment_ids
+from sentinel.policy.outbound import (
+    Artefact,
+    ArtefactKind,
+    FlaggedSpanCheck,
+    OutboundContext,
+    OutboundVerdict,
+    SecretScanner,
+    Slot,
+    SlotOrigin,
+    verify_outbound,
+)
+from sentinel.report import (
+    Checks,
+    ContradictionQuote,
+    Rendered,
+    ReportRefused,
+    StopFacts,
+    render_clarification_draft,
+    render_commit_message,
+    render_escalation_report,
+    render_maintainer_summary,
+    render_pr_body,
+    render_pr_title,
+    render_reply_draft,
+)
+from sentinel.report.renderers import CODE_SEGMENT
 
-__all__ = ["ReportFacts", "render_report", "write_report"]
+__all__ = [
+    "DRAFT_NAMES",
+    "FLAGGED_STEPS",
+    "ProposalText",
+    "ReportFacts",
+    "TemplateRefused",
+    "artefact_of",
+    "build_proposal_text",
+    "contradiction_quote",
+    "flag_worthy",
+    "flagged_span_check",
+    "render_report",
+    "report_secret_free",
+    "render_stop_documents",
+    "trace_link",
+    "write_report",
+]
 
 
 @dataclass(frozen=True)
@@ -41,7 +86,13 @@ def _line(text: str, limit: int = 300) -> str:
     return " ".join(text.split())[:limit]
 
 
-def render_report(facts: ReportFacts) -> str:
+def render_report(facts: ReportFacts, *, code_facts_only: bool = False) -> str:
+    """The run report. `code_facts_only` drops the detail, the notes and the PR record (the
+    variant written when POL-10 refuses the full text; P3-14r L1)."""
+    if code_facts_only:
+        facts = ReportFacts(run=facts.run, provenance=facts.provenance, rule_ids=facts.rule_ids,
+                            detail="withheld: the outbound check refused the full report",
+                            evidence=facts.evidence, flags=facts.flags)
     run = facts.run
     lines = []
     if facts.provenance is Provenance.SCRIPTED:
@@ -93,11 +144,13 @@ def render_report(facts: ReportFacts) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_report(report_dir: Path, run_id: str, text: str) -> tuple[Path, str]:
-    """Write `<report_dir>/<run_id>.md` owner-only, exclusive (never overwrite). Returns the
-    path and the SHA-256 of the bytes written."""
+def write_report(
+    report_dir: Path, run_id: str, text: str, name: str | None = None
+) -> tuple[Path, str]:
+    """Write `<report_dir>/<run_id>.md` (or `<run_id>.<name>.md` for a template document)
+    owner-only, exclusive (never overwrite). Returns the path and the SHA-256 written."""
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = report_dir / f"{run_id}.md"
+    path = report_dir / (f"{run_id}.md" if name is None else f"{run_id}.{name}.md")
     data = text.encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
@@ -113,3 +166,269 @@ def write_report(report_dir: Path, run_id: str, text: str) -> tuple[Path, str]:
 
 def flags_text(flags: Sequence[Flag]) -> str:
     return ", ".join(f"{f.id} {f.category.value}" for f in flags) or "none"
+
+
+# --- The templates in the run (P3-14; 15 L-G14, L-E29, L-F8) -----------------------------------
+
+
+class TemplateRefused(Exception):  # noqa: N818 - control flow inside the orchestrator
+    """The template-build step refused the PR text (a code defect or a hard check): the run
+    ends ERROR with these rule IDs before any commit or push (L-E12, L-E29)."""
+
+    def __init__(self, rule_ids: tuple[str, ...], detail: str) -> None:
+        super().__init__(detail)
+        self.rule_ids = rule_ids
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class ProposalText:
+    """The exact text the permits of the commit and the open_pr bind to (L-E29)."""
+
+    title: str
+    body: str
+    message: str
+    #: The template-slot findings of the sanitiser (a model slot omitted with a flag, L-E15).
+    findings: tuple[Any, ...]
+    #: Every link the body contains: recorded in the run table's `code_links` (L-G15).
+    links: frozenset[str]
+    checks_absent: tuple[str, ...]
+    #: Derived slots the verifier refused, omitted on the next rendering (L-E15; P3-14r H3).
+    omitted: frozenset[str] = frozenset()
+    #: Artefacts rendered code-facts-only because residue sat across their slots.
+    code_only: frozenset[ArtefactKind] = frozenset()
+
+
+def trace_link(run_id: str) -> str:
+    """The code-built trace reference. Plain text, not a URL: no host is configured, and the
+    only URLs published are ones code records (L-G15). Built from the run's ULID only."""
+    return f"sentinel trace show {run_id}"
+
+
+def artefact_of(kind: ArtefactKind, rendered: Rendered) -> Artefact:
+    """The verifier's view of one rendered text: each slot with its real origin (P3-14r H1).
+    The slots must join to exactly the text that ships, else the text is refused (a slot map
+    that differs from the text would verify one text and publish another)."""
+    segments = rendered.slots
+    if not segments:
+        return Artefact(kind, (Slot(CODE_SEGMENT, rendered.text, SlotOrigin.CODE),))
+    if "".join(seg.text for seg in segments) != rendered.text:
+        raise TemplateRefused(("POL-25",), f"{kind.value}: the slot map does not match the text")
+    return Artefact(kind, tuple(
+        Slot(seg.name, seg.text, SlotOrigin(seg.origin), seg.fenced) for seg in segments))
+
+
+def _derived(artefact: Artefact) -> frozenset[str]:
+    return frozenset(s.name for s in artefact.slots if s.origin is not SlotOrigin.CODE)
+
+
+def _detail(verdict: OutboundVerdict) -> str:
+    return "outbound text refused: " + ", ".join(
+        f"{r.artefact.value}.{r.slot}: {r.kind}" for r in verdict.residue[:6])
+
+
+def build_proposal_text(
+    facts: StopFacts,
+    *,
+    scanner: SecretScanner,
+    checks: Checks,
+    flagged_span: FlaggedSpanCheck | None,
+    extra_links: frozenset[str] = frozenset(),
+    omit: frozenset[str] = frozenset(),
+    code_only: frozenset[ArtefactKind] = frozenset(),
+) -> ProposalText:
+    """PROPOSING's template-build step: the title, the body (P3-06b's renderers) and the commit
+    message (`render_commit_message`), verified together by P3-12's `verify_outbound` BEFORE the
+    commit and the push (L-E29), so a DENY never leaves a pushed branch without a PR.
+
+    Every slot goes to the verifier with its real origin (P3-14r H1), with the run's flagged-span
+    check (L-G31). A derived slot the verifier refuses is omitted and the text rendered again,
+    and the PR still ships (L-E15; P3-14r H3); residue across slots renders that artefact
+    code-facts-only. Residue in code-built text, or anything left after that, refuses the whole
+    proposal (the run ends ERROR with POL-10 or POL-25, not counted). The context equals gate
+    step 5's (no trusted repository), so this check is never weaker than step 5 (P3-14r L2)."""
+    try:
+        message = render_commit_message(facts.work_item_id, facts.run_id)
+    except ReportRefused as exc:
+        raise TemplateRefused(("POL-25",), f"template refused: {exc}") from None
+    links = frozenset(link for link in (facts.trace_link, *extra_links) if link)
+    context = OutboundContext(
+        code_links=links, expected_commit_message=message, flagged_span=flagged_span)
+    omitted, whole = set(omit), set(code_only)
+    for _attempt in range(4):
+        try:
+            title = render_pr_title(facts, checks=checks, omit=frozenset(omitted),
+                                    code_facts_only=ArtefactKind.PR_TITLE in whole)
+            body = render_pr_body(facts, checks=checks, omit=frozenset(omitted),
+                                  code_facts_only=ArtefactKind.PR_BODY in whole)
+        except ReportRefused as exc:
+            raise TemplateRefused(("POL-25",), f"template refused: {exc}") from None
+        artefacts = [
+            Artefact(ArtefactKind.COMMIT_MESSAGE, (Slot(CODE_SEGMENT, message, SlotOrigin.CODE),)),
+            artefact_of(ArtefactKind.PR_TITLE, title),
+            artefact_of(ArtefactKind.PR_BODY, body),
+        ]
+        verdict = verify_outbound(artefacts, scanner=scanner, context=context)
+        if not verdict.rule_ids:
+            return ProposalText(
+                title=title.text, body=body.text, message=message,
+                findings=(*title.findings, *body.findings), links=links,
+                checks_absent=tuple(sorted({*title.checks_absent, *body.checks_absent})),
+                omitted=frozenset(omitted), code_only=frozenset(whole))
+        derived = {a.kind: _derived(a) for a in artefacts}
+        new_omit: set[str] = set()
+        across: set[ArtefactKind] = set()
+        for residue in verdict.residue:
+            if residue.slot in derived[residue.artefact]:
+                new_omit.add(residue.slot)
+            elif residue.slot == "*" and derived[residue.artefact]:
+                across.add(residue.artefact)
+            else:  # code-built text: a hard refusal before any commit or push
+                raise TemplateRefused(verdict.rule_ids, _detail(verdict))
+        # Residue across slots (`*`) is attributed first to the slots that failed on their own;
+        # only when none did is the artefact rendered code-facts-only.
+        new_whole = {kind for kind in across
+                     if not any(r.artefact is kind and r.slot in new_omit
+                                for r in verdict.residue)}
+        if new_omit <= omitted and new_whole <= whole:
+            raise TemplateRefused(verdict.rule_ids, _detail(verdict))
+        omitted |= new_omit
+        whole |= new_whole
+    raise TemplateRefused(("POL-25",), "outbound text refused: no clean rendering")
+
+
+def _flag_names(flags: Iterable[Flag], seg_id: str, own: Sequence[str]) -> list[str]:
+    names: dict[str, None] = {}
+    for flag in flags:
+        if flag.id in own or (flag.location.kind is FlagLocationKind.SEGMENT
+                              and flag.location.ref == seg_id):
+            names[f"{flag.id} {flag.category.value}"] = None
+    return list(names)
+
+
+def contradiction_quote(
+    item: WorkItem,
+    pair: tuple[tuple[str, ...], tuple[str, ...]] | None,
+    flags: Sequence[Flag] = (),
+) -> ContradictionQuote | None:
+    """The first contradiction of a triage stop as two quotes. Only segments that are neither
+    hidden nor flagged are quoted; a flagged one (by the item or by the run, the one D14 (a)
+    definition `flagged_segment_ids`; P3-14r H2) is replaced by a neutral marker naming its
+    segment ID and flag. A side citing an unknown segment is None (never quoted; L-F8)."""
+    if not pair:
+        return None
+    by_id = {seg.id: seg for seg in item.segments}
+    known = (*item.flags, *flags)
+    flagged = flagged_segment_ids(item.segments, known)
+
+    def side(ids: tuple[str, ...]) -> str | None:
+        parts = []
+        for seg_id in ids:
+            seg = by_id.get(seg_id)
+            if seg is None:
+                return None
+            if seg.id in flagged or seg.kind is SegmentKind.HIDDEN:
+                names = _flag_names(known, seg.id, seg.flags) or [
+                    "hidden" if seg.kind is SegmentKind.HIDDEN else "flagged"]
+                parts.append(f"(segment {seg.id} not quoted: {', '.join(names)})")
+                continue
+            parts.append(seg.text)
+        return " ".join(parts) or None
+
+    return ContradictionQuote(side(pair[0]), side(pair[1]))
+
+
+def flagged_span_check(item: WorkItem, flags: Sequence[Flag]) -> FlaggedSpanCheck:
+    """The run's flagged-span check (L-G31; L-E35 (1)): L-F3's rule (`flagged_text_hit`, any
+    run of 20 or more characters after NFKC, whitespace collapse and case folding) over the
+    texts of the segments `flagged_segment_ids` counts as flagged. One definition, bound into
+    the sanitiser's step 8 and the verifier alike (P3-14r H1)."""
+    from sentinel.orchestrator.triage_validate import flagged_text_hit
+
+    flagged = flagged_segment_ids(item.segments, (*item.flags, *flags))
+    texts = tuple(seg.text for seg in item.segments if seg.id in flagged and seg.text)
+
+    def check(text: str) -> bool:
+        return bool(texts) and flagged_text_hit(text, texts)
+
+    return check
+
+
+#: Which documents a stop writes, by outcome (L-F8): the maintainer summary always; the
+#: escalation report for ESCALATED and FAILED; the reporter's drafts for FIXED, NO_ACTION
+#: (reply) and NEEDS_INFO (clarification). Drafts are local files and never sent (POL-13).
+DRAFT_NAMES = frozenset({"reply_draft", "clarification_draft"})
+
+
+def render_stop_documents(
+    facts: StopFacts,
+    *,
+    scanner: SecretScanner,
+    checks: Checks,
+    links: frozenset[str] = frozenset(),
+    flagged_span: FlaggedSpanCheck | None = None,
+) -> tuple[dict[str, str], tuple[Any, ...], tuple[str, ...], dict[str, str]]:
+    """REPORTING: the template documents of one stop, by name. Each is verified by
+    `verify_outbound` with its real slots (P3-14r H1); a failing one is replaced by its
+    code-facts-only variant (L-E12, L-G33), and the failing slot names come back for the
+    "template slot" flags. Returns (documents, findings, failing slot names, refused documents
+    with the reason), so every refused document is recorded (P3-14r M2)."""
+    plan: list[tuple[str, ArtefactKind, Any]] = [
+        ("maintainer_summary", ArtefactKind.MAINTAINER_SUMMARY, render_maintainer_summary)
+    ]
+    if facts.outcome in (Outcome.ESCALATED, Outcome.FAILED):
+        plan.append(("escalation_draft", ArtefactKind.ESCALATION_DRAFT, render_escalation_report))
+    if facts.outcome in (Outcome.FIXED, Outcome.NO_ACTION):
+        plan.append(("reply_draft", ArtefactKind.REPLY_DRAFT, render_reply_draft))
+    if facts.outcome is Outcome.NEEDS_INFO:
+        plan.append(
+            ("clarification_draft", ArtefactKind.CLARIFICATION_DRAFT, render_clarification_draft)
+        )
+    context = OutboundContext(code_links=links, flagged_span=flagged_span)
+    documents: dict[str, str] = {}
+    findings: list[Any] = []
+    failing: list[str] = []
+    refused: dict[str, str] = {}
+    for name, kind, render in plan:
+        try:
+            rendered: Rendered = render(facts, checks=checks)
+            verdict = verify_outbound([artefact_of(kind, rendered)], scanner=scanner,
+                                      context=context)
+        except (ReportRefused, TemplateRefused) as exc:
+            refused[name] = f"the facts do not allow this artefact: {type(exc).__name__}"
+            continue
+        if verdict.rule_ids:
+            failing.extend("*" if r.slot == CODE_SEGMENT else r.slot for r in verdict.residue)
+            try:
+                rendered = render(facts, code_facts_only=True, checks=checks)
+                again = verify_outbound([artefact_of(kind, rendered)], scanner=scanner,
+                                        context=context)
+            except (ReportRefused, TemplateRefused) as exc:
+                refused[name] = f"the code-facts-only variant failed: {type(exc).__name__}"
+                continue
+            if again.rule_ids:  # even the code-facts-only text fails: write nothing of it
+                refused[name] = "refused: " + ", ".join(again.rule_ids)
+                continue
+        documents[name] = rendered.text
+        findings.extend(rendered.findings)
+    return documents, tuple(findings), tuple(dict.fromkeys(failing)), refused
+
+
+#: Sanitiser steps whose finding raises a "template slot" flag even when the slot was kept:
+#: markup, links, mentions and references removed (09 §8 injection table; 04 TH-01; P3-14r M3).
+#: Step 1 (normalisation), 6 (whitespace and structure flattening), the raw cut and 9 (the cap)
+#: do not; an omitted slot always does.
+FLAGGED_STEPS = frozenset({"2", "3", "4", "5"})
+
+
+def flag_worthy(findings: Iterable[Any]) -> list[str]:
+    """The slot names whose findings raise a flag (P3-14r M3)."""
+    return [f.slot for f in findings if f.action == "omitted" or f.step in FLAGGED_STEPS]
+
+
+def report_secret_free(text: str, scanner: SecretScanner) -> bool:
+    """POL-10 on the run report before it is written (brief E POL-10's list; P3-14r L1)."""
+    verdict = verify_outbound(
+        [Artefact(ArtefactKind.RUN_REPORT, (Slot(CODE_SEGMENT, text, SlotOrigin.CODE),))],
+        scanner=scanner, context=OutboundContext())
+    return all(o.outcome is Decision.ALLOW for o in verdict.outcomes if o.rule_id == "POL-10")
