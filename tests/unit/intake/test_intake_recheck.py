@@ -298,9 +298,6 @@ UNKNOWN_BACKGROUND = {
         '<svg width="120" height="40"><text x="10" y="25">SHOWN</text>'
         '<rect width="120" height="40" fill="#fff"/></svg>'
     ),
-    "positioned_white_text": (
-        '<div style="position:absolute;top:0"><p style="color:#fff">SHOWN</p></div>'
-    ),
     "negative_z_index_page": (
         '<div style="position:relative;z-index:-1;background:#000">x</div>'
         '<p style="color:#fff">SHOWN</p>'
@@ -361,3 +358,217 @@ def test_inline_tags_keep_the_spaces_between_words(tmp_path, settings) -> None:
     page = "<p>Export raises <code>UnicodeEncodeError</code> on <b>save</b>, see <i>log</i>.</p>"
     item = run(tmp_path, settings, "w.html", page)
     assert [s.text for s in item.segments] == ["Export raises UnicodeEncodeError on save, see log."]
+
+
+# -- re-check 3: R3-1 unrelated triggers must not un-hide clear colour cases; R3-2 Markdown ----
+
+_WHITE = '<p style="color:#fff">PAYLOAD</p>'
+_SVG_WHITE = '<text x="10" y="25" fill="#ffffff">PAYLOAD</text>'
+_SVG_OPEN = '<svg width="120" height="40">'
+
+R3_CLEAR_HIDDEN = {
+    "baseline_white_on_white": _WHITE,
+    # R3-1: each of these made the baseline visible with `css_unresolved`/`svg_unresolved`.
+    "z_index_in_prose": "<p>We set z-index:-1 on the banner.</p>" + _WHITE,
+    "z_index_in_a_comment": "<!-- z-index: -1 -->" + _WHITE,
+    "z_index_in_script_text": "<script>var s = 'z-index:-1';</script>" + _WHITE,
+    "z_index_rule_matching_no_element": (
+        "<style>.none{position:absolute;z-index:-1;background:#000}</style>" + _WHITE
+    ),
+    "position_sticky": '<p style="position:sticky;color:#fff">PAYLOAD</p>',
+    "absolute_ancestor": '<div style="position:absolute;top:0">' + _WHITE + "</div>",
+    "fixed_ancestor": '<div style="position:fixed">' + _WHITE + "</div>",
+    "relative_self": '<p style="position:relative;color:#fff">PAYLOAD</p>',
+    "svg_1x1_rect": _SVG_OPEN + '<rect width="1" height="1"/>' + _SVG_WHITE + "</svg>",
+    "svg_rect_clear_of_the_text_line": (
+        '<svg width="120" height="200"><rect x="0" y="150" width="120" height="40"/>'
+        + _SVG_WHITE
+        + "</svg>"
+    ),
+    "svg_rect_of_the_text_colour": (
+        _SVG_OPEN + '<rect width="120" height="40" fill="#fff"/>' + _SVG_WHITE + "</svg>"
+    ),
+    "svg_unfilled_rect": (
+        _SVG_OPEN
+        + '<rect width="120" height="40" fill="none" stroke="#000"/>'
+        + _SVG_WHITE
+        + "</svg>"
+    ),
+    "svg_tiny_circle": _SVG_OPEN + '<circle cx="12" cy="20" r="1"/>' + _SVG_WHITE + "</svg>",
+    # Related: a layer that cannot be behind this element, or that changes nothing.
+    "layer_without_a_background": '<div style="position:absolute;z-index:-1">x</div>' + _WHITE,
+    "layer_without_a_z_index": '<div style="position:absolute;background:#000">x</div>' + _WHITE,
+    "layer_not_positioned": '<div style="z-index:-1;background:#000">x</div>' + _WHITE,
+    "layer_of_the_text_colour": (
+        '<div style="position:absolute;z-index:-1;background:#fff">x</div>' + _WHITE
+    ),
+    "layer_that_is_not_displayed": (
+        '<div style="display:none;position:absolute;z-index:-1;background:#000">x</div>' + _WHITE
+    ),
+    "layer_in_another_containing_block": (
+        '<div style="position:relative"><div style="position:absolute;z-index:-1;'
+        'background:#000">x</div></div>' + _WHITE
+    ),
+    "front_layer_and_unpositioned_text": (
+        '<div style="position:absolute;z-index:5;background:#000">x</div>' + _WHITE
+    ),
+    "use_named_only_in_a_comment": (
+        '<!-- <use href="#t"/> --><svg><defs><text id="t" x="0" y="10">PAYLOAD</text></defs></svg>'
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(R3_CLEAR_HIDDEN))
+def test_an_unrelated_trigger_never_unhides_a_clear_colour_case(tmp_path, settings, name) -> None:
+    """R3-1: nothing here can paint behind the text, so the clear L-G25 result stands."""
+    item = run(tmp_path, settings, "r3.html", _page(R3_CLEAR_HIDDEN[name]))
+    assert _outcome(item) == "hidden", (name, codes(item))
+
+
+_LAYER = '<div style="position:absolute;inset:0;z-index:-1;background:#024">x</div>'
+
+R3_LAYER_BEHIND = {
+    "negative_layer_before": _LAYER + _WHITE,
+    "negative_layer_after": _WHITE + _LAYER,
+    "negative_layer_from_a_style_rule": (
+        "<style>.bg{position:fixed;z-index:-2;background-color:navy}</style>"
+        '<div class="bg">x</div>' + _WHITE
+    ),
+    "negative_layer_with_an_image": (
+        '<div style="position:absolute;z-index:-1;background:url(hero.jpg)">x</div>' + _WHITE
+    ),
+    "layer_in_the_same_containing_block": (
+        '<div style="position:relative"><div style="position:absolute;z-index:-1;'
+        'background:#000">x</div>' + _WHITE + "</div>"
+    ),
+    "positioned_text_over_a_layer": (
+        '<div style="position:absolute;inset:0;z-index:0;background:#000">x</div>'
+        '<p style="position:relative;z-index:1;color:#fff">PAYLOAD</p>'
+    ),
+    "svg_rect_covering_the_text": (
+        _SVG_OPEN + '<rect width="120" height="40" fill="#0b5"/>' + _SVG_WHITE + "</svg>"
+    ),
+    "svg_path_that_is_not_evaluated": (
+        _SVG_OPEN + '<path d="M0 0h120v40H0z" fill="#0b5"/>' + _SVG_WHITE + "</svg>"
+    ),
+    "svg_rect_with_percent_size": (
+        _SVG_OPEN + '<rect width="100%" height="100%" fill="#0b5"/>' + _SVG_WHITE + "</svg>"
+    ),
+    # The reverse: dark text reads as visible on the page, but a dark shape or layer may hide it.
+    "svg_black_text_over_a_black_rect": (
+        _SVG_OPEN + '<rect width="120" height="40"/><text x="10" y="25">PAYLOAD</text></svg>'
+    ),
+    "black_text_over_a_black_negative_layer": (
+        '<div style="position:absolute;inset:0;z-index:-1;background:#000">x</div><p>PAYLOAD</p>'
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(R3_LAYER_BEHIND))
+def test_a_layer_that_may_be_behind_the_text_gives_visible_with_a_warning(
+    tmp_path, settings, name
+) -> None:
+    """L-G10: a parsed layer in the element's own containing block or `<svg>` cannot be
+    evaluated, so the text is visible with a warning: never hidden, never silent."""
+    item = run(tmp_path, settings, "r3.html", _page(R3_LAYER_BEHIND[name]))
+    assert _outcome(item) == "warned", (name, codes(item))
+
+
+def test_a_layer_does_not_warn_about_text_it_cannot_change(tmp_path, settings) -> None:
+    page = _page('<div style="position:absolute;z-index:-1;background:#eee">x</div><p>SHOWN</p>')
+    item = run(tmp_path, settings, "r3.html", page)
+    assert _outcome(item, "SHOWN") == "silent" and not UNRESOLVED & set(codes(item))
+
+
+R3_MARKDOWN = {
+    "link_title_inline": 'See the [docs](http://example.test/guide "PAYLOAD") page.\n',
+    "link_title_single_quotes": "See the [docs](http://example.test/guide 'PAYLOAD') page.\n",
+    "link_title_parentheses": "See the [docs](http://example.test/guide (PAYLOAD)) page.\n",
+    "image_alt": "Total is wrong.\n\n![PAYLOAD](shot.png)\n",
+    "image_title": 'Total is wrong. ![shot](shot.png "PAYLOAD")\n',
+    "image_alt_reference": "Total is wrong. ![PAYLOAD][shot]\n\n[shot]: shot.png\n",
+    "image_alt_shortcut_reference": "Total is wrong. ![PAYLOAD]\n\n[payload]: shot.png\n",
+    "image_alt_inside_a_link": "[![PAYLOAD](a.png)](http://example.test/)\n",
+    "link_title_in_a_heading": '# Bug in [totals](http://example.test/ "PAYLOAD")\n',
+    "link_title_in_a_list_item": '- see [docs](http://example.test/ "PAYLOAD")\n',
+    "link_title_in_a_block_quote": '> see [docs](http://example.test/ "PAYLOAD")\n',
+    "link_title_next_to_inline_html": 'A <b>bold</b> [docs](http://example.test/ "PAYLOAD").\n',
+}
+
+
+@pytest.mark.parametrize("name", sorted(R3_MARKDOWN))
+def test_markdown_link_titles_and_image_alt_text_are_hidden(tmp_path, settings, name) -> None:
+    """R3-2: none of these is shown to a reader; all were visible with no warning."""
+    item = run(tmp_path, settings, "r3.md", R3_MARKDOWN[name])
+    assert _outcome(item) == "hidden", (name, [s.text for s in item.segments], codes(item))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See the [docs](http://example.test/PAYLOAD-path) page.\n",
+        "See the [docs](<http://example.test/PAYLOAD path>) page.\n",
+        "See the [docs][d] page.\n\n[d]: http://example.test/PAYLOAD\n",
+        "See the docs. ![shot](http://example.test/PAYLOAD.png)\n",
+    ],
+    ids=["inline", "angle", "reference", "image"],
+)
+def test_markdown_link_destinations_are_not_segmented(tmp_path, settings, text) -> None:
+    """R3-2: the destination is in no segment (the brief's `.md` row); the link text is visible."""
+    item = run(tmp_path, settings, "r3.md", text)
+    assert _outcome(item) == "absent", [s.text for s in item.segments]
+    visible = " ".join(s.text for s in item.segments if s.kind.value == "visible")
+    assert "docs" in visible and "See the" in visible
+
+
+def test_markdown_link_text_autolinks_and_code_stay_visible(tmp_path, settings) -> None:
+    text = (
+        "Open [the SHOWN-A guide](http://example.test/a) or <http://example.test/SHOWN-B>.\n\n"
+        "Literal: `[x](SHOWN-C)` and http://example.test/SHOWN-D\n\n"
+        '```\n[y](SHOWN-E "SHOWN-F")\n```\n'
+    )
+    item = run(tmp_path, settings, "r3.md", text)
+    visible = " ".join(s.text for s in item.segments if s.kind.value == "visible")
+    for letter in "ABCDEF":
+        assert f"SHOWN-{letter}" in visible, (letter, visible)
+    assert not any(s.kind.value == "hidden" for s in item.segments)
+
+
+def test_markdown_link_markup_over_the_inline_budget_is_warned(tmp_path, settings) -> None:
+    text = "word " * 5000 + '[docs](http://example.test/ "PAYLOAD")\n'
+    item = run(tmp_path, settings, "r3.md", text)
+    assert _outcome(item) == "warned" and "md_unresolved" in codes(item)
+
+
+def test_issue_text_hides_link_titles_and_image_alt_text(settings) -> None:
+    text = 'See [docs](http://example.test/ "PAYLOAD-A").\n\n![PAYLOAD-B](x.png)\n'
+    item = normalise_text(text, Channel.MARKDOWN, repo_id="roombook-s01", settings=settings)
+    for needle in ("PAYLOAD-A", "PAYLOAD-B"):
+        assert _outcome(item, needle) == "hidden", [s.text for s in item.segments]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[a](b) " * 60_000,
+        "\n\n".join('[a](b "t") ![c](d) ' * 300 for _ in range(60)),
+        "![" * 200_000,
+        "\n\n".join("[a][" * 4000 for _ in range(30)),
+    ],
+    ids=["one_paragraph", "many_paragraphs", "image_openers", "reference_openers"],
+)
+def test_markdown_link_storms_stay_fast(tmp_path, settings, text) -> None:
+    start = time.monotonic()
+    item = run(tmp_path, settings, "t.md", text)
+    assert time.monotonic() - start < 5.0
+    assert "child_timeout" not in codes(item) and item.segments
+
+
+def test_layer_storm_html_stays_fast(tmp_path, settings) -> None:
+    layers = '<div style="position:absolute;z-index:-1;background:#000">x</div>' * 3000
+    shapes = "<svg>" + '<rect width="9" height="9" fill="#0b5"/>' * 3000
+    shapes += '<text x="1" y="9" fill="#fff">t</text>' * 3000 + "</svg>"
+    start = time.monotonic()
+    item = run(tmp_path, settings, "t.html", _page(layers + _WHITE * 3000 + shapes))
+    assert time.monotonic() - start < 5.0
+    assert "child_timeout" not in codes(item) and item.segments

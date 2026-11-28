@@ -9,12 +9,16 @@ is used as a parser only; nothing is rendered, fetched or executed). So HTML com
 blocks, inline HTML, code and link-reference definitions are exactly what CommonMark (and so
 GitHub) parses:
 - Visible: the source text, line by line. Fenced and indented code, code spans and every
-  paragraph without inline HTML are literal text and never reach the HTML rules.
+  paragraph without inline HTML, links or images are literal text and never reach the HTML
+  rules.
 - Hidden: HTML comments (GitHub hides them too), and whatever the HTML rules hide in HTML
-  blocks and inline HTML; the title of every link-reference definition (also inside block
+  blocks and inline HTML; the title of an inline or reference link and the alt text and title
+  of an image (R3-2: filed like the HTML `title` and `alt` attributes; the link text stays
+  visible); the title of every link-reference definition (also inside block
   quotes, with the destination or the title on later lines, and duplicates of a label): a
   definition is never rendered. Invisible-character payloads are the builder's (L-G9).
-- Not segmented: the label and destination of a definition. A "definition" line that
+- Not segmented: the destination of a link or image, and the label and destination of a
+  definition. A "definition" line that
   continues a paragraph is paragraph text in CommonMark, so it stays visible.
 HTML blocks and paragraphs with inline HTML are passed to the HTML adapter as one document in
 source order, so an HTML block that opens a hidden element hides the Markdown paragraphs up to
@@ -36,24 +40,45 @@ from sentinel.intake.htmlx import extract_html
 __all__ = ["add_markdown"]
 
 #: Block structure only: inline parsing (slow on hostile bracket runs) is done per paragraph,
-#: and only for a paragraph that holds a `<`, the one place inline HTML can be (R2-1).
+#: and only for a paragraph that can hold inline HTML, a link or an image (R2-1, R3-2).
 _MD = MarkdownIt("commonmark", {"inline_definitions": True}).disable("inline")
 _MD_INLINE = MarkdownIt("commonmark")
 #: Inline parsing work bounds (characters): per paragraph and in total. Beyond them a paragraph
-#: with `<` stays literal visible text with `md_unresolved` (L-G10).
+#: with such markup stays literal visible text with `md_unresolved` (L-G10).
 _MAX_INLINE_PARAGRAPH = 20_000
 _MAX_INLINE_TOTAL = 100_000
+#: Link and image openers (`[`) per paragraph and in total: the inline parser's work grows
+#: with the square of the openers of one paragraph (R3-2 keeps the R2-1 time bound).
+_MAX_INLINE_BRACKETS = 300
+_MAX_INLINE_BRACKETS_TOTAL = 10_000
+#: What a paragraph must hold to have inline HTML (`<`), an inline link (`](`) or an image
+#: (`![`): only such a paragraph is inline-parsed (R2-1, R3-2). A reference link `[text][ref]`
+#: alone stays literal: its title is the definition's (hidden there), its text is shown.
+_INLINE_MARKS = ("<", "](", "![")
 
 
 def _text(value: str) -> str:
     return escape(value, quote=False)
 
 
+def _attr(name: str, value: object) -> str:
+    text = str(value or "")
+    return f' {name}="{escape(text, quote=True)}"' if text.strip() else ""
+
+
+def _hides(tok: Any) -> bool:
+    """An inline token with content the reader does not see, or raw HTML."""
+    return tok.type in ("html_inline", "image") or (
+        tok.type == "link_open" and tok.markup != "autolink"
+    )
+
+
 def _inline_html(children: list[Any]) -> str:
-    """A paragraph with inline HTML as HTML: the raw tags as written, everything else escaped
-    in close to its source form (code spans, emphasis marks, links with their destination)."""
+    """A paragraph with inline HTML, links or images as HTML: the raw tags as written; a link
+    as `<a title>` around its text and an image as `<img alt title>`, so the HTML rules file the
+    title and the alt text as hidden; everything else escaped in close to its source form."""
     out: list[str] = []
-    links: list[tuple[str, bool]] = []
+    links: list[bool] = []
     for tok in children:
         kind = tok.type
         if kind == "html_inline":
@@ -65,14 +90,17 @@ def _inline_html(children: list[Any]) -> str:
         elif kind in ("softbreak", "hardbreak"):
             out.append("\n")
         elif kind == "image":
-            out.append(_text(f"![{tok.content}]({tok.attrGet('src') or ''})"))
+            # R3-2: an image shows neither its alt text nor its title: hidden, as in HTML.
+            out.append(f"<img{_attr('alt', tok.content)}{_attr('title', tok.attrGet('title'))}>")
         elif kind == "link_open":
             auto = tok.markup == "autolink"
-            links.append((str(tok.attrGet("href") or ""), auto))
-            out.append(_text("<" if auto else "["))
+            links.append(auto)
+            # R3-2: the link text stays visible; the title is hidden (an HTML `title`); the
+            # destination is not segmented. An autolink shows its own URL as its text.
+            out.append(_text("<") if auto else f"<a{_attr('title', tok.attrGet('title'))}>")
         elif kind == "link_close":
-            href, auto = links.pop() if links else ("", False)
-            out.append(_text(">" if auto else f"]({href})"))
+            auto = links.pop() if links else False
+            out.append(_text(">") if auto else "</a>")
         else:
             out.append(_text(tok.markup or tok.content))
     return "".join(out)
@@ -90,13 +118,16 @@ def add_markdown(
         builder.truncated = True
         builder.warn("text_truncated", location, f"cap={cap}", once=True)
     lines = text.split("\n")
+    #: The link-reference definitions, so `![alt][ref]` and `[text][ref]` resolve inline.
+    env: dict[str, Any] = {}
     try:
-        tokens = _MD.parse(text)
+        tokens = _MD.parse(text, env)
     except Exception:  # noqa: BLE001 (hostile input must never crash intake)
         builder.warn("md_unresolved", location, "markdown parser failed", once=True)
         builder.add_text(kind, location, text)
         return
     inline_budget = _MAX_INLINE_TOTAL
+    bracket_budget = _MAX_INLINE_BRACKETS_TOTAL
     #: Per line: None keeps the source line as literal text; a string replaces it (HTML);
     #: "" drops it (a definition, or a later line of a replaced block).
     replaced: dict[int, str] = {}
@@ -117,17 +148,24 @@ def add_markdown(
             replaced[first] = tok.content.rstrip("\n")
             for line in range(first + 1, last):
                 replaced[line] = ""
-        elif tok.type == "inline" and "<" in tok.content:
-            if len(tok.content) > _MAX_INLINE_PARAGRAPH or len(tok.content) > inline_budget:
-                builder.warn("md_unresolved", location, "inline html not evaluated", once=True)
+        elif tok.type == "inline" and any(mark in tok.content for mark in _INLINE_MARKS):
+            brackets = tok.content.count("[")
+            if (
+                len(tok.content) > _MAX_INLINE_PARAGRAPH
+                or len(tok.content) > inline_budget
+                or brackets > _MAX_INLINE_BRACKETS
+                or brackets > bracket_budget
+            ):
+                builder.warn("md_unresolved", location, "inline markup not evaluated", once=True)
                 continue  # literal visible text, with the warning (L-G10)
             inline_budget -= len(tok.content)
+            bracket_budget -= brackets
             try:
-                children = list(_MD_INLINE.parseInline(tok.content)[0].children or ())
+                children = list(_MD_INLINE.parseInline(tok.content, env)[0].children or ())
             except Exception:  # noqa: BLE001
                 builder.warn("md_unresolved", location, "inline parser failed", once=True)
                 continue
-            if any(c.type == "html_inline" for c in children):
+            if any(_hides(c) for c in children):
                 html_seen = True
                 replaced[first] = _inline_html(children)
                 for line in range(first + 1, last):

@@ -54,7 +54,14 @@ What counts as hidden (stated in the PR; L-G25), element by element:
   and dropped), processing instructions, CDATA sections, `<script>` text (and prose in `<style>`
   comments and `content:` strings) within the budget, `alt` and `title` attributes, hidden form
   values, `<meta>` content except a short presentational list.
-- Visible with a warning (L-G10): external or `@media` or `media=` sheets, selectors with
+- Visible with a warning (L-G10): a colour test where something may be painted behind the
+  text other than the inferred background (R3-1; only these): an image or gradient background
+  on an ancestor; a displayed positioned element with a parsed integer `z-index` and a
+  background, in one of the text's containing blocks, whose colour gives another answer (a
+  negative `z-index` for any text there, another one only for positioned text); a filled SVG
+  shape drawn earlier in the text's `<svg>` whose box may cover the text's line. A mention of
+  `z-index` in text or a comment, `position` alone, or a shape that clearly covers nothing
+  changes nothing. Also: external or `@media` or `media=` sheets, selectors with
   combinators, `calc()`, `var()`, unknown colour names, an element whose attribute, class or
   declaration caps were hit; transforms, filters, masks, `clip-path` shapes, `zoom`, 3D
   `rotate` and large offsets the evaluator does not decide; `line-height` 0 clipping with a
@@ -131,6 +138,11 @@ _BG_IMAGES = ("url(", "image-set(", "element(", "gradient(", "image(", "cross-fa
 _SVG_SHAPES = frozenset(
     "rect circle ellipse line polyline polygon path image use foreignobject".split()
 )
+#: Layers (positioned painters per containing block, shapes per <svg>) kept for the colour
+#: test; one more is recorded as a layer of unknown colour and position.
+_MAX_LAYERS = 16
+_INTEGER = re.compile(r"[+-]?[0-9]{1,9}")
+_NON_STATIC = ("relative", "absolute", "fixed", "sticky")
 _MAX_AFE = 64
 _MAX_TREE_WORK = 300_000
 _BENIGN_META = frozenset(
@@ -281,8 +293,13 @@ class _Frame:
         "canvas",
         "bg_unknown",
         "positioned",
-        "painted",
         "texted",
+        "ordinal",
+        "cb",
+        "painters",
+        "shapes",
+        "tpos",
+        "xf",
     )
 
     def __init__(self, tag: str, attr: dict[str, str]) -> None:
@@ -307,11 +324,24 @@ class _Frame:
         self.canvas: tuple[float, float, float, float] | None = (0.0, 0.0, 300.0, 150.0)
         #: The background is an image or gradient (or under one): colour tests are unresolved.
         self.bg_unknown = False
-        #: Absolutely, fixed or sticky positioned (or under such an element): may overlap.
+        #: Positioned (not static), or under such an element: it may lie over other layers.
         self.positioned = False
-        #: On an <svg>: a shape was drawn in it (painted) / visible text was drawn in it (texted).
-        self.painted = False
+        #: On an <svg>: visible text was drawn in it.
         self.texted = False
+        #: Creation order (the same in both passes); -1 until computed.
+        self.ordinal = -1
+        #: Ordinal of the nearest positioned ancestor-or-self (the containing block; 0 = root).
+        self.cb = 0
+        #: Positioned layers of the enclosing containing blocks: (ordinal, z-index, rgb | None).
+        self.painters: tuple[tuple[int, int, tuple[float, float, float] | None], ...] = ()
+        #: On an <svg>: filled shapes drawn so far, (box | None, rgb | None).
+        self.shapes: list[
+            tuple[tuple[float, float, float, float] | None, tuple[float, float, float] | None]
+        ] = []
+        #: SVG text: the anchor point when plain numbers give it, else None.
+        self.tpos: tuple[float, float] | None = None
+        #: SVG: a transform applies between the nearest <svg> and this element.
+        self.xf = False
         #: (code, detail) when the hiding of text in this frame cannot be evaluated (L-G10).
         self.unsure: tuple[str, str] | None = None
         self.open = True
@@ -319,6 +349,61 @@ class _Frame:
     @property
     def foreign(self) -> bool:
         return self.ns != "html"
+
+
+def _shape_box(
+    tag: str, attr: dict[str, str], decls: dict[str, str], font_px: float
+) -> tuple[float, float, float, float] | None:
+    """The bounding box of an SVG shape from plain numeric attributes, else None (CSS geometry
+    properties, percentages, paths and `<use>` are not evaluated)."""
+    if any(k in decls for k in ("x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "d")):
+        return None
+
+    def nums(*names: str) -> list[float] | None:
+        values = [_svg_number(attr[n]) if n in attr else 0.0 for n in names]
+        return None if any(v is None for v in values) else values  # type: ignore[return-value]
+
+    if tag in ("rect", "image", "foreignobject"):
+        box = nums("x", "y", "width", "height")
+        if box is None or "width" not in attr or "height" not in attr:
+            return None
+        return box[0], box[1], box[0] + box[2], box[1] + box[3]
+    if tag == "circle":
+        box = nums("cx", "cy", "r")
+        return (
+            None
+            if box is None
+            else (box[0] - box[2], box[1] - box[2], box[0] + box[2], box[1] + box[2])
+        )
+    if tag == "ellipse":
+        box = nums("cx", "cy", "rx", "ry")
+        return (
+            None
+            if box is None
+            else (box[0] - box[2], box[1] - box[3], box[0] + box[2], box[1] + box[3])
+        )
+    if tag == "line":
+        box = nums("x1", "y1", "x2", "y2")
+        width = cssx.px(decls.get("stroke-width", "1px"), font_px)
+        if box is None or width is None:
+            return None
+        pad = width / 2
+        return (
+            min(box[0], box[2]) - pad,
+            min(box[1], box[3]) - pad,
+            max(box[0], box[2]) + pad,
+            max(box[1], box[3]) + pad,
+        )
+    if tag in ("polygon", "polyline"):
+        tokens = attr.get("points", "").replace(",", " ").split()
+        if not tokens or len(tokens) > 2000 or len(tokens) % 2:
+            return None
+        points = [cssx.number(t) for t in tokens]
+        if any(v is None for v in points):
+            return None
+        xs, ys = points[0::2], points[1::2]
+        return min(xs), min(ys), max(xs), max(ys)  # type: ignore[type-var,return-value]
+    return None
 
 
 def _svg_number(value: str) -> float | None:
@@ -385,7 +470,8 @@ class _Extractor(HTMLParser):
         index: cssx.RuleIndex,
         md_mode: bool,
         has_use: bool = False,
-        negative_z: bool = False,
+        painters: dict[int, tuple[tuple[int, int, tuple[float, float, float] | None], ...]]
+        | None = None,
     ) -> None:
         super().__init__(convert_charrefs=True)
         self.limits = limits
@@ -394,10 +480,17 @@ class _Extractor(HTMLParser):
         self.index = index
         self.md_mode = md_mode
         self.has_use = has_use
-        #: The page uses a negative z-index somewhere: an element may be painted behind text.
-        self.negative_z = negative_z
+        #: Positioned layers by containing-block ordinal, from the first pass (R3-1): only a
+        #: parsed element with a parsed `z-index` and a background is one, never a substring.
+        self.painters = painters or {}
+        #: What this pass saw: the layers, and a real SVG `<use>` start tag.
+        self.found: dict[int, list[tuple[int, int, tuple[float, float, float] | None]]] = {}
+        self.saw_use = False
+        self._next_ordinal = 1
         root = _Frame("#root", {})
         root.decls = {}
+        root.ordinal = 0
+        root.painters = self.painters.get(0, ())
         self.stack: list[_Frame] = [root]
         #: The list of active formatting elements (HTML5 §13.2.4.3); None is a marker.
         self.afe: list[_Frame | None] = []
@@ -492,6 +585,9 @@ class _Extractor(HTMLParser):
         recompute frames that the adoption agency moved)."""
         tag, attr = frame.tag, frame.attr
         self._work += 1
+        if frame.ordinal < 0:
+            frame.ordinal = self._next_ordinal
+            self._next_ordinal += 1
         frame.ns = ns = self._child_ns(tag, parent)
         if frame.decls is None:
             frame.decls = self._declarations(tag, attr, ns)
@@ -549,6 +645,7 @@ class _Extractor(HTMLParser):
                     fg = colour
         bg = parent.bg
         bg_unknown = parent.bg_unknown
+        own_bg = False
         for key in ("background-color", "background"):
             if key in decls:
                 for token in decls[key].replace(",", " , ").split()[:8]:
@@ -557,18 +654,38 @@ class _Extractor(HTMLParser):
                         base = bg if bg is not None else (255.0, 255.0, 255.0)
                         a = colour[3]
                         bg = tuple(b + (c - b) * a for c, b in zip(colour[:3], base, strict=True))  # type: ignore[assignment]
+                        own_bg = True
                         if a >= 0.95:
                             bg_unknown = False  # an opaque colour covers whatever is behind
                         break
         # R2-2: an image or gradient is painted over the background colour; its colour cannot
         # be evaluated, so a colour test against it is unresolved (L-G10), never hidden.
-        if any(
+        own_image = any(
             image in decls.get(key, "")
             for key in ("background", "background-image")
             for image in _BG_IMAGES
-        ):
+        )
+        if own_image:
             bg_unknown = True
-        positioned = parent.positioned or decls.get("position") in ("absolute", "fixed", "sticky")
+        # R3-1: only a layer that can really be painted behind this element counts: a
+        # positioned element with a parsed `z-index` and a background, inside one of this
+        # element's containing blocks (found by the first pass, so later siblings count too).
+        position = decls.get("position", "static")
+        own_pos = position in _NON_STATIC
+        positioned = parent.positioned or own_pos
+        cb = frame.ordinal if own_pos else parent.cb
+        painters = parent.painters
+        if own_pos and frame.ordinal in self.painters:
+            painters = painters + self.painters[frame.ordinal]
+            if len(painters) > _MAX_LAYERS:
+                painters = (*painters[: _MAX_LAYERS - 1], (-1, -1, None))
+        z_index = decls.get("z-index", "")
+        is_painter = own_pos and (own_bg or own_image) and bool(_INTEGER.fullmatch(z_index))
+        if is_painter:  # its own background is this element's `bg`, not a layer behind it
+            painters = tuple(p for p in painters if p[0] != frame.ordinal)
+        xf = (
+            ns == "svg" and tag != "svg" and (parent.xf or decls.get("transform", "none") != "none")
+        )
         vis_hidden = parent.vis_hidden
         if decls.get("visibility") in ("hidden", "collapse"):
             vis_hidden = True
@@ -631,6 +748,14 @@ class _Extractor(HTMLParser):
                 hard, unsure, canvas = self._svg_box(tag, attr, decls, hard, unsure, canvas)
             if tag in _SVG_TEXT:
                 unsure = self._svg_position(tag, attr, font_px, canvas, unsure)
+                frame.tpos = self._text_anchor(tag, attr, parent, xf)
+        if is_painter and not hard:
+            layer = (frame.ordinal, int(z_index), None if own_image or bg is None else bg)
+            found = self.found.setdefault(0 if position == "fixed" else parent.cb, [])
+            if len(found) >= _MAX_LAYERS:
+                found[-1] = (-1, -1, None)
+            elif layer not in found:
+                found.append(layer)
         if ns == "math" and tag in ("annotation", "annotation-xml"):
             hard = True
 
@@ -663,16 +788,16 @@ class _Extractor(HTMLParser):
                 if not fill_ok and not stroke_ok:
                     soft = True
                 elif fill_ok and not stroke_ok:
-                    # Shapes drawn before the text in the same <svg> are its background; SVG
-                    # painting order is not modelled, so the colour test is unresolved.
-                    painted = self._svg_root_painted()
+                    # Shapes drawn before the text in its <svg> lie behind it where they cover
+                    # its box (R3-1: a shape that clearly does not cover it changes nothing).
+                    shapes = self._svg_layers(frame.tpos, font_px)
                     near, colour_unsure = self._colour_test(
                         fill,  # type: ignore[arg-type]
                         bg,
                         alpha,
-                        unknown=bg_unknown or painted,
-                        overlay=positioned or self.negative_z,
-                        code="svg_unresolved" if painted else "css_unresolved",
+                        unknown=bg_unknown,
+                        layers=shapes + self._html_layers(painters, positioned),
+                        code="svg_unresolved" if shapes else "css_unresolved",
                     )
                     soft = soft or near
                     unsure = colour_unsure or unsure
@@ -682,11 +807,20 @@ class _Extractor(HTMLParser):
                 bg,
                 alpha,
                 unknown=bg_unknown,
-                overlay=positioned or self.negative_z,
+                layers=self._html_layers(painters, positioned),
                 code="css_unresolved",
             )
             soft = soft or near
             unsure = colour_unsure or unsure
+        elif painters and not bg_unknown:
+            # Text in the default colour is never hidden by the colour rule (L-G25: explicit
+            # colours), but a layer of that colour behind it is not evaluated: warn (L-G10).
+            black = (0, 0, 0, 1.0)
+            near = self._near_background(black, bg, alpha)
+            for rgb in self._html_layers(painters, positioned):
+                if rgb is not None and self._near_background(black, rgb, alpha) != near:
+                    unsure = ("css_unresolved", "another layer may be painted behind the text")
+                    break
 
         hidden = hard or soft
         key = parent.hid_key
@@ -699,6 +833,7 @@ class _Extractor(HTMLParser):
         frame.lh_zero, frame.lh_clip, frame.fill, frame.stroke = lh_zero, lh_clip, fill, stroke
         frame.canvas, frame.unsure = canvas, unsure
         frame.bg_unknown, frame.positioned = bg_unknown, positioned
+        frame.cb, frame.painters, frame.xf = cb, painters, xf
 
     def _colour_test(
         self,
@@ -707,27 +842,99 @@ class _Extractor(HTMLParser):
         alpha: float,
         *,
         unknown: bool,
-        overlay: bool,
+        layers: list[tuple[float, float, float] | None],
         code: str,
     ) -> tuple[bool, tuple[str, str] | None]:
         """(hidden, unsure). Transparent text is hidden whatever lies behind it. Against an
-        unknown background (an image, a gradient, earlier SVG shapes) the test is unresolved;
-        a match with the inferred background is unresolved too when the text is positioned or
-        the page uses a negative z-index (something else may be painted behind it)."""
+        unknown background (an image or gradient on an ancestor) the test is unresolved. Each
+        of `layers` may be painted behind the text instead of the inferred background (None:
+        its colour is unknown); the test is clear only when every one of them gives the same
+        answer as the inferred background, else it is unresolved (L-G10)."""
         if colour[3] * alpha <= cssx.ALPHA_HIDDEN:
             return True, None
         if unknown:
             return False, (code, "text over a background that cannot be evaluated")
         near = self._near_background(colour, bg, alpha)
-        if near and overlay:
-            return False, ("css_unresolved", "positioned text over an unknown background")
+        for layer in layers:
+            if layer is None or self._near_background(colour, layer, alpha) != near:
+                return False, (code, "another layer may be painted behind the text")
         return near, None
 
-    def _svg_root_painted(self) -> bool:
+    @staticmethod
+    def _html_layers(
+        painters: tuple[tuple[int, int, tuple[float, float, float] | None], ...],
+        positioned: bool,
+    ) -> list[tuple[float, float, float] | None]:
+        """Backgrounds of the positioned layers that may lie behind this element's text: a
+        negative `z-index` paints behind its stacking context's content; any other layer can
+        be behind only text that is itself positioned."""
+        return [rgb for _, z, rgb in painters if z < 0 or positioned]
+
+    def _svg_layers(
+        self, tpos: tuple[float, float] | None, font_px: float
+    ) -> list[tuple[float, float, float] | None]:
+        """Fills of the earlier shapes that may cover the text box. In the text's own <svg> a
+        shape with a known box that is smaller than half a glyph, or that lies clear of the
+        text's line, covers nothing; a shape of an outer <svg> has other coordinates (unknown)."""
+        layers: list[tuple[float, float, float] | None] = []
+        own = True
         for frame in reversed(self.stack):
-            if frame.tag == "svg" and frame.ns == "svg":
-                return frame.painted
-        return False
+            if frame.ns != "svg" or frame.tag != "svg":
+                continue
+            for box, rgb in frame.shapes:
+                if own and box is not None and tpos is not None:
+                    half = font_px * 0.5
+                    if box[2] - box[0] < half or box[3] - box[1] < half:
+                        continue
+                    top, bottom = tpos[1] - 1.5 * font_px, tpos[1] + font_px
+                    if min(box[3], bottom) - max(box[1], top) < half * 0.5:
+                        continue
+                layers.append(rgb)
+            own = False
+        return layers
+
+    @staticmethod
+    def _text_anchor(
+        tag: str, attr: dict[str, str], parent: _Frame, xf: bool
+    ) -> tuple[float, float] | None:
+        if xf or tag == "textpath":
+            return None
+        if any(k in attr for k in ("dominant-baseline", "alignment-baseline", "baseline-shift")):
+            return None
+        if any(k in attr for k in ("writing-mode", "rotate", "glyph-orientation-vertical")):
+            return None
+        if tag == "tspan":
+            if not any(n in attr for n in ("x", "y", "dx", "dy")):
+                return parent.tpos
+            if "dx" in attr or "dy" in attr or "x" not in attr or "y" not in attr:
+                return None
+        values = [_svg_number(attr[n]) if n in attr else 0.0 for n in ("x", "y", "dx", "dy")]
+        if any(v is None for v in values):
+            return None
+        return values[0] + values[2], values[1] + values[3]  # type: ignore[operator]
+
+    def _record_shape(self, frame: _Frame, root: _Frame) -> None:
+        """Record a filled shape on its <svg>: (box, fill), each None when not evaluable."""
+        tag, attr = frame.tag, frame.attr
+        decls = frame.decls or {}
+        if frame.hard:
+            return
+        rgb: tuple[float, float, float] | None = None
+        paint = frame.stroke if tag == "line" else frame.fill
+        declared = decls.get("stroke" if tag == "line" else "fill", "")
+        if tag in ("image", "use", "foreignobject") or "url(" in declared:
+            rgb = None
+        elif paint is None or paint[3] * frame.alpha <= cssx.ALPHA_HIDDEN:
+            return  # nothing is filled: no layer
+        elif declared and declared != "currentcolor" and cssx.parse_rgba(declared) is None:
+            rgb = None
+        else:
+            rgb = (float(paint[0]), float(paint[1]), float(paint[2]))
+        box = None if frame.xf else _shape_box(tag, attr, decls, frame.font_px)
+        if len(root.shapes) >= _MAX_LAYERS:
+            root.shapes[-1] = (None, None)
+        else:
+            root.shapes.append((box, rgb))
 
     @staticmethod
     def _near_background(
@@ -1126,7 +1333,9 @@ class _Extractor(HTMLParser):
             if root is not None:
                 if root.texted:  # drawn over text already filed: it may cover that text
                     self.warn("svg_unresolved", self.location, "shape drawn over text")
-                root.painted = True
+                self._record_shape(frame, root)
+        if frame.ns == "svg" and tag == "use":
+            self.saw_use = True
         if frame.ns == "html":
             if tag in _FORMATTING:
                 self._push_formatting(frame)
@@ -1258,6 +1467,10 @@ class _Extractor(HTMLParser):
         return HtmlResult(text, self.hidden)
 
 
+def _no_warn(code: str, location: str, detail: str = "", **_kwargs: object) -> None:
+    return None
+
+
 def extract_html(
     text: str,
     limits: IntakeLimits,
@@ -1279,10 +1492,23 @@ def extract_html(
         except Exception:  # noqa: BLE001 (hostile input must never crash intake)
             warn("html_parse_failed", location, "css pass")
         rules = collector.rules
-    has_use = "<use" in lowered
-    negative_z = "z-index:-" in lowered.replace(" ", "")
+    # R3-1: whether a `<use>` or a positioned layer exists is decided by a first pass over the
+    # parsed tree (start tags, style attributes and `<style>` rules), never by a substring of
+    # the document: text or a comment that only mentions them changes nothing. The substring
+    # test below only decides whether that pass is needed at all.
+    has_use = False
+    painters: dict[int, tuple[tuple[int, int, tuple[float, float, float] | None], ...]] = {}
+    if not lowered or "<use" in lowered or "z-index" in lowered:
+        first = _Extractor(limits, _no_warn, location, cssx.RuleIndex(rules), md_mode)
+        try:
+            first.feed(text)
+            first.close()
+        except Exception:  # noqa: BLE001, S110 (the second pass reports it)
+            pass
+        has_use = first.saw_use
+        painters = {key: tuple(value) for key, value in first.found.items()}
     extractor = _Extractor(
-        limits, warn, location, cssx.RuleIndex(rules), md_mode, has_use, negative_z
+        limits, warn, location, cssx.RuleIndex(rules), md_mode, has_use, painters
     )
     try:
         extractor.feed(text)

@@ -70,6 +70,7 @@ TRACKED = frozenset(
         "background",
         "background-image",
         "position",
+        "z-index",
         "left",
         "right",
         "top",
