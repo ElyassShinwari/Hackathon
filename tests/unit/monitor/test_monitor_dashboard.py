@@ -6,13 +6,16 @@ shipped script, (h) a non-loopback host. In process; no Docker, no network."""
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import re
 from pathlib import Path
 
 import pytest
+from dashboard_support import (
+    HOSTILE,
+    write_full_run,
+)
 from fastapi.testclient import TestClient
 from monitor_testkit import (
     Env,
@@ -38,17 +41,39 @@ KILL_HEADERS = {**ORIGIN, "x-sentinel-client": "dashboard", "content-type": "app
 ULID = "01JDQ8Z5V3W6X7Y8Z9ABCDEFGH"
 
 
+class Receipt:
+    def __init__(self, request_id: str) -> None:
+        self.request_id = request_id
+
+    def __bool__(self) -> bool:
+        return True
+
+
 class FakeKill:
-    """A counting fake of `request_kill` (L-I50): records every argument it is given."""
+    """A counting fake of `request_kill` with P4-02's pinned signature (L-I50)."""
 
     def __init__(self, fail: Exception | None = None) -> None:
         self.calls: list[tuple] = []
+        self.kwargs: list[dict] = []
         self.fail = fail
 
-    def __call__(self, scope, run_id, channel, actor, received_at) -> None:
+    def __call__(
+        self,
+        scope,
+        run_id,
+        channel,
+        actor,
+        received_at,
+        *,
+        reason="kill requested",
+        settings=None,
+        switch=None,
+    ):
         self.calls.append((scope, run_id, channel, actor, received_at))
+        self.kwargs.append({"reason": reason, "settings": settings, "switch": switch})
         if self.fail is not None:
             raise self.fail
+        return Receipt("req-1")
 
 
 @pytest.fixture
@@ -174,7 +199,7 @@ def test_mon01_a_run_stream_yields_the_section_8_items_with_rule_ids_and_both_co
     assert client.get("/api/runs/..").status_code == 404
 
 
-def test_mon01_the_system_stream_shows_kill_rearm_budget_stop_and_reconciliation(
+def test_mon01_the_system_view_shows_kill_rearm_budget_stop_and_reconciliation(
     env: Env, client: TestClient
 ) -> None:
     now = utc_now().isoformat()
@@ -203,33 +228,17 @@ def test_mon01_the_system_stream_shows_kill_rearm_budget_stop_and_reconciliation
     ):
         assert env.writer.write(d).status.value == "persisted", d.type
 
-    async def collect() -> list[bytes]:
-        out: list[bytes] = []
-        polls = 0
-
-        async def gone() -> bool:
-            nonlocal polls
-            polls += 1
-            return polls > 1
-
-        async def nap(_s: float) -> None:
-            return None
-
-        async for chunk in stream.system_stream(
-            open_trace_reader(env.settings),
-            0,
-            disconnected=gone,
-            stop_files=(env.settings.stop_file,),
-            sleep=nap,
-        ):
-            out.append(chunk)
-        return out
-
-    text = b"".join(asyncio.run(collect())).decode()
-    seen = [e["type"] for e in sse(text) if "type" in e]
-    assert seen == ["kill.requested", "kill.rearmed", "budget.stop", "startup.reconciled"]
-    assert "event: state" in text and '"stop_files":[false]' in text
+    snap = stream.system_snapshot(open_trace_reader(env.settings), (env.settings.stop_file,))
+    assert [e["type"] for e in snap["events"]] == [
+        "kill.requested",
+        "kill.rearmed",
+        "budget.stop",
+        "startup.reconciled",
+    ]
+    assert snap["stop_files"] == [False]
     login(client, env)
+    over_http = client.get("/api/system").json()
+    assert [e["type"] for e in over_http["events"]] == [e["type"] for e in snap["events"]]
 
 
 # --- MON-02 ---------------------------------------------------------------------------------------
@@ -417,11 +426,16 @@ def test_mon03_a_malformed_body_never_reaches_the_api(env, client, kill, body) -
     assert kill.calls == []
 
 
-def test_mon03_unknown_run_and_oversized_body(env, client, kill) -> None:
+def test_mon03_the_route_does_no_index_check_and_passes_the_pinned_arguments(
+    env, client, kill
+) -> None:
     login(client, env)
-    assert post_kill(client, {"scope": "run", "run_id": ULID}).status_code == 404
+    r = post_kill(client, {"scope": "run", "run_id": ULID})
+    assert r.status_code == 202 and r.json()["request_id"] == "req-1"
+    assert kill.calls[0][1] == ULID
+    assert kill.kwargs[0]["settings"] is env.settings and kill.kwargs[0]["switch"] is None
     assert post_kill(client, b" " * 5000).status_code == 413
-    assert kill.calls == []
+    assert len(kill.calls) == 1
 
 
 def test_mon03_a_failing_api_is_reported_not_hidden(env, client) -> None:
@@ -443,17 +457,47 @@ def test_mon03_there_is_no_rearm_or_approve_route(env, client, path, method) -> 
     assert r.status_code in (404, 405)
 
 
-def test_mon03_the_default_adapter_writes_the_stop_file_with_the_page_channel(env: Env) -> None:
-    from sentinel.killswitch import stop_request
-    from sentinel.monitor.kill_route import default_kill_api
+def test_mon03_without_the_seam_both_scopes_answer_501_with_the_note(env: Env) -> None:
+    from sentinel.domain.seams import SEAM_PATHS
 
-    if hasattr(__import__("sentinel.killswitch", fromlist=["x"]), "request_kill"):
-        pytest.skip("the real kill API has landed; its own tests cover it")
-    default_kill_api(env.settings)(
-        KillScope.GLOBAL, None, KillChannel.DASHBOARD, Actor.OPERATOR, utc_now()
-    )
-    content = stop_request.read_stop_file(env.settings.stop_file)
-    assert content is not None and content.channel is KillChannel.DASHBOARD
+    if "request_kill" in SEAM_PATHS:
+        pytest.skip("the seam is registered; the seam tests below cover it")
+    app = create_app(env.settings, reader=open_trace_reader(env.settings))
+    with TestClient(app, base_url=f"http://127.0.0.1:{PORT}") as c:
+        login(c, env)
+        for body in ({"scope": "global"}, {"scope": "run", "run_id": ULID}):
+            r = post_kill(c, body)
+            assert r.status_code == 501 and "sentinel stop" in r.text
+    assert not env.settings.stop_file.exists()  # no fallback writes the STOP file
+
+
+def test_mon03_the_seam_is_resolved_once_and_called(env: Env, monkeypatch) -> None:
+    import sys
+    import types
+
+    from sentinel.domain.seams import SEAM_PATHS
+
+    fake = FakeKill()
+    module = types.ModuleType("p403_fake_channels")
+    module.request_kill = fake
+    monkeypatch.setitem(sys.modules, "p403_fake_channels", module)
+    monkeypatch.setitem(SEAM_PATHS, "request_kill", "p403_fake_channels:request_kill")
+    app = create_app(env.settings, reader=open_trace_reader(env.settings))
+    with TestClient(app, base_url=f"http://127.0.0.1:{PORT}") as c:
+        login(c, env)
+        assert post_kill(c, {"scope": "global"}).status_code == 202
+    assert len(fake.calls) == 1 and fake.calls[0][2] is KillChannel.DASHBOARD
+
+
+def test_mon03_fails_if_a_request_kill_exists_in_killswitch_but_the_seam_is_missing() -> None:
+    from sentinel.domain.seams import SEAM_PATHS
+
+    root = MONITOR_DIR.parent / "killswitch"
+    defined = [
+        p.name for p in root.rglob("*.py") if re.search(r"^def request_kill\b", p.read_text(), re.M)
+    ]
+    if defined:
+        assert "request_kill" in SEAM_PATHS, f"request_kill exists in {defined}; add the seam"
 
 
 # --- MON-04 ---------------------------------------------------------------------------------------
@@ -462,20 +506,30 @@ MONITOR_DIR = Path(__file__).resolve().parents[3] / "src" / "sentinel" / "monito
 FORBIDDEN = ("tools", "sandbox", "forge", "llm")
 
 
-def test_mon04_monitor_imports_nothing_of_tools_sandbox_forge_or_llm() -> None:
-    bad: list[str] = []
-    for path in MONITOR_DIR.glob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
-            names: list[str] = []
-            if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module]
-            for name in names:
-                parts = name.split(".")
-                if parts[0] == "sentinel" and len(parts) > 1 and parts[1] in FORBIDDEN:
-                    bad.append(f"{path.name}: {name}")
-    assert bad == []
+def test_mon04_create_app_loads_no_tools_sandbox_forge_or_llm_module(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    env = make_env(tmp_path, port=PORT)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from sentinel.config import load_settings\n"
+        "from sentinel.monitor import create_app\n"
+        "settings = load_settings(Path(sys.argv[1]), environ={'HOME': sys.argv[2],"
+        " 'XDG_STATE_HOME': sys.argv[2], 'XDG_CACHE_HOME': sys.argv[2]})\n"
+        "create_app(settings)\n"
+        "bad = sorted(m for m in sys.modules if m.split('.')[:2] in "
+        "[['sentinel', x] for x in ('tools', 'sandbox', 'forge', 'llm')])\n"
+        "print('BAD', bad)\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(env.root), str(tmp_path / "h")],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "BAD []" in out, out
 
 
 def test_mon04_the_only_write_is_the_kill_call_and_the_reader_is_read_only(
@@ -547,9 +601,86 @@ def test_i_before_login_no_event_data_is_sent(env, anon) -> None:
         "/api/runs",
         f"/api/runs/{run_id}",
         f"/api/runs/{run_id}/events",
-        "/api/stream/runs",
-        "/api/stream/system",
+        "/api/system",
     ):
         r = anon.get(path)
         assert r.status_code == 401 and run_id not in r.text, path
     assert "<form" in anon.get("/login").text
+
+
+# --- MON-01 on every 04 section 8 item, M5 caps, L2 ------------------------------------------------
+
+
+def test_mon01_every_section_8_item_arrives_through_the_api(env: Env, client: TestClient) -> None:
+    run_id = write_full_run(env)
+    login(client, env)
+    events = sse(client.get(f"/api/runs/{run_id}/events").text)
+    types = {e["type"] for e in events}
+    for needed in (
+        "state.transition",
+        "tool.requested",
+        "tool.started",
+        "tool.finished",
+        "tool.failed",
+        "policy.decision",
+        "flag.raised",
+        "taint.set",
+        "retry.scheduled",
+        "llm.attempt",
+        "budget.exceeded",
+        "budget.update",
+        "ledger.intent",
+        "ledger.committed",
+        "ledger.failed",
+        "ledger.in_doubt",
+        "ledger.compensated",
+        "kill.requested",
+        "kill.acknowledged",
+        "kill.completed",
+        "run.outcome",
+    ):
+        assert needed in types, needed
+    assert next(e for e in events if e["type"] == "tool.finished")["data"]["duration_ms"] == 5
+    assert next(e for e in events if e["type"] == "run.outcome")["data"]["outcome"] == "FAILED"
+    decision = next(e for e in events if e["type"] == "policy.decision")
+    assert decision["data"]["short_reason"] == HOSTILE
+
+
+def test_m5_streams_are_capped_per_session_and_in_total() -> None:
+    from sentinel.monitor.app import MAX_STREAMS_PER_SESSION, MAX_STREAMS_TOTAL, StreamLimiter
+
+    lim = StreamLimiter()
+    assert all(lim.acquire("a") for _ in range(MAX_STREAMS_PER_SESSION))
+    assert not lim.acquire("a")
+    lim.release("a")
+    assert lim.acquire("a")
+    for i in range(MAX_STREAMS_TOTAL):
+        lim.acquire(f"s{i}")
+    assert lim.total == MAX_STREAMS_TOTAL and not lim.acquire("new")
+
+
+def test_m5_the_run_list_is_capped_with_a_more_marker(env: Env, client: TestClient) -> None:
+    for _ in range(stream.RUNS_MAX + 3):
+        env.writer.index.save_run(make_run(new_ulid()))
+    login(client, env)
+    r = client.get("/api/runs")
+    assert len(r.json()) == stream.RUNS_MAX and r.headers["x-sentinel-more-runs"] == "3"
+
+
+@pytest.mark.parametrize("beats", [0, -1, 15, 100])
+def test_l2_a_bad_stale_threshold_refuses_to_start(env: Env, beats: int) -> None:
+    from sentinel.monitor import MonitorConfigError
+
+    class Mon:
+        stale_after_beats = beats
+
+    fake = type("S", (), {"monitor": Mon})()
+    with pytest.raises(ValueError):
+        stream.stale_after_s(fake)
+    assert MonitorConfigError  # the app turns this into a refusal to start
+
+
+def test_l8_get_on_the_kill_route_names_post(env: Env, client: TestClient) -> None:
+    login(client, env)
+    r = client.get("/api/kill")
+    assert r.status_code == 405 and r.headers["allow"] == "POST"

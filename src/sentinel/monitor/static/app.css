@@ -39,3 +39,4 @@ td.summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .note { color: #9aa7b4; font-size: 0.8rem; margin: 0.2rem 0 0.5rem; }
 li.e-fail { color: #ff9c9c; }
 #flags li, #errors li, #kill li, #system li { font-size: 0.85rem; padding: 0.1rem 0; overflow-wrap: anywhere; }
+td, li, dd, button, span { unicode-bidi: isolate; }

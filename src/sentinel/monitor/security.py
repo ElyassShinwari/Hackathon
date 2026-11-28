@@ -73,8 +73,7 @@ _EXACT_ROUTES: dict[tuple[str, str], bool] = {
     ("GET", "/"): True,
     ("GET", "/static/app.js"): True,
     ("GET", "/api/runs"): True,
-    ("GET", "/api/stream/runs"): True,
-    ("GET", "/api/stream/system"): True,
+    ("GET", "/api/system"): True,
     ("POST", "/api/kill"): True,
 }
 _KNOWN_PATHS = frozenset(path for _, path in _EXACT_ROUTES)
@@ -220,7 +219,9 @@ class SecurityMiddleware:
                 or bool(_DETAIL_PATH.match(path))
             )
             if known:
-                allow = b"GET, POST" if path == "/login" else b"GET"
+                allow = (
+                    b"GET, POST" if path == "/login" else b"POST" if path == "/api/kill" else b"GET"
+                )
                 return 405, b"method not allowed", b"text/plain; charset=utf-8", [(b"allow", allow)]
             return 404, b"not found", b"text/plain; charset=utf-8", []
 
@@ -230,7 +231,9 @@ class SecurityMiddleware:
                 logger.warning("POST refused: missing or foreign Origin")
                 return 403, b"forbidden", b"text/plain; charset=utf-8", []
 
-        if needs_session and not self._has_session(headers):
+        sid = self._session_id(headers)
+        scope["sentinel_session"] = sid
+        if needs_session and sid is None:
             return 401, _static("unauthorized.html"), b"text/html; charset=utf-8", []
         if path == "/api/kill":
             client = [v for k, v in headers if k.lower() == CLIENT_HEADER]
@@ -245,7 +248,7 @@ class SecurityMiddleware:
                 return 403, b"forbidden", b"text/plain; charset=utf-8", []
         return None
 
-    def _has_session(self, headers: list[tuple[bytes, bytes]]) -> bool:
+    def _session_id(self, headers: list[tuple[bytes, bytes]]) -> str | None:
         for key, value in headers:
             if key.lower() != b"cookie":
                 continue
@@ -256,5 +259,5 @@ class SecurityMiddleware:
                 continue
             morsel = jar.get(SESSION_COOKIE)
             if morsel is not None and self.sessions.valid(morsel.value):
-                return True
-        return False
+                return morsel.value
+        return None

@@ -14,7 +14,8 @@
 <h1>SENTINEL live monitor</h1>
 <span id="conn" class="conn">connecting</span>
 <span id="stale" class="stale" hidden></span>
-<span id="instance" class="conn">instance: no kill event</span>
+<span id="instance-stop" class="conn">STOP file: unknown</span>
+<span id="instance" class="conn">last kill event: none yet</span>
 <span class="spacer"></span>
 <button type="button" id="stop-all" class="stop-all">EMERGENCY STOP</button>
 </header>
@@ -23,6 +24,7 @@
 <section id="runs-panel">
 <h2>Runs</h2>
 <ul id="runs"></ul>
+<p id="runs-more" class="note"></p>
 <h2>Instance events</h2>
 <ul id="system"></ul>
 </section>
@@ -68,6 +70,7 @@
 <h2>Kill switch</h2>
 <ul id="kill"></ul>
 <h2>Events</h2>
+<p id="hidden-rows" class="note"></p>
 <table>
 <thead><tr><th>seq</th><th>time</th><th>type</th><th>state</th><th>actor</th><th>summary</th></tr></thead>
 <tbody id="events"></tbody>

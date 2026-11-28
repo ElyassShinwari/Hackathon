@@ -13,6 +13,8 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request
@@ -28,9 +30,8 @@ from sentinel.monitor.kill_route import (
     CLIENT_HEADER,
     KILL_BODY_MAX,
     KillApi,
-    KillUnavailable,
-    default_kill_api,
     parse_kill_body,
+    resolve_kill_api,
 )
 from sentinel.monitor.security import (
     LOGIN_BODY_MAX,
@@ -43,6 +44,40 @@ from sentinel.monitor.security import (
 )
 
 logger = logging.getLogger("sentinel.monitor")
+
+
+UNAVAILABLE = "dashboard kill unavailable: use `sentinel stop`"
+FAILED = "kill request failed: use `sentinel stop`"
+MAX_STREAMS_PER_SESSION = 4
+MAX_STREAMS_TOTAL = 16
+
+
+class StreamLimiter:
+    """Open SSE streams per session and in total; a stream over the cap is refused with 429."""
+
+    def __init__(self) -> None:
+        self.per: dict[str, int] = {}
+        self.total = 0
+
+    def acquire(self, sid: str) -> bool:
+        if self.total >= MAX_STREAMS_TOTAL or self.per.get(sid, 0) >= MAX_STREAMS_PER_SESSION:
+            return False
+        self.total += 1
+        self.per[sid] = self.per.get(sid, 0) + 1
+        return True
+
+    def release(self, sid: str) -> None:
+        self.total -= 1
+        self.per[sid] -= 1
+        if self.per[sid] <= 0:
+            del self.per[sid]
+
+    async def guard(self, sid: str, body: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in body:
+                yield chunk
+        finally:
+            self.release(sid)
 
 
 class MonitorConfigError(RuntimeError):
@@ -64,6 +99,7 @@ def create_app(
     *,
     reader: TraceReader | None = None,
     kill_api: KillApi | None = None,
+    kill_switch: Any = None,
     clock: stream.Clock = time.monotonic,
 ) -> FastAPI:
     """Build the ASGI app. Fails closed without a dashboard token (03 §1 principle 7)."""
@@ -77,8 +113,14 @@ def create_app(
         )
     source: TraceReader = reader if reader is not None else _open_reader(settings)
     sessions = SessionStore()
-    kill = kill_api if kill_api is not None else default_kill_api(settings)
-    stale_s = stream.stale_after_s(settings)
+    # Resolved once, at start (14 L80). None: both scopes answer 501 and the page says so.
+    kill = kill_api if kill_api is not None else resolve_kill_api()
+    kill_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="monitor-kill")
+    try:
+        stale_s = stream.stale_after_s(settings)
+    except ValueError as exc:
+        raise MonitorConfigError(str(exc)) from None
+    limiter = StreamLimiter()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="SENTINEL monitor")
 
@@ -134,7 +176,14 @@ def create_app(
     async def runs() -> JSONResponse:
         found = await asyncio.to_thread(source.list_runs)
         ordered = sorted(found, key=lambda r: (r.created_at, r.id), reverse=True)
-        return JSONResponse([stream.run_row(r) for r in ordered])
+        body = [stream.run_row(r) for r in ordered[: stream.RUNS_MAX]]
+        more = max(0, len(ordered) - stream.RUNS_MAX)
+        return JSONResponse(body, headers={"x-sentinel-more-runs": str(more)})
+
+    @app.get("/api/system")
+    async def system(request: Request) -> JSONResponse:
+        body = await asyncio.to_thread(stream.system_snapshot, source, (settings.stop_file,))
+        return JSONResponse(body)
 
     @app.get("/api/runs/{run_id}")
     async def run_detail(run_id: str) -> Response:
@@ -152,39 +201,27 @@ def create_app(
         known = await asyncio.to_thread(_run_known, source, run_id)
         if not known:
             return Response("not found", status_code=404, media_type="text/plain")
+        sid = request.scope.get("sentinel_session") or ""
+        if not limiter.acquire(sid):
+            return Response("too many streams", status_code=429, media_type="text/plain")
         return _sse_response(
-            stream.run_stream(
-                source,
-                run_id,
-                _last_event_id(request),
-                disconnected=request.is_disconnected,
-                clock=clock,
-                stale_s=stale_s,
-            )
-        )
-
-    @app.get("/api/stream/runs")
-    async def runs_feed(request: Request) -> Response:
-        return _sse_response(
-            stream.runs_stream(source, disconnected=request.is_disconnected, clock=clock)
-        )
-
-    @app.get("/api/stream/system")
-    async def system_feed(request: Request) -> Response:
-        return _sse_response(
-            stream.system_stream(
-                source,
-                _last_event_id(request),
-                disconnected=request.is_disconnected,
-                stop_files=(settings.stop_file,),
-                clock=clock,
+            limiter.guard(
+                sid,
+                stream.run_stream(
+                    source,
+                    run_id,
+                    _last_event_id(request),
+                    disconnected=request.is_disconnected,
+                    clock=clock,
+                    stale_s=stale_s,
+                ),
             )
         )
 
     @app.post("/api/kill")
     async def kill_route(request: Request) -> Response:
         # The thin route (L-J3): parse, then one call to the kill API. Host, Origin, cookie
-        # and the custom header were checked by the security layer.
+        # and the custom header were checked by the security layer. No index pre-check (L6).
         received_at = request.scope["sentinel_received_at"]
         body = b""
         async for chunk in request.stream():
@@ -194,18 +231,29 @@ def create_app(
         parsed = parse_kill_body(body)
         if parsed is None:
             return Response("bad request", status_code=400, media_type="text/plain")
+        if kill is None:
+            return Response(UNAVAILABLE, status_code=501, media_type="text/plain")
         scope, run_id = parsed
-        if run_id is not None and not await asyncio.to_thread(_run_known, source, run_id):
-            return Response("not found", status_code=404, media_type="text/plain")
         channel = CHANNELS[request.headers[CLIENT_HEADER].lower()]
+        loop = asyncio.get_running_loop()
         try:
-            await asyncio.to_thread(kill, scope, run_id, channel, Actor.OPERATOR, received_at)
-        except KillUnavailable:
-            return Response("not implemented", status_code=501, media_type="text/plain")
-        except Exception as exc:  # the class name only; the operator sees that it failed
+            receipt = await loop.run_in_executor(
+                kill_pool,
+                lambda: kill(
+                    scope,
+                    run_id,
+                    channel,
+                    Actor.OPERATOR,
+                    received_at,
+                    settings=settings,
+                    switch=kill_switch,
+                ),
+            )
+        except Exception as exc:  # the class name only; never 202 on any exception
             logger.error("kill request failed: %s", type(exc).__name__)
-            return Response("kill request failed", status_code=500, media_type="text/plain")
-        return JSONResponse({"status": "kill requested"}, status_code=202)
+            return Response(FAILED, status_code=500, media_type="text/plain")
+        request_id = getattr(receipt, "request_id", None)
+        return JSONResponse({"status": "kill requested", "request_id": request_id}, status_code=202)
 
     app.add_middleware(SecurityMiddleware, port=settings.monitor.port, sessions=sessions)
     return app

@@ -11,7 +11,6 @@ kill threshold (L-J2). A comment line keeps the connection open at least every 1
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import time
@@ -27,7 +26,9 @@ STATUS_EVERY_S = 1.0
 KEEPALIVE_S = 15.0
 HEARTBEAT_S = 2.0
 STALE_AFTER_BEATS = 3
-RUNS_EVERY_S = 2.0
+RUNS_MAX = 200
+SYSTEM_MAX = 50
+MAX_STALE_AFTER_S = 30.0  # the watchdog's kill threshold (L-I22): the display stays below it
 
 #: The events a system-trace stream shows (L-J21): the instance's global kill state, a rearm,
 #: a budget stop and the startup reconciliation, each only from its own event.
@@ -51,6 +52,8 @@ Disconnected = Callable[[], Awaitable[bool]]
 def stale_after_s(settings: Any) -> float:
     """3 missed 2 s beats by default; `monitor.stale_after_beats` once the lead adds the key."""
     beats = getattr(getattr(settings, "monitor", None), "stale_after_beats", STALE_AFTER_BEATS)
+    if not isinstance(beats, int) or beats < 1 or beats * HEARTBEAT_S >= MAX_STALE_AFTER_S:
+        raise ValueError("monitor.stale_after_beats must be >= 1 and below the watchdog (L-J2)")
     return float(beats) * HEARTBEAT_S
 
 
@@ -106,6 +109,7 @@ async def run_stream(
     last_status = clock() - STATUS_EVERY_S
     last_sent = clock()
     terminal = False
+    last_ts = None
     while True:
         try:
             final = await asyncio.to_thread(_is_final, source, run_id)
@@ -118,6 +122,7 @@ async def run_stream(
             yield frame(event, int(time.time() * 1000))
             last = event.seq
             terminal = terminal or event.type in _TERMINAL_TYPES
+            last_ts = event.ts
         if batch:
             quiet_since = clock()
             last_sent = clock()
@@ -132,6 +137,8 @@ async def run_stream(
             last_status = now
             last_sent = now
             quiet = now - quiet_since
+            if last_ts is not None:  # after a reconnect the stored time is the better start
+                quiet = max(quiet, (datetime.now(UTC) - last_ts).total_seconds())
             yield named(
                 "status",
                 {
@@ -149,46 +156,16 @@ async def run_stream(
         await sleep(POLL_S)
 
 
-async def system_stream(
-    source: TraceReader,
-    after: int,
-    *,
-    disconnected: Disconnected,
-    stop_files: tuple[Any, ...] = (),
-    sleep: Sleep = asyncio.sleep,
-    clock: Clock = time.monotonic,
-) -> AsyncIterator[bytes]:
-    """The system trace, filtered to the instance-level events of L-J21, plus a `state` frame
-    with the presence of the STOP files (read only; `lstat`, nothing is opened)."""
-    last = after
-    last_state: str | None = None
-    last_sent = clock()
-    while True:
-        try:
-            batch = await asyncio.to_thread(
-                source.events_since, EventScope.SYSTEM, None, last, BATCH
-            )
-        except Exception:
-            return
-        for event in batch:
-            last = event.seq
-            if event.type in SYSTEM_TYPES:
-                yield frame(event, int(time.time() * 1000))
-                last_sent = clock()
-        if batch:
-            continue
-        if await disconnected():
-            return
-        present = [await asyncio.to_thread(_present, p) for p in stop_files]
-        state = json.dumps(present)
-        if state != last_state:
-            last_state = state
-            last_sent = clock()
-            yield named("state", {"stop_files": present})
-        elif clock() - last_sent >= KEEPALIVE_S:
-            last_sent = clock()
-            yield b": keepalive\n\n"
-        await sleep(POLL_S)
+def system_snapshot(source: TraceReader, stop_files: tuple[Any, ...] = ()) -> dict[str, Any]:
+    """The newest instance-level events (L-J21) and the presence of the STOP files, as JSON.
+    Polled by the page, so a tab holds no second long-lived connection."""
+    batch = source.events_since(EventScope.SYSTEM, None, 0, SYSTEM_MAX * 20)
+    kept = [e for e in batch if e.type in SYSTEM_TYPES][-SYSTEM_MAX:]
+    now = int(time.time() * 1000)
+    return {
+        "events": [public(e, now) for e in kept],
+        "stop_files": [_present(p) for p in stop_files],
+    }
 
 
 def _present(path: Any) -> bool:
@@ -237,33 +214,3 @@ def run_detail(run: Any) -> dict[str, Any]:
         "scripted",
     )
     return {key: dumped.get(key) for key in keep}
-
-
-async def runs_stream(
-    source: TraceReader,
-    *,
-    disconnected: Disconnected,
-    sleep: Sleep = asyncio.sleep,
-    clock: Clock = time.monotonic,
-) -> AsyncIterator[bytes]:
-    """The run list, sent when it changes."""
-    last_digest = ""
-    last_sent = clock()
-    while True:
-        try:
-            found = await asyncio.to_thread(source.list_runs)
-        except Exception:
-            return
-        ordered = sorted(found, key=lambda r: (r.created_at, r.id), reverse=True)
-        rows = [run_row(r) for r in ordered]
-        digest = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
-        if digest != last_digest:
-            last_digest = digest
-            last_sent = clock()
-            yield named("runs", rows)
-        elif clock() - last_sent >= KEEPALIVE_S:
-            last_sent = clock()
-            yield b": keepalive\n\n"
-        if await disconnected():
-            return
-        await sleep(RUNS_EVERY_S)

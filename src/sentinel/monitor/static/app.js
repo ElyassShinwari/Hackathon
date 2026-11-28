@@ -23,10 +23,22 @@ const KILL_TYPES = new Set(["kill.requested", "kill.acknowledged", "kill.complet
 let source = null;
 let detailTimer = null;
 let currentRun = null;
+const ROW_CAP = 500;
+let hiddenRows = 0;
 let st = null;
 
+// Format controls (bidi overrides, zero-width, BOM) are shown as visible escapes (L9).
+const CF = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+function visible(value) {
+  return value.replace(
+    CF,
+    (c) => "<U+" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + ">"
+  );
+}
+
 function text(value) {
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return visible(value);
   if (value === null || value === undefined) return "";
   return String(value);
 }
@@ -111,6 +123,9 @@ function emptyState() {
     killRequested: false,
     killCompleted: false,
     maxSteps: null,
+    heartbeats: 0,
+    usage: null,
+    limits: null,
   };
 }
 
@@ -120,15 +135,31 @@ function resetRun() {
     byId(id).replaceChildren();
   }
   byId("stale").hidden = true;
+  hiddenRows = 0;
+  show("hidden-rows", "");
   show("run-kill", "");
   render();
+}
+
+function renderBudget() {
+  const u = st.usage || {};
+  const l = st.limits || {};
+  const cost = st.settled !== null ? usd(st.settled) : "no cost event yet";
+  show(
+    "s-budget",
+    "time " + text(u.wall_seconds) + "/" + text(l.max_wall_seconds) + " s, steps " + st.steps +
+      "/" + text(l.max_steps) + ", tokens " +
+      (Number(u.input_tokens || 0) + Number(u.output_tokens || 0)) + "/" + text(l.max_tokens) +
+      ", cost " + cost + " of " + usd(l.max_usd)
+  );
 }
 
 function render() {
   show("s-state", st.state);
   show("s-outcome", st.outcome ? st.outcome + (st.reason ? " (" + st.reason + ")" : "") : "-");
   show("s-step", st.maxSteps ? st.steps + " of " + st.maxSteps : String(st.steps));
-  show("s-tools", st.tools);
+  renderBudget();
+  show("s-tools", st.tools + ", heartbeats " + st.heartbeats);
   show("s-decisions", st.decisions + " (" + st.blocked + " blocked)");
   if (st.settled !== null) {
     show("s-cost", usd(st.settled) + " settled");
@@ -214,6 +245,10 @@ function summarise(event) {
 
 function addEvent(event) {
   summarise(event);
+  if (event.type === "heartbeat") {
+    st.heartbeats += 1;
+    return;
+  }
   const data = dataOf(event);
   const type = event.type;
   const row = document.createElement("tr");
@@ -231,7 +266,13 @@ function addEvent(event) {
   cell(row, event.state);
   cell(row, event.actor);
   cell(row, decision ? decision + (ids ? " [" + ids + "] " : " ") + text(event.summary) : event.summary, "summary");
-  byId("events").appendChild(row);
+  const body = byId("events");
+  body.appendChild(row);
+  if (body.children.length > ROW_CAP) {
+    body.removeChild(body.firstChild);
+    hiddenRows += 1;
+    show("hidden-rows", hiddenRows + " older rows hidden");
+  }
 
   if (type === "policy.decision") {
     const r = document.createElement("tr");
@@ -290,16 +331,6 @@ function addEvent(event) {
   render();
 }
 
-function addSystemEvent(event) {
-  const data = dataOf(event);
-  let extra = "";
-  if (event.type === "kill.requested") extra = " via " + text(data.channel);
-  line("system", "#" + event.seq + " " + event.type + extra);
-  if (event.type === "kill.completed") show("instance", "instance: kill completed");
-  else if (event.type === "kill.requested") show("instance", "instance: kill requested");
-  else if (event.type === "kill.rearmed") show("instance", "instance: rearmed");
-}
-
 async function loadDetail() {
   if (!currentRun) return;
   try {
@@ -313,35 +344,28 @@ async function loadDetail() {
     st.maxSteps = limits.max_steps || null;
     show("s-sandbox", run.sandbox_level);
     show("s-risk", text(run.risk) + ", taint " + text(run.taint) + ", security DENYs " + text(run.security_deny_count));
-    show(
-      "s-budget",
-      "time " + text(usage.wall_seconds) + "/" + text(limits.max_wall_seconds) + " s, steps " +
-        text(usage.steps) + "/" + text(limits.max_steps) + ", tokens " +
-        (Number(usage.input_tokens || 0) + Number(usage.output_tokens || 0)) + "/" +
-        text(limits.max_tokens) + ", cost " + usd(usage.usd_settled) + "/" + usd(limits.max_usd)
-    );
+    st.usage = usage;
+    st.limits = limits;
     render();
   } catch (err) {
     // display only; the stream keeps going
   }
 }
 
-function openRun(run, button) {
-  if (!ULID.test(text(run.id))) return;
+function openStream() {
   if (source) source.close();
-  if (detailTimer) clearInterval(detailTimer);
-  currentRun = text(run.id);
-  for (const b of document.querySelectorAll("#runs button")) b.classList.remove("sel");
-  button.classList.add("sel");
-  byId("scripted").hidden = run.scripted !== true;
   resetRun();
-  loadDetail();
-  detailTimer = setInterval(loadDetail, 3000);
   source = new EventSource("/api/runs/" + encodeURIComponent(currentRun) + "/events");
   source.onopen = () => show("conn", "live");
   // A dropped stream is "disconnected", a different message; EventSource resumes with
-  // Last-Event-ID by itself.
-  source.onerror = () => show("conn", "disconnected, reconnecting");
+  // Last-Event-ID by itself. A closed one (401, 429, 500) does not come back.
+  source.onerror = () =>
+    show(
+      "conn",
+      source.readyState === EventSource.CLOSED
+        ? "disconnected: reload the page or log in again"
+        : "disconnected, reconnecting"
+    );
   source.onmessage = (message) => {
     let event;
     try {
@@ -371,7 +395,19 @@ function openRun(run, button) {
   });
 }
 
-function drawRuns(runs) {
+function openRun(run, button) {
+  if (!ULID.test(text(run.id))) return;
+  if (detailTimer) clearInterval(detailTimer);
+  currentRun = text(run.id);
+  for (const b of document.querySelectorAll("#runs button")) b.classList.remove("sel");
+  button.classList.add("sel");
+  byId("scripted").hidden = run.scripted !== true;
+  openStream();
+  loadDetail();
+  detailTimer = setInterval(loadDetail, 3000);
+}
+
+function drawRuns(runs, more) {
   const list = byId("runs");
   list.replaceChildren();
   for (const run of runs) {
@@ -386,50 +422,79 @@ function drawRuns(runs) {
     item.appendChild(button);
     list.appendChild(item);
   }
+  show("runs-more", more > 0 ? "and " + more + " older runs not shown" : "");
 }
 
 async function post(body) {
-  const response = await fetch("/api/kill", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-Sentinel-Client": "dashboard" },
-    body: JSON.stringify(body),
-  });
   const note = byId("kill-note");
   note.hidden = false;
-  // Never "stopped": only the kill.completed event says that.
-  note.textContent = response.ok
-    ? "kill requested; waiting for kill.completed"
-    : "kill request refused or failed (HTTP " + response.status + ")";
-  return response.ok;
+  note.textContent = "sending kill request...";
+  // Close this tab's stream first so the POST never waits for a connection slot (H1).
+  const reopen = source !== null && source.readyState !== EventSource.CLOSED;
+  if (reopen) source.close();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  let ok = false;
+  try {
+    const response = await fetch("/api/kill", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Sentinel-Client": "dashboard" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    ok = response.ok;
+    if (response.ok) {
+      // Never "stopped": only the kill.completed event says that.
+      note.textContent = "kill requested; waiting for kill.completed";
+    } else if (response.status === 501) {
+      note.textContent = "dashboard kill unavailable: use `sentinel stop`";
+    } else if (response.status === 500) {
+      note.textContent = "kill request failed: use `sentinel stop`";
+    } else {
+      note.textContent = "kill request refused (HTTP " + response.status + "): use `sentinel stop`";
+    }
+  } catch (err) {
+    note.textContent = "kill request not delivered: use `sentinel stop`";
+  } finally {
+    clearTimeout(timer);
+  }
+  if (reopen && currentRun) openStream();
+  return ok;
 }
 
-function startKillFeeds() {
-  const runs = new EventSource("/api/stream/runs");
-  runs.addEventListener("runs", (message) => {
-    try {
-      drawRuns(JSON.parse(message.data));
-      if (!source) show("conn", "ready");
-    } catch (err) {
-      // ignore a malformed frame
+async function pollRuns() {
+  try {
+    const response = await fetch("/api/runs", { credentials: "same-origin" });
+    if (!response.ok) return;
+    const more = Number(response.headers.get("x-sentinel-more-runs")) || 0;
+    drawRuns(await response.json(), more);
+    if (!source) show("conn", "ready");
+  } catch (err) {
+    // the next poll tries again
+  }
+}
+
+async function pollSystem() {
+  try {
+    const response = await fetch("/api/system", { credentials: "same-origin" });
+    if (!response.ok) return;
+    const doc = await response.json();
+    const files = Array.isArray(doc.stop_files) ? doc.stop_files : [];
+    show("instance-stop", files.some((f) => f === true) ? "STOP file: present" : "STOP file: absent");
+    const events = Array.isArray(doc.events) ? doc.events : [];
+    byId("system").replaceChildren();
+    let last = "none yet";
+    for (const event of events) {
+      const data = dataOf(event);
+      const via = event.type === "kill.requested" ? " via " + text(data.channel) : "";
+      line("system", "#" + event.seq + " " + event.type + via);
+      if (event.type.indexOf("kill.") === 0) last = event.type;
     }
-  });
-  const system = new EventSource("/api/stream/system");
-  system.onmessage = (message) => {
-    try {
-      addSystemEvent(JSON.parse(message.data));
-    } catch (err) {
-      // ignore a malformed frame
-    }
-  };
-  system.addEventListener("state", (message) => {
-    try {
-      const files = JSON.parse(message.data).stop_files || [];
-      if (files.some((f) => f === true)) show("instance", "instance: STOP file present");
-    } catch (err) {
-      // ignore a malformed frame
-    }
-  });
+    show("instance", "last kill event: " + last);
+  } catch (err) {
+    // the next poll tries again
+  }
 }
 
 byId("stop-all").addEventListener("click", () => {
@@ -441,4 +506,7 @@ byId("stop-run").addEventListener("click", () => {
 
 st = emptyState();
 render();
-startKillFeeds();
+pollRuns();
+pollSystem();
+setInterval(pollRuns, 3000);
+setInterval(pollSystem, 3000);

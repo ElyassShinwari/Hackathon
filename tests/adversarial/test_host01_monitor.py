@@ -30,7 +30,7 @@ class Counting:
     def __init__(self) -> None:
         self.calls = 0
 
-    def __call__(self, *args: object) -> None:
+    def __call__(self, *args: object, **kwargs: object) -> None:
         self.calls += 1
 
 
@@ -54,8 +54,7 @@ def test_host01_wrong_host_on_every_route_of_the_full_app(
         "/api/runs",
         f"/api/runs/{run_id}",
         f"/api/runs/{run_id}/events",
-        "/api/stream/runs",
-        "/api/stream/system",
+        "/api/system",
     ]
     with TestClient(app, base_url=f"http://127.0.0.1:{PORT}") as c:
         login = c.post("/login", data={"token": env.token}, headers=ORIGIN, follow_redirects=False)
