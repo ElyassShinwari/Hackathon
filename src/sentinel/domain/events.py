@@ -9,10 +9,11 @@ Sources: 04 §7, §9; 03 §1 item 5, §3.2, §10; REG J-11, J-12; 05 §5a REPLAY
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
-from typing import Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import AfterValidator, Field, JsonValue, model_validator
 
 from sentinel.domain.actions import GatedAction
 from sentinel.domain.budget import BudgetRefusal
@@ -55,8 +56,9 @@ from sentinel.domain.workitem import Channel, Flag
 
 
 class EventType(StrEnum):
-    """The 30 types of 04 §9, the L61 additions, the trace-integrity markers of 14 §2, and the
-    P3-LC intake-refusal and run-manager types."""
+    """The 30 types of 04 §9, the L61 additions, the trace-integrity markers of 14 §2, the
+    P3-LC intake-refusal and run-manager types, and the export gate's `export.checked` (16
+    L-J10)."""
 
     RUN_CREATED = "run.created"
     INTAKE_RECEIVED = "intake.received"
@@ -112,6 +114,9 @@ class EventType(StrEnum):
     MANAGER_SKIPPED = "manager.skipped"
     MANAGER_BACKPRESSURE = "manager.backpressure"
     MANAGER_RECOVERED = "manager.recovered"
+    # 16 L-J10 (P4-08): one POL-27 export-gate decision. System scope: an operator action that
+    # belongs to no run.
+    EXPORT_CHECKED = "export.checked"
 
 
 class EventScope(StrEnum):
@@ -500,6 +505,42 @@ class ManagerRecoveredData(ContractModel):
         return self
 
 
+#: An export-gate rule (P4-08; L242 H4): a code-chosen ID such as `clean`,
+#: `gitleaks:generic-api-key` or `trace:keyed-verify-failed`, never a file name or a value.
+_EXPORT_RULE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}", re.ASCII)
+
+
+def _check_export_rule(value: str) -> str:
+    if _EXPORT_RULE_RE.fullmatch(value) is None:
+        raise ValueError("not an export-gate rule ID")
+    return value
+
+
+ExportRule = Annotated[str, AfterValidator(_check_export_rule)]
+
+
+class ExportCheckedData(ContractModel):
+    """`export.checked` (system scope; 16 L-J10; P4-08): one POL-27 export-gate decision about
+    one file of an export, or about the whole export. Hashes, numbers, closed values and
+    code-chosen rule IDs only: no field can hold a file name, a path or a value (L242 H4)."""
+
+    #: SHA-256 of the file the decision is about; None when it is about the whole export (the
+    #: destination, a scanner failure).
+    sha256: Sha256Hex | None = None
+    verdict: Literal["ALLOW", "DENY"]
+    #: `clean` for an ALLOW; otherwise the refusal rule.
+    rule: ExportRule
+    #: The file's place in the export (1-based) and the line of the finding, when known.
+    index: int | None = Field(default=None, ge=1)
+    line: int | None = Field(default=None, ge=1)
+    #: The keyed verify's defect classes when a trace did not pass (for example `edit`).
+    classes: tuple[Token, ...] = Field(default=(), max_length=16)
+    #: `copy` when the refusal happened during the copy (everything written was removed).
+    stage: Literal["check", "copy"] = "check"
+    #: SHA-256 of the scanner binary that cleared an ALLOW (P4-08r L1).
+    scanner_sha256: Sha256Hex | None = None
+
+
 EVENT_PAYLOADS: dict[EventType, type[ContractModel]] = {
     EventType.RUN_CREATED: RunCreatedData,
     EventType.STATE_TRANSITION: StateTransitionData,
@@ -539,11 +580,12 @@ EVENT_PAYLOADS: dict[EventType, type[ContractModel]] = {
     EventType.MANAGER_SKIPPED: ManagerSkippedData,
     EventType.MANAGER_BACKPRESSURE: ManagerBackpressureData,
     EventType.MANAGER_RECOVERED: ManagerRecoveredData,
+    EventType.EXPORT_CHECKED: ExportCheckedData,
 }
 
 #: Event types that may appear in the system trace (13 §2 L68; 03 §10: kill, rearm, budget
-#: stop, startup reconciliation), plus the trace markers, the intake refusal (15 L-H20) and
-#: the manager events that belong to no run (P3-LC).
+#: stop, startup reconciliation), plus the trace markers, the intake refusal (15 L-H20), the
+#: manager events that belong to no run (P3-LC) and the export gate's decisions (16 L-J10).
 SYSTEM_EVENT_TYPES: frozenset[EventType] = frozenset(
     {
         EventType.KILL_REQUESTED,
@@ -559,6 +601,7 @@ SYSTEM_EVENT_TYPES: frozenset[EventType] = frozenset(
         EventType.MANAGER_SKIPPED,
         EventType.MANAGER_BACKPRESSURE,
         EventType.MANAGER_RECOVERED,
+        EventType.EXPORT_CHECKED,
     }
 )
 

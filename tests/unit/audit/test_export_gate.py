@@ -17,6 +17,7 @@ import json
 import os
 import random
 import secrets
+import sqlite3
 import stat
 import sys
 import threading
@@ -51,6 +52,8 @@ from sentinel.domain.events import (
     ManagerQueuedData,
     RunOutcomeData,
     ToolResultData,
+    WriteResult,
+    WriteStatus,
 )
 from sentinel.domain.evidence import Evidence, EvidenceKind, EvidenceStatus
 from sentinel.domain.forge import ForgeKind, PrRecord
@@ -122,8 +125,18 @@ class World:
         self.src.mkdir()
 
     def export(self, source: Path, dest: str, **kw: Any) -> ExportVerdict:
+        """The gate with its decisions written to this data directory's system trace, under
+        the key the settings hold (16 L-J10)."""
         kw.setdefault("source_data_dir", self.data)
-        return export_artefact(self.settings, source, self.repo / dest, repo_root=self.repo, **kw)
+        if "events" in kw:
+            return export_artefact(self.settings, source, self.repo / dest, repo_root=self.repo,
+                                   **kw)
+        sink = make_writer(self.data, self.settings.audit_key.get_secret_value())
+        try:
+            return export_artefact(self.settings, source, self.repo / dest, repo_root=self.repo,
+                                   events=sink, **kw)
+        finally:
+            sink.close()
 
     def file(self, body: str | bytes, name: str = "note.md") -> Path:
         path = self.src / name
@@ -182,6 +195,33 @@ def shown(verdict: ExportVerdict) -> str:
     return " ".join(f.render() for f in verdict.findings)
 
 
+def checked(world: World) -> list[dict[str, Any]]:
+    """The `export.checked` records in the data directory's system trace."""
+    path = StorageLayout(world.data).system_trace_path
+    if not path.is_file():
+        return []
+    events = [json.loads(line) for line in path.read_text("utf-8").splitlines() if line]
+    return [e["data"] for e in events if e["type"] == "export.checked"]
+
+
+def recorded_text(world: World) -> str:
+    """Everything the gate recorded: the system trace and, if it was used, export.log."""
+    path = StorageLayout(world.data).system_trace_path
+    log = world.data / "export.log"
+    return (path.read_text("utf-8") if path.is_file() else "") + (
+        log.read_text("utf-8") if log.is_file() else ""
+    )
+
+
+SCAN_PREFIXES = ("gitleaks:", "provider:", "value:", "entropy:")
+
+
+def refused_with(verdict: ExportVerdict, expected: set[str]) -> bool:
+    """`expected` are all among the rules, and every other rule is a secret scan's finding."""
+    extra = rules(verdict) - expected
+    return expected <= rules(verdict) and all(r.startswith(SCAN_PREFIXES) for r in extra)
+
+
 def nothing_new(world: World) -> bool:
     """No file below the repository's export roots."""
     return not any(p.is_file() for p in (world.repo / "traces").rglob("*")) and not any(
@@ -214,7 +254,8 @@ def test_aud02_token_in_a_trace_a_blob_a_report_and_results_is_refused(tmp_path:
         assert not verdict.allowed and verdict.copied == (), dest
         assert nothing_new(w), dest
         assert any(r.startswith(("provider:", "gitleaks:")) for r in rules(verdict)), dest
-        text = shown(verdict) + (w.data / "export.log").read_text("utf-8")
+        assert any(r["verdict"] == "DENY" for r in checked(w)), dest
+        text = shown(verdict) + recorded_text(w)
         assert "gh" + "p_" not in text and source.name not in text, dest
         assert token_text not in text
 
@@ -363,14 +404,19 @@ def test_exp02_trace_edited_after_a_passing_export_is_refused(world: World) -> N
     lines[1] = json.dumps(event).encode()
     path.write_bytes(b"\n".join(lines))
     verdict = world.export(path, f"traces/again/{run_id}.jsonl")
-    assert rules(verdict) == {"trace:keyed-verify-failed"}
+    # json.dumps with spaces is not the writer's canonical JSON (N2), and the HMAC fails.
+    assert rules(verdict) == {"trace:not-canonical", "trace:keyed-verify-failed"}
     assert not (world.repo / f"traces/again/{run_id}.jsonl").exists()
 
 
 def test_exp02_trace_of_another_key_is_refused(world: World) -> None:
     path, run_id, _ = world.trace()
     world.settings.audit_key = SecretStr(new_key())
-    assert rules(world.export(path, f"traces/{run_id}.jsonl")) == {"trace:other-key"}
+    # NOT CHECKED under L244 (a whole-directory rotation) is the rule. Nothing is proven under
+    # this key, so nothing is masked and the scans may add findings (the other key's
+    # fingerprint is a 16-hex value under a "key" name); they never replace the verdict.
+    verdict = world.export(path, f"traces/{run_id}.jsonl")
+    assert not verdict.allowed and refused_with(verdict, {"trace:keyed-verify-not-checked"})
 
 
 def test_exp02_foreign_repo_and_no_data_dir_are_refused(world: World) -> None:
@@ -391,9 +437,10 @@ def test_exp03_clean_artefacts_are_copied_byte_identically_and_logged(world: Wor
     out = world.repo / ALLOWED_FILES[0]
     assert out.read_bytes() == src.read_bytes()
     digest = hashlib.sha256(src.read_bytes()).hexdigest()
-    rows = [json.loads(x) for x in (world.data / "export.log").read_text("utf-8").splitlines()]
+    rows = checked(world)  # export.checked system events (16 L-J10), not export.log
     assert any(r["verdict"] == "ALLOW" and r["sha256"] == digest for r in rows)
     assert not any("file" in r for r in rows)  # hashes and indexes only, never a name
+    assert verdict.fallback == 0 and not (world.data / "export.log").exists()
     assert not list((world.data / "export-quarantine").iterdir())
     path, run_id, _ = world.trace(blobs=["clean tool output\n"])
     verdict = world.export(path, f"traces/{run_id}.jsonl")
@@ -595,7 +642,7 @@ def test_h4_names_are_scanned_and_never_shown(tmp_path: Path) -> None:
     (folder2 / (value + ".md")).write_text("fine\n")
     verdict = world.export(folder2, "traces/drill2")
     assert "name:value:registered" in rules(verdict)
-    assert value not in shown(verdict) and value not in (world.data / "export.log").read_text()
+    assert value not in shown(verdict) and value not in recorded_text(world)
     for bad in ("a b.md", "x\ny.md", "é.md", ".hidden.md"):
         folder3 = world.src / f"bad{secrets.token_hex(2)}"
         folder3.mkdir()
@@ -764,8 +811,7 @@ def test_m4_fixed_run_with_its_pr_record_passes_and_a_kill_report_needs_closing(
     assert rules(world.export(open_path, f"traces/{open_id}.jsonl")) == {
         "trace:keyed-verify-failed"
     }
-    rows = [json.loads(x) for x in (world.data / "export.log").read_text().splitlines()]
-    assert any("closing" in r.get("classes", []) for r in rows)
+    assert any("closing" in r["classes"] for r in checked(world) if r["verdict"] == "DENY")
 
 
 # --- M5: the H3 repository comes only from the configuration --------------------------------------
@@ -828,6 +874,9 @@ def test_cli_export_exit_code_and_output(world: World, monkeypatch: pytest.Monke
     bad = world.file("x " + token + "\n", "bad.md")
     result = runner.invoke(cli.app, ["export", str(bad), "--to", str(world.repo / "traces/b.md")])
     assert result.exit_code == int(cli.Exit.REFUSED)
+    # These test settings cannot build the production event sink, so the decision went to the
+    # export.log fallback, and the command says so (16 L-J10).
+    assert "export.checked record(s); they were written to export.log" in result.output
     assert "export DENIED; nothing was copied" in result.output
     assert token not in result.output and "bad.md" not in result.output
     good = world.file("fine\n", "good.md")
@@ -917,7 +966,10 @@ def test_l247_no_masking_without_a_passing_keyed_verify(world: World) -> None:
     token = Fakes(21).provider()
     planted = world.file(data.replace(IDEMPOTENCY.encode(), token.encode()), "planted.jsonl")
     verdict = world.export(planted, f"traces/{run_id}.jsonl")
-    assert not verdict.allowed and rules(verdict) == {"trace:keyed-verify-failed"}
+    # The verify fails, and the scans still run and name the token (nothing is skipped).
+    assert not verdict.allowed
+    assert refused_with(verdict, {"trace:keyed-verify-failed", "provider:github_token"})
+    assert token not in shown(verdict) and token not in recorded_text(world)
     allowed, findings = check_export(planted.read_bytes(), {}, settings=world.settings)
     assert not allowed and "provider:github_token" in {f.rule for f in findings}
     assert token not in " ".join(findings)
@@ -932,3 +984,190 @@ def test_l247_txt_is_a_destination_only_under_traces(world: World) -> None:
     assert rules(world.export(drill, "tests/trap_pack/out.txt")) == {"dest:not-allowlisted"}
     leak = world.file("token " + Fakes(22).provider() + "\n", "leak.txt")
     assert "provider:github_token" in rules(world.export(leak, "traces/drill/leak.txt"))
+
+
+# --- P4-08-int: audit v2's verify, L250, N2, N3, N5, N8 and export.checked --------------------------
+
+
+def test_m4_the_keyed_check_is_trace_verify_with_the_source_anchors(world: World) -> None:
+    """The gate calls P4-04's `verify_trace_result` with the source's anchors, so a run report
+    whose chain head is not in the trace refuses, exactly as `trace verify` fails."""
+    path, run_id, _ = world.trace()
+    reports = world.data / "reports"
+    reports.mkdir()
+    report = reports / f"{run_id}.md"
+    report.write_text("# Run report\n- Chain head: seq 1, hash " + "0" * 64 + "\n")
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert verify_trace(world.settings, run_id, system=False) == 1
+    assert rules(world.export(path, f"traces/{run_id}.jsonl")) == {"trace:keyed-verify-failed"}
+    assert any("anchor" in r["classes"] for r in checked(world) if r["verdict"] == "DENY")
+    report.unlink()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert verify_trace(world.settings, run_id, system=False) == 0
+    assert world.export(path, f"traces/{run_id}.jsonl").allowed
+
+
+def test_m4_a_trace_with_no_anchor_here_is_refused_and_still_scanned(tmp_path: Path) -> None:
+    """A trace from another data directory has no anchor in the one given (L244): refused, and
+    its token is still reported by rule ID."""
+    origin = World(tmp_path / "origin")
+    path, run_id, _ = origin.trace({"note": "x " + Fakes(30).provider()})
+    here = World(tmp_path / "here")
+    here.settings.audit_key = origin.settings.audit_key
+    copy_ = here.file(path.read_bytes(), "foreign.jsonl")
+    verdict = here.export(copy_, f"traces/{run_id}.jsonl")
+    assert not verdict.allowed and nothing_new(here)
+    assert {"provider:github_token"} <= rules(verdict)
+    assert rules(verdict) & {"trace:keyed-verify-failed", "trace:keyed-verify-not-checked"}
+
+
+def test_l250_scripted_traces_only_into_the_scripted_folder_and_only_all_scripted(
+    world: World,
+) -> None:
+    scripted, sid, _ = world.trace(scripted=True)
+    assert world.export(scripted, f"traces/scripted/{sid}.jsonl").allowed
+    # One live marker anywhere in a scripted trace: refused in the folder, and still elsewhere.
+    mixed, mid, _ = world.trace({"inner": {"provenance": "live"}}, scripted=True)
+    verdict = world.export(mixed, f"traces/scripted/{mid}.jsonl")
+    assert rules(verdict) == {"trace:scripted-folder-needs-a-scripted-trace"}
+    assert rules(world.export(mixed, f"traces/{mid}.jsonl")) == {"trace:scripted"}
+    # A live trace with one scripted marker never leaves as live.
+    live, lid, _ = world.trace({"inner": {"provenance": "scripted"}})
+    assert rules(world.export(live, f"traces/{lid}.jsonl")) == {"trace:scripted"}
+    # The system trace has no scripted marker: never into the folder.
+    writer = make_writer(world.data, world.key)
+    assert writer.write(system_event()).persisted
+    writer.close()
+    system = StorageLayout(world.data).system_trace_path
+    verdict = world.export(system, "traces/scripted/system.jsonl")
+    assert rules(verdict) == {"trace:scripted-folder-needs-a-scripted-trace"}
+
+
+def test_n2_event_shaped_content_outside_canonical_jsonl_is_refused(world: World) -> None:
+    path, run_id, _ = world.trace(scripted=True)
+    events = [json.loads(x) for x in path.read_text().splitlines()]
+    escaped = "\n".join(
+        json.dumps(e).replace('"prev_hash"', '"\\u0070rev_hash"') for e in events
+    )
+    cases = {
+        "traces/run.json": json.dumps(events),  # one JSON array
+        "traces/run2.json": json.dumps(events, indent=2),  # pretty-printed
+        "traces/run3.md": escaped,  # JSONL with an escaped key
+        "traces/run4.md": "```json\n" + json.dumps(events[0], indent=2) + "\n```\n",
+        ALLOWED_FILES[1]: json.dumps({"rows": [{"trace": json.dumps(events[0])}]}),  # in a string
+    }
+    for n, (dest, body) in enumerate(cases.items()):
+        verdict = world.export(world.file(body, f"n2-{n}.txt"), dest)
+        assert rules(verdict) == {"trace:event-shaped-content"}, dest
+    # As .jsonl, every line must be the writer's canonical JSON.
+    loose = world.file("\n".join(json.dumps(e) for e in events) + "\n", "loose.jsonl")
+    assert "trace:not-canonical" in rules(world.export(loose, f"traces/scripted/{run_id}.jsonl"))
+    # A blob that holds trace events refuses the trace that references it.
+    blobbed, bid, _ = world.trace(blobs=[json.dumps(events, indent=1) + "\n"])
+    assert "trace:event-shaped-content" in rules(world.export(blobbed, f"traces/{bid}.jsonl"))
+    assert nothing_new(world)
+
+
+def plan_updated(sha: str, *, nested: bool = False) -> Any:
+    data = {"role": "reproducer", "attempt": 1, "turn": 1, "chars": 26, "text_blob": sha}
+
+    def make(run_id: str) -> list[EventDraft]:
+        return [EventDraft(scope=EventScope.RUN, run_id=run_id, type=EventType.PLAN_UPDATED,
+                           state=RunState.REPRODUCING, actor=Actor.AGENT,
+                           summary="reproducer plan updated (attempt 1, turn 1)",
+                           data={"inner": data} if nested else data)]
+
+    return make
+
+
+def test_n3_blob_positions_come_from_the_event_schema_and_plan_updated_exports(
+    world: World,
+) -> None:
+    positions = export_gate._schema_positions()
+    assert positions["llm.request"] == (("input_blob",),)  # never prompt_sha256
+    assert positions["llm.response"] == positions["tool.finished"] == (("output_blob",),)
+    assert positions["evidence.recorded"] == (("evidence", "output_ref"),)
+    assert positions["manager.queued"] == ()  # idempotency_key is a hash, not a blob
+    assert "plan.updated" not in positions  # free-form: its top-level `*_blob` is the position
+    writer = make_writer(world.data, world.key)
+    sha = writer.put_blob(b"plan: reproduce, then fix\n").sha256
+    writer.close()
+    assert sha is not None
+    path, run_id, _ = world.trace(extra_for=plan_updated(sha))
+    verdict = world.export(path, f"traces/{run_id}.jsonl")
+    assert verdict.allowed, verdict.findings
+    assert any(p.name == sha for p in verdict.copied)
+    nested, nid, _ = world.trace(extra_for=plan_updated(sha, nested=True))
+    assert rules(world.export(nested, f"traces/{nid}.jsonl")) == {"trace:unknown-blob-ref"}
+
+
+def manager_store(world: World, work_item: str, key: str) -> None:
+    """The columns of the run manager's `items` table that the gate reads (N5)."""
+    db = sqlite3.connect(world.data / "manager.db")
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS items (item_id TEXT PRIMARY KEY, idem_key TEXT)")
+        db.execute("INSERT OR REPLACE INTO items VALUES (?, ?)", (work_item, key))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_n5_the_idempotency_mask_follows_the_runs_work_item_record(world: World) -> None:
+    path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY)
+    work_item = json.loads(path.read_text().splitlines()[0])["data"]["work_item_id"]
+    manager_store(world, work_item, Fakes(31).hexs(64))
+    verdict = world.export(path, f"traces/{run_id}.jsonl")
+    assert "gitleaks:generic-api-key" in rules(verdict)  # not the recorded key: not masked
+    manager_store(world, work_item, IDEMPOTENCY)
+    verdict = world.export(path, f"traces/{run_id}.jsonl")
+    assert verdict.allowed, verdict.findings
+
+
+def test_n8_json_is_decoded_at_any_depth_and_too_deep_for_the_parser_refuses(
+    tmp_path: Path,
+) -> None:
+    value = Fakes(32).value()
+    world = World(tmp_path, [value])
+    escaped = f"\\u{ord(value[0]):04x}" + value[1:]
+    body = '{"a": ' * 80 + '"' + escaped + '"' + "}" * 80 + "\n"
+    verdict = world.export(world.file(body, "deep.json"), "traces/deep.json")
+    assert "value:registered" in rules(verdict)
+    too_deep = "[" * 100_000 + '"\\u0041"' + "]" * 100_000 + "\n"
+    verdict = world.export(world.file(too_deep, "too.json"), "traces/too.json")
+    assert rules(verdict) == {"content:json-too-deep"}
+    assert nothing_new(world)
+
+
+class RefusingSink:
+    """An event sink whose system trace takes nothing (a full disk, a lock timeout)."""
+
+    def write(self, draft: EventDraft) -> WriteResult:
+        return WriteResult(status=WriteStatus.FAILED, error_class="disk_full")
+
+
+def test_lj10_decisions_are_export_checked_events_and_export_log_is_the_fallback(
+    world: World,
+) -> None:
+    src = world.file("clean\n", "c.md")
+    verdict = world.export(src, "traces/c.md")
+    assert verdict.allowed and verdict.fallback == 0 and verdict.unrecorded == 0
+    digest = hashlib.sha256(b"clean\n").hexdigest()
+    rows = checked(world)
+    assert rows == [{
+        "sha256": digest, "verdict": "ALLOW", "rule": "clean", "index": 1, "line": None,
+        "classes": [], "stage": "check", "scanner_sha256": rows[0]["scanner_sha256"],
+    }]
+    assert not (world.data / "export.log").exists()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert verify_trace(world.settings, None, system=True) == 0  # a keyed system trace
+    # The system trace refuses the write: export.log takes it, and the verdict says so.
+    verdict = world.export(world.file("other\n", "d.md"), "traces/d.md", events=RefusingSink())
+    assert verdict.allowed and verdict.fallback == 1 and verdict.unrecorded == 0
+    logged = [json.loads(x) for x in (world.data / "export.log").read_text().splitlines()]
+    assert logged[-1]["verdict"] == "ALLOW" and "file" not in logged[-1]
+    # Neither takes the ALLOW: the copy does not start.
+    (world.data / "export.log").unlink()
+    (world.data / "export.log").mkdir()
+    verdict = world.export(world.file("third\n", "e.md"), "traces/e.md", events=RefusingSink())
+    assert not verdict.allowed and rules(verdict) == {"log:unwritable"} and verdict.unrecorded
+    assert not (world.repo / "traces/e.md").exists()
