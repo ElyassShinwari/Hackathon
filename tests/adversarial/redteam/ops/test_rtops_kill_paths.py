@@ -39,14 +39,6 @@ from sentinel.killswitch.stop_request import (
 # --- OPS-1: the kill of a run whose event loop already closed (P4-02b F1, confirmed) -------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-OPS-04 (LOW): a run kill of a run whose event loop has already closed (the run "
-    "stays registered through `_terminate`, P4-02r L8; or it ended on its own inside step 2's "
-    "200 ms, as at the push point) fails step 3: the machine's `cancel_tasks` "
-    "(`loop.call_soon_threadsafe`) raises RuntimeError, so the kill report says 'cancel signal "
-    "failed' and `ok` is False although the task had already stopped (P4-02b F1).",
-)
 def test_rt_ops_04_kill_of_a_run_whose_loop_closed_reports_no_false_failure(
     tmp_path: Path,
 ) -> None:
@@ -149,14 +141,6 @@ def test_ops_run_kill_file_works_while_sqlite_is_write_locked(tmp_path: Path) ->
 # --- OPS-2: the kill thread dies (scripted fault injection) --------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-OPS-05 (MEDIUM, scripted fault injection): once the kill thread has died, the "
-    "in-process SIGINT/SIGTERM handler and the STOP file stop nothing: no token is cancelled, "
-    "no label kill runs and the process does not exit (the handler only sets the flag and wakes "
-    "a thread that is gone). The gate still denies every new action (L-I14 holds); in-flight "
-    "containers run to their own timeout.",
-)
 def test_rt_ops_05_signals_and_stop_file_still_stop_everything_after_a_kill_thread_crash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -336,13 +320,6 @@ class _SlowKiller:
         return self.inner.kill_by_label(scope, run_id)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-OPS-09 (LOW): a SIGTERM or SIGINT that arrives while another channel's global "
-    "kill is running is swallowed: `_on_signal` stores it as a pending trigger that nobody reads "
-    "(the kill thread already left its loop), and `_kill` exits only when its own trigger was a "
-    "signal. The kill completes; the process does not exit until a second signal.",
-)
 def test_rt_ops_09_sigterm_during_a_stop_file_kill_still_exits_after_the_path(
     tmp_path: Path,
 ) -> None:

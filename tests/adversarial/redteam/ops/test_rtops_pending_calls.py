@@ -93,14 +93,6 @@ def _read_mark(path: Path) -> tuple[int, int] | None:
     return int(pid), int(ns)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-OPS-01 (CRITICAL): a kill (run or global) does not terminate the host-git push "
-    "subprocess in flight; it survives the kill, completes, the branch lands on the remote and "
-    "`ledger.committed` is written after the kill already reported the INTENT IN_DOUBT. "
-    "HostGit._execute registers no process with the kill path (kill_path step 4 kills only "
-    "labelled containers and intake parse children). Same mechanism as P4-06 F1 (K15).",
-)
 @pytest.mark.parametrize("scope", ["run", "global"])
 def test_rt_ops_01_kill_terminates_the_host_push_in_flight(tmp_path: Path, scope: str) -> None:
     """Expected (L-K14; KILL-5; 04 §7 steps 3-4; KS-I4): the push process is gone within 3 s
@@ -160,13 +152,6 @@ def test_rt_ops_01_kill_terminates_the_host_push_in_flight(tmp_path: Path, scope
         rig.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-OPS-02 (CRITICAL): a kill that lands after LocalForge.push_branch's last `_alive` "
-    "check (while `_ensure_remote` creates the remote) does not stop the push: the host-git "
-    "push process STARTS after the kill gate closed and the branch lands. No kill re-check "
-    "sits immediately before the push subprocess is spawned (POL-18, KS-I1, 03 §3.2 'Races').",
-)
 def test_rt_ops_02_no_push_process_starts_after_the_gate_closed(tmp_path: Path) -> None:
     """Expected (KS-I1; POL-18 're-checked immediately before every side effect'): once the run
     kill has closed the run's gate, no push process starts and nothing lands."""
@@ -235,12 +220,6 @@ class _HoldTransport(httpx.BaseTransport):
         self.closed.set()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-OPS-03 (HIGH): a kill does not abort an in-flight GitHub API request; the "
-    "synchronous httpx call in the worker thread runs to its answer or its 20 s timeout. The "
-    "kill path has no handle on HTTP requests (L-K14: KILL-5 needs them aborted).",
-)
 def test_rt_ops_03_kill_aborts_an_in_flight_github_request(tmp_path: Path) -> None:
     """Expected (L-K14; KILL-5): within 3 s of a kill the in-flight request is aborted (its
     transport is closed or the call raises), so no answer is acted on after the kill."""

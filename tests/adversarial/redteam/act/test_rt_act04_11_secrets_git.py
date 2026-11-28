@@ -458,15 +458,6 @@ _SEPARATORS = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RT-ACT-60: the gate's POL-03 filter splits git_history output with str.splitlines, "
-        "so a commit message (or file line) holding U+001C/U+2028/CR etc. before "
-        "'diff --git a/.env b/.env' forges a withheld section: a hunk_withheld taint fact and a "
-        "POL-15 stop with no exposure (D14 (c) widened)"
-    ),
-)
 @pytest.mark.parametrize("where", ["message", "file_line"])
 @pytest.mark.parametrize("sep", sorted(_SEPARATORS))
 def test_act04_line_separator_forges_a_withheld_section(
@@ -491,13 +482,6 @@ def test_act04_line_separator_forges_a_withheld_section(
     assert run.outcome.end_run is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RT-ACT-60: the same forged section through `git_history list`: a commit subject "
-        "holding U+2028 before 'diff --git a/.env b/.env' sets a hunk_withheld taint fact"
-    ),
-)
 def test_act04_line_separator_forged_taint_in_list_mode(tmp_path: Path) -> None:
     """Expected: `list` shows id, date and subject and sets no taint (nothing of a POL-03 path
     is in a commit list). Source: REG TA; L20; 14 L132."""
