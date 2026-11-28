@@ -38,6 +38,7 @@ __all__ = [
     "check_test_file_claim",
     "escalate_check",
     "imported_symbols",
+    "lint_names_file",
     "module_candidates",
     "proposal_evidence",
     "pytest_pass_problem",
@@ -103,6 +104,27 @@ def sandbox_fault(result: SandboxRunResult) -> str | None:
     if result.killed:
         return "the container was killed outside a timeout or a cancellation"
     return None
+
+
+#: A character that continues a path: a whole path token has none of these on either side.
+_PATH_CHAR: Final = r"[A-Za-z0-9_.\-]"
+
+
+def lint_names_file(result: SandboxRunResult, path: str) -> bool:
+    """Whether a failed lint run reports a finding in `path` (P3-FIX-V4): the regression test the
+    V1 guard is about to freeze, the one file of the V1 evidence tree the reproducer can change.
+
+    True only when the configured linter failed (an exit code other than 0, no timeout) and its
+    captured output (redacted by the gate) names `path` as a whole path token: relative, as ruff
+    prints it from the mount point (`tests/test_sentinel_x.py:9:101`), or absolute below it.
+    Every ruff output format names each finding's file. A failure that names only other files
+    is a finding in the base tree, which the fixer may still change: V4 decides on it as before,
+    because V4 still lints the whole final tree. The output is data: only the code-known path is
+    searched for in it."""
+    if result.exit_code in (0, None) or result.timed_out:
+        return False
+    token = re.compile(rf"(?<!{_PATH_CHAR}){re.escape(path)}(?!{_PATH_CHAR})")
+    return token.search(run_text(result)) is not None
 
 
 def accepted_exception_types(reported: Iterable[str]) -> frozenset[str]:

@@ -166,10 +166,15 @@ def test_v1_rerun_docker_cli_exit_code_is_a_sandbox_error_never_a_result(tmp_pat
                                               (SandboxAction.V2, 125)])
 def test_verification_docker_cli_exit_code_is_a_sandbox_error(tmp_path, action, code):
     h = make_harness(tmp_path)
-    h.sandbox.plays[action] = [(code, "")]
+    # P3-FIX-V4: the lint also runs once in REPRODUCING, before the test is frozen; it passes
+    # there, so the Docker CLI exit code reaches V4 in VERIFYING.
+    h.sandbox.plays[action] = ([(0, "All checks passed!\n"), (code, "")]
+                               if action is SandboxAction.V4_LINT else [(code, "")])
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.ERROR
     assert h.outcome_event(run_id)["rule_ids"] == ["POL-23"]
+    transitions = [e["data"]["to_state"] for e in h.of_type(run_id, "state.transition")]
+    assert transitions[-1] == "ENDED" and transitions[-2] == "VERIFYING"
     kind = {SandboxAction.V2: "repro_passed", SandboxAction.V3_SUITE: "suite_passed",
             SandboxAction.V4_LINT: "lint_passed"}[action]
     assert [e for e in h.evidence(run_id) if e["kind"] == kind] == []  # no pass, no fail
