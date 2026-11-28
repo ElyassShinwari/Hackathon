@@ -43,6 +43,7 @@ from typing import Any, Final
 
 from sentinel.audit.blobs import BlobRefused, blob_refs, read_blob, write_blob
 from sentinel.audit.safeio import UnsafeFile, open_regular
+from sentinel.domain.common import is_ulid
 from sentinel.storage.layout import StorageLayout
 
 __all__ = [
@@ -207,7 +208,7 @@ def curate_sample(
         first = json.loads(data.split(b"\n", 1)[0])
     except ValueError:
         raise SampleRefused("the trace's first line is not JSON") from None
-    if not isinstance(first, dict) or first.get("run_id") != run_id:
+    if not isinstance(first, dict) or first.get("run_id") != run_id or not is_ulid(run_id):
         raise SampleRefused("the run ID does not match the trace")
     blobs = _referenced_blobs(data, StorageLayout(Path(source_data_dir)))
     staging_root = Path(settings.data_dir) / "export-quarantine"

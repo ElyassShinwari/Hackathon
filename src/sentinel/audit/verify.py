@@ -57,6 +57,8 @@ Honest limits (04 §9 Claim):
   PR records and kill reports is not detected on this host.
 - A REBUILT anchor was derived by the writer from the same JSONL file (J-12), so it is not
   independent evidence; a cut made before the rebuild is not seen through it.
+- The system trace has no off-host anchor: removing all of it, its SQLite row and every kill
+  report leaves nothing on this host that shows it existed.
 
 REBUILT is never a pass (RT-REC-01, RT-REC-02). The writer rebuilds a trace's SQLite row from
 the file when the row is missing, carries no seal, or disagrees with the file without being

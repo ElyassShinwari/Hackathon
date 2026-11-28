@@ -73,8 +73,8 @@ def test_control_characters_of_a_decoded_view_become_line_breaks() -> None:
 
 def test_a_registered_value_is_never_masked() -> None:
     v = value()
-    needles = gate._needles([v])
-    proofs = gate._Proofs(True, None, frozenset(), registered=tuple(needles))
+    folded = tuple(n.lower() for _rule, n in gate._needles([v]))
+    proofs = gate._Proofs(True, None, frozenset(), registered=folded)
     assert not proofs.may_mask(f"aa{v}bb")
     assert not proofs.may_mask(v.encode().hex())
     assert proofs.may_mask("0" * 64)

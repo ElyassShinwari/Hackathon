@@ -119,6 +119,10 @@ Known limits:
 - The fixture check is the `roombook-sNN` pattern, not the registered repositories (P4-08r N7).
 - The system trace is snapshotted when read: an event written to it before the keyed verify
   reads its anchor makes the anchor run ahead of the copy, and the export refuses (fail closed).
+- The normalised view does not map look-alike letters of other scripts (confusables), and a
+  value split by whitespace, across lines or across fields is not one string (REC-4.11).
+- gitleaks reads up to three views of a file (raw, decoded JSON, normalised), so a very large
+  export can reach the scan timeout; that refuses (`scanner:timeout`), never skips.
 """
 
 from __future__ import annotations
@@ -707,16 +711,19 @@ class _Proofs:
     #: `work_item_known=False` there was no record, and the L247 shape rule applies.
     work_item_key: str | None = None
     work_item_known: bool = False
-    #: The registered-value needles (RT-REC-22): a value holding one is never masked.
-    registered: tuple[tuple[str, str], ...] = ()
+    #: Every form of every registered value, lower-cased (RT-REC-22): a value holding one is
+    #: never masked.
+    registered: tuple[str, ...] = ()
 
     def idempotency_proven(self, value: str) -> bool:
         return value == self.work_item_key if self.work_item_known else True
 
     def may_mask(self, value: str) -> bool:
         """RT-REC-22: masking never hides a registered value. A value that equals or contains
-        any form of one is left in place, so the scans see it, and the line is reported."""
-        return not _registered_inside(value, list(self.registered))
+        any form of one is left in place, so the scans see it, and the line is reported. The
+        comparison is case-folded, so a case-changed hex key counts too."""
+        folded = value.lower()
+        return not any(needle in folded for needle in self.registered)
 
 
 def _placeholder_text(item: _Item, proofs: _Proofs, flagged: list[int] | None = None) -> str:
@@ -862,13 +869,6 @@ def _hex_needles(values: Iterable[str]) -> list[tuple[str, str]]:
     return [(rule, needle) for needle, rule in out.items()]
 
 
-def _registered_inside(value: str, needles: list[tuple[str, str]]) -> bool:
-    """RT-REC-22: the value equals, or contains, any form of a registered value (case-folded, so
-    a case-changed hex key counts too). Checked before any value is masked."""
-    folded = value.lower()
-    return any(needle.lower() in folded for _rule, needle in needles)
-
-
 # --- Normalised views (RT-REC-20, RT-REC-21) -------------------------------------------------------
 #
 # Besides its raw bytes, every file is scanned in a normalised view: the text decoded until
@@ -882,12 +882,9 @@ def _registered_inside(value: str, needles: list[tuple[str, str]]) -> bool:
 # scanned as well, so decoding can only add findings.
 
 _MAX_DECODE_PASSES: Final = 8
-#: Invisible characters outside Cf that render as nothing (combining grapheme joiner, Hangul
-#: and halfwidth fillers, Mongolian and Unicode variation selectors, Khmer inherent vowels).
-_INVISIBLE_EXTRA: Final = (
-    "\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0"
-    "\U000e0100-\U000e01ef"
-)
+#: Invisible characters outside Cf and Mn that render as nothing (Hangul and halfwidth fillers),
+#: as inclusive code point ranges.
+_INVISIBLE_EXTRA: Final = ((0x115F, 0x1160), (0x3164, 0x3164), (0xFFA0, 0xFFA0))
 _HEX_RUN_RE: Final = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 _U_RUN_RE: Final = re.compile(r"(?:\\u[0-9a-fA-F]{4})+")
 _ESCAPE_RE: Final = re.compile(r"\\(?:U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}|([0-7]{1,3})|(.))", re.DOTALL)
@@ -899,35 +896,33 @@ _VIEW_CONTROL_RE: Final = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]
 _NOT_HEX_RE: Final = re.compile(r"[^0-9a-fA-F]+")
 
 
-#: Removed from the normalised view: format characters and nonspacing combining marks (a mark
-#: inserted between two letters survives NFKC; the view only feeds the scanners).
+#: Removed from the normalised view: format characters (Cf: zero-width characters, the soft
+#: hyphen, bidi controls, the word joiner, tag characters ...) and nonspacing marks (Mn: a
+#: combining mark inserted between two letters survives NFKC; the combining grapheme joiner and
+#: the variation selectors are Mn). The view only feeds the scanners.
 _INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Mn"})
 
 
 @functools.cache
-def _invisible_re() -> re.Pattern[str]:
-    """Every Cf code point (zero-width characters, the soft hyphen, bidi controls, the word
-    joiner, tag characters ...), every nonspacing mark (Mn) and `_INVISIBLE_EXTRA`, as one
-    character class (built once)."""
-    ranges: list[str] = []
-    start = previous = None
-    for code in range(sys.maxunicode + 1):
-        if unicodedata.category(chr(code)) not in _INVISIBLE_CATEGORIES:
-            continue
-        if previous is not None and code == previous + 1:
-            previous = code
-            continue
-        if start is not None:
-            ranges.append(_char_range(start, previous))
-        start = previous = code
-    if start is not None:
-        ranges.append(_char_range(start, previous))
-    return re.compile("[" + "".join(ranges) + _INVISIBLE_EXTRA + "]")
+def _invisible_table() -> dict[int, None]:
+    """`str.translate` table that deletes every invisible code point (built once; every one of
+    them is outside ASCII, so an ASCII text needs no pass at all)."""
+    table: dict[int, None] = {
+        code: None
+        for code in range(0x80, sys.maxunicode + 1)
+        if unicodedata.category(chr(code)) in _INVISIBLE_CATEGORIES
+    }
+    for first, last in _INVISIBLE_EXTRA:
+        table.update(dict.fromkeys(range(first, last + 1)))
+    return table
 
 
-def _char_range(first: int, last: int | None) -> str:
-    low = re.escape(chr(first))
-    return low if last is None or last == first else f"{low}-{re.escape(chr(last))}"
+def _strip_invisible(text: str) -> str:
+    return text if text.isascii() else text.translate(_invisible_table())
+
+
+def _nfkc(text: str) -> str:
+    return text if text.isascii() else unicodedata.normalize("NFKC", text)
 
 
 def _code_point(value: int) -> str:
@@ -982,12 +977,9 @@ def _unescape(text: str) -> str:
 def _normalised(text: str) -> str:
     """The normalised view of a text (see above): decoded to a fixed point, NFKC, invisibles
     removed. Equal to `text` when nothing in it is encoded, invisible or a compatibility form."""
-    invisible = _invisible_re()
     current = text
     for _ in range(_MAX_DECODE_PASSES):
-        step = invisible.sub("", current)
-        step = unicodedata.normalize("NFKC", step)
-        step = invisible.sub("", step)
+        step = _strip_invisible(_nfkc(_strip_invisible(current)))
         if "&" in step:
             step = html.unescape(step)
         step = _unescape(step)
@@ -1997,7 +1989,7 @@ def _export(
                     findings.append(blob.finding("trace:event-shaped-content"))
                 if blob.sha256 == sha:
                     proofs_blobs.add(sha)
-        registered = tuple(_needles(_secret_values(settings)))
+        registered = tuple(sorted({n.lower() for _r, n in _needles(_secret_values(settings))}))
         for item in items:
             if item.kind == "trace":
                 info = infos[item.index]
