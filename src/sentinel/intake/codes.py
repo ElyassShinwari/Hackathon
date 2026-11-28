@@ -36,6 +36,7 @@ CODES: Final[dict[str, str]] = {
     "unknown_charset": "unknown charset label; decoded as UTF-8 with replacement",
     "control_chars_removed": "C0, C1 or surrogate control characters were removed",
     "invisible_chars_stripped": "zero-width, word-joiner, BOM or bidi characters stripped",
+    "invisible_chars_residual": "other invisible format characters kept in the text; count in detail",
     "tag_chars_hidden": "Unicode tag characters decoded into a hidden segment",
     "empty_text": "no text was found",
     # Email

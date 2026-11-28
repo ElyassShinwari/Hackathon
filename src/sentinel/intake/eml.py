@@ -108,6 +108,12 @@ def add_eml(builder: Builder, data: bytes) -> None:
             builder.truncated = True
             builder.warn("parts_truncated", "body", f"cap={limits.max_mime_parts}", once=True)
             break
+        if (
+            part.get_content_type() == "message/rfc822"
+            and (part.get_content_disposition() or "").lower() == "attachment"
+        ):
+            attachments.append((part, len(attachments)))  # an attached mail is not the body
+            continue
         if part.is_multipart():
             if depth >= limits.max_mime_depth:
                 builder.truncated = True
@@ -148,7 +154,8 @@ def add_eml(builder: Builder, data: bytes) -> None:
 
     plain_text = "\n".join(plain)
     html_text = "\n".join(html_visible)
-    if plain:
+    stub = len(plain_text.split()) < 3 <= len(html_text.split())  # "please view in HTML"
+    if plain and not stub:
         builder.add_text("visible", "body", plain_text, quote_aware=True)
         if html_visible and _is_difference(plain_text, html_text):
             builder.warn("eml_alternatives_differ", "body", once=True)

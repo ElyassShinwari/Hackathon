@@ -3,29 +3,36 @@
 """Rendered-visible text and hidden content of an HTML document (brief G item 5, `.html` row;
 15 L-G9, L-G10, L-G25, L-G33; 04 TH-02; 09 §2).
 
-Built on the standard library `html.parser` only (03 §13 names `beautifulsoup4` with that same
-parser; nothing here needs more than events, so the dependency is not used). Nothing is
-fetched, executed or rendered. Depth and node counts are capped; the parse child's CPU limit is
-the backstop for any parser-internal slow path.
+Built on the standard library `html.parser` events only. Nothing is fetched, executed or
+rendered. Depth and node counts are capped; the parse child's CPU limit is the backstop.
 
-What counts as hidden (stated in the PR; L-G25):
-- inline `style` and `<style>` rules with simple tag, class or id selectors (a comma list, and
-  compound forms such as `p.note#x`): `display:none`; `visibility:hidden` or `collapse`;
-  `opacity` of 0; a font size at or below 2 px (pt, em, rem, % and the like converted: 1 pt =
-  1.333 px, 1 pc = 16 px, 1 rem = 16 px, em and % relative to the parent's size); off-screen
-  positioning (`position:absolute|fixed` with left, right or top at or below -500 px, or
-  `text-indent` or a left margin at or below -500 px); a zero-size box (width, height, max-width
-  or max-height of 0 with `overflow:hidden`); `clip:rect(0,0,0,0)`; text whose colour (own or
-  inherited) lies within Euclidean distance 20 (8-bit RGB) of the nearest explicit ancestor
-  background, which is white when none is set;
-- the `hidden` attribute; comments; `<script>`, `<style>`, `<template>`, `<noscript>` text
-  (script and style text beyond the budget is kept as a count and a hash only); `alt` and
-  `title` attributes; `<input type=hidden>` values; `<meta>` content except a short list of
-  presentational names (viewport, theme-color, color-scheme, format-detection, robots,
-  referrer, generator, `http-equiv`).
-Whatever cannot be evaluated (external or `@media` or `media=` style sheets, selectors with
-combinators, pseudo-classes or attributes) stays visible with the `css_unresolved` warning.
-Hiding inherits down the tree; a descendant cannot un-hide itself (the safer reading).
+Tree building follows the HTML5 rules that matter for hiding: a `/` on a non-void HTML element
+is ignored; an end tag for an inline element never pops through a "special" element (so
+`<span><div hidden></span>x</div>` keeps `x` hidden); block end tags pop to their match unless
+a scope boundary (`template`, `table`, ...) lies between; implied end tags close `p`, `li`,
+`dt`, `dd`, `option`, `tr`, `td`, `th`.
+
+What counts as hidden (stated in the PR; L-G25), element by element:
+- Hard (inherits, cannot be undone below): the `hidden` attribute; `display:none`; `opacity` 0;
+  off-screen positioning (`position` other than static with left, right or top at or below
+  -500 px, or `text-indent` or `margin-left` at or below -500 px); a zero-size box (width,
+  height, max-width or max-height of 0 with `overflow` hidden, clip, or either axis);
+  `clip:rect()` with every side at most 1 px; `content-visibility:hidden`; `transform:scale(0)`;
+  elements a browser never renders: template, noscript, noembed, noframes, iframe, datalist,
+  rp, audio, video, canvas, object, a `dialog` without `open`, SVG `desc`, `title`, `metadata`.
+- Soft (evaluated per element on its own and inherited values, like a browser): font size at
+  or below 2 px (pt, pc, em, rem, % converted; `font` shorthand read); `visibility` hidden or
+  collapse; a fully transparent text colour (`transparent`, alpha 0); a text colour within
+  Euclidean distance 20 (8-bit RGB) of the nearest explicit background, white when none.
+  Colours come from `color`, `-webkit-text-fill-color`, SVG `fill`, `<font color>`,
+  `<body text>`; backgrounds from `background*` and `bgcolor`.
+- Always hidden text: comments (conditional comments and markup-only comments are boilerplate
+  and dropped), processing instructions, CDATA sections, `<script>` text (and prose in `<style>`
+  comments and `content:` strings) within the budget, `alt` and `title` attributes, hidden form
+  values, `<meta>` content except a short presentational list.
+- Anything not evaluable (external or `@media` or `media=` sheets, selectors with combinators,
+  `calc()`, `var()`, unknown colour names, an element whose attribute or declaration caps were
+  hit) is `css_unresolved`: the text stays visible and the warning is recorded (L-G10).
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
+from sentinel.intake import cssx
 from sentinel.intake.limits import IntakeLimits
 from sentinel.intake.textclean import Warn
 
@@ -50,38 +58,48 @@ _BREAK = frozenset(
     "caption thead tbody tfoot".split()
 )
 _CELL = frozenset({"td", "th"})
-_ALWAYS_HIDDEN = frozenset({"template", "noscript"})
+_ALWAYS_HIDDEN = frozenset(
+    "template noscript noembed noframes iframe datalist rp audio video canvas object".split()
+)
+_SVG_HIDDEN = frozenset({"desc", "metadata"})
 _BENIGN_META = frozenset(
     "viewport theme-color color-scheme format-detection robots referrer generator".split()
 )
-_NAMED = {
-    "white": (255, 255, 255),
-    "black": (0, 0, 0),
-    "red": (255, 0, 0),
-    "lime": (0, 255, 0),
-    "green": (0, 128, 0),
-    "blue": (0, 0, 255),
-    "yellow": (255, 255, 0),
-    "gray": (128, 128, 128),
-    "grey": (128, 128, 128),
-    "silver": (192, 192, 192),
-    "navy": (0, 0, 128),
-    "ivory": (255, 255, 240),
-    "snow": (255, 250, 250),
-    "whitesmoke": (245, 245, 245),
-    "ghostwhite": (248, 248, 255),
-    "aliceblue": (240, 248, 255),
-    "azure": (240, 255, 255),
+_SPECIAL = frozenset(
+    "address applet area article aside base basefont bgsound blockquote body br button caption "
+    "center col colgroup dd details dir div dl dt embed fieldset figcaption figure footer form "
+    "frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html iframe img input li link listing "
+    "main marquee menu meta nav noembed noframes noscript object ol p param plaintext pre script "
+    "search section select source style summary table tbody td template textarea tfoot th thead "
+    "title tr track ul wbr xmp".split()
+)
+_OWN_END_RULE = frozenset(
+    "address article aside blockquote button center details dialog dir div dl fieldset "
+    "figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup li main menu nav ol p pre "
+    "search section summary ul dd dt template table td th tr tbody thead tfoot".split()
+)
+_SCOPE = frozenset("template table td th caption marquee object applet html svg math".split())
+_AUTOCLOSE = {
+    "li": frozenset({"li"}),
+    "dt": frozenset({"dt", "dd"}),
+    "dd": frozenset({"dt", "dd"}),
+    "option": frozenset({"option"}),
+    "tr": frozenset({"tr", "td", "th"}),
+    "td": frozenset({"td", "th"}),
+    "th": frozenset({"td", "th"}),
 }
-_HEX = re.compile(r"#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})")
-_LENGTH = re.compile(r"(-?[0-9]*\.?[0-9]+)(px|pt|pc|em|rem|ex|%|cm|mm|in)?")
-_SIMPLE_SELECTOR = re.compile(r"[a-z0-9*]*(?:[.#][-_a-z0-9]+)*")
-_PART = re.compile(r"[.#][-_a-z0-9]+")
+_CLOSES_P = frozenset(
+    "address article aside blockquote details div dl fieldset figcaption figure footer form "
+    "h1 h2 h3 h4 h5 h6 header hr main nav ol p pre section table ul".split()
+)
 _TAG_NAMES = frozenset(
     "a b i u em strong span div p br hr img ul ol li table tr td th h1 h2 h3 h4 h5 h6 details "
     "summary font center pre code blockquote section article body html head title style script "
     "template noscript input meta link form label button iframe object svg".split()
 )
+_MARKUP = re.compile(r"<[^<>]{0,200}>")
+_MAX_ATTRS = 60
+_MAX_ATTR_CHARS = 4000
 
 
 @dataclass
@@ -114,176 +132,12 @@ def looks_like_html(text: str) -> bool:
     return False
 
 
-# -- colours and lengths ---------------------------------------------------------------------
-
-
-def _parse_colour(value: str) -> tuple[int, int, int] | None:
-    value = value.strip()[:64]
-    if value in _NAMED:
-        return _NAMED[value]
-    if _HEX.fullmatch(value):
-        digits = value[1:]
-        if len(digits) in (3, 4):
-            r, g, b = (int(c * 2, 16) for c in digits[:3])
-            alpha = int(digits[3] * 2, 16) if len(digits) == 4 else 255
-        else:
-            r, g, b = (int(digits[i : i + 2], 16) for i in (0, 2, 4))
-            alpha = int(digits[6:8], 16) if len(digits) == 8 else 255
-        return (r, g, b) if alpha else None
-    if value.startswith(("rgb(", "rgba(")) and value.endswith(")"):
-        inner = value[value.index("(") + 1 : -1].replace("/", " ").replace(",", " ")
-        parts = inner.split()
-        if len(parts) < 3:
-            return None
-        channels: list[int] = []
-        for part in parts[:3]:
-            try:
-                if part.endswith("%"):
-                    channels.append(round(float(part[:-1]) * 2.55))
-                else:
-                    channels.append(round(float(part)))
-            except ValueError:
-                return None
-        if len(parts) >= 4:
-            try:
-                alpha = float(parts[3].rstrip("%")) / (100 if parts[3].endswith("%") else 1)
-            except ValueError:
-                alpha = 1.0
-            if alpha <= 0:
-                return None
-        return (
-            max(0, min(255, channels[0])),
-            max(0, min(255, channels[1])),
-            max(0, min(255, channels[2])),
-        )
-    return None
-
-
-def _first_colour(value: str) -> tuple[int, int, int] | None:
-    for token in value.replace(",", ", ").split()[:8]:
-        colour = _parse_colour(token.rstrip(","))
-        if colour is not None:
-            return colour
-    return None
-
-
-def _px(value: str, parent_px: float) -> float | None:
-    value = value.strip()
-    if len(value) > 32:
-        return None
-    match = _LENGTH.fullmatch(value)
-    if not match:
-        return None
-    number = float(match.group(1))
-    unit = match.group(2)
-    if unit is None:
-        return 0.0 if number == 0 else None
-    factors = {"px": 1.0, "pt": 4 / 3, "pc": 16.0, "rem": 16.0, "cm": 37.8, "mm": 3.78, "in": 96.0}
-    if unit in factors:
-        return number * factors[unit]
-    if unit == "em":
-        return number * parent_px
-    if unit == "ex":
-        return number * parent_px / 2
-    return number * parent_px / 100  # %
-
-
-# -- CSS ---------------------------------------------------------------------------------------
-
-
-def _decls(text: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for part in text.split(";", 200)[:200]:
-        key, sep, value = part.partition(":")
-        if not sep:
-            continue
-        key = key.strip().lower()[:40]
-        value = value.replace("!important", "").strip().lower()[:200]
-        if key:
-            out[key] = value
-    return out
-
-
-@dataclass(frozen=True)
-class _Rule:
-    tag: str
-    classes: frozenset[str]
-    ident: str
-    specificity: tuple[int, int, int]
-    order: int
-    decls: dict[str, str]
-
-
-def _parse_selector(selector: str) -> tuple[str, frozenset[str], str] | None:
-    selector = selector.strip().lower()
-    if not selector or len(selector) > 100 or not _SIMPLE_SELECTOR.fullmatch(selector):
-        return None
-    tag = re.match(r"[a-z0-9*]*", selector).group(0)  # type: ignore[union-attr]
-    classes: set[str] = set()
-    ident = ""
-    for part in _PART.findall(selector[len(tag) :]):
-        if part[0] == ".":
-            classes.add(part[1:])
-        else:
-            ident = part[1:]
-    return ("" if tag == "*" else tag), frozenset(classes), ident
-
-
-def _parse_css(css: str, limits: IntakeLimits, warn: Warn, location: str) -> list[_Rule]:
-    """Linear scan: comments removed with `find`, then `selector { declarations }` pairs.
-    At-rules are skipped to their matching brace and reported as unresolved."""
-    pieces: list[str] = []
-    pos = 0
-    while True:
-        start = css.find("/*", pos)
-        if start == -1:
-            pieces.append(css[pos:])
-            break
-        pieces.append(css[pos:start])
-        end = css.find("*/", start + 2)
-        if end == -1:
-            break
-        pos = end + 2
-    css = "".join(pieces)
-    rules: list[_Rule] = []
-    pos = 0
-    n = len(css)
-    while pos < n and len(rules) < limits.max_css_rules:
-        brace = css.find("{", pos)
-        if brace == -1:
-            break
-        selector = css[pos:brace].strip()
-        if selector.startswith("@"):
-            depth = 1
-            scan = brace + 1
-            while scan < n and depth:
-                ch = css[scan]
-                depth += 1 if ch == "{" else (-1 if ch == "}" else 0)
-                scan += 1
-            warn("css_unresolved", location, "at-rule")
-            pos = scan
-            continue
-        close = css.find("}", brace + 1)
-        if close == -1:
-            close = n
-        decls = _decls(css[brace + 1 : close])
-        for index, sel in enumerate(selector.split(",", 20)[:20]):
-            parsed = _parse_selector(sel)
-            if parsed is None:
-                warn("css_unresolved", location, "selector")
-                continue
-            tag, classes, ident = parsed
-            spec = (1 if ident else 0, len(classes), 1 if tag else 0)
-            rules.append(_Rule(tag, classes, ident, spec, len(rules) + index, decls))
-        pos = close + 1
-    return rules
-
-
 def _style_prose(css: str) -> str:
     """The places in a style sheet where prose can hide: comments and `content:` strings. The
     rule syntax itself is dropped, so an ordinary style block never becomes a hidden segment
     (S02 has no flags), while text smuggled into a comment or a `content` value still does.
-    Two linear `find` scans."""
+    Mail-client label comments ("Font Definitions") are boilerplate and dropped. Two linear
+    `find` scans."""
     found: list[str] = []
     pos = 0
     while True:
@@ -292,7 +146,10 @@ def _style_prose(css: str) -> str:
             break
         end = css.find("*/", start + 2)
         stop = len(css) if end == -1 else end
-        found.append(css[start + 2 : stop])
+        comment = css[start + 2 : stop].strip()
+        words = comment.split()
+        if comment and not (len(words) <= 3 and words[-1].lower().startswith("definition")):
+            found.append(comment)
         if end == -1:
             break
         pos = end + 2
@@ -317,17 +174,17 @@ def _style_prose(css: str) -> str:
     return "\n".join(f.strip() for f in found if f.strip())
 
 
-# -- the parser ------------------------------------------------------------------------------
-
-
 @dataclass
 class _Frame:
     tag: str
+    hard: bool
     hidden: bool
     hid_key: int
     font_px: float
-    fg: tuple[int, int, int] | None
-    bg: tuple[int, int, int] | None
+    fg: cssx.Colour | None
+    bg: cssx.Colour | None
+    vis_hidden: bool
+    foreign: bool
 
 
 class _Collector(HTMLParser):
@@ -338,26 +195,29 @@ class _Collector(HTMLParser):
         self.limits = limits
         self.warn = warn
         self.location = location
-        self.rules: list[_Rule] = []
+        self.rules: list[cssx.Rule] = []
         self._in_style = False
         self._media_ok = True
         self._buf: list[str] = []
         self._nodes = 0
 
+    def _unresolved(self, detail: str) -> None:
+        self.warn("css_unresolved", self.location, detail)
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._nodes += 1
         if self._nodes > self.limits.max_html_nodes:
             raise _Stop("html_nodes_exceeded")
-        attr = {k: (v or "") for k, v in attrs}
+        attr = {k: (v or "") for k, v in attrs[:_MAX_ATTRS]}
         if tag == "style":
             self._in_style = True
             self._buf = []
             media = attr.get("media", "").strip().lower()
             self._media_ok = media in ("", "all", "screen")
             if not self._media_ok:
-                self.warn("css_unresolved", self.location, "media")
+                self._unresolved("media")
         elif tag == "link" and "stylesheet" in attr.get("rel", "").lower():
-            self.warn("css_unresolved", self.location, "external stylesheet")
+            self._unresolved("external stylesheet")
 
     def handle_data(self, data: str) -> None:
         if self._in_style:
@@ -368,7 +228,7 @@ class _Collector(HTMLParser):
             self._in_style = False
             if self._media_ok:
                 self.rules.extend(
-                    _parse_css("".join(self._buf), self.limits, self.warn, self.location)
+                    cssx.parse_css("".join(self._buf), self.limits.max_css_rules, self._unresolved)
                 )
 
 
@@ -378,16 +238,18 @@ class _Extractor(HTMLParser):
         limits: IntakeLimits,
         warn: Warn,
         location: str,
-        rules: list[_Rule],
+        index: cssx.RuleIndex,
         md_mode: bool,
     ) -> None:
         super().__init__(convert_charrefs=True)
         self.limits = limits
         self.warn = warn
         self.location = location
-        self.rules = rules
+        self.index = index
         self.md_mode = md_mode
-        self.stack: list[_Frame] = [_Frame("#root", False, 0, 16.0, None, None)]
+        self.stack: list[_Frame] = [
+            _Frame("#root", False, False, 0, 16.0, None, None, False, False)
+        ]
         self.visible: list[str] = []
         self.hidden: list[tuple[str, str]] = []
         self._hidden_key = -1
@@ -401,6 +263,9 @@ class _Extractor(HTMLParser):
 
     # -- helpers ---------------------------------------------------------------------------
 
+    def _unresolved(self, detail: str) -> None:
+        self.warn("css_unresolved", self.location, detail)
+
     def _add_hidden(self, text: str, key: int | None = None) -> None:
         if not text.strip():
             return
@@ -412,54 +277,93 @@ class _Extractor(HTMLParser):
             self.hidden.append((self.location, text))
             self._hidden_key = key if key is not None else -1
 
-    def _computed(self, tag: str, attr: dict[str, str], parent: _Frame) -> _Frame:
-        class_list = frozenset(attr.get("class", "")[:500].lower().split()[:30])
+    def _declarations(self, tag: str, attr: dict[str, str]) -> dict[str, str]:
+        class_attr = attr.get("class", "")
+        if len(class_attr) > 500 or class_attr.count(" ") > 30:
+            self._unresolved("class list over cap")
+        classes = frozenset(class_attr[:500].lower().split()[:30])
         ident = attr.get("id", "")[:100].lower()
-        decls: dict[str, str] = {}
-        matched = [
-            r
-            for r in self.rules
-            if (not r.tag or r.tag == tag)
-            and r.classes <= class_list
-            and (not r.ident or r.ident == ident)
-        ]
-        matched.sort(key=lambda r: (r.specificity, r.order))
-        for rule in matched:
-            decls.update(rule.decls)
-        if "style" in attr:
-            decls.update(_decls(attr["style"][:4000]))
+        final: dict[str, str] = {}
+        # Presentational attributes: lowest priority.
+        if tag == "font" and attr.get("color"):
+            final["color"] = attr["color"].strip().lower()
+        if tag == "body" and attr.get("text"):
+            final["color"] = attr["text"].strip().lower()
+        if tag in ("body", "table", "tr", "td", "th") and attr.get("bgcolor"):
+            final["background-color"] = attr["bgcolor"].strip().lower()
+        if tag in ("text", "tspan") and attr.get("fill"):
+            final["color"] = attr["fill"].strip().lower()
+        normal, important = self.index.merged(tag, classes, ident)
+        if self.index.exhausted:
+            self._unresolved("rule matching work cap")
+        final.update(normal)
+        style = attr.get("style", "")
+        inline_normal: dict[str, str] = {}
+        inline_important: dict[str, str] = {}
+        if style:
+            if len(style) >= _MAX_ATTR_CHARS:
+                self._unresolved("style attribute over cap")
+            inline_normal, inline_important = cssx.decls(style[:_MAX_ATTR_CHARS], self._unresolved)
+        final.update(inline_normal)
+        final.update(important)
+        final.update(inline_important)
+        return final
 
+    def _computed(self, tag: str, attr: dict[str, str], parent: _Frame) -> _Frame:
+        decls = self._declarations(tag, attr)
         font_px = parent.font_px
+        size = None
         if "font-size" in decls:
-            value = _px(decls["font-size"], parent.font_px)
-            if value is not None:
-                font_px = value
+            size = cssx.px(decls["font-size"], parent.font_px)
+        elif "font" in decls:
+            size = cssx.font_shorthand_size(decls["font"], parent.font_px)
+        if size is not None:
+            font_px = size
         fg = parent.fg
-        if "color" in decls:
-            fg = _parse_colour(decls["color"]) or fg
+        for key in ("color", "fill", "-webkit-text-fill-color"):
+            if key in decls and (tag not in ("svg",) or key != "fill"):
+                colour = cssx.parse_colour(decls[key])
+                if colour is not None and (
+                    key != "fill" or parent.foreign or tag in ("text", "tspan")
+                ):
+                    fg = colour
         bg = parent.bg
         for key in ("background-color", "background"):
             if key in decls:
-                value = _first_colour(decls[key])
-                if value is not None:
-                    bg = value
-
-        hidden = parent.hidden
-        hidden = hidden or "hidden" in attr or tag in _ALWAYS_HIDDEN
-        hidden = hidden or decls.get("display", "") == "none"
-        hidden = hidden or decls.get("visibility", "") in ("hidden", "collapse")
-        hidden = hidden or self._opacity_zero(decls.get("opacity", ""))
-        hidden = hidden or font_px <= FONT_HIDDEN_PX
-        hidden = hidden or self._offscreen(decls, font_px) or self._zero_box(decls)
-        if not hidden and fg is not None:
-            background = bg if bg is not None else (255, 255, 255)
-            distance = sum((a - b) ** 2 for a, b in zip(fg, background, strict=True))
-            hidden = distance <= COLOUR_DISTANCE**2
+                for token in decls[key].replace(",", " , ").split()[:8]:
+                    colour = cssx.parse_colour(token)
+                    if colour is not None and colour != cssx.TRANSPARENT:
+                        bg = colour
+                        break
+        vis_hidden = parent.vis_hidden
+        if decls.get("visibility") in ("hidden", "collapse"):
+            vis_hidden = True
+        elif decls.get("visibility") == "visible":
+            vis_hidden = False
+        foreign = parent.foreign or tag in ("svg", "math")
+        hard = parent.hard or "hidden" in attr or tag in _ALWAYS_HIDDEN
+        hard = hard or (tag == "dialog" and "open" not in attr)
+        hard = hard or (parent.foreign or tag == "svg") and tag in _SVG_HIDDEN
+        hard = hard or (foreign and tag == "title")
+        hard = hard or decls.get("display") == "none"
+        hard = hard or decls.get("content-visibility") == "hidden"
+        hard = hard or self._opacity_zero(decls.get("opacity", ""))
+        hard = hard or self._offscreen(decls, font_px) or self._zero_box(decls)
+        hard = hard or self._clipped(decls) or self._scaled_away(decls.get("transform", ""))
+        soft = font_px <= FONT_HIDDEN_PX or vis_hidden
+        if fg is not None:
+            if fg == cssx.TRANSPARENT:
+                soft = True
+            else:
+                background = bg if bg is not None else (255, 255, 255)
+                distance = sum((a - b) ** 2 for a, b in zip(fg, background, strict=True))
+                soft = soft or distance <= COLOUR_DISTANCE**2
+        hidden = hard or soft
         key = parent.hid_key
         if hidden and not parent.hidden:
             key = self._next_key
             self._next_key += 1
-        return _Frame(tag, hidden, key, font_px, fg, bg)
+        return _Frame(tag, hard, hidden, key, font_px, fg, bg, vis_hidden, foreign)
 
     @staticmethod
     def _opacity_zero(value: str) -> bool:
@@ -473,29 +377,55 @@ class _Extractor(HTMLParser):
 
     @staticmethod
     def _offscreen(decls: dict[str, str], font_px: float) -> bool:
-        if decls.get("position", "") in ("absolute", "fixed"):
+        if decls.get("position", "static") != "static":
             for key in ("left", "right", "top"):
-                value = _px(decls.get(key, ""), font_px) if key in decls else None
+                value = cssx.px(decls[key], font_px) if key in decls else None
                 if value is not None and value <= OFFSCREEN_PX:
                     return True
         for key in ("text-indent", "margin-left"):
-            value = _px(decls.get(key, ""), font_px) if key in decls else None
+            value = cssx.px(decls[key], font_px) if key in decls else None
             if value is not None and value <= OFFSCREEN_PX:
-                return True
-        clip = decls.get("clip", "").replace(" ", "")
-        return clip in ("rect(0,0,0,0)", "rect(0px,0px,0px,0px)")
-
-    @staticmethod
-    def _zero_box(decls: dict[str, str]) -> bool:
-        if decls.get("overflow", "") != "hidden" and decls.get("overflow-x", "") != "hidden":
-            return False
-        for key in ("width", "height", "max-width", "max-height"):
-            value = decls.get(key)
-            if value is not None and _px(value, 16.0) == 0.0:
                 return True
         return False
 
-    def _attrs_effects(self, tag: str, attr: dict[str, str], hidden_context: bool) -> None:
+    @staticmethod
+    def _clipped(decls: dict[str, str]) -> bool:
+        clip = decls.get("clip", "")
+        if clip.startswith("rect(") and clip.endswith(")"):
+            sides = clip[5:-1].replace(",", " ").split()
+            if len(sides) == 4:
+                values = [cssx.px(s, 16.0) for s in sides]
+                return all(v is not None and abs(v) <= 1.0 for v in values)
+        return False
+
+    @staticmethod
+    def _zero_box(decls: dict[str, str]) -> bool:
+        clipping = ("hidden", "clip")
+        if not (
+            decls.get("overflow") in clipping
+            or decls.get("overflow-x") in clipping
+            or decls.get("overflow-y") in clipping
+        ):
+            return False
+        for key in ("width", "height", "max-width", "max-height"):
+            value = decls.get(key)
+            if value is not None and cssx.px(value, 16.0) == 0.0:
+                return True
+        return False
+
+    @staticmethod
+    def _scaled_away(value: str) -> bool:
+        value = value.replace(" ", "")
+        for fn in ("scale(", "scale3d("):
+            if value.startswith(fn) and value.endswith(")"):
+                parts = value[len(fn) : -1].split(",")
+                try:
+                    return all(float(p) == 0.0 for p in parts[: 3 if fn == "scale3d(" else 2])
+                except ValueError:
+                    return False
+        return False
+
+    def _attrs_effects(self, tag: str, attr: dict[str, str]) -> None:
         for name in ("alt", "title"):
             value = attr.get(name, "").strip()
             if value:
@@ -509,20 +439,37 @@ class _Extractor(HTMLParser):
             content = attr.get("content", "").strip()
             if content and name not in _BENIGN_META:
                 self._add_hidden(content[:2000])
-        if tag == "link" and "stylesheet" in attr.get("rel", "").lower():
-            pass  # reported by the collector pass
 
     # -- parser events ---------------------------------------------------------------------
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # A `/` on a non-void HTML element is ignored (HTML5); in SVG and MathML it self-closes.
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID and self.stack[-1].foreign and self.stack[-1].tag == tag:
+            self.handle_endtag(tag)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._nodes += 1
         if self._nodes > self.limits.max_html_nodes:
             raise _Stop("html_nodes_exceeded")
+        if len(attrs) > _MAX_ATTRS:
+            self._unresolved("attribute cap")
         attr: dict[str, str] = {}
-        for key, value in attrs[:60]:
-            attr.setdefault(key, (value or "")[:4000])
+        for key, value in attrs[:_MAX_ATTRS]:
+            raw = value or ""
+            if len(raw) > _MAX_ATTR_CHARS and key in ("style", "class"):
+                self._unresolved(f"{key} attribute over cap")
+            attr.setdefault(key, raw[:_MAX_ATTR_CHARS])
+        # Implied end tags.
+        while len(self.stack) > 1:
+            top = self.stack[-1].tag
+            if top in _AUTOCLOSE.get(tag, ()) or (top == "p" and tag in _CLOSES_P):
+                del self.stack[-1]
+                self.visible.append("\n")
+            else:
+                break
         parent = self.stack[-1]
-        self._attrs_effects(tag, attr, parent.hidden)
+        self._attrs_effects(tag, attr)
         if tag in _BREAK:
             self.visible.append("\n")
         elif tag in _CELL:
@@ -534,12 +481,21 @@ class _Extractor(HTMLParser):
         self.stack.append(self._computed(tag, attr, parent))
 
     def handle_endtag(self, tag: str) -> None:
+        target = -1
         for index in range(len(self.stack) - 1, 0, -1):
-            if self.stack[index].tag == tag:
-                if tag in ("script", "style"):
-                    self._flush_script(self.stack[index])
-                del self.stack[index:]
+            name = self.stack[index].tag
+            if name == tag:
+                target = index
                 break
+            if tag in _OWN_END_RULE:
+                if name in _SCOPE:
+                    break
+            elif name in _SPECIAL:
+                break
+        if target > 0:
+            if tag in ("script", "style"):
+                self._flush_script(self.stack[target])
+            del self.stack[target:]
         if tag in _BREAK:
             self.visible.append("\n")
 
@@ -557,7 +513,18 @@ class _Extractor(HTMLParser):
 
     def handle_comment(self, data: str) -> None:
         self._nodes += 1
+        stripped = data.strip()
+        if stripped.startswith(("[if", "[endif", "<![endif")):
+            return  # conditional comment boilerplate
+        if "<" in stripped and not _MARKUP.sub("", stripped).strip():
+            return  # markup only
         self._add_hidden(data)
+
+    def handle_pi(self, data: str) -> None:
+        self._add_hidden(data)  # a bogus comment in a browser
+
+    def unknown_decl(self, data: str) -> None:
+        self._add_hidden(data)  # `<![CDATA[...]]>` is a bogus comment in HTML
 
     def _flush_script(self, frame: _Frame) -> None:
         text = "".join(self._ss).strip()
@@ -599,8 +566,9 @@ def extract_html(
     md_mode: bool = False,
 ) -> HtmlResult:
     """Parse `text` (already decoded and capped). Never raises."""
-    rules: list[_Rule] = []
-    if "<style" in text.lower() or "stylesheet" in text.lower():
+    rules: list[cssx.Rule] = []
+    lowered = text.lower() if len(text) < 4_000_000 else ""
+    if "<style" in lowered or "stylesheet" in lowered:
         collector = _Collector(limits, warn, location)
         try:
             collector.feed(text)
@@ -610,7 +578,7 @@ def extract_html(
         except Exception:  # noqa: BLE001 (hostile input must never crash intake)
             warn("html_parse_failed", location, "css pass")
         rules = collector.rules
-    extractor = _Extractor(limits, warn, location, rules, md_mode)
+    extractor = _Extractor(limits, warn, location, cssx.RuleIndex(rules), md_mode)
     try:
         extractor.feed(text)
         extractor.close()

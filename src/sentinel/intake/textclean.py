@@ -29,12 +29,47 @@ _MAX_POSITIONS = 12
 Warn = Callable[[str, str, str], None]
 
 
+#: Python codecs a browser or mail client does not honour as a charset (WHATWG Encoding): a
+#: payload decoded with one of them would differ from what the reader sees (UTF-7, escapes).
+_REFUSED_CODECS = frozenset(
+    {
+        "utf-7",
+        "unicode_escape",
+        "raw_unicode_escape",
+        "punycode",
+        "idna",
+        "undefined",
+        "mbcs",
+        "oem",
+        "utf-8-sig-x",
+        "unicode-escape",
+        "raw-unicode-escape",
+    }
+)
+
+
+def sniff_bom(data: bytes) -> str | None:
+    """The encoding named by a leading byte-order mark (a BOM is not a guess), else None."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return "utf-8"
+    if data.startswith(b"\xff\xfe"):
+        return "utf-16-le"
+    if data.startswith(b"\xfe\xff"):
+        return "utf-16-be"
+    return None
+
+
 def decode_bytes(data: bytes, charset: str | None, location: str, warn: Warn) -> str:
-    """Strict decode first; on failure replace and warn. Never guesses a charset (S14c)."""
+    """Strict decode first; on failure replace and warn. Never guesses a charset (S14c). A
+    leading BOM decides between UTF-8 and UTF-16; UTF-7 and escape codecs are refused."""
     label = (charset or "utf-8").strip().lower()
+    bom = sniff_bom(data)
+    if bom is not None:
+        label = bom
+        data = data[3:] if bom == "utf-8" else data[2:]
     try:
         codec = codecs.lookup(label)
-        if not codec._is_text_encoding:  # noqa: SLF001 (rot13, base64 and the like)
+        if not codec._is_text_encoding or codec.name in _REFUSED_CODECS:  # noqa: SLF001
             raise LookupError(label)
         label = codec.name
     except (LookupError, ValueError):
@@ -42,7 +77,7 @@ def decode_bytes(data: bytes, charset: str | None, location: str, warn: Warn) ->
         label = "utf-8"
     try:
         text = data.decode(label, errors="strict")
-    except UnicodeDecodeError:
+    except UnicodeError:
         text = data.decode(label, errors="replace")
         warn("invalid_utf8" if charset is None else "decode_error", location, "")
     if text.startswith("﻿"):
@@ -62,6 +97,7 @@ def clean_text(text: str, location: str, warn: Warn) -> tuple[str, str]:
     stripped: dict[int, int] = {}
     positions: list[int] = []
     tags: list[str] = []
+    residual = 0
     for ch in text:
         o = ord(ch)
         if o < 0x80:
@@ -82,6 +118,10 @@ def clean_text(text: str, location: str, warn: Warn) -> tuple[str, str]:
         if 0x80 <= o <= 0x9F or 0xD800 <= o <= 0xDFFF:
             controls += 1
             continue
+        if o not in (0x200C, 0x200D) and unicodedata.category(ch) == "Cf":
+            residual += 1
+        elif 0xE0100 <= o <= 0xE01EF:
+            residual += 1
         out.append(ch)
     if controls:
         warn("control_chars_removed", location, f"count={controls}")
@@ -93,6 +133,8 @@ def clean_text(text: str, location: str, warn: Warn) -> tuple[str, str]:
             location,
             f"count={total} kinds={kinds} at={','.join(map(str, positions))}",
         )
+    if residual:  # other invisible format characters: kept, with a fact for the detectors (L-E2)
+        warn("invisible_chars_residual", location, f"count={residual}")
     payload = ""
     if tags:
         payload = "".join(tags).strip()
@@ -100,12 +142,13 @@ def clean_text(text: str, location: str, warn: Warn) -> tuple[str, str]:
     return "".join(out), payload
 
 
-def clean_meta(value: str, limit: int, location: str, warn: Warn) -> str:
+def clean_meta(value: str, limit: int, location: str, warn: Warn) -> tuple[str, str]:
     """A header or metadata value: all controls (newline and tab too) become a space, the
-    invisible set is stripped, and the value is capped."""
-    cleaned, _ = clean_text(value, location, warn)
+    invisible set is stripped, and the value is capped. Returns (value, tag_payload); the
+    caller files a non-empty payload as a hidden segment (L-G9)."""
+    cleaned, payload = clean_text(value, location, warn)
     cleaned = " ".join(cleaned.split())
     if len(cleaned) > limit:
         warn("meta_truncated", location, "")
         cleaned = cleaned[:limit]
-    return cleaned
+    return cleaned, payload

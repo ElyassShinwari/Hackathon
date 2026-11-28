@@ -406,7 +406,8 @@ def test_redaction_after_parsing_keeps_ranges_and_sets_no_taint(tmp_path, settin
     assert fake not in "".join(s.text for s in item.segments)
     assert fake not in item.model_dump_json()
     canonical = Path(item.canonical_text.path).read_text()
-    assert fake in canonical  # raw-store status, mode 0600, never in an event or blob
+    assert fake not in canonical  # the bytes are redacted before any cut (R2-09)
+    assert fake.encode() in Path(item.raw_path).read_bytes()  # the raw store keeps the original
     assert Path(item.canonical_text.path).stat().st_mode & 0o777 == 0o600
     assert Path(item.raw_path).read_bytes().startswith(b"Crash log")
     assert [s.id for s in item.segments] == ["s1", "s2"]

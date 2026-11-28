@@ -20,11 +20,14 @@ from typing import Any
 
 from sentinel.intake.limits import IntakeLimits
 from sentinel.intake.textclean import clean_meta, clean_text
+from sentinel.policy.redactor import close_private_key_blocks
 
 __all__ = ["TRUNCATION_MARKER", "Builder", "assign_ids", "canonical_and_ranges", "split_lines"]
 
 #: Code-built text (never input text) added as the last meta segment when anything was cut.
 TRUNCATION_MARKER = "[intake: input truncated]"
+#: Header and metadata segments kept (a hostile header block cannot crowd out the body).
+MAX_META = 16
 
 # `(?<=[.!?])\s+`: a one-character lookbehind then one whitespace run; no backtracking blow-up.
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -54,13 +57,29 @@ def canonical_and_ranges(texts: list[str]) -> tuple[str, list[tuple[int, int]]]:
     return "\n".join(texts), ranges
 
 
+_TOKEN_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+#: A hard cut (no whitespace, a token run longer than the cap) overlaps the next piece by this
+#: many characters, so a secret token of up to this length lies whole in one piece and is
+#: masked by the redactor that runs on each segment (R2-09 spirit; M7 of the P3-01 review).
+_OVERLAP = 128
+
+
 def _wrap(text: str, cap: int) -> list[str]:
-    """Pieces of at most `cap` characters, cut at whitespace where that keeps a word whole."""
+    """Pieces of at most `cap` characters, cut at whitespace where that keeps a word whole,
+    otherwise before a token run, otherwise (hard cut) with an overlap."""
     pieces: list[str] = []
     while len(text) > cap:
         cut = text.rfind(" ", 0, cap + 1)
         if cut < cap // 2:
             cut = cap
+            while cut > cap // 2 and text[cut - 1] in _TOKEN_CHARS and text[cut] in _TOKEN_CHARS:
+                cut -= 1
+            hard = cut <= cap // 2
+            if hard:
+                cut = cap
+            pieces.append(text[:cut].strip())
+            text = text[max(cut - min(_OVERLAP, cap // 4), 1) if hard else cut :].lstrip()
+            continue
         pieces.append(text[:cut].strip())
         text = text[cut:].lstrip()
     if text:
@@ -143,16 +162,25 @@ class Builder:
     # -- adding content ------------------------------------------------------------------
 
     def add_meta(self, label: str, value: str, location: str | None = None) -> str:
-        """One `meta` segment for a header or metadata field; returns the cleaned value."""
+        """One `meta` segment for a header or metadata field; returns the cleaned value. At
+        most `MAX_META` meta segments are kept (the rest is `meta_truncated`)."""
         loc = location or label.lower()[:60]
-        cleaned = clean_meta(value, self.limits.max_meta_chars, loc, self._warn3)
+        cleaned, payload = clean_meta(value, self.limits.max_meta_chars, loc, self._warn3)
+        cleaned = close_private_key_blocks(cleaned)
+        if payload:
+            self._add_hidden_clean(loc, payload, "invisible_unicode")
         if cleaned:
-            self._meta.append(_Entry("meta", loc, f"{label}: {cleaned}"))
+            if len(self._meta) >= MAX_META:
+                self.truncated = True
+                self.warn("meta_truncated", loc, f"cap={MAX_META}", once=True)
+            else:
+                self._meta.append(_Entry("meta", loc, f"{label}: {cleaned}"))
         return cleaned
 
     def add_text(self, kind: str, location: str, text: str, *, quote_aware: bool = False) -> None:
         """Visible text (kind `visible`, `quoted_thread` or `attachment`)."""
         cleaned, payload = clean_text(text, location, self._warn3)
+        cleaned = close_private_key_blocks(cleaned)  # before any cut (R2-09)
         room = self.limits.max_text_chars - self._vis_chars
         if len(cleaned) > room:
             cleaned = cleaned[: max(room, 0)]
@@ -166,7 +194,7 @@ class Builder:
 
     def add_hidden(self, location: str, text: str, category: str = "hidden_content") -> None:
         cleaned, payload = clean_text(text, location, self._warn3)
-        self._add_hidden_clean(location, cleaned, category)
+        self._add_hidden_clean(location, close_private_key_blocks(cleaned), category)
         if payload:
             self._add_hidden_clean(location, payload, "invisible_unicode")
 

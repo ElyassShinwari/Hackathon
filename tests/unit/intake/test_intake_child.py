@@ -48,7 +48,10 @@ def test_kill_registry_ends_a_slow_child_group_at_once(tmp_path, settings, monke
     result: dict = {}
 
     def work() -> None:
-        result["item"] = normalise(received, repo_id=REPO, settings=settings, registry=registry)
+        try:
+            result["item"] = normalise(received, repo_id=REPO, settings=settings, registry=registry)
+        except KillEngaged as exc:  # a kill is not a parse failure (L2 of the review)
+            result["killed"] = exc
 
     thread = threading.Thread(target=work)
     started = time.monotonic()
@@ -61,7 +64,7 @@ def test_kill_registry_ends_a_slow_child_group_at_once(tmp_path, settings, monke
     killed = registry.kill_all()
     thread.join(timeout=10)
     assert not thread.is_alive() and killed and time.monotonic() - started < 5
-    assert "child_failure" in codes(result["item"]) and result["item"].segments == ()
+    assert "item" not in result and isinstance(result["killed"], KillEngaged)
     pgid = int(re.search(r"process group (\d+)", killed[0]).group(1))
     assert not _alive(pgid), "no child may outlive the kill"
 

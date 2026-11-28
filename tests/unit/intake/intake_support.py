@@ -52,12 +52,13 @@ def make_pdf(
     info: dict[str, str] | None = None,
     truncate: bool = False,
     break_xref: bool = False,
+    catalog_extra: str = "",
 ) -> bytes:
     """A minimal valid PDF. Each page entry is raw content-stream text (operators)."""
     objects: list[bytes] = []
     n_pages = len(pages)
     kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(n_pages))
-    objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    objects.append(f"<< /Type /Catalog /Pages 2 0 R {catalog_extra} >>".encode())
     objects.append(f"<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>".encode())
     font_obj = 3 + 2 * n_pages
     for i, content in enumerate(pages):

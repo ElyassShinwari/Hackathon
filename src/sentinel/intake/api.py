@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -62,11 +64,15 @@ from sentinel.intake.receive import (
 )
 from sentinel.intake.runner import run_child
 from sentinel.intake.text import IngestRefused, _store
-from sentinel.killswitch.children import ProcessGroupRegistry
+from sentinel.killswitch.children import ProcessGroupRegistry, parse_children
+from sentinel.killswitch.stop_request import KillEngaged
+from sentinel.policy.redactor import MAX_INPUT_CHARS
 
 __all__ = ["ingest_path", "normalise", "normalise_text"]
 
 _KINDS = {k.value for k in SegmentKind}
+_LOCATION = re.compile(r"[a-z_]{1,30}|attachment\[[0-9]{1,3}\]|page [0-9]{1,4}")
+_DETAIL_BAD = re.compile(r"[^a-z0-9=+,._: \-\[\]/]")
 _MAX_LABEL_EXTRA = 40  # "Subject: " style prefix on a meta segment
 _MAGIC_MISMATCH = (
     (b"%PDF", Channel.PDF),
@@ -164,17 +170,17 @@ def _check_warnings(raw: Any, limits: IntakeLimits) -> list[ParseWarning]:
         code, location, detail = entry.get("code"), entry.get("location"), entry.get("detail", "")
         if not isinstance(code, str) or not matches(TOKEN_RE, code):
             code = "child_output_invalid"
-        out.append(
-            _warning(
-                code,
-                location if isinstance(location, str) else "body",
-                detail if isinstance(detail, str) else "",
-            )
-        )
+        # The child is untrusted: a location must have a known shape and a detail may hold
+        # only the characters our own facts use, so no input text can ride in either.
+        loc = location if isinstance(location, str) and _LOCATION.fullmatch(location) else "body"
+        text = _DETAIL_BAD.sub("?", detail) if isinstance(detail, str) else ""
+        out.append(_warning(code, loc, text))
     return out
 
 
-def _attachments(raw: Any, settings: Any, limits: IntakeLimits) -> tuple[Attachment, ...]:
+def _attachments(
+    raw: Any, settings: Any, limits: IntakeLimits, redactor: Any
+) -> tuple[Attachment, ...]:
     if not isinstance(raw, list):
         return ()
     out: list[Attachment] = []
@@ -204,8 +210,14 @@ def _attachments(raw: Any, settings: Any, limits: IntakeLimits) -> tuple[Attachm
                 Attachment(
                     content_hash=digest,
                     stored_name=digest,
-                    original_name=clean_name(name) if isinstance(name, str) else None,
-                    media_type=media[:127] if isinstance(media, str) else None,
+                    original_name=(
+                        redactor.redact(clean_name(name)).text[:255]
+                        if isinstance(name, str)
+                        else None
+                    ),
+                    media_type=(
+                        redactor.redact(media[:127]).text if isinstance(media, str) else None
+                    ),
                     size_bytes=int(entry.get("size_bytes", 0)),
                 )
             )
@@ -302,7 +314,7 @@ def _build(
         subject=_red(answer.get("subject"), 1024),
         canonical_text=ref,
         segments=tuple(segments),
-        attachments=_attachments(answer.get("attachments"), settings, limits),
+        attachments=_attachments(answer.get("attachments"), settings, limits, redactor),
         parse_warnings=tuple(warnings[: limits.max_warnings + 2]),
         injection_signals=tuple(signals),
         flags=tuple(flags),
@@ -330,6 +342,10 @@ def normalise(
 
     limits = limits or IntakeLimits.from_settings(settings)
     redactor = redactor or Redactor.from_settings(settings)
+    # The file name is input text too (09 §2): redacted before it is stored on the item.
+    received = dataclasses.replace(
+        received, source_name=redactor.redact(received.source_name).text[:255] or "input"
+    )
     common: dict[str, Any] = {
         "repo_id": repo_id,
         "settings": settings,
@@ -348,8 +364,15 @@ def normalise(
     warnings: list[ParseWarning] = []
     if _mismatch(payload[:8], received.channel) and received.channel is not Channel.GITHUB_ISSUE:
         warnings.append(_warning("format_mismatch"))
+    # Redact the bytes before any cut: no segment boundary can split a secret (R2-09; the
+    # per-segment redaction below stays as the second layer). PDFs are binary and skipped.
+    if received.channel is not Channel.PDF and len(payload) <= MAX_INPUT_CHARS:
+        payload = redactor.redact_bytes(payload)[0]
+        limits = dataclasses.replace(limits, max_raw_bytes=limits.max_raw_bytes + 65_536)
     request = {"channel": received.channel.value, "variant": received.variant, "title": title}
     outcome = run_child(request, payload, limits, registry=registry)
+    if (registry or parse_children()).closed:
+        raise KillEngaged("the kill switch is engaged; intake stopped")  # not a parse failure
     if outcome.result is None:
         return _empty_item(
             received, [*warnings, _warning(outcome.failure or "child_failure")], **common

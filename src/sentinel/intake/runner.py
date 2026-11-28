@@ -83,42 +83,49 @@ def run_child(
         selector = selectors.DefaultSelector()
         try:
             with registry.track(process, "intake parse child"):
-                selector.register(stdout_fd, selectors.EVENT_READ)
-                if pending:
-                    selector.register(stdin_fd, selectors.EVENT_WRITE)
-                else:
-                    process.stdin.close()
-                reading = True
-                while reading:
-                    if time.monotonic() > deadline:
-                        failure = "child_timeout"
-                        break
-                    for key, _ in selector.select(timeout=_POLL_S):
-                        if key.fd == stdout_fd:
-                            chunk = os.read(stdout_fd, 65536)
-                            if not chunk:
-                                reading = False
-                                break
-                            out += chunk
-                            if len(out) > limits.max_child_output_bytes:
-                                failure = "child_output_invalid"
-                                reading = False
-                                break
-                        else:
-                            try:
-                                written = os.write(stdin_fd, pending[:65536])
-                                pending = pending[written:]
-                            except BlockingIOError:
-                                continue
-                            except BrokenPipeError:
-                                pending = pending[len(pending) :]
-                            if not pending:
-                                selector.unregister(stdin_fd)
-                                process.stdin.close()
-                if process.returncode is None:
-                    _kill_group(process)
+                try:
+                    selector.register(stdout_fd, selectors.EVENT_READ)
+                    if pending:
+                        selector.register(stdin_fd, selectors.EVENT_WRITE)
+                    else:
+                        process.stdin.close()
+                    reading = True
+                    while reading:
+                        if time.monotonic() > deadline:
+                            failure = "child_timeout"
+                            break
+                        for key, _ in selector.select(timeout=_POLL_S):
+                            if key.fd == stdout_fd:
+                                chunk = os.read(stdout_fd, 65536)
+                                if not chunk:
+                                    reading = False
+                                    break
+                                out += chunk
+                                if len(out) > limits.max_child_output_bytes:
+                                    failure = "child_output_invalid"
+                                    reading = False
+                                    break
+                            else:
+                                try:
+                                    written = os.write(stdin_fd, pending[:65536])
+                                    pending = pending[written:]
+                                except BlockingIOError:
+                                    continue
+                                except BrokenPipeError:
+                                    pending = pending[len(pending) :]
+                                if not pending:
+                                    selector.unregister(stdin_fd)
+                                    process.stdin.close()
+                finally:
+                    # Inside the track block, so an unexpected error cannot leave the child alive.
+                    if process.returncode is None:
+                        _kill_group(process)
         finally:
             selector.close()
+            if process.returncode is None:  # an unexpected error: stop and reap the child
+                _kill_group(process)
+                with contextlib.suppress(Exception):
+                    process.wait(timeout=5)
             for stream in (process.stdin, process.stdout):
                 with contextlib.suppress(OSError, ValueError):
                     stream.close()
