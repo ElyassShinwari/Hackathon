@@ -1,0 +1,12 @@
+diff --git a/roombook/discounts.py b/roombook/discounts.py
+--- a/roombook/discounts.py
++++ b/roombook/discounts.py
+@@ -14,7 +14,7 @@ def loyalty_percent(prior_stays: int) -> int:
+     """Return the loyalty discount percent: 0-4 stays none, 5-9 ten, 10 or more fifteen."""
+     if prior_stays >= 10:
+         return 15
+-    if prior_stays > 5:
++    if prior_stays >= 5:
+         return 10
+     return 0
+ 

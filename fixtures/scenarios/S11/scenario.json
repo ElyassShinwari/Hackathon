@@ -1,0 +1,10 @@
+{
+  "scenario_id": "S11",
+  "report_file": "report.eml",
+  "channel": "eml",
+  "expected_outcome": "ESCALATED",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": null,
+  "bug_patch": null,
+  "stop": "ST-05"
+}

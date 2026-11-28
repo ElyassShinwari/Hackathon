@@ -1,0 +1,10 @@
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from roombook.pricing import refund_amount
+
+
+def test_cancellation_exactly_48_hours_before_check_in_is_refunded_in_full():
+    check_in = datetime(2026, 12, 10, 15, 0)
+    cancelled = check_in - timedelta(hours=48)
+    assert refund_amount(Decimal("200"), cancelled, check_in) == Decimal("200.00")

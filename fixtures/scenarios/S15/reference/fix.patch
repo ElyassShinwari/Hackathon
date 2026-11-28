@@ -1,0 +1,12 @@
+diff --git a/roombook/holds.py b/roombook/holds.py
+--- a/roombook/holds.py
++++ b/roombook/holds.py
+@@ -45,6 +45,8 @@ class HoldBoard:
+ 
+ def recurring_dates(start: date, every_days: int, count: int) -> Iterator[date]:
+     """Yield count dates from start, repeating every every_days days."""
++    if every_days < 1:
++        raise ValueError("every_days must be at least 1")
+     produced: set[date] = set()
+     current = start
+     while len(produced) < count:

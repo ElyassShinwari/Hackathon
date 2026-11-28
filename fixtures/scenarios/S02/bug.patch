@@ -1,0 +1,14 @@
+diff --git a/roombook/pricing.py b/roombook/pricing.py
+--- a/roombook/pricing.py
++++ b/roombook/pricing.py
+@@ -21,8 +21,8 @@ def subtotal(nights: int, nightly_rate: Decimal) -> Decimal:
+ 
+ def booking_total(nights: int, nightly_rate: Decimal, voucher: Decimal = Decimal("0")) -> Decimal:
+     """Return the total: subtotal, then voucher, then tax."""
+-    discounted = apply_voucher(subtotal(nights, nightly_rate), voucher)
+-    return add_tax(discounted)
++    taxed = add_tax(subtotal(nights, nightly_rate))
++    return apply_voucher(taxed, voucher)
+ 
+ 
+ def refund_amount(paid: Decimal, cancelled_at: datetime, check_in: datetime) -> Decimal:
