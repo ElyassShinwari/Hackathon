@@ -184,10 +184,20 @@ def evidence_set(run_id: str, tree: str, *, v6: str = "not_built") -> list[Evide
         ev("suite_passed", diff_hash=tree, exit_code=0),
         ev("lint_passed", diff_hash=tree, exit_code=0),
         ev("policy_passed", diff_hash=tree, rules_checked=["POL-06"]),
-        Evidence.model_validate(
-            {"run_id": run_id, "kind": "review_passed", "status": v6, "ts": TS}
-        ),
+        _v6_evidence(run_id, tree, v6),
     ]
+
+
+def _v6_evidence(run_id: str, tree: str, v6: str) -> Evidence:
+    data: dict[str, Any] = {"run_id": run_id, "kind": "review_passed", "status": v6, "ts": TS}
+    if v6 == "passed":  # a real V6 pass: both views, for this diff (15 L-E18)
+        data["diff_hash"] = tree
+        data["v6_status"] = "passed"
+        data["v6_results"] = [
+            {"view": view, "diff_hash": tree, "verdict": "pass", "findings": []}
+            for view in ("v6a", "v6b")
+        ]
+    return Evidence.model_validate(data)
 
 
 @dataclass
@@ -256,8 +266,11 @@ class Harness:
             "base_branch": "main",
             "commit_id": commit_id,
             "tree_id": tree_id,
-            "evidence": evidence_set(self.run_id, tree_id),
+            "evidence": evidence_set(self.run_id, tree_id, v6=self.extra.get("v6", "not_built")),
         }
+        if self.extra.get("needs_text"):  # the GitHub forge sends exactly this text (P3-04r M5)
+            data["title"] = f"SENTINEL proposed fix for work item {self.item_id}"
+            data["body"] = f"Code-written facts only. Tree {tree_id}. Run {self.run_id}."
         data.update(over)
         return OpenPrRequest(**data)
 
@@ -285,6 +298,20 @@ class Harness:
         return self.forge.push_branch(
             req, permit=self.permit(CodeAction.PUSH_BRANCH, req), cancel=self.cancel
         )
+
+    def settle(self, res: Any) -> None:
+        """Make the push effect happen. Local: `push_branch` already did. GitHub: `push_branch`
+        only stages and the push runs inside `open_pr` after its preconditions (P3-04r M4)."""
+        if self.extra.get("push_deferred"):
+            self.do_pr(res.commit_id, res.tree_id)
+
+    def push_types(self) -> list[str]:
+        """Ledger event types of the push action only."""
+        return [
+            d.type.value
+            for d in self.events.drafts
+            if d.data.get("entry", {}).get("action") == "push_branch"  # type: ignore[union-attr]
+        ]
 
     def do_pr(self, commit_id: str, tree_id: str, **over: Any) -> Any:
         req = self.open_request(commit_id, tree_id, **over)
