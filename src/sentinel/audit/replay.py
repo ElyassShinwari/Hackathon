@@ -13,16 +13,20 @@ Every output starts and ends with the REPLAY banner, and the banner repeats ever
 `SECTION_EVENTS` (20) events, the lead's reading of "a REPLAY label on every screen" (03 §12), so
 a pipe or a paged view never loses it. The header and the footer both show
 the provenance (SCRIPTED, LIVE, or `PROVENANCE UNKNOWN`) and the chain status (VERIFIED, FAILED,
-or `CHAIN NOT CHECKED` when no audit key is configured).
+or `CHAIN NOT CHECKED` when no audit key is configured, the trace was recorded under another
+key, or a trace from elsewhere has no anchor in this data directory; L244, `keyproof`). A trace
+inside this data directory's own traces folder is always checked: without its anchor it is
+FAILED. CHAIN NOT CHECKED is never tamper evidence (16 L-J6).
 
 Exit codes: 0 the trace was rendered and its chain is not FAILED; 1 it was rendered and the chain
-FAILED; 2 it was rejected or could not be read (nothing was rendered).
+FAILED, or it was rendered up to a torn line (a defect, marked TORN LINE at byte N); 2 it was rejected or could not be read (nothing was rendered).
 """
 
 from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -30,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Final
 from pydantic import ValidationError
 
 from sentinel.audit.chain import Chain, ChainKeyError
+from sentinel.audit.keyproof import NO_ANCHOR_HERE, KeyStatus, key_status
 from sentinel.audit.render import render_event, safe_line
 from sentinel.audit.safeio import UnsafeFile, open_regular, strict_loads
 from sentinel.domain.events import Event, EventScope, EventType
@@ -48,6 +53,7 @@ SCRIPTED_TEXT: Final = "SCRIPTED (offline test model): not a live result"
 UNKNOWN_TEXT: Final = "PROVENANCE UNKNOWN: not marked live or scripted"
 LIVE_TEXT: Final = "LIVE (recorded from a live run)"
 NOT_CHECKED: Final = "CHAIN NOT CHECKED"
+OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
 
 #: Output limits. Config keys `replay.max_events` and `replay.max_event_lines` are requested.
 MAX_EVENTS: Final = 2000
@@ -91,6 +97,9 @@ def _open_trace(path: Path, max_file_bytes: int) -> int:
 class _Trace:
     events: list[Event]
     raws: list[dict[str, Any]]
+    #: Byte offset of a torn line (14 L183; 16 L-I24): the final unterminated tail, or a line that
+    #: the next `trace.torn_tail` marker names. Nothing from it on is rendered (L-J19).
+    torn_offset: int | None = None
 
 
 def _parse_line(number: int, raw: bytes) -> tuple[Event, dict[str, Any]]:
@@ -124,8 +133,10 @@ def _read_trace(path: Path, max_file_bytes: int, max_line_bytes: int) -> _Trace:
     fd = _open_trace(path, max_file_bytes)
     events: list[Event] = []
     raws: list[dict[str, Any]] = []
+    torn_offset: int | None = None
     with os.fdopen(fd, "rb") as handle:
         number = 0
+        offset = 0
         while True:
             raw = handle.readline(max_line_bytes + 1)
             if not raw:
@@ -134,14 +145,36 @@ def _read_trace(path: Path, max_file_bytes: int, max_line_bytes: int) -> _Trace:
             if len(raw) > max_line_bytes:
                 raise _Rejected(f"line {number}: longer than the {max_line_bytes} byte cap")
             if not raw.endswith(b"\n"):
-                raise _Rejected(f"line {number}: torn last line (no newline)")
-            event, doc = _parse_line(number, raw)
+                if not events:
+                    raise _Rejected(f"line {number}: torn last line (no newline)")
+                torn_offset = offset  # the final unterminated tail: render up to it
+                break
+            try:
+                event, doc = _parse_line(number, raw)
+            except _Rejected:
+                # A malformed line is accepted only when the next line is the trace.torn_tail
+                # marker that names it (the writer's restart record, L-I24).
+                if not events or not _marker_names(handle.readline(max_line_bytes + 1), number):
+                    raise
+                torn_offset = offset
+                break
             events.append(event)
             raws.append(doc)
+            offset += len(raw)
     if not events:
         raise _Rejected("the trace is empty")
     _check_structure(events)
-    return _Trace(events, raws)
+    return _Trace(events, raws, torn_offset)
+
+
+def _marker_names(raw: bytes, torn_line: int) -> bool:
+    try:
+        event, _ = _parse_line(torn_line + 1, raw)
+    except _Rejected:
+        return False
+    return (
+        event.type is EventType.TRACE_TORN_TAIL and event.data.get("torn_line_number") == torn_line
+    )
 
 
 def _check_structure(events: list[Event]) -> None:
@@ -171,31 +204,137 @@ def _provenance(first: Event) -> str:
     return UNKNOWN_TEXT
 
 
-def _chain_status(settings: Settings, trace: _Trace) -> str:
-    try:
-        chain = Chain(settings.audit_key)
-    except ChainKeyError:
-        return NOT_CHECKED
+def _links_ok(trace: _Trace) -> str | None:
+    """The structure check that needs no key: seq follows, each prev_hash is the hash before it.
+    Returns the first problem, or None."""
+    prev: str | None = None
+    for index, event in enumerate(trace.events):
+        if event.seq != trace.events[0].seq + index:
+            return f"seq does not follow at seq {event.seq}"
+        if prev is not None and event.prev_hash != prev:
+            return f"prev_hash does not follow at seq {event.seq}"
+        prev = event.hash
+    return None
+
+
+def _chain_status(settings: Settings, trace: _Trace, path: Path, *, no_key: bool = False) -> str:
+    """VERIFIED / FAILED only when the key is this trace's key, decided per L244
+    (`keyproof.key_status`): a trace recorded under another key, or a shipped trace with no
+    anchor in this data directory, is never called FAILED for that reason (P3-11 F2); its
+    structure is checked and its HMAC is reported as not checkable here (14 L185)."""
+    problem = _links_ok(trace)
+    chain: Chain | None = None
+    if not no_key:
+        try:
+            chain = Chain(settings.audit_key)
+        except ChainKeyError:
+            chain = None
+    if problem is not None:
+        return f"FAILED ({problem})"
+    if chain is None:
+        reason = "--no-key" if no_key else "no audit key configured"
+        return f"{NOT_CHECKED}: structure intact, HMAC not checked (no key; {reason})"
     first = trace.events[0]
     trace_id = "system" if first.scope is EventScope.SYSTEM else str(first.run_id)
-    prev = chain.genesis(trace_id)
-    for event, raw in zip(trace.events, trace.raws, strict=True):
-        if event.prev_hash != prev:
-            return f"FAILED (prev_hash does not follow at seq {event.seq})"
-        try:
-            ok = chain.verify_fields(raw)
-        except (ValueError, TypeError):
-            raise _Rejected(f"line {event.seq}: a value has no canonical JSON form") from None
-        if not ok:
-            return f"FAILED (HMAC does not recompute at seq {event.seq})"
-        prev = event.hash
+    try:
+        hmac_ok = [chain.verify_fields(raw) for raw in trace.raws]
+    except (ValueError, TypeError):
+        raise _Rejected("a value has no canonical JSON form") from None
+    claimed = next(
+        (e.data.get("key_fingerprint") for e in trace.events if e.type is EventType.RUN_CREATED),
+        None,
+    )
+    genesis_ok = first.prev_hash == chain.genesis(trace_id)
+    status = key_status(
+        settings.data_dir,
+        chain,
+        trace_id,
+        path,
+        keyed_match=any(hmac_ok) or genesis_ok,
+        claimed=claimed,
+    )
+    if status.not_checked is not None:
+        text = (
+            f"{NOT_CHECKED}: structure intact; {OTHER_KEY_TEXT} ({status.not_checked}; no "
+            "keyed value verifies under the configured key; not tamper evidence; --no-key "
+            "checks the structure only)"
+        )
+        return text if status.warning is None else f"{text}{_WARNING_SEP}{status.warning}"
+    if not status.ours:
+        return f"FAILED ({status.defect})"
+    problems = [] if status.defect is None else [status.defect]
+    bad = next((e.seq for e, ok in zip(trace.events, hmac_ok, strict=True) if not ok), None)
+    if bad is not None:
+        problems.append(f"HMAC does not recompute at seq {bad}")
+    elif not genesis_ok:
+        problems.append("the first prev_hash is not this trace's genesis under this key")
+    if isinstance(claimed, str) and claimed != chain.fingerprint():
+        problems.append(f"the key fingerprint was changed: {status.basis}")
+    head = (
+        _anchor_problem(trace, status, lambda: _reread(path, settings))
+        if status.row_sealed and not problems
+        else None
+    )
+    if head is not None:
+        problems.append(head)
+    if problems:
+        return f"FAILED ({'; '.join(problems)})"
+    if status.row is None:
+        return (
+            f"VERIFIED ({len(trace.events)} events; {NO_ANCHOR_HERE}, so a cut tail would not "
+            "be seen)"
+        )
     return f"VERIFIED ({len(trace.events)} events)"
+
+
+def _reread(path: Path, settings: Settings) -> _Trace | None:
+    try:
+        return _read_trace(path, settings.trace.max_file_bytes, settings.trace.max_line_bytes)
+    except (_Rejected, OSError):
+        return None
+
+
+_WARNING_SEP: Final = "\n"
+
+
+def _split_warning(chain: str) -> tuple[str | None, str]:
+    """(the rotation warning line, if any; the chain status without it)."""
+    status, sep, warning = chain.partition(_WARNING_SEP)
+    return (warning if sep else None), status
+
+
+def _anchor_problem(
+    trace: _Trace, status: KeyStatus, reread: Callable[[], _Trace | None]
+) -> str | None:
+    """The cut-tail check against this trace's own sealed anchor row (L244 case 1). Skipped for
+    a trace rendered up to a torn line (already a defect, marked TORN LINE). The row is read
+    after the file, so a row ahead of it may only mean that a live run appended in between:
+    the file is read once more, and the anchor must then be one of its events."""
+    row = status.row
+    if row is None or trace.torn_offset is not None:
+        return None
+    last = trace.events[-1]
+    hash_at = {event.seq: event.hash for event in trace.events}
+    if row.seq > last.seq:
+        again = reread()
+        grown = {e.seq: e.hash for e in again.events} if again is not None else {}
+        if grown.get(row.seq) == row.hash and all(grown.get(k) == v for k, v in hash_at.items()):
+            return None
+        return (
+            f"the file ends at seq {last.seq}, but its sealed anchor is at seq {row.seq}: "
+            "the tail was cut"
+        )
+    if hash_at.get(row.seq) != row.hash:
+        return f"the sealed anchor's head at seq {row.seq} is not an event of this trace"
+    if row.final and row.seq != last.seq:
+        return f"events follow the sealed final anchor at seq {row.seq}"
+    return None
 
 
 # --- entry --------------------------------------------------------------------------------------
 
 
-def replay_trace(path: Path, settings: Settings) -> int:
+def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int:
     """Validate, then render one recorded trace; return the exit code (module docstring)."""
     path = Path(path)
     name = path.name
@@ -208,17 +347,22 @@ def replay_trace(path: Path, settings: Settings) -> int:
 
     provenance = _provenance(trace.events[0])
     try:
-        chain = _chain_status(settings, trace)
+        chain = _chain_status(settings, trace, path, no_key=no_key)
     except _Rejected as exc:
         return _reject(name, str(exc))
     failed = chain.startswith("FAILED")
+    warning, chain = _split_warning(chain)
     total = len(trace.events)
     shown = trace.events[:MAX_EVENTS]
+    if trace.torn_offset is not None:
+        failed = True
     header = [
         f"trace: {safe_line(name, max_line=80)} ({total} events)",
         f"provenance: {provenance}",
         f"chain: {chain}",
     ]
+    if warning is not None:
+        header.append(f"WARNING: {warning}")
 
     _say(BANNER)
     for line in header:
@@ -231,6 +375,10 @@ def replay_trace(path: Path, settings: Settings) -> int:
             print(safe_line(line, max_line=_LINE_WIDTH))
         if len(rendered) > MAX_LINES_PER_EVENT:
             _say(f"    ... truncated: {len(rendered) - MAX_LINES_PER_EVENT} more line(s)")
+    if trace.torn_offset is not None:
+        _say(
+            f"=== TORN LINE at byte {trace.torn_offset}: a crash left it; nothing from it on is shown ==="
+        )
     if total > len(shown):
         _say(f"... truncated: {total - len(shown)} more event(s) not shown (cap {MAX_EVENTS})")
     _say(f"end of trace ({len(shown)} of {total} events shown)")

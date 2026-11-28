@@ -24,6 +24,12 @@ and the caller (the gate) does not run the action (fail closed; K14). Error clas
     anchor_mismatch    SQLite is ahead of the file (the file was cut or replaced), or the anchor
                        row's keyed seal does not verify (the row was changed without the key)
     lock_timeout       the trace lock was not obtained in time (16 L-J22)
+    deferred           NOT a failure report (P4-04r R-MED-1): a kill-path system-trace write
+                       found the lock busy within its 0.2 s bound; it is queued and written in
+                       order, and its final status follows (`deferred_results`, the log, and
+                       the exit report). The contract has no third status, so this result's
+                       status reads FAILED; a `WriteStatus.DEFERRED` is requested from the lead
+    retry_queue_full   the deferred-write queue is full: this write fails closed, visibly
     disk_full, io_error, db_error, internal_error, blob_not_text, invalid_blob
 
 Every SQLite anchor row the writer moves carries a keyed seal, `Chain.anchor_mac` over the trace
@@ -36,10 +42,16 @@ appends a `trace.torn_tail` marker on a new line, then the event (14 L83, L183; 
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import errno
 import logging
 import os
 import sqlite3
+import sys
+import threading
+import time
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final
@@ -92,6 +104,30 @@ _PLACEHOLDER_HASH: Final = "0" * 64
 _DEFAULT_MAX_EVENT_BYTES: Final = 1024 * 1024
 _DEFAULT_MAX_BLOB_BYTES: Final = 64 * 1024 * 1024
 _DEFAULT_LOCK_TIMEOUT_S: Final = 10.0
+_DEFAULT_MAX_RUN_BLOB_BYTES: Final = 512 * 1024 * 1024
+#: The kill path appends these to the system trace inside its 200 ms record budget (04 section 7
+#: step 2; 16 L-J22): their lock wait never exceeds `_SYSTEM_LOCK_TIMEOUT_S`, whatever
+#: `lock_timeout_s` is. Other system writers (rearm, budget stop, reconciler, manager) keep the
+#: configured wait and always get a final answer (P4-04r R-MED-1).
+_KILL_PATH_TYPES: Final = frozenset(
+    {EventType.KILL_REQUESTED, EventType.KILL_ACKNOWLEDGED, EventType.KILL_COMPLETED}
+)
+_SYSTEM_LOCK_TIMEOUT_S: Final = 0.2
+#: A deferred write is retried, never dropped silently, for at most this long.
+_SYSTEM_RETRY_TOTAL_S: Final = 30.0
+_SYSTEM_RETRY_EVERY_S: Final = 0.05
+#: At most this many deferred writes wait; one more fails closed for its caller, visibly.
+_SYSTEM_RETRY_MAX_QUEUED: Final = 64
+#: At process exit, deferred writes get at most this long to land; the rest are reported.
+_EXIT_FLUSH_S: Final = 5.0
+
+
+@dataclass
+class _Deferred:
+    draft: EventDraft
+    event_type: str
+    deadline: float
+    result: WriteResult | None = None  # the final status, once known
 
 
 class _Refused(Exception):
@@ -145,6 +181,10 @@ class EventWriter:
         max_event_bytes: int = _DEFAULT_MAX_EVENT_BYTES,
         lock_timeout_s: float = _DEFAULT_LOCK_TIMEOUT_S,
         max_blob_bytes: int = _DEFAULT_MAX_BLOB_BYTES,
+        max_run_blob_bytes: int = _DEFAULT_MAX_RUN_BLOB_BYTES,
+        system_lock_timeout_s: float = _SYSTEM_LOCK_TIMEOUT_S,
+        system_retry_total_s: float = _SYSTEM_RETRY_TOTAL_S,
+        system_retry_max_queued: int = _SYSTEM_RETRY_MAX_QUEUED,
     ) -> None:
         if not callable(redactor):
             raise TypeError("an EventWriter needs a redactor; there is no pass-through (L64)")
@@ -153,6 +193,23 @@ class EventWriter:
         self.layout = layout
         self._max_event_bytes = int(max_event_bytes)
         self._max_blob_bytes = int(max_blob_bytes)
+        self._max_run_blob_bytes = int(max_run_blob_bytes)
+        self._run_blob_bytes: dict[str, int] = {}
+        self._blob_lock = threading.Lock()
+        self._system_lock_timeout_s = float(system_lock_timeout_s)
+        self._system_retry_total_s = float(system_retry_total_s)
+        self._retry_max = max(1, int(system_retry_max_queued))
+        self._retry_cv = threading.Condition()
+        self._retry_queue: deque[_Deferred] = deque()
+        self._retry_thread: threading.Thread | None = None
+        self._retry_inflight = False
+        self._retry_stopped = False
+        self._deferred_done: list[_Deferred] = []
+        self._exit_hook = False
+        #: Kill-path writes that were not persisted after a deferral, or refused because the
+        #: queue was full: their count, and the count per event type (the exit report).
+        self.system_write_failures = 0
+        self.unpersisted: Counter[str] = Counter()
         self._lock_timeout_s = float(lock_timeout_s)
         layout.ensure_dirs()
         self.database = Database(layout.db_path, busy_timeout_s)
@@ -165,11 +222,163 @@ class EventWriter:
         return f"EventWriter(data_dir={str(self.layout.data_dir)!r})"
 
     def close(self) -> None:
+        """Close the database. Deferred writes still waiting get the bounded exit flush first,
+        and any that did not land are reported (by count and event type)."""
+        if self._exit_hook:
+            self._exit_report()
+            atexit.unregister(self._exit_report)
+            self._exit_hook = False
         self.database.close()
 
     # -- EventSink ----------------------------------------------------------------------------
 
     def write(self, draft: EventDraft) -> WriteResult:
+        """Persist one event.
+
+        A kill-path system-trace write (`_KILL_PATH_TYPES`) spends at most the 0.2 s lock bound
+        here (16 L-J22). If it does not get the lock in time, or an earlier deferred write still
+        waits, it is queued in order and the result is `deferred`, never a FAILED that is later
+        persisted (P4-04r R-MED-1). Its final status follows in `deferred_results`, in the log
+        and, for one that never lands, in the exit report. When the queue is full the write
+        fails closed for the caller (`retry_queue_full`), visibly."""
+        if not (
+            isinstance(draft, EventDraft)
+            and draft.run_id is None
+            and draft.type in _KILL_PATH_TYPES
+        ):
+            return self._write_once(draft)
+        deadline = time.monotonic() + self._system_lock_timeout_s
+        with self._retry_cv:
+            # keep the order: an earlier deferred write lands first; wait inside the bound
+            while self._retry_queue and not self._retry_stopped:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return self._defer(draft)
+                self._retry_cv.wait(left)
+        result = self._write_once(draft, lock_timeout_s=max(0.0, deadline - time.monotonic()))
+        if not result.persisted and result.error_class == "lock_timeout":
+            with self._retry_cv:
+                return self._defer(draft)
+        return result
+
+    def _defer(self, draft: EventDraft) -> WriteResult:
+        """Queue one kill-path write (the caller holds `_retry_cv`)."""
+        kind = draft.type.value
+        if self._retry_stopped or len(self._retry_queue) >= self._retry_max:
+            self.system_write_failures += 1
+            self.unpersisted[kind] += 1
+            why = "retries have stopped (exit)" if self._retry_stopped else "the queue is full"
+            log.error(
+                "a system-trace write was refused: %s (%s); the caller fails closed", why, kind
+            )
+            return _failed("lock_timeout" if self._retry_stopped else "retry_queue_full")
+        self._retry_queue.append(
+            _Deferred(draft, kind, time.monotonic() + self._system_retry_total_s)
+        )
+        if not self._exit_hook:
+            self._exit_hook = True
+            atexit.register(self._exit_report)
+        if self._retry_thread is None or not self._retry_thread.is_alive():
+            self._retry_thread = threading.Thread(
+                target=self._retry_loop, name="sentinel-system-trace-retry", daemon=True
+            )
+            self._retry_thread.start()
+        log.warning("a system-trace write was deferred: the trace lock is busy (%s)", kind)
+        return _failed("deferred")
+
+    def _retry_loop(self) -> None:
+        while True:
+            with self._retry_cv:
+                if not self._retry_queue or self._retry_stopped:
+                    self._retry_thread = None
+                    self._retry_cv.notify_all()
+                    return
+                item = self._retry_queue[0]
+                self._retry_inflight = True
+            result: WriteResult | None = None
+            again = False
+            try:
+                result = self._write_once(item.draft)
+                busy = not result.persisted and result.error_class == "lock_timeout"
+                again = busy and time.monotonic() < item.deadline
+            finally:
+                # the outcome is recorded in the same step that ends the attempt, so a flush
+                # never counts a write as lost that this attempt persisted
+                with self._retry_cv:
+                    self._retry_inflight = False
+                    head = bool(self._retry_queue) and self._retry_queue[0] is item
+                    if result is not None and not again and head:
+                        self._retry_queue.popleft()
+                        self._finish(item, result)
+                    self._retry_cv.notify_all()
+            if again:
+                time.sleep(_SYSTEM_RETRY_EVERY_S)
+
+    def _finish(self, item: _Deferred, result: WriteResult) -> None:
+        """Record a deferred write's final status (the caller holds `_retry_cv`)."""
+        item.result = result
+        self._deferred_done.append(item)
+        if result.persisted:
+            log.info(
+                "a deferred system-trace write was persisted: %s at seq %s",
+                item.event_type,
+                result.seq,
+            )
+            return
+        self.system_write_failures += 1
+        self.unpersisted[item.event_type] += 1
+        log.error(
+            "a deferred system-trace write was NOT persisted: %s (%s)",
+            item.event_type,
+            result.error_class,
+        )
+
+    def deferred_results(self) -> list[tuple[str, WriteResult | None]]:
+        """(event type, final result or None while pending) of every deferred write, in order."""
+        with self._retry_cv:
+            done = [(d.event_type, d.result) for d in self._deferred_done]
+            return done + [(d.event_type, None) for d in self._retry_queue]
+
+    def wait_for_retries(self, timeout_s: float) -> bool:
+        """Block until no deferred write is waiting (tests, shutdown); never longer than
+        `timeout_s`. True when the queue is empty."""
+        deadline = time.monotonic() + timeout_s
+        with self._retry_cv:
+            while self._retry_queue or self._retry_inflight:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._retry_cv.wait(min(left, 0.05))
+            return True
+
+    def flush_deferred(self, timeout_s: float = _EXIT_FLUSH_S) -> Counter[str]:
+        """Give the deferred writes at most `timeout_s` to land, then stop retrying and count
+        every one still waiting as not persisted. Returns the unpersisted count per event type
+        (every kill-path write this writer did not persist)."""
+        self.wait_for_retries(timeout_s)
+        with self._retry_cv:
+            self._retry_stopped = True
+            settle = time.monotonic() + self._system_lock_timeout_s + 1.0
+            while self._retry_inflight and time.monotonic() < settle:
+                self._retry_cv.wait(0.05)
+            while self._retry_queue:
+                self._finish(self._retry_queue.popleft(), _failed("not_persisted_at_exit"))
+            self._retry_cv.notify_all()
+            return Counter(self.unpersisted)
+
+    def _exit_report(self) -> None:
+        """At process exit (a CLI command included): flush with a bounded wait, then report
+        every write that was not persisted, by count and event type (P4-04r R-MED-1)."""
+        lost = self.flush_deferred(_EXIT_FLUSH_S)
+        total = sum(lost.values())
+        if total:
+            detail = ", ".join(f"{kind} x{count}" for kind, count in sorted(lost.items()))
+            message = f"sentinel: {total} system-trace write(s) were not persisted: {detail}"
+            log.error(message)
+            with contextlib.suppress(Exception):
+                print(message, file=sys.stderr, flush=True)
+
+    def _write_once(self, draft: EventDraft, *, lock_timeout_s: float | None = None) -> WriteResult:
         try:
             valid = self._validate(draft)
             if valid.type is EventType.TRACE_CLOSED:
@@ -177,7 +386,7 @@ class EventWriter:
             self._check_projection(valid)
             redacted = self._redact(valid)
             trace_id = SYSTEM_TRACE_ID if redacted.run_id is None else redacted.run_id
-            _marker, event = self._append(trace_id, redacted)
+            _marker, event = self._append(trace_id, redacted, lock_timeout_s=lock_timeout_s)
             assert event is not None
             return WriteResult(status=WriteStatus.PERSISTED, seq=event.seq, hash=event.hash)
         except Exception as exc:
@@ -208,7 +417,10 @@ class EventWriter:
         except Exception as exc:
             return _failed(_classify(exc))
 
-    def put_blob(self, data: bytes) -> BlobWriteResult:
+    def put_blob(self, data: bytes, *, run_id: str | None = None) -> BlobWriteResult:
+        """Store one redacted blob. A blob over the per-blob cap, or one that takes a run past
+        its per-run cap (counted per writer instance, when `run_id` is given), is refused with
+        `too_large`: nothing is truncated or dropped, and the caller stops the run (K14; L-J7)."""
         try:
             if not isinstance(data, bytes | bytearray):
                 raise _Refused("invalid_blob")
@@ -219,7 +431,13 @@ class EventWriter:
             except UnicodeDecodeError:
                 raise _Refused("blob_not_text") from None
             redacted = self._redact_str(text).encode("utf-8")
-            sha = write_blob(self.layout, redacted)
+            with self._blob_lock:  # one size is checked and counted: the stored (redacted) bytes
+                used = self._run_blob_bytes.get(run_id, 0) if run_id is not None else 0
+                if run_id is not None and used + len(redacted) > self._max_run_blob_bytes:
+                    raise _Refused("too_large")
+                sha = write_blob(self.layout, redacted)
+                if run_id is not None:
+                    self._run_blob_bytes[run_id] = used + len(redacted)
             return BlobWriteResult(status=WriteStatus.PERSISTED, sha256=sha)
         except Exception as exc:
             return BlobWriteResult(status=WriteStatus.FAILED, error_class=_classify(exc))
@@ -405,9 +623,19 @@ class EventWriter:
         draft: EventDraft | Callable[[int], EventDraft] | None,
         *,
         must_exist: bool = False,
+        lock_timeout_s: float | None = None,
     ) -> tuple[Event | None, Event | None]:
         path = self.layout.trace_path(trace_id)
-        with trace_lock(self._lock_path(trace_id), self._lock_timeout_s):
+        timeout = self._lock_timeout_s
+        if (
+            trace_id == SYSTEM_TRACE_ID
+            and isinstance(draft, EventDraft)
+            and draft.type in _KILL_PATH_TYPES
+        ):
+            timeout = min(timeout, self._system_lock_timeout_s)  # the kill budget (16 L-J22)
+        if lock_timeout_s is not None:
+            timeout = min(timeout, lock_timeout_s)
+        with trace_lock(self._lock_path(trace_id), timeout):
             return self._append_locked(trace_id, path, draft, must_exist=must_exist)
 
     def _append_locked(

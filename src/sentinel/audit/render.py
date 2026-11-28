@@ -29,6 +29,7 @@ __all__ = [
     "TraceLine",
     "parse_trace_lines",
     "render_event",
+    "question_of",
     "render_timeline",
     "safe_line",
     "safe_text",
@@ -93,32 +94,59 @@ class TraceLine:
     event: Event | None = None
     #: A short, safe description of why the line is not a valid event.
     defect: str | None = None
+    #: Byte offset of the line in the file, from the sizes of the lines parsed before it.
+    offset: int = 0
+    #: False only for a final line of bytes that has no newline: a crash left it (torn tail).
+    terminated: bool = True
 
 
 def parse_trace_lines(lines: Iterable[bytes | str], *, max_line_bytes: int) -> Iterator[TraceLine]:
     """Validate every line against the Event model. A malformed line yields a defect."""
+    offset = 0
     for number, raw in enumerate(lines, start=1):
         size = len(raw)
+        here = offset
+        ended = not isinstance(raw, bytes) or raw.endswith(b"\n")
+        offset += size if isinstance(raw, bytes) else len(raw.encode("utf-8", errors="replace"))
         text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
         text = text.rstrip("\r\n")
         if size > max_line_bytes:
-            yield TraceLine(number, defect=f"line is {size} bytes, over the {max_line_bytes} cap")
+            yield TraceLine(
+                number,
+                defect=f"line is {size} bytes, over the {max_line_bytes} cap",
+                offset=here,
+                terminated=ended,
+            )
             continue
         if not text.strip():
-            yield TraceLine(number, defect="empty line")
+            yield TraceLine(number, defect="empty line", offset=here, terminated=ended)
             continue
         try:
-            yield TraceLine(number, event=Event.model_validate(json.loads(text)))
+            yield TraceLine(
+                number, event=Event.model_validate(json.loads(text)), offset=here, terminated=ended
+            )
         except json.JSONDecodeError as exc:
-            yield TraceLine(number, defect=f"not valid JSON ({exc.msg} at column {exc.colno})")
+            yield TraceLine(
+                number,
+                defect=f"not valid JSON ({exc.msg} at column {exc.colno})",
+                offset=here,
+                terminated=ended,
+            )
         except ValidationError as exc:
             where = ".".join(str(p) for p in exc.errors()[0]["loc"]) or "event"
             yield TraceLine(
                 number,
                 defect=f"not a valid event ({exc.error_count()} error(s), first at {where})",
+                offset=here,
+                terminated=ended,
             )
         except (ValueError, TypeError) as exc:
-            yield TraceLine(number, defect=f"not a valid event ({type(exc).__name__})")
+            yield TraceLine(
+                number,
+                defect=f"not a valid event ({type(exc).__name__})",
+                offset=here,
+                terminated=ended,
+            )
 
 
 # --- Event rendering ----------------------------------------------------------------------------
@@ -203,12 +231,108 @@ def render_event(event: Event, *, detail: bool = True) -> str:
     return "\n".join([head, *body])
 
 
-def render_timeline(lines: Sequence[TraceLine]) -> str:
-    """The timeline of a trace: every event, and every defect flagged in place."""
+#: The organizers' four questions (04 section 9; L67): what it saw, decided, called, got back.
+_QUESTIONS: dict[str, tuple[str, ...]] = {
+    "saw": ("intake.",),
+    "decided": ("triage.result", "plan.updated", "state.transition", "policy.decision", "flag."),
+    "called": ("tool.requested", "tool.started", "llm.request"),
+    "got back": ("tool.finished", "tool.failed", "llm.response", "llm.attempt"),
+}
+_MAX_BLOB_LINES = 400
+
+
+def question_of(event: Event) -> str | None:
+    """Which of the four questions an event answers, or None."""
+    for name, prefixes in _QUESTIONS.items():
+        if any(event.type.value.startswith(prefix) for prefix in prefixes):
+            return name
+    return None
+
+
+def _blob_lines(event: Event, layout: Any) -> list[str]:
+    """Dereference the event's blob references by hash. A reference that is not exactly 64
+    lowercase hex, or whose blob is missing, altered or a symlink, is shown as a defect."""
+    from sentinel.audit.blobs import BlobRefused, blob_refs, read_blob
+
     out: list[str] = []
-    for line in lines:
-        if line.event is not None:
-            out.append(render_event(line.event))
-        else:
+    for key, ref in blob_refs(event.data):
+        if ref is None:
+            continue
+        try:
+            text = read_blob(layout, str(ref)).decode("utf-8", errors="replace")
+        except BlobRefused as exc:
+            out.append(f"    [{safe_line(key)}: BLOB NOT SHOWN: {safe_line(exc)}]")
+            continue
+        out.append(f"    [{safe_line(key)} {safe_line(str(ref)[:12])}... {len(text)} chars]")
+        shown = text.splitlines()
+        out.extend("      | " + safe_line(line, max_line=400) for line in shown[:_MAX_BLOB_LINES])
+        if len(shown) > _MAX_BLOB_LINES:
+            out.append(f"      | ... {len(shown) - _MAX_BLOB_LINES} more line(s) not shown")
+    return out
+
+
+def _torn_at(lines: Sequence[TraceLine], index: int) -> bool:
+    """A defect line is a torn line when it is the last one, or the next event is the
+    `trace.torn_tail` marker that names it (14 L183; 16 L-I24)."""
+    line = lines[index]
+    if line.event is not None:
+        return False
+    if index == len(lines) - 1:
+        return not line.terminated
+    nxt = lines[index + 1].event
+    return (
+        nxt is not None
+        and nxt.type is EventType.TRACE_TORN_TAIL
+        and nxt.data.get("torn_line_number") == line.number
+    )
+
+
+def render_timeline(
+    lines: Sequence[TraceLine],
+    *,
+    event_types: Sequence[str] | None = None,
+    states: Sequence[str] | None = None,
+    layout: Any = None,
+    questions: bool = False,
+) -> str:
+    """The timeline of a trace: every event, and every defect flagged in place.
+
+    `event_types` keeps events whose type equals or starts with one of the given names;
+    `states` keeps events in those run states; `layout` (a `StorageLayout`) dereferences model
+    I/O blobs by hash (`--blobs`); `questions` tags each event with the question it answers.
+    A torn line stops the rendering with a TORN LINE banner: nothing past it is shown (L-J19).
+    It builds no tool, sandbox, forge or model object (REPLAY-01)."""
+    out: list[str] = []
+    shown = 0
+    for index, line in enumerate(lines):
+        if line.event is None:
+            if _torn_at(lines, index):
+                out.append(
+                    f"!! TORN LINE at byte {line.offset} (line {line.number}): "
+                    f"{safe_line(line.defect)}; nothing from it on is shown"
+                )
+                break
             out.append(f"!! line {line.number}: MALFORMED: {safe_line(line.defect)}")
+            continue
+        event = line.event
+        if event_types is not None and not any(
+            event.type.value == t or event.type.value.startswith(t) for t in event_types
+        ):
+            continue
+        if states is not None and (event.state is None or event.state.value not in states):
+            continue
+        text = render_event(event)
+        if questions:
+            tag = question_of(event)
+            if tag is not None:
+                head, _, rest = text.partition("\n")
+                text = f"{head}  <{tag}>" + ("\n" + rest if rest else "")
+        if layout is not None:
+            blob = _blob_lines(event, layout)
+            if blob:
+                text += "\n" + "\n".join(blob)
+        out.append(text)
+        shown += 1
+    if event_types is not None or states is not None:
+        out.append(f"-- filtered: {shown} event(s) shown")
     return "\n".join(out)
