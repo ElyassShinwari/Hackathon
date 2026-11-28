@@ -152,14 +152,15 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 
 | Task | What | Owner | Status |
 |---|---|---|---|
-| P4-01 | Guardrails v2 | Person 1 | claimed 08:10 UTC, local `p1/P4-01` |
-| P4-02 | Kill switch v2 | Person 1 | claimed 08:10 UTC, local `p1/P4-02` |
-| P4-03 | Live monitoring v2 | Person 1 (L237) | claimed 08:10 UTC, local `p1/P4-03` |
-| P4-04 | Audit v2 | Person 1 (L237) | claimed 08:10 UTC, local `p1/P4-04` |
-| P4-05 | Reliability | Person 1 | claimed 08:10 UTC, local `p1/P4-05` |
+| P4-01 | Guardrails v2 | Person 1 | merged 27e0257 and 39507e0 (5 review rounds; L243, L246, L248, L249) |
+| P4-02 | Kill switch v2 | Person 1 | merged 9e3c178, aed19a2 and the K10 fix 80bc599; P4-02b (`drill kill`, latency harness) running |
+| P4-03 | Live monitoring v2 | Person 1 (L237) | merged b932418 and b1c7b6c |
+| P4-04 | Audit v2 | Person 1 (L237) | merged 6db63c3 (4 review rounds; L244) |
+| P4-05 | Reliability | Person 1 | merged 56aa000 (3 review rounds) |
 | P4-06 | Reliability matrix and K-tests | Person 1 (L237) | planned (after P4-02, P4-05) |
 | P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | planned (after P4-01 to P4-04, P4-06) |
-| P4-08 | Trap Pack full run and POL-27 export gate | Person 1 (L237) | POL-27 part claimed 08:10 UTC, local `p1/P4-08`; the Trap Pack run waits for the file (user) |
-| P4-10 | Fix findings, report, G4 | Person 1 (lead) | planned |
+| P4-08 | Trap Pack full run and POL-27 export gate | Person 1 (L237) | POL-27 gate merged 6bd6352 and 8431ea6 (L242, L247, L250); the Trap Pack run waits for the file (user) |
+| P4-INT | Integration of P4-01 to P4-08 | Person 1 (Opus) | merged fa3388a; fresh review MERGE |
+| P4-10 | Fix findings, report, G4 | Person 1 (lead) | planned (list in the lead's notes) |
 | P2-15b | ADV-03 browser test | Person 1 (L218) | merged 8330bb0 (ADV-03 browser test passes, L219) |
 
