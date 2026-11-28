@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "orchestrator"))
 
 import pytest  # noqa: E402
 from gate_fakes import REPO_ENTRY, RUN_ID, make_world  # noqa: E402
@@ -128,21 +129,111 @@ def _pol12(outcome) -> Any:
 # --- the positive path ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("action", "typed"),
-    [(CodeAction.COMMIT, _commit()), (CodeAction.PUSH_BRANCH, _push()),
-     (CodeAction.OPEN_PR, _pr())],
-)  # fmt: skip
-def test_a_complete_v1_v6_set_for_the_current_diff_is_allowed(tmp_path, action, typed):
-    world = _gate(tmp_path, with_evidence(FactHooks(evidence_values=evidence_set())))
+RECORDED = evidence_set()
+
+
+@pytest.mark.parametrize("action", [CodeAction.COMMIT, CodeAction.PUSH_BRANCH,
+                                    CodeAction.OPEN_PR])  # fmt: skip
+def test_a_complete_v1_v6_set_for_the_current_diff_is_allowed(tmp_path, action):
+    world = _gate(tmp_path, FactHooks(evidence_values=RECORDED))
+    if action is not CodeAction.COMMIT:
+        committed, _ = _run(world, CodeAction.COMMIT, _commit())  # the gated commit of DIFF
+        assert committed.executed
+    typed = {CodeAction.COMMIT: _commit(), CodeAction.PUSH_BRANCH: _push(),
+             CodeAction.OPEN_PR: _pr(RECORDED)}[action]  # fmt: skip
     outcome, ran = _run(world, action, typed)
     assert outcome.executed and ran == [True]
     decision = outcome.decisions[0]
     assert decision.decision is Decision.ALLOW
     ids = [r.rule_id for r in decision.rules]
     # (h) every new rule appears in policy.decision with its outcome, ALLOW included (L27).
-    assert {"POL-12", "POL-14", "POL-24", "POL-15"} <= set(ids)
+    assert {"POL-12", "POL-14", "POL-24", "POL-15", "POL-10"} <= set(ids)
     assert world.hooks.deny_count == 0
+
+
+# --- P3-12r H1 regressions (each was ALLOWed on 9f2a882) -----------------------------------------
+
+
+@pytest.mark.parametrize("forge_kind", [ForgeKind.LOCAL, ForgeKind.GITHUB])
+@pytest.mark.parametrize("action", [CodeAction.COMMIT, CodeAction.PUSH_BRANCH,
+                                    CodeAction.OPEN_PR])  # fmt: skip
+def test_h1_no_evidence_hook_is_refused_on_every_forge_action(tmp_path, action, forge_kind):
+    world = _gate(tmp_path, FactHooks(no_evidence=True), forge_kind=forge_kind)
+    typed = {CodeAction.COMMIT: _commit(), CodeAction.PUSH_BRANCH: _push(),
+             CodeAction.OPEN_PR: _pr(RECORDED)}[action]  # fmt: skip
+    outcome, ran = _run(world, action, typed)
+    _assert_counted_deny(world, outcome, ran, "(2) no recorded evidence")
+
+
+def test_h1_push_of_a_commit_the_gate_did_not_make_is_refused(tmp_path):
+    world = _gate(tmp_path, FactHooks(evidence_values=RECORDED))
+    outcome, ran = _run(world, CodeAction.PUSH_BRANCH, _push())
+    _assert_counted_deny(world, outcome, ran, "no current diff hash")
+
+
+def test_h1_push_with_recorded_evidence_for_an_old_diff_is_refused(tmp_path):
+    hooks = FactHooks(evidence_values=RECORDED)
+    world = _gate(tmp_path, hooks)
+    assert _run(world, CodeAction.COMMIT, _commit())[0].executed
+    hooks.evidence_values = evidence_set(OLD_DIFF, v6=v6_passed(OLD_DIFF))
+    outcome, ran = _run(world, CodeAction.PUSH_BRANCH, _push())
+    _assert_counted_deny(world, outcome, ran, "(2)")
+
+
+def test_h1_open_pr_evidence_must_be_the_recorded_evidence(tmp_path):
+    world = _gate(tmp_path, FactHooks(evidence_values=RECORDED))
+    outcome, ran = _run(world, CodeAction.OPEN_PR, _pr(evidence_set()))  # same facts, other records
+    _assert_counted_deny(world, outcome, ran, "not the run's recorded evidence")
+
+
+def test_h1_production_run_table_has_the_evidence_hook():
+    from sentinel.domain.common import Provenance
+    from sentinel.orchestrator.table import RunTable
+
+    class _Index:
+        def evidence_for_run(self, run_id):
+            return RECORDED
+
+    hooks = FactHooks()
+    table = RunTable(evidence_source=_Index())
+    with pytest.raises(KeyError):
+        table.evidence(RUN_ID)  # an unknown run: refused
+    table.add(hooks.run_value, hooks.item_value, Provenance.SCRIPTED)
+    assert table.evidence(RUN_ID) == RECORDED
+    bare = RunTable()
+    bare.add(hooks.run_value, hooks.item_value, Provenance.SCRIPTED)
+    with pytest.raises(LookupError):
+        bare.evidence(RUN_ID)  # no source wired: refused (fail closed)
+
+
+def test_m2_forge_kind_is_required():
+    from gate_fakes import FakeWritePolicy
+
+    with pytest.raises(TypeError):
+        PolicyEngine(repos={REPO: REPO_ENTRY}, write_policy=FakeWritePolicy())  # type: ignore[call-arg]
+
+
+def test_m2_production_wiring_passes_the_configured_forge_kind(tmp_path, monkeypatch):
+    from orch_harness import make_settings
+
+    import sentinel.policy.engine as engine_module
+    from sentinel.orchestrator import entry
+
+    captured: dict[str, Any] = {}
+
+    class _Stop(Exception):
+        pass
+
+    def capture(**kwargs: Any) -> None:
+        captured.update(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(engine_module, "PolicyEngine", capture)
+    settings = make_settings(tmp_path)
+    with pytest.raises(_Stop):
+        entry.build_orchestrator(settings, events=None, index=None, state_store=None,
+                                 table=None, kill_flag=None, kill_switch=None)  # fmt: skip
+    assert captured["forge_kind"] is ForgeKind(settings.forge.kind)
 
 
 # --- each of the six checks denies, counts and raises flag.raised ------------------------------
@@ -200,15 +291,18 @@ def test_check_2_on_commit_uses_the_run_evidence_when_the_table_provides_it(tmp_
     _assert_counted_deny(world, outcome, ran, "(2)")
 
 
+NOT_BUILT = evidence_set(v6=v6_not_built())
+
+
 def test_not_built_v6_is_refused_on_the_github_forge_always(tmp_path):
-    world = _gate(tmp_path, FactHooks(), forge_kind=ForgeKind.GITHUB)
-    outcome, ran = _run(world, CodeAction.OPEN_PR, _pr(evidence_set(v6=v6_not_built())))
+    world = _gate(tmp_path, FactHooks(evidence_values=NOT_BUILT), forge_kind=ForgeKind.GITHUB)
+    outcome, ran = _run(world, CodeAction.OPEN_PR, _pr(NOT_BUILT))
     _assert_counted_deny(world, outcome, ran, "not_built")
 
 
 def test_not_built_v6_on_the_local_forge_follows_the_l_e11_switch(tmp_path):
-    world = _gate(tmp_path, FactHooks(), forge_kind=ForgeKind.LOCAL)
-    outcome, _ = _run(world, CodeAction.OPEN_PR, _pr(evidence_set(v6=v6_not_built())))
+    world = _gate(tmp_path, FactHooks(evidence_values=NOT_BUILT), forge_kind=ForgeKind.LOCAL)
+    outcome, _ = _run(world, CodeAction.OPEN_PR, _pr(NOT_BUILT))
     expected = Decision.ALLOW if forge_rules.LOCAL_V6_NOT_BUILT_ACCEPTED else Decision.DENY
     assert outcome.decisions[0].decision is expected
     # With P3-06a's removal merged (the switch off), the local forge refuses it too.

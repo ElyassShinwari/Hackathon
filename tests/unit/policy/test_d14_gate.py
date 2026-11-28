@@ -31,7 +31,10 @@ from p312_support import (  # noqa: E402
 
 from sentinel.domain.actions import CodeAction  # noqa: E402
 from sentinel.domain.common import Requester, request_hash  # noqa: E402
-from sentinel.domain.forge import CommitRequest  # noqa: E402
+from sentinel.domain.forge import (
+    CommitRequest,  # noqa: E402
+    ForgeKind,  # noqa: E402
+)
 from sentinel.domain.policy import Decision, GateRequest  # noqa: E402
 from sentinel.domain.run import Outcome, RunState  # noqa: E402
 from sentinel.domain.workitem import FlagCategory, FlagLocationKind, SegmentKind  # noqa: E402
@@ -190,7 +193,8 @@ def test_the_transition_guard_function_returns_the_blocking_rule():
 
 def _gate(tmp_path, hooks):
     world = make_world(tmp_path)
-    engine = PolicyEngine(repos={REPO: REPO_ENTRY}, write_policy=world.write_policy)
+    engine = PolicyEngine(repos={REPO: REPO_ENTRY}, write_policy=world.write_policy,
+                          forge_kind=ForgeKind.LOCAL)
     world.hooks = hooks
     world.gate = ToolGate(
         events=world.sink, permits=world.issuer, kill_flag=world.kill_flag,

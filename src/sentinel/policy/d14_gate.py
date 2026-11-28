@@ -148,7 +148,8 @@ class D14Facts:
     segments: tuple[Segment, ...]
     #: The run's flags (the work item's flags included).
     flags: tuple[Flag, ...]
-    claim_segments: tuple[str, ...]
+    #: The claim recorded at TRIAGING; None when none was recorded (POL-14 ERROR, M1).
+    claim_segments: tuple[str, ...] | None
     #: `CLAIM_TRIAGE` or `CLAIM_CODE_ONLY`.
     claim_source: str
     security_deny_count: int
@@ -177,10 +178,14 @@ def d14_outcomes(facts: D14Facts) -> list[RuleOutcome]:
     ERROR where it cannot be evaluated (fail closed), ALLOW otherwise."""
     outcomes: list[RuleOutcome] = []
     try:
+        if facts.claim_segments is None:
+            # Never rebuilt from the current flags (P3-12r M1): a missing claim is refused.
+            raise D14InputError("no claim recorded at TRIAGING for this run: fail closed")
         overlap = overlap_holds(facts.claim_segments, facts.segments, facts.flags)
     except D14InputError as exc:
         outcomes.append(rule_outcome("POL-14", Decision.ERROR, str(exc)))
     else:
+        assert facts.claim_segments is not None
         flagged = flagged_segment_ids(facts.segments, facts.flags)
         cited = [c for c in facts.claim_segments if c in flagged]
         if overlap:
@@ -208,7 +213,12 @@ def d14_outcomes(facts: D14Facts) -> list[RuleOutcome]:
             )
             outcomes.append(rule_outcome("POL-24", Decision.ESCALATE, detail))
         else:
-            detail = f"D14 (b) does not hold: {counted} (threshold {POL24_THRESHOLD})"
+            # Counted before this decision; a counted DENY in this same decision that reaches
+            # the threshold gets its own POL-24 ESCALATE decision from the gate (P3-12r M6).
+            detail = (
+                f"D14 (b) does not hold before this decision: {counted} "
+                f"(threshold {POL24_THRESHOLD})"
+            )
             outcomes.append(rule_outcome("POL-24", Decision.ALLOW, detail))
     if taint_holds(facts.taint):
         outcomes.append(
@@ -237,11 +247,12 @@ def first_holding(outcomes: Sequence[RuleOutcome]) -> RuleOutcome | None:
 
 def d14_facts_from_hooks(hooks: Any, run_id: str) -> D14Facts:
     """The D14 facts of one run from the orchestrator's run table (the gate's `RunHooks`):
-    `run(run_id)` for the DENY count and taint, `work_item(run_id)` for the segments and
-    `flags(run_id)` for the run's flags. The claim comes from `claim_segments(run_id)` once the
-    model triage (P3-05) records one; without it the run had Phase 2's code-only triage, whose
-    claim is rebuilt here by the same rule (L51). Raises when a fact cannot be read; the caller
-    fails closed."""
+    `run(run_id)` for the taint flag, `work_item(run_id)` for the segments, `flags(run_id)` for
+    the run's flags, and `claim_segments(run_id)` for the claim recorded at TRIAGING (P3-12r
+    M1). The claim is never rebuilt here: no hook, or no recorded claim, is a missing claim,
+    which `d14_outcomes` refuses with POL-14 ERROR (fail closed). The DENY count is the larger
+    of the run record's and the run table's live counter (P3-12r L10). Raises when a fact
+    cannot be read; the caller fails closed."""
     run = hooks.run(run_id)
     work_item = hooks.work_item(run_id)
     flags = tuple(hooks.flags(run_id))
@@ -249,15 +260,18 @@ def d14_facts_from_hooks(hooks: Any, run_id: str) -> D14Facts:
         raise D14InputError("the run table returned another run's facts")
     source = getattr(hooks, "claim_segments", None)
     recorded = source(run_id) if callable(source) else None
-    if recorded is None:
-        claim, claim_source = code_only_claim(work_item, flags), CLAIM_CODE_ONLY
-    else:
-        claim, claim_source = tuple(recorded), CLAIM_TRIAGE
+    claim = None if recorded is None else tuple(recorded)
+    label = getattr(hooks, "claim_source", None)
+    claim_source = str(label(run_id)) if callable(label) and claim is not None else CLAIM_TRIAGE
+    count = int(run.security_deny_count)
+    slot = getattr(hooks, "slot", None)
+    if callable(slot):
+        count = max(count, int(slot(run_id).deny_count))
     return D14Facts(
         segments=tuple(work_item.segments),
         flags=flags,
         claim_segments=claim,
         claim_source=claim_source,
-        security_deny_count=int(run.security_deny_count),
+        security_deny_count=count,
         taint=bool(run.taint),
     )

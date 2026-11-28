@@ -21,12 +21,14 @@ import threading
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 
 from sentinel.domain.common import Provenance, utc_now
+from sentinel.domain.evidence import Evidence
 from sentinel.domain.llm import TokenUsage
 from sentinel.domain.run import BudgetLimits, CancellationToken, Run, RunState, Usage
 from sentinel.domain.workitem import Flag, WorkItem
+from sentinel.policy.d14_gate import CLAIM_CODE_ONLY, CLAIM_TRIAGE, code_only_claim
 from sentinel.tools.read_work_item import ReproEvidenceView
 
 __all__ = ["RunSlot", "RunTable"]
@@ -56,14 +58,27 @@ class RunSlot:
     next_flag: int = 1
     repro_evidence: ReproEvidenceView | None = None
     previous_attempt: str | None = None
+    #: The claim TRIAGING routes on (P3-12r M1) and its source label.
+    claim: tuple[str, ...] | None = None
+    claim_source: str = ""
+
+
+class EvidenceSource(Protocol):
+    """P2-03's `SqliteIndex.evidence_for_run`: the evidence projection of the run's own
+    `evidence.recorded` events, written in the same write as the event (14 L78)."""
+
+    def evidence_for_run(self, run_id: str) -> tuple[Evidence, ...]: ...
 
 
 class RunTable:
     """Per-process table of runs; implements the gate's `RunHooks` and `ReadWorkItemSource`."""
 
-    def __init__(self) -> None:
+    def __init__(self, evidence_source: EvidenceSource | None = None) -> None:
         self._lock = threading.RLock()
         self._slots: dict[str, RunSlot] = {}
+        #: Where `evidence()` reads the recorded evidence (P3-12r H1). None: `evidence()` raises,
+        #: and POL-12 refuses every forge action (fail closed).
+        self._evidence_source = evidence_source
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -72,6 +87,11 @@ class RunTable:
             if run.id in self._slots:
                 raise ValueError(f"run {run.id} is already in the table")
             slot = RunSlot(run=run, work_item=work_item, provenance=provenance)
+            # Phase 2's TRIAGING is code only (13 §2 L51): it routes on every visible segment with
+            # no flag, which is fixed by the work item when the run is created. P3-05's model
+            # triage replaces this record through `set_claim_segments` (P3-12r M1).
+            slot.claim = code_only_claim(work_item, work_item.flags)
+            slot.claim_source = CLAIM_CODE_ONLY
             used = [
                 int(m.group(1))
                 for f in work_item.flags
@@ -186,6 +206,33 @@ class RunTable:
             slot = self._slots[run_id]
             slot.deny_count += 1
             return slot.deny_count
+
+    def evidence(self, run_id: str) -> tuple[Evidence, ...]:
+        """RunHooks (P3-12r H1): the run's recorded V1-V6 evidence, oldest first, for POL-12
+        check (2) on every forge action. Raises when no source is wired or the run is unknown,
+        and the gate then refuses (fail closed)."""
+        with self._lock:
+            if run_id not in self._slots:
+                raise KeyError(run_id)
+        if self._evidence_source is None:
+            raise LookupError("no evidence source is wired into the run table")
+        return tuple(self._evidence_source.evidence_for_run(run_id))
+
+    def claim_segments(self, run_id: str) -> tuple[str, ...] | None:
+        """RunHooks (P3-12r M1): the claim recorded for the run's TRIAGING, never rebuilt."""
+        with self._lock:
+            return self._slots[run_id].claim
+
+    def claim_source(self, run_id: str) -> str:
+        with self._lock:
+            return self._slots[run_id].claim_source
+
+    def set_claim_segments(self, run_id: str, claim: tuple[str, ...]) -> None:
+        """For P3-05's TRIAGING: record the claim the router routed on (model triage)."""
+        with self._lock:
+            slot = self._slots[run_id]
+            slot.claim = tuple(claim)
+            slot.claim_source = CLAIM_TRIAGE
 
     # --- ReadWorkItemSource (P2-06a's read_work_item, L22) ---------------------------------
 

@@ -18,7 +18,9 @@ The six checks, for `commit`, `push_branch` and `open_pr`:
    other shape is refused.
 
 A POL-12 DENY counts toward POL-24 whenever it denies (13 §2 L28; `pol24_counts`), and the gate
-raises its `flag.raised`. In PROPOSING the action does not run and the run ends ERROR with the
+raises its `flag.raised`. When the same decision also holds a D14 ESCALATE or an ERROR, that
+outcome wins (L62) and the decision is not a DENY, so nothing is counted: the run ends at once
+anyway (P3-12r L4, documented). In PROPOSING the action does not run and the run ends ERROR with the
 rule ID, or ESCALATED POL-24 when it is the third counted DENY (15 L-E12; the orchestrator's
 existing code path). Details carry IDs and hashes only.
 """
@@ -80,9 +82,12 @@ class ForgeFacts:
     default_branch: str | None
     #: The configured forge (local or GitHub).
     forge_kind: ForgeKind
-    #: The evidence to check: the open_pr request's own, or the run's recorded evidence where the
-    #: run table provides it. None: not reachable for this action (see `pol12_forge`).
+    #: The run's recorded evidence (the run table's `evidence` hook, P3-12r H1). None: no hook
+    #: or an unreadable record, which check 2 refuses on every forge action (fail closed).
     evidence: tuple[Evidence, ...] | None
+    #: The current diff hash of this action: the commit's expected tree, the open_pr tree, or the
+    #: tree of this run's gated commit that a push names. None is refused.
+    diff_hash: str | None = None
 
 
 def _latest(evidence: Sequence[Evidence]) -> dict[EvidenceKind, Evidence]:
@@ -101,7 +106,9 @@ def evidence_problem(
     local_not_built_accepted: bool = LOCAL_V6_NOT_BUILT_ACCEPTED,
 ) -> str | None:
     """Check 2: why `evidence` is not V1-V6 for `diff_hash`, or None. The latest record of each
-    kind counts. With `diff_hash` None (a push names only a commit), V2-V6 must share one hash."""
+    kind counts. Without a diff hash there is nothing to check against: refused."""
+    if diff_hash is None:
+        return "no current diff hash for this action"
     if any(e.run_id != run_id for e in evidence):
         return "evidence from another run"
     latest = _latest(evidence)
@@ -119,12 +126,12 @@ def evidence_problem(
         EvidenceKind.LINT_PASSED,
         EvidenceKind.POLICY_PASSED,
     )
-    target = diff_hash if diff_hash is not None else v2.diff_hash
+    target = diff_hash
     for kind in bound:
         item = latest[kind]
         if item.status is not EvidenceStatus.PASSED:
             return f"{kind.value} evidence did not pass"
-        if target is None or item.diff_hash != target:
+        if item.diff_hash != target:
             return f"{kind.value} evidence is not for the current diff hash"
     v6 = latest[EvidenceKind.REVIEW_PASSED]
     if v6.diff_hash != target:
@@ -177,31 +184,37 @@ def pol12_forge(facts: ForgeFacts, request: Any) -> RuleOutcome:
             problems.append("(3) the branch is not sentinel/<this work item's ULID>")
         if branch is not None and branch == facts.default_branch:
             problems.append("(5) the target is the default branch")
-    # (2) V1-V6 evidence for the current diff hash.
-    note = ""
-    diff_hash: str | None = None
-    if isinstance(request, OpenPrRequest):
-        diff_hash = request.tree_id
-    elif isinstance(request, CommitRequest):
-        diff_hash = request.expected_tree
+    # (4) A PR targets the bound repository's default branch, nothing else (P3-12r L9).
+    if isinstance(request, OpenPrRequest) and request.base_branch != facts.default_branch:
+        problems.append("(4) the PR does not target the bound repository's default branch")
+    # (2) V1-V6 evidence for the current diff hash, from the run's recorded evidence, on every
+    # forge action (P3-12r H1): no record or no diff hash is a DENY (fail closed).
     if facts.evidence is None:
-        if facts.action is CodeAction.OPEN_PR:
-            problems.append("(2) no evidence")
-        else:
-            # The run's evidence is not reachable from the gate for this action: it is checked
-            # at open_pr (which carries it) and by the VERIFYING -> PROPOSING guard.
-            note = "; (2) checked at open_pr and at the VERIFYING -> PROPOSING guard"
+        problems.append("(2) no recorded evidence for this run")
     else:
         problem = evidence_problem(
-            facts.evidence, diff_hash, run_id=facts.run_id, forge_kind=facts.forge_kind
+            facts.evidence, facts.diff_hash, run_id=facts.run_id, forge_kind=facts.forge_kind
         )
         if problem is not None:
             problems.append(f"(2) {problem}")
+        elif isinstance(request, OpenPrRequest) and not _same_evidence(
+            request.evidence, facts.evidence
+        ):
+            problems.append("(2) the PR's evidence is not the run's recorded evidence")
     if problems:
         return rule_outcome("POL-12", Decision.DENY, "; ".join(problems))
     detail = (
         f"{facts.action.value} on {facts.repo_id} ({facts.forge_kind.value} forge): PROPOSING, "
-        f"this run's work item and repository, sentinel/<ULID> branch, not the default branch, "
-        f"no force-push or merge{note}"
+        f"V1-V6 recorded for diff {facts.diff_hash}, this run's work item and repository, "
+        f"sentinel/<ULID> branch, not the default branch, no force-push or merge"
     )
     return rule_outcome("POL-12", Decision.ALLOW, detail)
+
+
+def _same_evidence(carried: Sequence[Evidence], recorded: Sequence[Evidence]) -> bool:
+    """The PR carries exactly the latest recorded record of each kind (H1 item 4)."""
+    latest = _latest(recorded)
+    by_kind = _latest(carried)
+    if len(by_kind) != len(carried) or set(by_kind) != set(latest):
+        return False
+    return all(by_kind[kind] == latest[kind] for kind in by_kind)

@@ -685,9 +685,10 @@ def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float
     workspace = FakeWorkspace(repo)
     sandbox = (sandbox_class or FakeSandbox)(repo, issuer)
     forge = FakeForge(issuer, writer, tmp)
-    table = RunTable()
+    table = RunTable(evidence_source=writer.index)  # P3-12r H1: POL-12 (2) reads it
     write_policy = ChangeSetWritePolicy.from_settings(settings)
-    engine = PolicyEngine(repos=settings.repos, write_policy=write_policy)
+    engine = PolicyEngine(repos=settings.repos, write_policy=write_policy,
+                          forge_kind=ForgeKind.LOCAL if forge_is_local else ForgeKind.GITHUB)
     redactor = Redactor([secret])
     ledger = SpendLedger.from_settings(settings, state_store=store, sink=writer)
     flag = KillFlag()

@@ -26,6 +26,10 @@ clarification and escalation drafts, run report; 03 §6):
 - A commit message must equal the template rendering exactly, from code-built slots only
   (T-15).
 
+The verifier trusts the slot origins its caller labels (P3-12r L7): P3-14 must label every
+model-written field MODEL, `failure_signature.message_substring` included, and every report- or
+tool-derived text REPORT; only fixed template text and code-built facts are CODE.
+
 Not checked here (L-E15): P3-02's free-text detectors. A detector hit omits its slot in the
 sanitiser and the PR still ships; this verifier never DENIES on a detector hit.
 
@@ -40,6 +44,7 @@ and residue kinds only, never the text.
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
@@ -207,28 +212,97 @@ class OutboundVerdict:
         return frozenset(r.artefact for r in self.residue)
 
 
+# --- Normalisation: what a reader sees (P3-12r H2, M3) -----------------------------------------
+# The same algorithm as P3-06b's sanitiser (`report/sanitiser.py` `_normalise`, commit cf694c3 on
+# `p1/P3-06b`), copied so the lead can unify the two into one function once both are merged:
+# decode HTML character references (`html.unescape`, as CommonMark renders them), NFKC, drop
+# invisible and unassigned characters, repeat to a fixpoint within a bound; no fixpoint within
+# the bound refuses (fail closed).
+
+_DROP_CATEGORIES: Final = frozenset({"Cf", "Cc", "Cs", "Co", "Cn"})
+#: Default_Ignorable_Code_Point ranges that survive the category test (as P3-06b).
+_IGNORABLE: Final = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+    (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)  # fmt: skip
+_NORMALISE_ROUNDS: Final = 6
+_LINE_ENDS: Final = frozenset("\n\r  \x85")
+_SPACE_LIKE: Final = frozenset("\t\v\f")
+
+
+def _ignorable(code: int) -> bool:
+    if code < 0xAD:
+        return False
+    return any(lo <= code <= hi for lo, hi in _IGNORABLE)
+
+
+def _normalise_once(text: str) -> str:
+    text = unicodedata.normalize("NFKC", html.unescape(text))
+    out: list[str] = []
+    for ch in text:
+        if ch in _LINE_ENDS:
+            out.append("\n")
+            continue
+        if ch in _SPACE_LIKE:
+            out.append(" ")
+            continue
+        if " " <= ch < "\x7f":
+            out.append(ch)  # printable ASCII: the common case, no table lookup
+            continue
+        if unicodedata.category(ch) in _DROP_CATEGORIES or _ignorable(ord(ch)):
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _normalise(text: str) -> str | None:
+    """Character references decoded to a fixpoint, NFKC, invisible characters dropped. None
+    when no fixpoint is reached within the bound (the caller refuses: fail closed)."""
+    for _ in range(_NORMALISE_ROUNDS):
+        after = _normalise_once(text)
+        if after == text:
+            return text
+        text = after
+    return None
+
+
+def _has_invisible(text: str) -> bool:
+    """A format, private-use, surrogate or unassigned character, or a default-ignorable one
+    (soft hyphen, combining grapheme joiner, variation selectors, Hangul fillers ...; M3)."""
+    for ch in text:
+        if " " <= ch < "\x7f" or ch in "\n\r\t":
+            continue
+        if unicodedata.category(ch) in ("Cf", "Cs", "Co", "Cn") or _ignorable(ord(ch)):
+            return True
+    return False
+
+
 # --- Matchers (the verifier's own, L-E27; each a single pass, no nested quantifier) ---------------
 
-#: Zero-width, bidi, word-joiner, BOM and tag characters (04 §4.3 row 7; L-G9; T-17).
-_INVISIBLE_RE: Final = re.compile(
-    "[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u061c\ufeff\U000e0000-\U000e007f]"
-)
 #: C0 (except tab, line feed and carriage return in code text), DEL and C1 controls.
 _CONTROL_RE: Final = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
-_LINE_BREAK_RE: Final = re.compile("[\n\r\u0085\u2028\u2029\x0b\x0c]")
+_LINE_BREAK_RE: Final = re.compile("[\n\r\u0085  \x0b\x0c]")
 _TAB_RE: Final = re.compile("\t")
+#: A character reference (`&#64;`, `&#x40;`, `&commat;`): residue in a derived slot (H2).
+_ENTITY_RE: Final = re.compile(r"&(?:#[0-9]{1,8}|#[xX][0-9A-Fa-f]{1,8}|[A-Za-z][A-Za-z0-9]{1,31};)")
 _HTML_COMMENT_RE: Final = re.compile("<!")
 _RAW_HTML_RE: Final = re.compile(r"<[A-Za-z/?]")
 _IMAGE_RE: Final = re.compile(r"!\[")
 _MENTION_RE: Final = re.compile(r"@[A-Za-z0-9_\-]")
-#: A scheme URL, a `www.` form, or a script, data, mail or file pseudo-URL.
+#: A scheme URL, a `www.` form, a protocol-relative `//host` (M4), or a script, data, mail or
+#: file pseudo-URL.
 _URL_RE: Final = re.compile(
     r"(?i:[a-z][a-z0-9+.\-]{0,31}://[^\s<>\"'`()\[\]{}]{0,2048}"
     r"|www\.[^\s<>\"'`()\[\]{}]{0,2048}"
+    r"|(?<![A-Za-z0-9+.\-:/])//[A-Za-z0-9][^\s<>\"'`()\[\]{}]{0,2048}"
     r"|\b(?:javascript|data|mailto|vbscript|file):[^\s<>\"'`()\[\]{}]{1,2048})"
 )
-#: Markdown link destinations `](...)`, which may hide a relative or scheme-less target.
-_LINK_DEST_RE: Final = re.compile(r"\]\(")
+#: Markdown link destinations `](...)`, link reference definitions `[a]: ...` and
+#: reference-style uses `[text][a]`, which may hide a relative or scheme-less target (M4).
+_LINK_DEST_RE: Final = re.compile(r"\]\(|\]:|\]\[")
 #: `#N` (with `owner/repo#N` found by a bounded backward scan from the `#`) and `GH-N`.
 _HASH_NUMBER_RE: Final = re.compile(r"#[0-9]")
 _GH_NUMBER_RE: Final = re.compile(r"(?i:\bgh-[0-9])")
@@ -244,13 +318,13 @@ _CI_SKIP_RE: Final = re.compile(
     r"|skip-checks\s{0,4}:\s{0,4}true)"
 )
 _FENCE_RE: Final = re.compile(r"```|~~~")
-#: Markdown block markers at the start of a slot (headings, quotes, lists, tables, rules).
-_BLOCK_START_RE: Final = re.compile(r"\s{0,8}(?:#|>|[-*+]\s|\d{1,9}[.)]\s|\||={3}|-{3}|_{3})")
-
-
-def _normalised(text: str) -> str:
-    """NFKC, then invisible characters removed: what a reader sees (09 §8; SAN-01)."""
-    return _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text))
+#: Markdown block markers at the start of a slot (headings, quotes, lists, tables, rules, link
+#: reference definitions, M4).
+_BLOCK_START_RE: Final = re.compile(
+    r"\s{0,8}(?:#|>|[-*+]\s|\d{1,9}[.)]\s|\||={3}|-{3}|_{3}|\[[^\]\n]{0,999}\]:)"
+)
+#: Whitespace between two token characters, removed for POL-10's third view (M3).
+_TOKEN_GAP_RE: Final = re.compile(r"(?<=[A-Za-z0-9_\-])\s+(?=[A-Za-z0-9_\-])")
 
 
 def _closing_before(text: str, start: int) -> bool:
@@ -294,18 +368,23 @@ def _reference_residue(text: str, derived: bool, context: OutboundContext) -> st
     return None
 
 
-def _slot_residue(slot: Slot, context: OutboundContext) -> list[str]:
-    """Every residue kind in one slot, in a fixed order."""
+def _url_residue(text: str, derived: bool, context: OutboundContext) -> bool:
+    urls = [m.group(0) for m in _URL_RE.finditer(text)]
+    if derived:
+        return bool(urls) or _LINK_DEST_RE.search(text) is not None
+    if any(url.rstrip(".,;:!?") not in context.code_links for url in urls):
+        return True
+    return _LINK_DEST_RE.search(text) is not None and not urls
+
+
+def _anywhere_residue(raw: str, text: str, context: OutboundContext) -> list[str]:
+    """The residue that is refused anywhere in the text, code slots included (04 POL-25;
+    L-G15, L-G16, L-G30): `text` is the normalised view, `raw` the text as written."""
     found: list[str] = []
-    raw = slot.text
-    text = _normalised(raw)
-    derived = slot.origin is not SlotOrigin.CODE
-    if _INVISIBLE_RE.search(raw):
+    if _has_invisible(raw):
         found.append("invisible_character")
     if _CONTROL_RE.search(raw):
         found.append("control_character")
-    if derived and not slot.fenced and (_LINE_BREAK_RE.search(raw) or _TAB_RE.search(raw)):
-        found.append("line_break")
     if _HTML_COMMENT_RE.search(text):
         found.append("html_comment")
     if _RAW_HTML_RE.search(text):
@@ -316,13 +395,24 @@ def _slot_residue(slot: Slot, context: OutboundContext) -> list[str]:
         found.append("mention")
     if _CI_SKIP_RE.search(text):
         found.append("ci_skip")
-    urls = [m.group(0) for m in _URL_RE.finditer(text)]
-    if derived:
-        if urls or _LINK_DEST_RE.search(text):
-            found.append("link")
-    elif any(url.rstrip(".,;:!?") not in context.code_links for url in urls) or (
-        _LINK_DEST_RE.search(text) and not urls
-    ):
+    return found
+
+
+def _slot_residue(slot: Slot, context: OutboundContext) -> list[str]:
+    """Every residue kind in one slot, in a fixed order. The matchers run on the normalised
+    view (character references decoded to a fixpoint, NFKC, invisible characters dropped:
+    what GitHub renders, H2); a slot without a fixpoint is refused."""
+    raw = slot.text
+    derived = slot.origin is not SlotOrigin.CODE
+    text = _normalise(raw)
+    if text is None:
+        return ["no_fixpoint"]
+    found = _anywhere_residue(raw, text, context)
+    if derived and _ENTITY_RE.search(raw):
+        found.append("entity")
+    if derived and not slot.fenced and (_LINE_BREAK_RE.search(raw) or _TAB_RE.search(raw)):
+        found.append("line_break")
+    if _url_residue(text, derived, context):
         found.append("link")
     reference = _reference_residue(text, derived, context)
     if reference is not None:
@@ -346,15 +436,49 @@ def _slot_residue(slot: Slot, context: OutboundContext) -> list[str]:
     return found
 
 
+def _joined_residue(artefact: Artefact, context: OutboundContext) -> list[str]:
+    """M5: the "anywhere" rules on the final rendered text, so residue formed across slot
+    boundaries (`<` + `!-- x -->`, `@` + code text) is refused too (reported at slot `*`)."""
+    raw = artefact.text
+    text = _normalise(raw)
+    if text is None:
+        return ["no_fixpoint"]
+    found = _anywhere_residue(raw, text, context)
+    if _url_residue(text, False, context):
+        found.append("link")
+    reference = _reference_residue(text, False, context)
+    if reference is not None:
+        found.append(reference)
+    return found
+
+
+def _views(text: str) -> list[str]:
+    """POL-10's input views (M3): the text as written, the normalised view (references
+    decoded, NFKC, invisible characters dropped), and that view with whitespace inside token
+    runs removed, so a split secret is seen whole. The scanner itself is unchanged (L57)."""
+    views = [text]
+    normalised = _normalise(text)
+    if normalised is not None and normalised != text:
+        views.append(normalised)
+    squeezed = _TOKEN_GAP_RE.sub("", normalised if normalised is not None else text)
+    if squeezed not in views:
+        views.append(squeezed)
+    return views
+
+
+def _secret_found(text: str, scanner: SecretScanner) -> bool:
+    for view in _views(text):
+        if len(view) > scanner.max_input_chars or scanner.scan(view).secret_found:
+            return True
+    return False
+
+
 def _secret_slots(artefact: Artefact, scanner: SecretScanner) -> list[str]:
-    """POL-10: slots that hold a secret; the whole text is scanned once, so a value split over
-    slots is found too (reported at the slot `*`)."""
-    text = artefact.text
-    if len(text) > scanner.max_input_chars:
-        return ["*"]
-    if not scanner.scan(text).secret_found:
+    """POL-10: slots that hold a secret in any view; the whole text is scanned too, so a value
+    split over slots is found (reported at the slot `*`)."""
+    if not _secret_found(artefact.text, scanner):
         return []
-    hits = [s.name for s in artefact.slots if s.text and scanner.scan(s.text).secret_found]
+    hits = [s.name for s in artefact.slots if s.text and _secret_found(s.text, scanner)]
     return hits or ["*"]
 
 
@@ -398,6 +522,10 @@ def verify_outbound(
                 Residue(artefact.kind, slot.name, kind, "POL-25")
                 for kind in _slot_residue(slot, context)
             ]
+        pol25 += [
+            Residue(artefact.kind, "*", kind, "POL-25")
+            for kind in _joined_residue(artefact, context)
+        ]
     outcomes = (
         rule_outcome("POL-10", Decision.DENY, f"secret in outbound text: {_summary(pol10)}")
         if pol10

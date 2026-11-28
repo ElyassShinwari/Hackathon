@@ -27,7 +27,7 @@ from typing import Any, Final, Protocol
 
 from sentinel.domain.actions import ToolName
 from sentinel.domain.common import Requester
-from sentinel.domain.forge import ForgeKind, OpenPrRequest
+from sentinel.domain.forge import CommitRequest, ForgeKind, OpenPrRequest
 from sentinel.domain.policy import (
     Decision,
     GateRequest,
@@ -205,15 +205,19 @@ class PolicyEngine:
         *,
         repos: Mapping[str, RepoEntry],
         write_policy: WritePolicy,
-        forge_kind: ForgeKind = ForgeKind.LOCAL,
+        forge_kind: ForgeKind,
     ) -> None:
         if write_policy is None:
             raise ValueError("the write-policy pack is a required argument (L57)")
         self._repos = dict(repos)
         self._write_policy = write_policy
-        #: The configured forge (`settings.forge.kind`; config allows only `local` until P3-04):
+        #: The configured forge (`settings.forge.kind`), required with no default (P3-12r M2):
         #: POL-12 refuses a `not_built` V6 on the GitHub forge always (15 L-E11).
         self._forge_kind = ForgeKind(forge_kind)
+
+    @property
+    def forge_kind(self) -> ForgeKind:
+        return self._forge_kind
 
     def path_matchers(self) -> rules.PolicyPathMatchers:
         """The adapter the repo tools take (`tools.base.PathMatchers`, P2-06b; 14 L135): the
@@ -236,11 +240,24 @@ class PolicyEngine:
             if fact.kind is FactKind.FORBIDDEN_TARGET
         ]
 
-    def proposal_rules(self, request: GateRequest, typed: Any, hooks: Any) -> list[RuleOutcome]:
+    def proposal_rules(
+        self,
+        request: GateRequest,
+        typed: Any,
+        hooks: Any,
+        *,
+        pushed_tree: str | None = None,
+    ) -> list[RuleOutcome]:
         """Gate step 5 of a forge action (P3-12; 03 §3.1 step 5 "the D14 gate for external
         actions"; 15 L-E10): POL-12 on the typed request, then the binding D14 re-check, POL-14,
         POL-24 and POL-15, from the run table's code-held facts (`hooks`). Facts that cannot be
-        read make every rule ERROR: no external action runs (fail closed)."""
+        read make every rule ERROR: no external action runs (fail closed).
+
+        POL-12 (2) reads the run's recorded evidence through `hooks.evidence(run_id)` on every
+        forge action (P3-12r H1); without it, or without evidence for the current diff hash,
+        it denies. The current diff hash is the commit's expected tree, the open_pr tree, or for
+        a push `pushed_tree`: the tree of this run's gated commit of that commit ID, which the
+        gate recorded (None: the commit was not made through the gate, refused)."""
         try:
             run = hooks.run(request.run_id)
             if run.id != request.run_id:
@@ -251,11 +268,16 @@ class PolicyEngine:
                 rules.rule_outcome(rule_id, Decision.ERROR, why)
                 for rule_id in ("POL-12", *d14_gate.D14_RULES)
             ]
+        try:
+            evidence: tuple[Any, ...] | None = tuple(hooks.evidence(request.run_id))
+        except Exception:
+            evidence = None  # no hook or an unreadable record: no evidence (fail closed)
         if isinstance(typed, OpenPrRequest):
-            evidence: tuple[Any, ...] | None = tuple(typed.evidence)
+            diff_hash: str | None = typed.tree_id
+        elif isinstance(typed, CommitRequest):
+            diff_hash = typed.expected_tree
         else:
-            source = getattr(hooks, "evidence", None)
-            evidence = tuple(source(request.run_id)) if callable(source) else None
+            diff_hash = pushed_tree
         entry = self._repos.get(run.repo_id)
         facts = forge_rules.ForgeFacts(
             state=run.state,
@@ -266,6 +288,7 @@ class PolicyEngine:
             default_branch=None if entry is None else entry.default_branch,
             forge_kind=self._forge_kind,
             evidence=evidence,
+            diff_hash=diff_hash,
         )
         outcomes = [forge_rules.pol12_forge(facts, typed)]
         if run.state is not request.state:

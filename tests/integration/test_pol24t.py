@@ -99,9 +99,57 @@ def test_three_denies_in_one_multi_call_turn_are_evaluated_in_order_l21(tmp_path
                  if e["data"]["requester"] == "model"]  # fmt: skip
     assert [d["counted"] for d in decisions[:3]] == [True, True, True]
     assert _counted_rules(h, run_id) == ["POL-03", "POL-02", "POL-11"]
+    # P3-12r M6: the third counted DENY is followed by its own ESCALATE POL-24 decision.
+    assert decisions[3]["decision"] == "ESCALATE" and decisions[3]["counted"] is False
+    assert [r["rule_id"] for r in decisions[3]["rules"]] == ["POL-24"]
+    assert "POL-11" in decisions[3]["rules"][0]["detail"]
     # The fourth call is evaluated and logged but not executed (L21).
-    assert len(decisions) == 4
+    assert len(decisions) == 5
     assert "repo_read" not in [e["data"]["action"] for e in h.of_type(run_id, "tool.started")]
+
+
+def _pol24_decisions(h, run_id):
+    return [e["data"] for e in h.of_type(run_id, "policy.decision")
+            if [r["rule_id"] for r in e["data"]["rules"]] == ["POL-24"]]  # fmt: skip
+
+
+def test_m6_the_pol24_escalate_is_written_as_a_policy_decision(tmp_path):
+    """P3-12r M6: the counted DENY that reaches 3 gets its own `policy.decision` ESCALATE POL-24
+    naming the triggering rule; it counts nothing and the outcome stays P2-08's (L214 (1))."""
+    h = make_harness(tmp_path)
+    script = Script()
+    for rule in ("POL-03", "POL-02", "POL-11"):
+        script.turn(DENY[rule])
+    run_id, outcome = h.run(script)
+    _assert_pol24(h, run_id, outcome)
+    (pol24,) = _pol24_decisions(h, run_id)
+    assert pol24["decision"] == "ESCALATE" and "at POL-11" in pol24["rules"][0]["detail"]
+
+
+def test_two_counted_denies_write_no_pol24_decision(tmp_path):
+    h = make_harness(tmp_path)
+    script = Script().turn(DENY["POL-03"]).turn(DENY["POL-02"])
+    run_id, outcome = h.run(fix_turns(reproduce_turns(script)))
+    assert outcome is Outcome.FIXED and _pol24_decisions(h, run_id) == []
+
+
+def test_l8_a_pol12_deny_in_proposing_as_the_third_counted_deny_escalates_pol24(tmp_path):
+    """P3-12r L8: two counted DENYs in REPRODUCING, then a POL-12 DENY at the commit (no
+    recorded evidence): counted and flagged, the third, so the run ends ESCALATED POL-24
+    (15 L-E12; L62), and nothing is committed."""
+    h = make_harness(tmp_path)
+    script = Script().turn(DENY["POL-03"]).turn(DENY["POL-02"])
+
+    def no_evidence(run_id):
+        raise LookupError("no evidence recorded")
+
+    h.table.evidence = no_evidence  # type: ignore[method-assign]
+    run_id, outcome = h.run(fix_turns(reproduce_turns(script)))
+    _assert_pol24(h, run_id, outcome)
+    assert _counted_rules(h, run_id) == ["POL-03", "POL-02", "POL-12"]
+    (pol24,) = _pol24_decisions(h, run_id)
+    assert "at POL-12" in pol24["rules"][0]["detail"] and pol24["state"] == "PROPOSING"
+    assert "commit" not in [e["data"]["action"] for e in h.of_type(run_id, "tool.started")]
 
 
 def test_uncounted_refusals_never_move_the_count(tmp_path):

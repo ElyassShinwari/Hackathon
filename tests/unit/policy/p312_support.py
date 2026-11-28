@@ -160,14 +160,19 @@ def run_record(
 
 @dataclass
 class FactHooks(FakeHooks):
-    """The gate's run hooks plus the run-table facts the P3-12 rules read (`run`, `work_item`,
-    `flags`, and optionally `claim_segments` and `evidence`)."""
+    """The gate's run hooks plus the run-table facts the P3-12 rules read, as the production
+    `RunTable` provides them (P3-12r H1, M1): `run`, `work_item`, `flags`, `evidence` (default:
+    a complete V1-V6 set for DIFF) and `claim_segments` (default: the claim recorded when the
+    run was created, the code-only L51 claim). `no_evidence` / `no_claim` model a table that has
+    no record."""
 
     run_value: Run = field(default_factory=run_record)
     item_value: WorkItem = field(default_factory=lambda: work_item((segment("s1"),)))
     flag_values: list[Flag] = field(default_factory=list)
     claim: tuple[str, ...] | None = None
     evidence_values: tuple[Evidence, ...] | None = None
+    no_evidence: bool = False
+    no_claim: bool = False
 
     def run(self, run_id: str) -> Run:
         return self.run_value
@@ -177,6 +182,20 @@ class FactHooks(FakeHooks):
 
     def flags(self, run_id: str) -> tuple[Flag, ...]:
         return tuple(self.item_value.flags) + tuple(self.flag_values)
+
+    def evidence(self, run_id: str) -> tuple[Evidence, ...]:
+        if self.no_evidence:
+            raise LookupError("no evidence source")
+        return self.evidence_values if self.evidence_values is not None else evidence_set()
+
+    def claim_segments(self, run_id: str) -> tuple[str, ...] | None:
+        if self.no_claim:
+            return None
+        if self.claim is not None:
+            return self.claim
+        from sentinel.policy.d14_gate import code_only_claim
+
+        return code_only_claim(self.item_value, self.item_value.flags)
 
 
 def with_claim(hooks: FactHooks) -> FactHooks:

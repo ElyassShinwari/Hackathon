@@ -61,12 +61,14 @@ def _process() -> _Process:
             from sentinel.wiring import make_event_sink, open_state_store, open_trace_reader
 
             settings = load_settings()
+            index = open_trace_reader(settings)
             _PROCESS = _Process(
                 settings=settings,
                 events=make_event_sink(settings),
-                index=open_trace_reader(settings),
+                index=index,
                 state_store=open_state_store(settings),
-                table=RunTable(),
+                # P3-12r H1: POL-12 (2) reads the run's recorded evidence from the index.
+                table=RunTable(evidence_source=index),
                 pending={},
             )
         return _PROCESS
@@ -174,7 +176,11 @@ def build_orchestrator(
 
     issuer = PermitIssuer()
     write_policy = ChangeSetWritePolicy.from_settings(settings)
-    engine = PolicyEngine(repos=settings.repos, write_policy=write_policy)
+    from sentinel.domain.forge import ForgeKind
+
+    # P3-12r M2: the configured forge, required; POL-12 refuses a not_built V6 on GitHub.
+    engine = PolicyEngine(repos=settings.repos, write_policy=write_policy,
+                          forge_kind=ForgeKind(settings.forge.kind))
     redactor = Redactor.from_settings(settings)
     ledger = SpendLedger.from_settings(settings, state_store=state_store, sink=events)
     sandbox = DockerSandbox(settings, permits=issuer.registry, kill_flag=kill_flag)

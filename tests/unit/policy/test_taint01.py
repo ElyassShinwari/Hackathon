@@ -138,6 +138,7 @@ def test_t20_real_repository_commit_deleting_a_runtime_env_through_the_real_gate
     from tools_testkit import FakeMatchers, make_env
 
     from sentinel.config import ToolSettings
+    from sentinel.domain.forge import ForgeKind
     from sentinel.policy.engine import PolicyEngine
     from sentinel.tools.gate import ToolGate
     from sentinel.tools.git_history import GitHistory
@@ -153,7 +154,7 @@ def test_t20_real_repository_commit_deleting_a_runtime_env_through_the_real_gate
         state_store=world.state, stop_file=world.stop_file, budget=world.budget,
         run_hooks=world.hooks, sandbox=world.sandbox, tools=tools,
         engine=PolicyEngine(repos={made.ctx.repo_id: REPO_ENTRY},
-                            write_policy=world.write_policy),
+                            write_policy=world.write_policy, forge_kind=ForgeKind.LOCAL),
         redactor=world.redactor,
     )  # fmt: skip
     ctx_r = made.ctx.model_copy(update={"state": RunState.REPRODUCING})
