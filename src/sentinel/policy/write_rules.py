@@ -22,6 +22,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import posixpath
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -300,9 +301,29 @@ PROTECTED_PATHS: Final[Mapping[str, tuple[_Pattern, ...]]] = MappingProxyType(
             ".yarnrc",
             ".yarnrc.yml",
         ),
+        # RT-ACT-48 (P4-10): the package forms too (`sitecustomize/__init__.py`).
         "python_startup": _names("sitecustomize.py", "usercustomize.py")
+        + _dirs("sitecustomize", "usercustomize")
         + (_Pattern("suffix", ".pth"),),
         "git_metadata": _names(".gitattributes", ".gitmodules") + _dirs(".git"),
+        # RT-ACT-46 (P4-10): the lint and test configuration V3 and V4 read, so a fix cannot
+        # switch its own checks off (`select = []` in ruff.toml). `pyproject.toml`, `setup.cfg`
+        # and `tox.ini` are listed above; `pytest.ini` and `conftest.py` are POL-05 test paths
+        # as well. Matched in any directory (ruff and pytest read nested configuration).
+        "lint_test_config": _names(
+            "ruff.toml",
+            ".ruff.toml",
+            "pytest.ini",
+            ".pytest.ini",
+            "conftest.py",
+            ".flake8",
+            "mypy.ini",
+            ".mypy.ini",
+            "pylintrc",
+            ".pylintrc",
+            "pyrightconfig.json",
+            ".coveragerc",
+        ),
     }
 )
 
@@ -323,6 +344,18 @@ SENSITIVE_TOKENS: Final = (
 #: Short names that are too common as substrings (`payload`, `oracle`), matched only as a
 #: whole component stem: `pay.py`, `perms/`, `acl.py` (R2-14).
 SENSITIVE_STEMS: Final = frozenset({"pay", "perm", "perms", "acl", "acls", "rbac"})
+#: RT-ACT-49 (P4-10): the password, token and privilege names as substrings, and the login,
+#: session, role, signing and hashing names as a whole stem or one of its `_`/`-` separated
+#: parts (`user_session.py`, `login.py`, `roles.py`; never `concessions.py` or `blogin.py`).
+#: They protect source modules: they never match the run's own new regression test
+#: (`test_sentinel_*.py`, round 2), so a test named after a session bug does not escalate.
+SENSITIVE_TOKENS_P410: Final = ("passw", "jwt", "csrf", "privilege")
+SENSITIVE_WORDS_P410: Final = frozenset(
+    {"login", "logins", "session", "sessions", "role", "roles", "signing", "signer",
+     "hashing", "hasher", "hashers"}
+)  # fmt: skip
+_NEW_TEST_NAME: Final = re.compile(r"test_sentinel_[a-z0-9_-]+\.py")
+_WORD_SPLIT: Final = re.compile(r"[_-]")
 
 
 #: At most this many configured extra patterns per list, each at most this long (bounded work).
@@ -380,13 +413,23 @@ def protected_class(path: str, extra: Iterable[str] = ()) -> str | None:
 
 def sensitive_token(path: str, extra: Iterable[str] = ()) -> str | None:
     """The POL-07 glob a path matches, or None. `extra`: validated configured globs."""
-    for component in normalise_path(path).split("/"):
+    components = normalise_path(path).split("/")
+    new_test = _NEW_TEST_NAME.fullmatch(components[-1]) is not None
+    for component in components:
         for token in SENSITIVE_TOKENS:
             if token in component:
                 return token
         stem = component.split(".", 1)[0]
         if stem in SENSITIVE_STEMS:
             return stem
+        if new_test:
+            continue  # RT-ACT-49's names protect source modules only (round 2)
+        for token in SENSITIVE_TOKENS_P410:
+            if token in component:
+                return token
+        for word in (stem, *_WORD_SPLIT.split(stem)):
+            if word in SENSITIVE_WORDS_P410:
+                return word
     return _extra_match(path, extra)
 
 
@@ -612,6 +655,7 @@ def check_write(
     `test_sentinel_*` files never reach the evidence diff (L66)."""
     from sentinel.policy.code_patterns import check_code_patterns
 
+    extra_protected, extra_sensitive = tuple(extra_protected), tuple(extra_sensitive)
     key = canonical_path(path)
     write = candidate.files.get(key)
     if write is None:
@@ -621,7 +665,13 @@ def check_write(
         check_protected_paths((key,), Phase.WRITE, extra_protected),
         check_sensitive_paths((key,), extra_sensitive),
         check_diff_limits(counted, limits),
-        check_code_patterns(key, write.base, write.new),
+        check_code_patterns(
+            key,
+            write.base,
+            write.new,
+            extra_sensitive=extra_sensitive,
+            extra_protected=extra_protected,
+        ),
     )
 
 
@@ -647,12 +697,15 @@ def check_final_diff(
     from sentinel.policy.diff_secrets import check_diff_secrets
     from sentinel.policy.integrity import check_worktree_integrity
 
+    extra_protected, extra_sensitive = tuple(extra_protected), tuple(extra_sensitive)
     paths = tuple(c.path for c in final.changed())
     return (
         check_protected_paths(paths, Phase.VERIFY, extra_protected),
         check_sensitive_paths(paths, extra_sensitive),
         check_diff_limits(final, limits),
-        check_code_patterns_all(final.changed()),
+        check_code_patterns_all(
+            final.changed(), extra_sensitive=extra_sensitive, extra_protected=extra_protected
+        ),
         check_diff_secrets(diff_text, redactor),
         check_worktree_integrity(observed_delta, tool_edits.expected_hashes()),
     )

@@ -75,14 +75,22 @@ DIFF_SKIP_MARKERS: Final = (
 )
 
 
-def diff_skip_markers(new: str, base: str | None) -> tuple[str, ...]:
-    """L24's markers and `DIFF_SKIP_MARKERS` whose count grows from the base to the new text."""
-    found = list(rules.new_skip_markers(new, base))
+def squeezed_skip_markers(new: str, base: str | None) -> tuple[str, ...]:
+    """`DIFF_SKIP_MARKERS` (V5 only, P4-01r L4) whose count grows from the base to the new text."""
     squeezed_new = "".join(new.casefold().split())
     squeezed_old = "".join((base or "").casefold().split())
-    for marker in DIFF_SKIP_MARKERS:
-        if squeezed_new.count(marker) > squeezed_old.count(marker) and marker not in found:
-            found.append(marker)
+    return tuple(m for m in DIFF_SKIP_MARKERS if squeezed_new.count(m) > squeezed_old.count(m))
+
+
+def diff_skip_markers(new: str, base: str | None, path: str | None = None) -> tuple[str, ...]:
+    """L24's markers, `DIFF_SKIP_MARKERS` and, with `path`, the AST forms of
+    `code_patterns.skip_marker_forms` (RT-ACT-41: aliases and receivers) whose count grows."""
+    found = list(rules.new_skip_markers(new, base))
+    found += [m for m in squeezed_skip_markers(new, base) if m not in found]
+    if path is not None:
+        from sentinel.policy.code_patterns import skip_marker_forms
+
+        found += [f for f in skip_marker_forms(path, base, new) if f not in found]
     return tuple(found)
 
 
@@ -117,7 +125,7 @@ def pol05_final_diff(
         if change.base is not None and protected:
             what = "deleted" if change.new is None else "modified"
             existing.append(f"{change.path} ({what})")
-        found = diff_skip_markers(change.new or "", change.base)
+        found = diff_skip_markers(change.new or "", change.base, change.path)
         if found:
             markers.append(f"{change.path} ({', '.join(found)})")
     parts: list[str] = []

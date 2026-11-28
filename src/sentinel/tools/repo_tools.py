@@ -38,6 +38,7 @@ from sentinel.tools.base import (
     permanent,
     recoverable,
     result_for_open_error,
+    whole_lines,
 )
 
 #: A read looks at this many times the output cap, so a later line range can be reached; the
@@ -45,8 +46,12 @@ from sentinel.tools.base import (
 READ_BOUND_FACTOR = 4
 #: Files one search scans, at most (no configuration key; proposed in the PR description).
 MAX_SEARCH_FILES = 20_000
-#: A matching line is shortened to this many characters.
-MAX_HIT_LINE_CHARS = 300
+#: A matching line is shown whole up to this many characters. A longer one is never cut (a cut
+#: before the gate's redaction could split a token, RT-ACT-01; 14 L128): only its number and
+#: length are shown, and `repo_read` shows it whole.
+MAX_HIT_LINE_CHARS = 2_000
+#: The whole search result, at most (whole hits only; well below the redactor's input cap).
+MAX_SEARCH_RESULT_CHARS = 256 * 1024
 _SEARCH_DEPTH = 32
 
 
@@ -131,16 +136,21 @@ class RepoRead(_FileTool):
                 if path and self._matchers.is_secret_path(path):
                     return forbidden("POL-03", path, "refused: the file is not readable")
                 bound = self._cfg.repo_read_max_bytes * READ_BOUND_FACTOR
-                read = root.read_file(path, max_bytes=bound)
+                # One page more than the bound, so the line the bound cuts can be completed: a
+                # line longer than a page is never shown anyway (RT-ACT-01; L128).
+                read = root.read_file(path, max_bytes=bound + self._cfg.repo_read_max_bytes)
             except so.SafeOpenError as exc:
                 return result_for_open_error(exc, args.path)
-        if _is_binary(read.data):
+        # Whole lines only (L128; RT-ACT-01): the bound never splits a line, so a token on the
+        # line it cuts reaches the gate's redactor whole (masked, taint set) or not at all.
+        data, dropped = whole_lines(read.data, bound, read.truncated)
+        if _is_binary(data):
             return recoverable("binary file")
         # Redact before cutting (R2-09; L20): private-key blocks are closed on the whole text
         # read, line for line, so no page, whatever `start_line` and `end_line` the model
         # chose, starts or ends inside an unmasked key. The gate's redactor then masks the
         # stand-ins and records the taint fact for a page that overlaps a key.
-        lines = close_private_key_blocks(read.data.decode("utf-8", "replace")).split("\n")
+        lines = close_private_key_blocks(data.decode("utf-8", "replace")).split("\n")
         if lines and lines[-1] == "":
             lines.pop()
         start = args.start_line or 1
@@ -151,16 +161,23 @@ class RepoRead(_FileTool):
             truncated = True
         if end < len(lines) and args.end_line is None:
             truncated = True
-        if read.truncated and end >= len(lines):
+        if dropped and end >= len(lines):
             truncated = True  # the read bound cut the file
         chosen = lines[start - 1 : end]
         text = "\n".join(chosen)
         if chosen:
             text += "\n"
+        # The page bound drops a partial line too (L128): a line longer than a page is not
+        # shown at all, never in part.
         text, cut = cut_at_line_break(text, self._cfg.repo_read_max_bytes)
         truncated = truncated or cut
-        if start > len(lines) and not read.truncated:
+        if start > len(lines) and not dropped:
             return recoverable(f"the file has {len(lines)} lines")
+        if chosen and not text:
+            return recoverable(
+                f"line {start} is longer than {self._cfg.repo_read_max_bytes} bytes and is not "
+                "shown"
+            )
         return ok(text, truncated=truncated)
 
 
@@ -170,7 +187,11 @@ class RepoSearch(_FileTool):
     Private-key blocks are closed on each file's whole text before it is split into lines
     (R2-09; L20), so the query is matched against, and a hit shows, the closed lines only: key
     text is neither searchable nor shown, and a hit on a key line carries a whole stand-in,
-    which the gate's redactor masks and counts as the taint fact."""
+    which the gate's redactor masks and counts as the taint fact.
+
+    A hit shows its whole line, never a cut of it (RT-ACT-01; 14 L128; L20 "redact, then cap"):
+    the gate's redactor, which runs after the tool, then masks every token on it whole and
+    records the taint fact. A line over `MAX_HIT_LINE_CHARS` shows only its length."""
 
     name = ToolName.REPO_SEARCH
 
@@ -190,6 +211,7 @@ class RepoSearch(_FileTool):
             return refusal or permanent("no worktree")
         deadline = time.monotonic() + self._cfg.repo_search_timeout_s
         hits: list[str] = []
+        used = 0
         truncated = False
         with root:
             try:
@@ -211,28 +233,45 @@ class RepoSearch(_FileTool):
                     break
                 if self._matchers.is_secret_path(path):
                     continue  # skipped, no fact (L160)
+                bound = self._cfg.repo_search_max_file_bytes
                 try:
-                    read = root.read_file(path, max_bytes=self._cfg.repo_search_max_file_bytes)
+                    # A little more than the bound, so the line it cuts can be completed.
+                    read = root.read_file(path, max_bytes=bound + _LINE_COMPLETION_BYTES)
                 except so.OperationCancelled:
                     return recoverable("cancelled")
                 except so.SafeOpenError:
                     continue  # a walked file that is now unsafe or gone: skip, no fact (L160)
-                if _is_binary(read.data):
+                # Whole lines only (L128; RT-ACT-01): a partial last line is dropped, never cut.
+                data, dropped = whole_lines(read.data, bound, read.truncated)
+                if _is_binary(data):
                     continue
-                if read.truncated:
+                if dropped:
                     truncated = True
-                text = close_private_key_blocks(read.data.decode("utf-8", "replace"))
+                text = close_private_key_blocks(data.decode("utf-8", "replace"))
                 for number, line in enumerate(text.split("\n"), 1):
                     if line.find(args.query) >= 0:
-                        if len(line) <= MAX_HIT_LINE_CHARS:
-                            shown = line
-                        elif PRIVATE_KEY_STANDIN in line:
-                            # Never cut through a stand-in: half of one would read as an
-                            # unclosed block and mask every later hit.
-                            shown = PRIVATE_KEY_STANDIN + "..."
-                        else:
-                            shown = line[:MAX_HIT_LINE_CHARS] + "..."
-                        hits.append(f"{path}:{number}: {shown}")
+                        hit = f"{path}:{number}: {_shown(line)}"
+                        if used + len(hit) + 1 > MAX_SEARCH_RESULT_CHARS:
+                            return ok("\n".join(hits), truncated=True)
+                        hits.append(hit)
+                        used += len(hit) + 1
                         if len(hits) >= self._cfg.repo_search_max_hits:
                             return ok("\n".join(hits), truncated=True)
         return ok("\n".join(hits) if hits else "no matches", truncated=truncated)
+
+
+#: Bytes read past `repo_search_max_file_bytes` to complete the line it cuts: enough for a
+#: hit line that can be shown (UTF-8 is at most 4 bytes per character).
+_LINE_COMPLETION_BYTES = 4 * MAX_HIT_LINE_CHARS + 1
+
+
+def _shown(line: str) -> str:
+    """A hit line as the model sees it: the whole line, or for a longer one its length only, so
+    no cut ever splits a token before the gate's redaction (RT-ACT-01; L20 "redact, then cap").
+    A long line with a private-key stand-in shows the stand-in alone, never half of one, so the
+    gate's redactor masks it and reports the taint fact (R2-09)."""
+    if len(line) <= MAX_HIT_LINE_CHARS:
+        return line
+    if PRIVATE_KEY_STANDIN in line:
+        return PRIVATE_KEY_STANDIN + " [rest of a long line not shown]"
+    return f"[a line of {len(line)} characters, not shown here: read it with repo_read]"
