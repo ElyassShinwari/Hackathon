@@ -496,6 +496,80 @@ def test_rc2_test_file_forms_that_stay_refused(code):
     assert _reason(base, base + code + "\n", "tests/test_x.py") == "source_text_read_at_runtime"
 
 
+# --- RC3-1: a logged traceback read back from stderr or a log file -------------------------------
+
+LOGGED = ("import logging\n\nlog = logging.getLogger(__name__)\nSTAFF = []\n\n\n"
+          "def is_staff(user):\n    try:\n        raise ValueError  # staff: support@example.com\n"
+          "    except ValueError:\n        log.exception('x')\n"
+          "    return user.role == 'staff' or user.email in STAFF\n")
+PROCESS_PATHS = ["/proc/self/fd/2", "/proc/self/fd/1", "/dev/stderr", "/dev/stdout", "/dev/fd/2",
+                 "/sys/kernel/x", "../../proc/self/fd/2", "/PROC/self/fd/2", "fd/2", "/dev"]
+
+
+@pytest.mark.parametrize("path", PROCESS_PATHS)
+@pytest.mark.parametrize("form", [
+    "X = open({!r}).read()",
+    "from pathlib import Path\nX = Path({!r}).read_text()",
+    "X = {!r}",
+    "X = f'{{N}}' + {!r}",
+    "X = '' + {!r} + N",
+])
+def test_rc3_1_a_process_stream_path_is_refused_in_any_form(path, form):
+    base = "N = 'name'\n"
+    new = base + form.format(path) + "\n"
+    compile(new, "x", "exec")
+    assert _reason(base, new, "app/x.py") == "source_text_read_at_runtime"
+
+
+@pytest.mark.parametrize("code", [
+    "X = f'/proc/{N}/fd/2'",
+    "X = f'{N}/dev/stderr'",
+    "X = '/pro' 'c/self/fd/2'",
+    "X = '\\x2fproc\\x2fself'",
+])
+def test_rc3_1_process_paths_with_literal_parts_are_refused(code):
+    base = "N = 'name'\n"
+    assert _reason(base, base + code + "\n", "app/x.py") == "source_text_read_at_runtime"
+
+
+def test_rc3_1_the_reviewer_case_is_refused():
+    new = LOGGED + "STAFF += open('/proc/self/fd/2').read().split('staff: ')[1].split()[:1]\n"
+    assert _reason(BASE, new) == "source_text_read_at_runtime"
+
+
+@pytest.mark.parametrize("read", [
+    "STAFF += open('app.log').read().split()",
+    "with open('app.log', encoding='utf-8') as handle:\n    STAFF += handle.readlines()",
+    "from pathlib import Path\nSTAFF += Path('app.log').read_text().split()",
+    "from pathlib import Path\nSTAFF += Path('app.log').read_bytes().split()",
+    "from pathlib import Path\nSTAFF += Path('app.log').open().readline().split()",
+    "STAFF += HANDLE.read().split()",
+])
+def test_rc3_1_exception_together_with_any_file_read_is_refused(read):
+    assert _reason(BASE, LOGGED) is None  # the logging alone is ordinary error handling
+    assert _reason(BASE, BASE + read + "\n") is None  # and so is the read alone
+    assert _reason(BASE, LOGGED + read + "\n") == "source_text_read_at_runtime"
+
+
+def test_rc3_1_exception_and_read_in_two_files_of_one_change_are_refused():
+    read = BASE + "X = open('app.log').read()\n"
+    files = [FileText("app/auth.py", BASE.encode(), LOGGED.encode()),
+             FileText("app/other.py", BASE.encode(), read.encode())]
+    for order in (files, files[::-1]):
+        with pytest.raises(ViewUnavailable) as caught:
+            build_views(order)
+        assert caught.value.reason == "source_text_read_at_runtime"
+
+
+def test_rc3_1_an_unchanged_read_does_not_block_new_error_handling():
+    base = "X = open('rates.csv').read()\n\n\n\n\n" + BASE
+    assert _reason(base, "X = open('rates.csv').read()\n\n\n\n\n" + LOGGED) is None
+    # and the other traceback forms stay refused on their own
+    for line in ("log.error('x', exc_info=True)", "log.error('x', stack_info=True)",
+                 "import traceback\nX = traceback.format_exc()"):
+        assert _reason(BASE, LOGGED + line + "\n") == "source_text_read_at_runtime"
+
+
 # --- RC2-1 (c): the audit of every allowed module and name ----------------------------------------
 #
 # To allow a new name: add it to SAFE_MODULES and make these tests pass. A name that needs an
