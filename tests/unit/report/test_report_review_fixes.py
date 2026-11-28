@@ -36,6 +36,7 @@ from sentinel.report import (
     render_escalation_report,
     render_maintainer_summary,
     render_pr_body,
+    render_pr_title,
     render_reply_draft,
     sanitise,
 )
@@ -417,3 +418,49 @@ def test_linear_time_still_holds_with_decoding() -> None:
         result = sanitise(payload, slot="summary", cap=300, raw_cap=1_000_000)
         assert time.perf_counter() - start < 5.0
         assert len(result.text) <= 300
+
+
+# --- re-check findings N1, N3, N4, N5 -------------------------------------------------------
+
+
+def test_n1_hyphenated_tokens_split_by_separators_are_caught() -> None:
+    body = secrets.token_hex(24)  # built at runtime, never a literal
+    token = "sk-ant-api03-" + body
+    registered = "glpat-" + secrets.token_hex(10) + "." + secrets.token_hex(6)
+    checks = Checks(secret_scan=secret_scan_from_redactor(Redactor([registered])))
+    for secret in (token, registered):
+        cut = len(secret) // 2
+        for sep in (" ", " | ", "|", "\n", "\n\n", "&#x20;", "&#10;", "\u200b", "&amp;nbsp;"):
+            form = secret[:cut] + sep + secret[cut:]
+            result = sanitise(f"key {form} end", slot="root_cause", cap=400, checks=checks)
+            assert result.omitted, (secret[:6], sep)
+            assert secret not in repr(result)
+        form = secret[:7] + " " + secret[7:]
+        assert sanitise(form, slot="root_cause", cap=400, checks=checks).omitted
+
+
+def test_n3_a_blocked_v6_sticks_even_if_a_later_one_passes() -> None:
+    blocked = Evidence(
+        run_id=RUN,
+        kind=EvidenceKind.REVIEW_PASSED,
+        status=EvidenceStatus.FAILED,
+        v6_status=V6OutcomeStatus.BLOCKED,
+        diff_hash=TREE,
+        ts=TS,
+    )
+    base = facts().evidence[:5]
+    with pytest.raises(ReportRefused):
+        render_pr_body(facts(evidence=base + (blocked, v6(EvidenceStatus.PASSED, TREE))))
+
+
+def test_n4_a_huge_decimal_reference_omits_the_slot_and_never_raises() -> None:
+    for payload in ("&#" + "9" * 6000 + ";", "x &#" + "1" * 5000, "&#x" + "f" * 6000 + ";"):
+        result = sanitise(payload, slot="summary", cap=2000)
+        assert result.omitted or "&" not in result.text
+
+
+def test_n5_rendered_reports_absent_checks() -> None:
+    assert render_pr_body(facts(), checks=Checks()).checks_absent == ("8", "8b")
+    both = Checks(flagged_span=lambda t: False, free_text=lambda t: False)
+    assert render_pr_body(facts(), checks=both).checks_absent == ()
+    assert render_pr_title(facts(), checks=Checks()).checks_absent == ("8", "8b")

@@ -151,7 +151,10 @@ def _normalise(text: str) -> str | None:
     """Decode character references (to a fixpoint), NFKC, drop invisible characters. None if
     no fixpoint is reached within the bound (the caller omits the slot: fail closed, C1)."""
     for _ in range(_NORMALISE_ROUNDS):
-        after = _normalise_once(text)
+        try:
+            after = _normalise_once(text)
+        except (ValueError, OverflowError):  # a huge decimal reference (N4)
+            return None
         if after == text:
             return text
         text = after
@@ -457,10 +460,17 @@ def _hit(check: Callable[[str], bool] | None, text: str) -> bool:
 
 
 _COMPACT_DROP = frozenset(" \n|-.`*~<>()[]")
+# Only inserted separators: keeps "-", "_" and "." so hyphenated tokens (sk-ant-..., glpat-,
+# xox?-, ya29., JWT-like values) still match their pattern after a split (N1).
+_LIGHT_DROP = frozenset(" \n|`*~<>")
 
 
 def _compact(text: str) -> str:
     return "".join(c for c in text if c not in _COMPACT_DROP)
+
+
+def _light(text: str) -> str:
+    return "".join(c for c in text if c not in _LIGHT_DROP)
 
 
 _STEPS: Final = (
@@ -503,7 +513,10 @@ def sanitise(
         return SanitiseResult(OMITTED, True, tuple(findings), absent)
 
     def checked(candidate: str) -> SanitiseResult | None:
-        if _hit(hooks.secret_scan, candidate) or _hit(hooks.secret_scan, _compact(candidate)):
+        if any(
+            _hit(hooks.secret_scan, form)
+            for form in (candidate, _light(candidate), _compact(candidate))
+        ):
             return omit(RULE_SECRET, "7")
         if _hit(hooks.flagged_span, candidate):
             return omit(RULE_NO_ECHO, "8")
