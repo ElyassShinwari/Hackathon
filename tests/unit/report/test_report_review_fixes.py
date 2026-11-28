@@ -256,11 +256,11 @@ def test_m2_v6_failed_here_then_passed_for_an_older_tree_is_refused() -> None:
         )
 
 
-def test_m2_v6_passed_for_another_tree_never_renders_as_passed() -> None:
+def test_m2_v6_passed_for_another_tree_is_refused() -> None:
     old = "e" * 40
     base = facts().evidence[:5]
-    body = render_pr_body(facts(evidence=base + (v6(EvidenceStatus.PASSED, old),))).text
-    assert "V6 security review: passed" not in body and "V6 not run" in body
+    with pytest.raises(ReportRefused):
+        render_pr_body(facts(evidence=base + (v6(EvidenceStatus.PASSED, old),)))
 
 
 def test_m2_v6_failed_then_passed_for_this_tree_renders_passed() -> None:

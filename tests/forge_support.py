@@ -172,7 +172,7 @@ def commit_files(
     return runner.commit_tree(git_dir, tree, parents, b"seed\n", **IDENT), tree
 
 
-def evidence_set(run_id: str, tree: str, *, v6: str = "not_built") -> list[Evidence]:
+def evidence_set(run_id: str, tree: str, *, v6: str = "passed") -> list[Evidence]:
     def ev(kind: str, **extra: Any) -> Evidence:
         data = {"run_id": run_id, "kind": kind, "status": "passed", "ts": TS, **extra}
         return Evidence.model_validate(data)
@@ -266,7 +266,7 @@ class Harness:
             "base_branch": "main",
             "commit_id": commit_id,
             "tree_id": tree_id,
-            "evidence": evidence_set(self.run_id, tree_id, v6=self.extra.get("v6", "not_built")),
+            "evidence": evidence_set(self.run_id, tree_id, v6=self.extra.get("v6", "passed")),
         }
         if self.extra.get("needs_text"):  # the GitHub forge sends exactly this text (P3-04r M5)
             data["title"] = f"SENTINEL proposed fix for work item {self.item_id}"

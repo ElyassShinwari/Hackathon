@@ -344,10 +344,11 @@ def test_open_pr_needs_v1_to_v5_for_this_diff() -> None:
         forge.OpenPrRequest.model_validate({**request, "branch": "sentinel/" + RUN_ID})
 
 
-def test_v6_label_is_local_forge_only() -> None:
+def test_no_pr_record_carries_a_v6_label() -> None:
     record = example(forge.PrRecord)
-    with pytest.raises(ValidationError):
-        forge.PrRecord.model_validate({**record, "forge": "github"})
+    for kind in ("local", "github"):
+        with pytest.raises(ValidationError):
+            forge.PrRecord.model_validate({**record, "forge": kind, "v6_label": "any"})
     assert record["chain_head"] == TRACE_HEAD
 
 

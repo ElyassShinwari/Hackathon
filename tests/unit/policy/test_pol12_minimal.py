@@ -297,21 +297,17 @@ NOT_BUILT = evidence_set(v6=v6_not_built())
 def test_not_built_v6_is_refused_on_the_github_forge_always(tmp_path):
     world = _gate(tmp_path, FactHooks(evidence_values=NOT_BUILT), forge_kind=ForgeKind.GITHUB)
     outcome, ran = _run(world, CodeAction.OPEN_PR, _pr(NOT_BUILT))
-    _assert_counted_deny(world, outcome, ran, "not_built")
+    _assert_counted_deny(world, outcome, ran, "V6 did not pass")
 
 
-def test_not_built_v6_on_the_local_forge_follows_the_l_e11_switch(tmp_path):
+def test_not_built_v6_is_refused_on_the_local_forge_too(tmp_path):
     world = _gate(tmp_path, FactHooks(evidence_values=NOT_BUILT), forge_kind=ForgeKind.LOCAL)
-    assert _run(world, CodeAction.COMMIT, _commit())[0].executed  # the gated commit of DIFF
     outcome, _ = _run(world, CodeAction.OPEN_PR, _pr(NOT_BUILT))
-    expected = Decision.ALLOW if forge_rules.LOCAL_V6_NOT_BUILT_ACCEPTED else Decision.DENY
-    assert outcome.decisions[0].decision is expected
-    # With P3-06a's removal merged (the switch off), the local forge refuses it too.
+    assert outcome.decisions[0].decision is Decision.DENY
     problem = forge_rules.evidence_problem(
         evidence_set(v6=v6_not_built()), DIFF, run_id=RUN_ID, forge_kind=ForgeKind.LOCAL,
-        local_not_built_accepted=False,
-    )  # fmt: skip
-    assert problem is not None and "not_built" in problem
+    )
+    assert problem is not None and "V6 did not pass" in problem
 
 
 def test_check_3_branch_is_sentinel_ulid_of_this_work_item(tmp_path):

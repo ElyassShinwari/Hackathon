@@ -270,12 +270,12 @@ def test_fixed_body_refused_without_v1_to_v5() -> None:
         render_pr_body(facts(evidence=failed))
 
 
-def test_v6_not_built_or_missing_carries_only_the_phase2_label() -> None:
-    for evid in (facts().evidence, facts().evidence[:5]):
-        body = render_pr_body(facts(evidence=evid)).text
-        v6 = [line for line in body.splitlines() if line.startswith("- V6 ")]
-        assert v6 == [f"- {T.V6_PHASE2_LABEL}"]
-        assert "V6 security review: passed" not in body
+def test_fixed_body_without_a_passed_v6_for_this_tree_is_refused() -> None:
+    from report_kit import v6_cases  # noqa: PLC0415
+
+    for evid in v6_cases():
+        with pytest.raises(ReportRefused):
+            render_pr_body(facts(evidence=evid))
 
 
 def test_missing_or_failed_checks_never_render_as_passed_in_summaries() -> None:

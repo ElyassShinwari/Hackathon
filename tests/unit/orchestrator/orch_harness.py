@@ -31,7 +31,6 @@ from sentinel.domain.events import (
 )
 from sentinel.domain.evidence import LedgerAction, LedgerEntry, LedgerStatus
 from sentinel.domain.forge import (
-    V6_NOT_RUN_LABEL,
     CommitRequest,
     CommitResult,
     EvidenceSummary,
@@ -557,9 +556,7 @@ class FakeForge:
             evidence_summary=tuple(EvidenceSummary(kind=e.kind, status=e.status,
                                                    exit_code=e.exit_code, diff_hash=e.diff_hash)
                                    for e in request.evidence),
-            v6_label=V6_NOT_RUN_LABEL if any(
-                e.kind.value == "review_passed" and e.status.value == "not_built"
-                for e in request.evidence) else None,
+            v6_label=None,
             external_ref=str(path), created_at=utc_now())
 
     def find_pr(self, request: Any, *, permit: Permit, cancel: CancellationToken) -> None:
