@@ -27,7 +27,8 @@ Anchors, each printed as MATCH, MISMATCH, ABSENT or REBUILT:
 - each local PR record of the run (its head must be an event of the trace);
 - for the system trace, the head that each kill report records (P2-16), which must be an event
   of the system trace;
-- the run report: no head is recorded in v0 (ABSENT, 14 L201(5)).
+- the run report's `- Chain head: seq N, hash H` line (`reports/<run>*.md`): its head must be an
+  event of the trace; none recorded is ABSENT.
 
 Another key (14 L185). Only when no keyed value in the trace verifies under this key (no event's
 HMAC, not the first `prev_hash`, not the key fingerprint) does verify print "written under
@@ -593,6 +594,54 @@ def _pr_anchors(settings: Settings, run_id: str, hash_at: dict[int, str], report
         report.anchors.append((name, "ABSENT", "no PR record for this run"))
 
 
+#: The line the run report and stop report templates write (report/renderers.py `_trace_lines`).
+RUN_REPORT_HEAD_RE: Final = re.compile(
+    r"^- Chain head: seq (\d{1,18}), hash ([0-9a-f]{64})\s*$", re.MULTILINE
+)
+
+
+def _run_report_anchors(
+    settings: Settings, run_id: str, hash_at: dict[int, str], report: _Report
+) -> None:
+    """The head a run report carries must be an event of the trace (L-J8: any event on the chain
+    is accepted, and the number of events after it is reported). No head recorded is ABSENT."""
+    name = "Run report anchor"
+    reports_dir = Path(settings.data_dir) / "reports"
+    try:
+        paths = sorted(reports_dir.glob(f"{run_id}*.md")) if reports_dir.is_dir() else []
+    except OSError:
+        paths = []
+    headed = 0
+    for path in paths[:20]:
+        data = _read_small(path, _MAX_REPORT_BYTES)
+        if data is None:
+            continue
+        match = RUN_REPORT_HEAD_RE.search(data.decode("utf-8", errors="replace"))
+        if match is None:
+            continue
+        headed += 1
+        seq, head_hash = int(match.group(1)), match.group(2)
+        label = f"{name} ({safe_line(path.name, max_line=60)})"
+        if hash_at.get(seq) == head_hash:
+            after = (report.last_seq or 0) - seq
+            report.anchors.append(
+                (
+                    label,
+                    "MATCH",
+                    f"head seq {seq} hash {_short(head_hash)} is in the trace; "
+                    f"{after} event(s) follow it",
+                )
+            )
+        else:
+            where = "ahead of the file" if seq > (report.last_seq or 0) else "not that event"
+            report.anchors.append(
+                (label, "MISMATCH", f"head seq {seq} hash {_short(head_hash)} is {where}")
+            )
+            report.add("anchor", None, None, "the run report's head is not in the trace")
+    if not headed:
+        report.anchors.append((name, "ABSENT", "no run report records a chain head"))
+
+
 def _kill_reports(settings: Settings) -> list[tuple[str, str]]:
     """(file name, text) of each kill report P2-16 wrote, read safely and size-capped."""
     reports_dir = Path(settings.data_dir) / "reports"
@@ -725,7 +774,10 @@ def verify_trace(
     else:
         _pr_anchors(settings, str(run_id), hash_at, report)
         _require_closing(index, reports, str(run_id), report)
-    report.anchors.append(("Run report anchor", "ABSENT", "no report head is recorded in v0"))
+    if system:
+        report.anchors.append(("Run report anchor", "ABSENT", "not applicable to the system trace"))
+    else:
+        _run_report_anchors(settings, str(run_id), hash_at, report)
 
     fixed = report.outcome == "FIXED" and not system
     pr_status = next((s for n, s, _ in report.anchors if n.startswith("PR record")), "ABSENT")

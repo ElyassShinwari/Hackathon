@@ -92,6 +92,7 @@ _PLACEHOLDER_HASH: Final = "0" * 64
 _DEFAULT_MAX_EVENT_BYTES: Final = 1024 * 1024
 _DEFAULT_MAX_BLOB_BYTES: Final = 64 * 1024 * 1024
 _DEFAULT_LOCK_TIMEOUT_S: Final = 10.0
+_DEFAULT_MAX_RUN_BLOB_BYTES: Final = 512 * 1024 * 1024
 
 
 class _Refused(Exception):
@@ -145,6 +146,7 @@ class EventWriter:
         max_event_bytes: int = _DEFAULT_MAX_EVENT_BYTES,
         lock_timeout_s: float = _DEFAULT_LOCK_TIMEOUT_S,
         max_blob_bytes: int = _DEFAULT_MAX_BLOB_BYTES,
+        max_run_blob_bytes: int = _DEFAULT_MAX_RUN_BLOB_BYTES,
     ) -> None:
         if not callable(redactor):
             raise TypeError("an EventWriter needs a redactor; there is no pass-through (L64)")
@@ -153,6 +155,8 @@ class EventWriter:
         self.layout = layout
         self._max_event_bytes = int(max_event_bytes)
         self._max_blob_bytes = int(max_blob_bytes)
+        self._max_run_blob_bytes = int(max_run_blob_bytes)
+        self._run_blob_bytes: dict[str, int] = {}
         self._lock_timeout_s = float(lock_timeout_s)
         layout.ensure_dirs()
         self.database = Database(layout.db_path, busy_timeout_s)
@@ -208,18 +212,27 @@ class EventWriter:
         except Exception as exc:
             return _failed(_classify(exc))
 
-    def put_blob(self, data: bytes) -> BlobWriteResult:
+    def put_blob(self, data: bytes, *, run_id: str | None = None) -> BlobWriteResult:
+        """Store one redacted blob. A blob over the per-blob cap, or one that takes a run past
+        its per-run cap (counted per writer instance, when `run_id` is given), is refused with
+        `too_large`: nothing is truncated or dropped, and the caller stops the run (K14; L-J7)."""
         try:
             if not isinstance(data, bytes | bytearray):
                 raise _Refused("invalid_blob")
             if len(data) > self._max_blob_bytes:
                 raise _Refused("too_large")
+            if run_id is not None:
+                used = self._run_blob_bytes.get(run_id, 0)
+                if used + len(data) > self._max_run_blob_bytes:
+                    raise _Refused("too_large")
             try:
                 text = bytes(data).decode("utf-8")
             except UnicodeDecodeError:
                 raise _Refused("blob_not_text") from None
             redacted = self._redact_str(text).encode("utf-8")
             sha = write_blob(self.layout, redacted)
+            if run_id is not None:
+                self._run_blob_bytes[run_id] = self._run_blob_bytes.get(run_id, 0) + len(redacted)
             return BlobWriteResult(status=WriteStatus.PERSISTED, sha256=sha)
         except Exception as exc:
             return BlobWriteResult(status=WriteStatus.FAILED, error_class=_classify(exc))
