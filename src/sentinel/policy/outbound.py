@@ -368,14 +368,27 @@ def _reference_residue(text: str, derived: bool, context: OutboundContext) -> st
     return None
 
 
+def _definition_starts_line(text: str, colon: int) -> bool:
+    """True when the `]` before `colon` closes a `[label]` that opens its line (after at most
+    three spaces): only then is `[label]: dest` a link reference definition (CommonMark 4.7)."""
+    line_start = text.rfind("\n", 0, colon) + 1
+    head = text[line_start:colon]
+    stripped = head.lstrip(" ")
+    return len(head) - len(stripped) <= 3 and stripped.startswith("[")
+
+
 def _link_syntax_residue(text: str, context: OutboundContext) -> bool:
     """Code text (and the joined text, P3-12r R4) may use Markdown link syntax only to point at
-    a code-built link: `](dest)` and `[label]: dest` need `dest` in `code_links`, and a
-    reference-style use `][` is never built by code. Bounded scans from each marker (T-07)."""
+    a code-built link: an inline link `](dest)` and a definition `[label]: dest` at a line start
+    need `dest` in `code_links`. A reference use `[text][label]` resolves only through a
+    definition, which this rule checks, so it is data (P3-12r N2): a pytest node ID such as
+    `tests/t.py::Test[a]::test_b[x][y]` is accepted. Bounded scans from each marker (T-07)."""
     for match in _LINK_DEST_RE.finditer(text):
         marker = match.group(0)
         if marker == "][":
-            return True
+            continue
+        if marker == "]:" and not _definition_starts_line(text, match.start() + 1):
+            continue
         rest = text[match.end() : match.end() + 2100]
         if marker == "](":
             dest = rest.split(")", 1)[0].strip()

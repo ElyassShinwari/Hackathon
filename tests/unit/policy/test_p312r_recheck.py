@@ -176,18 +176,65 @@ class _CuttingRedactor:
         return Redacted(text[:10], RedactionFacts(truncated=True))
 
 
-@pytest.mark.parametrize("action", [CodeAction.READ_FILE_AT_TREE, CodeAction.WORKSPACE_DIFF])
-def test_r5_a_truncated_redaction_of_a_tree_read_fails_closed(tmp_path, action):
+def _tree_read(world, path: str):
+    args = {"tree_id": DIFF, "path": path}
+    request = GateRequest(run_id=RUN_ID, state=RunState.VERIFYING, requester=Requester.CODE,
+                          action=CodeAction.READ_FILE_AT_TREE, arguments=args,
+                          model_supplied=frozenset(args))  # fmt: skip
+    return world.gate.run_code_action(request, lambda p: b"x" * 100)
+
+
+def test_n3_a_base_module_over_the_cap_is_scanned_to_the_cap_and_does_not_end_the_run(tmp_path):
+    """P3-12r N3, the bounded choice: the first cap is scanned and returned with the over-cap
+    mark, and the run goes on (a large base module read for V1's symbol check)."""
+    world = _gate(tmp_path, FactHooks(evidence_values=RECORDED), redactor=_CuttingRedactor())
+    outcome = _tree_read(world, "roombook/big_module.py")
+    assert outcome.end_run is None and outcome.result == b"x" * 10
+
+
+def test_n3_a_commit_naming_a_cut_file_is_refused_fail_closed_uncounted(tmp_path):
+    world = _gate(tmp_path, FactHooks(evidence_values=RECORDED), redactor=_CuttingRedactor())
+    assert _tree_read(world, "roombook/x.py").end_run is None
+    outcome, ran = _run(world, CodeAction.COMMIT, _commit())  # its paths include roombook/x.py
+    assert ran == [] and "POL-10" in outcome.decisions[0].deciding_rule_ids
+    assert outcome.decisions[0].counted is False
+
+
+def test_n3_a_cut_read_of_a_file_outside_the_commit_does_not_block_it(tmp_path):
+    world = _gate(tmp_path, FactHooks(evidence_values=RECORDED), redactor=_CuttingRedactor())
+    assert _tree_read(world, "roombook/big_module.py").end_run is None
+    outcome, ran = _run(world, CodeAction.COMMIT, _commit())
+    assert ran == [True] and outcome.decisions[0].decision is Decision.ALLOW
+
+
+def test_r5_a_truncated_diff_still_fails_closed(tmp_path):
     world = _gate(tmp_path, FactHooks(), redactor=_CuttingRedactor())
-    args = ({"tree_id": DIFF, "path": "roombook/x.py"} if action is CodeAction.READ_FILE_AT_TREE
-            else {"named_paths": ["roombook/x.py"]})  # fmt: skip
-    state = RunState.VERIFYING if action is CodeAction.READ_FILE_AT_TREE else RunState.FIXING
-    request = GateRequest(run_id=RUN_ID, state=state, requester=Requester.CODE, action=action,
-                          arguments=args, model_supplied=frozenset(args))  # fmt: skip
-    result = (b"x" * 100 if action is CodeAction.READ_FILE_AT_TREE else
-              WorkspaceDiff(delta_paths=("roombook/x.py",), tree_id=DIFF, diff_text="+" * 100))
-    outcome = world.gate.run_code_action(request, lambda p: result)
+    args = {"named_paths": ["roombook/x.py"]}
+    request = GateRequest(run_id=RUN_ID, state=RunState.FIXING, requester=Requester.CODE,
+                          action=CodeAction.WORKSPACE_DIFF, arguments=args,
+                          model_supplied=frozenset(args))  # fmt: skip
+    diff = WorkspaceDiff(delta_paths=("roombook/x.py",), tree_id=DIFF, diff_text="+" * 100)
+    outcome = world.gate.run_code_action(request, lambda p: diff)
     assert outcome.end_run is Outcome.ERROR and outcome.result is None
+
+
+# --- N2: pytest node IDs are data in code text --------------------------------------------------
+
+
+@pytest.mark.parametrize("node_id", ["tests/test_sentinel_x.py::test_a[x][y]",
+                                     "tests/test_sentinel_x.py::Test[a]::test_b",
+                                     "tests/test_sentinel_x.py::test_c[1-2][3]"])  # fmt: skip
+def test_n2_a_pytest_node_id_with_brackets_is_accepted_in_code_text(node_id):
+    artefact = Artefact(ArtefactKind.PR_BODY, (
+        Slot("regression", f"## Regression test\n\n- Test: {node_id}\n", SlotOrigin.CODE),))
+    assert _verify(artefact).decision is Decision.ALLOW
+
+
+@pytest.mark.parametrize("text", ["[a]: /attacker/repo\n", "  [a]: //evil.example\n",
+                                  "see [x](/attacker/repo)\n"])  # fmt: skip
+def test_n2_real_link_syntax_in_code_text_is_still_refused(text):
+    artefact = Artefact(ArtefactKind.PR_BODY, (Slot("refs", text, SlotOrigin.CODE),))
+    assert "link" in {r.kind for r in _verify(artefact).residue}
 
 
 # --- R7: one definition of "flagged" ---------------------------------------------------------------
