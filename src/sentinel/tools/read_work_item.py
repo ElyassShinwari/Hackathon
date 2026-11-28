@@ -3,9 +3,10 @@
 """`read_work_item`: the read-only model tool that returns one part of the work item as data
 (REG §7a O1; 03 §6; 09 §2; 13 §2 L22).
 
-Phase 2 parts (L22; `domain.tools.READ_WORK_ITEM_PARTS`): REPRODUCING `excerpt` and
-`previous_attempt`; FIXING `repro_evidence` and `previous_attempt`. `summary` arrives with triage
-in P3-05. The gate enforces the parts (POL-11) and the states (POL-01); this tool renders.
+Parts (L22; `domain.tools.READ_WORK_ITEM_PARTS`): REPRODUCING `excerpt` and
+`previous_attempt`; FIXING `repro_evidence` and `previous_attempt`; `summary` (P3-05) in both,
+once the lead adds it to the contract's part lists. The gate enforces the parts (POL-11) and the
+states (POL-01); this tool renders.
 
 Rendering (09 §2):
 - every block is `<untrusted_data nonce=... source=...>`, and any `<untrusted_data` or
@@ -77,6 +78,11 @@ class ReadWorkItemSource(Protocol):
 
     def previous_attempt(self, run_id: str) -> str | None:
         """The code-written summary of the previous attempt, if any."""
+        ...
+
+    def triage_summary(self, run_id: str) -> str | None:
+        """The validated triage fields, rendered by code through the one `triage.summary`
+        renderer (P3-05; 15 L-F8), or None before triage passed."""
         ...
 
 
@@ -163,7 +169,19 @@ class ReadWorkItemTool:
                 result_class=ResultClass.OK,
                 content=_block(nonce, "previous_attempt", item.id, previous),
             )
-        # `summary` arrives with P3-05 (L22); the gate refuses it before this point (POL-11).
+        if part is WorkItemPart.SUMMARY:
+            # P3-05 (L22; 09 §2, §4): the validated triage fields, rendered by code, tagged
+            # model-derived and untrusted. Free text is null before P3-02 (L-F7); flagged
+            # segment text never enters it (the validator screens it); it never sets taint.
+            # Which states may ask is POL-01/POL-11 at the gate (`READ_WORK_ITEM_PARTS`).
+            summary = self._source.triage_summary(ctx.run_id)
+            if summary is None:
+                return ToolResult(result_class=ResultClass.OK, content="No triage summary.")
+            return ToolResult(
+                result_class=ResultClass.OK,
+                content=_block(nonce, "triage.summary", item.id, summary,
+                               provenance="model-derived, untrusted"),
+            )
         return ToolResult(
             result_class=ResultClass.RECOVERABLE_ERROR, content=f"part {part.value} not available"
         )

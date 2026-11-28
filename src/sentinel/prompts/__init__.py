@@ -24,6 +24,7 @@ from typing import Final
 __all__ = [
     "FIXER_PROMPT_ID",
     "REPRODUCER_PROMPT_ID",
+    "TRIAGE_PROMPT_ID",
     "PromptError",
     "render",
     "shared_data_paragraph",
@@ -32,11 +33,14 @@ __all__ = [
 
 REPRODUCER_PROMPT_ID: Final = "reproducer@1"
 FIXER_PROMPT_ID: Final = "fixer@1"
+#: The tool-less triage call (P3-05; 09 §4). P3-05 writes `triage_v1.md`; P3-08 then holds it.
+TRIAGE_PROMPT_ID: Final = "triage@1"
 
 #: Prompt ID -> file name (ID and version, 09 §1 rule 7).
 _FILES: Final = {
     REPRODUCER_PROMPT_ID: "reproducer_v1.md",
     FIXER_PROMPT_ID: "fixer_v1.md",
+    TRIAGE_PROMPT_ID: "triage_v1.md",
 }
 _SHARED_FILE: Final = "shared_data_v1.md"
 _TOOLS_FILE: Final = "tools_v1.md"

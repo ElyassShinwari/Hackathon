@@ -56,6 +56,8 @@ class RunSlot:
     next_flag: int = 1
     repro_evidence: ReproEvidenceView | None = None
     previous_attempt: str | None = None
+    #: The code-rendered `triage.summary` of the validated triage answer (P3-05; 15 L-F8).
+    triage_summary: str | None = None
 
 
 class RunTable:
@@ -149,6 +151,10 @@ class RunTable:
         with self._lock:
             self._slots[run_id].previous_attempt = text
 
+    def set_triage_summary(self, run_id: str, text: str | None) -> None:
+        with self._lock:
+            self._slots[run_id].triage_summary = text
+
     # --- RunHooks (P2-06a) -----------------------------------------------------------------
 
     def usage(self, run_id: str) -> Usage:
@@ -208,3 +214,8 @@ class RunTable:
     def previous_attempt(self, run_id: str) -> str | None:
         with self._lock:
             return self._slots[run_id].previous_attempt
+
+    def triage_summary(self, run_id: str) -> str | None:
+        """The validated triage summary, rendered by code (P3-05; 15 L-F8), or None."""
+        with self._lock:
+            return self._slots[run_id].triage_summary
