@@ -88,6 +88,9 @@ class ForgeFacts:
     #: The current diff hash of this action: the commit's expected tree, the open_pr tree, or the
     #: tree of this run's gated commit that a push names. None is refused.
     diff_hash: str | None = None
+    #: The tree of this run's gated commit of the commit ID a push or an open_pr names; None
+    #: when no such commit went through the gate (P3-12r H1; P3-04 N2).
+    committed_tree: str | None = None
 
 
 def _latest(evidence: Sequence[Evidence]) -> dict[EvidenceKind, Evidence]:
@@ -187,6 +190,11 @@ def pol12_forge(facts: ForgeFacts, request: Any) -> RuleOutcome:
     # (4) A PR targets the bound repository's default branch, nothing else (P3-12r L9).
     if isinstance(request, OpenPrRequest) and request.base_branch != facts.default_branch:
         problems.append("(4) the PR does not target the bound repository's default branch")
+    # The push rules hold for open_pr too, on every forge kind: the GitHub forge pushes inside
+    # open_pr (P3-04 N2), so its head commit must be this run's gated commit of the PR's tree.
+    # Checks 3, 4, 5 and 6 above already cover its branch, repository and request shape.
+    if isinstance(request, OpenPrRequest) and facts.committed_tree != request.tree_id:
+        problems.append("(2) the PR's head commit is not this run's gated commit of its tree")
     # (2) V1-V6 evidence for the current diff hash, from the run's recorded evidence, on every
     # forge action (P3-12r H1): no record or no diff hash is a DENY (fail closed).
     if facts.evidence is None:

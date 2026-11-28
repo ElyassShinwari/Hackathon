@@ -246,7 +246,7 @@ class PolicyEngine:
         typed: Any,
         hooks: Any,
         *,
-        pushed_tree: str | None = None,
+        committed_tree: str | None = None,
     ) -> list[RuleOutcome]:
         """Gate step 5 of a forge action (P3-12; 03 §3.1 step 5 "the D14 gate for external
         actions"; 15 L-E10): POL-12 on the typed request, then the binding D14 re-check, POL-14,
@@ -256,8 +256,10 @@ class PolicyEngine:
         POL-12 (2) reads the run's recorded evidence through `hooks.evidence(run_id)` on every
         forge action (P3-12r H1); without it, or without evidence for the current diff hash,
         it denies. The current diff hash is the commit's expected tree, the open_pr tree, or for
-        a push `pushed_tree`: the tree of this run's gated commit of that commit ID, which the
-        gate recorded (None: the commit was not made through the gate, refused)."""
+        a push the tree of this run's gated commit of that commit ID (`committed_tree`, which
+        the gate recorded; None: not made through the gate, refused). An open_pr is held to the
+        same push rules on every forge kind, because the GitHub forge pushes inside it (P3-04
+        N2): its commit must be this run's gated commit of the PR's tree."""
         try:
             run = hooks.run(request.run_id)
             if run.id != request.run_id:
@@ -277,7 +279,7 @@ class PolicyEngine:
         elif isinstance(typed, CommitRequest):
             diff_hash = typed.expected_tree
         else:
-            diff_hash = pushed_tree
+            diff_hash = committed_tree
         entry = self._repos.get(run.repo_id)
         facts = forge_rules.ForgeFacts(
             state=run.state,
@@ -289,6 +291,7 @@ class PolicyEngine:
             forge_kind=self._forge_kind,
             evidence=evidence,
             diff_hash=diff_hash,
+            committed_tree=committed_tree,
         )
         outcomes = [forge_rules.pol12_forge(facts, typed)]
         if run.state is not request.state:

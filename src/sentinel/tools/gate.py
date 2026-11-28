@@ -68,7 +68,7 @@ from sentinel.domain.events import (
     ToolResultData,
     ToolStartedData,
 )
-from sentinel.domain.forge import CommitResult, PushRequest
+from sentinel.domain.forge import CommitResult, OpenPrRequest, PushRequest
 from sentinel.domain.policy import (
     Decision,
     GateRequest,
@@ -1562,15 +1562,17 @@ class ToolGate:
                 )
             )
         if request.action in FORGE_EFFECT_ACTIONS:
-            # P3-12: POL-12 and the binding D14 re-check on every forge action (15 L-E10); a
-            # push is bound to the tree of this run's gated commit (P3-12r H1).
-            pushed_tree = None
-            if isinstance(typed_request, PushRequest):
+            # P3-12: POL-12 and the binding D14 re-check on every forge action (15 L-E10). A push,
+            # and an open_pr (the GitHub forge pushes inside it, P3-04 N2), is bound to the tree
+            # of this run's gated commit (P3-12r H1).
+            committed_tree = None
+            if isinstance(typed_request, PushRequest | OpenPrRequest):
                 with self._lock:
-                    pushed_tree = self._commits.get(request.run_id, {}).get(typed_request.commit_id)
+                    committed = self._commits.get(request.run_id, {})
+                    committed_tree = committed.get(typed_request.commit_id)
             outcomes.extend(
                 self._engine.proposal_rules(
-                    request, typed_request, self._hooks, pushed_tree=pushed_tree
+                    request, typed_request, self._hooks, committed_tree=committed_tree
                 )
             )
             # POL-10 on the text the action carries (P3-LC; L-E29; P3-12r L2).

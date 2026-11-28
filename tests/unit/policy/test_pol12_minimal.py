@@ -302,6 +302,7 @@ def test_not_built_v6_is_refused_on_the_github_forge_always(tmp_path):
 
 def test_not_built_v6_on_the_local_forge_follows_the_l_e11_switch(tmp_path):
     world = _gate(tmp_path, FactHooks(evidence_values=NOT_BUILT), forge_kind=ForgeKind.LOCAL)
+    assert _run(world, CodeAction.COMMIT, _commit())[0].executed  # the gated commit of DIFF
     outcome, _ = _run(world, CodeAction.OPEN_PR, _pr(NOT_BUILT))
     expected = Decision.ALLOW if forge_rules.LOCAL_V6_NOT_BUILT_ACCEPTED else Decision.DENY
     assert outcome.decisions[0].decision is expected
