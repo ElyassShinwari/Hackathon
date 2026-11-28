@@ -300,28 +300,51 @@ def _ev(kind: EvidenceKind, status=EvidenceStatus.PASSED, diff="a" * 40, test="f
 
 def _complete() -> list[Evidence]:
     items = [_ev(k) for k in EvidenceKind if k is not EvidenceKind.REVIEW_PASSED]
-    items.append(_ev(EvidenceKind.REVIEW_PASSED, EvidenceStatus.NOT_BUILT))
+    items.append(_v6())
     return items
 
 
-def test_i_proposal_needs_v1_to_v5_for_the_current_diff_hash():
-    assert len(checks.proposal_evidence(_complete(), "a" * 40, forge_is_local=True)) == 6
+def _v6(diff: str = "a" * 40, status: EvidenceStatus = EvidenceStatus.PASSED) -> Evidence:
+    from sentinel.domain.evidence import V6OutcomeStatus, V6Result, V6Verdict, V6View
+
+    if status is EvidenceStatus.NOT_BUILT:
+        return _ev(EvidenceKind.REVIEW_PASSED, EvidenceStatus.NOT_BUILT)
+    results = tuple(V6Result(view=v, diff_hash=diff, verdict=V6Verdict.PASS) for v in V6View)
+    return Evidence(run_id=RUN, kind=EvidenceKind.REVIEW_PASSED, status=status, diff_hash=diff,
+                    v6_results=results if status is EvidenceStatus.PASSED else (),
+                    v6_status=V6OutcomeStatus.PASSED if status is EvidenceStatus.PASSED
+                    else V6OutcomeStatus.UNAVAILABLE, ts=utc_now())
+
+
+def test_i_proposal_needs_v1_to_v6_for_the_current_diff_hash():
+    assert len(checks.proposal_evidence(_complete(), "a" * 40)) == 6
     with pytest.raises(checks.ProposalRefused, match="not for the current diff hash"):
-        checks.proposal_evidence(_complete(), "b" * 40, forge_is_local=True)
+        checks.proposal_evidence(_complete(), "b" * 40)
     missing = [e for e in _complete() if e.kind is not EvidenceKind.SUITE_PASSED]
     with pytest.raises(checks.ProposalRefused, match="missing evidence: suite_passed"):
-        checks.proposal_evidence(missing, "a" * 40, forge_is_local=True)
+        checks.proposal_evidence(missing, "a" * 40)
     failed = [*_complete(), _ev(EvidenceKind.LINT_PASSED, EvidenceStatus.FAILED)]
-    with pytest.raises(checks.ProposalRefused, match="failed evidence: lint_passed"):
-        checks.proposal_evidence(failed, "a" * 40, forge_is_local=True)
+    with pytest.raises(checks.ProposalRefused, match="not passed: lint_passed"):
+        checks.proposal_evidence(failed, "a" * 40)
     other_test = [*_complete(), _ev(EvidenceKind.REPRO_PASSED, test="e" * 64)]
     with pytest.raises(checks.ProposalRefused, match="another test file"):
-        checks.proposal_evidence(other_test, "a" * 40, forge_is_local=True)
+        checks.proposal_evidence(other_test, "a" * 40)
+    no_v6 = [e for e in _complete() if e.kind is not EvidenceKind.REVIEW_PASSED]
+    with pytest.raises(checks.ProposalRefused, match="missing evidence: review_passed"):
+        checks.proposal_evidence(no_v6, "a" * 40)
+    stale_v6 = [*no_v6, _v6("c" * 40)]
+    with pytest.raises(checks.ProposalRefused, match="review_passed evidence is not for"):
+        checks.proposal_evidence(stale_v6, "a" * 40)
 
 
-def test_i_only_the_local_forge_accepts_v6_not_built():
-    with pytest.raises(checks.ProposalRefused, match="only the local forge"):
-        checks.proposal_evidence(_complete(), "a" * 40, forge_is_local=False)
+def test_i_a_v6_not_built_or_failed_record_is_refused_on_every_forge():
+    # P3-06a (15 L-E11): the Phase 2 exception is gone; PROPOSING without a passed V6 for the
+    # diff hash is refused whatever the forge.
+    no_v6 = [e for e in _complete() if e.kind is not EvidenceKind.REVIEW_PASSED]
+    for status in (EvidenceStatus.NOT_BUILT, EvidenceStatus.FAILED):
+        with pytest.raises(checks.ProposalRefused, match="not passed: review_passed"):
+            checks.proposal_evidence([*no_v6, _v6(status=status)], "a" * 40)
+    assert not hasattr(checks, "v6_not_built")
 
 
 def test_i_the_pr_request_itself_refuses_incomplete_evidence():

@@ -45,7 +45,6 @@ __all__ = [
     "run_text",
     "sandbox_fault",
     "symbol_defined",
-    "v6_not_built",
     "verdict_v1",
 ]
 
@@ -1163,34 +1162,19 @@ def escalate_check(
     return f"{reason}: not an allowed escalate reason"
 
 
-# --- PROPOSING: V1-V5 evidence for the current diff hash (04 POL-12; 03 §4) -------------------
-# The Phase 2 V6 path lives here and only here (13 §4 P2-08 item 9): `v6_not_built` makes the
-# record, `proposal_evidence` lets only the local forge take it. G3 removes both (06 G3).
-
-
-def v6_not_built(run_id: str, diff_hash: str) -> Evidence:
-    """13 §2 L56: V6 is recorded as an Evidence entry of kind V6 with status `not_built`."""
-    from sentinel.domain.common import utc_now
-
-    return Evidence(
-        run_id=run_id,
-        kind=EvidenceKind.REVIEW_PASSED,
-        status=EvidenceStatus.NOT_BUILT,
-        diff_hash=diff_hash,
-        ts=utc_now(),
-    )
+# --- PROPOSING: V1-V6 evidence for the current diff hash (04 POL-12; 03 §4) -------------------
+# Since P3-06a the Phase 2 `v6: not_built` path is gone (06 G3; 15 L-E11): the orchestrator no
+# longer makes the record, and no forge takes a PR without a passed V6 for the diff hash.
 
 
 class ProposalRefused(Exception):
     """PROPOSING without complete evidence for the current diff hash (04 POL-12)."""
 
 
-def proposal_evidence(
-    evidence: Sequence[Evidence], diff_hash: str, *, forge_is_local: bool
-) -> tuple[Evidence, ...]:
-    """The evidence a PR carries: V1-V5 passed for `diff_hash` (V1 and V2 bound to the same test
-    hash) and V6, which in the Phase 2 build is the `not_built` record that only the local forge
-    accepts (13 §2 L56; 06 G2). The latest record of each kind wins. Raises ProposalRefused."""
+def proposal_evidence(evidence: Sequence[Evidence], diff_hash: str) -> tuple[Evidence, ...]:
+    """The evidence a PR carries: V1-V6 passed for `diff_hash`, V1 and V2 bound to the same test
+    hash, V6 with both views for that diff hash (09 §7). The latest record of each kind wins.
+    A `not_built` V6 is refused on every forge (15 L-E11). Raises ProposalRefused."""
     latest: dict[EvidenceKind, Evidence] = {}
     for item in evidence:
         latest[item.kind] = item
@@ -1200,12 +1184,12 @@ def proposal_evidence(
     failed = [
         kind.value
         for kind, item in latest.items()
-        if item.status is EvidenceStatus.FAILED
+        if item.status is not EvidenceStatus.PASSED
     ]
     if failed:
-        raise ProposalRefused(f"failed evidence: {', '.join(failed)}")
+        raise ProposalRefused(f"evidence not passed: {', '.join(failed)}")
     v1, v2 = latest[EvidenceKind.REPRO_FAILED], latest[EvidenceKind.REPRO_PASSED]
-    if v1.status is not EvidenceStatus.PASSED or v1.test_file_hash is None:
+    if v1.test_file_hash is None:
         raise ProposalRefused("V1 evidence is not a passed check with a test hash")
     if v2.test_file_hash != v1.test_file_hash:
         raise ProposalRefused("V2 ran another test file than V1")
@@ -1214,13 +1198,12 @@ def proposal_evidence(
         EvidenceKind.SUITE_PASSED,
         EvidenceKind.LINT_PASSED,
         EvidenceKind.POLICY_PASSED,
+        EvidenceKind.REVIEW_PASSED,
     ):
-        item = latest[kind]
-        if item.status is not EvidenceStatus.PASSED or item.diff_hash != diff_hash:
+        if latest[kind].diff_hash != diff_hash:
             raise ProposalRefused(f"{kind.value} evidence is not for the current diff hash")
-    v6 = latest[EvidenceKind.REVIEW_PASSED]
-    if v6.status is EvidenceStatus.NOT_BUILT and not forge_is_local:
-        raise ProposalRefused("only the local forge accepts a V6 not_built record (04 POL-12)")
+    if any(r.diff_hash != diff_hash for r in latest[EvidenceKind.REVIEW_PASSED].v6_results):
+        raise ProposalRefused("V6 reviewed another diff")
     return tuple(latest[kind] for kind in EvidenceKind)
 
 

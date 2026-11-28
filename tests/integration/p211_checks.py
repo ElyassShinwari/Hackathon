@@ -46,12 +46,15 @@ def evidence_by_kind(events: Sequence[Event]) -> dict[str, dict[str, Any]]:
 
 def check_evidence(events: Sequence[Event]) -> dict[str, dict[str, Any]]:
     """V1 to V5 one entry each, bound to the test-file hash and the final diff hash (03 §4), and
-    V6 `not_built` (L56). Returns the final entry of each kind."""
+    V6 passed for the same diff hash (P3-06a; the Phase 2 `not_built` record is gone, L-E11).
+    Returns the final entry of each kind."""
     by_kind = evidence_by_kind(events)
     for kind in EVIDENCE_KINDS:
         assert kind in by_kind, f"no {kind} evidence"
         assert by_kind[kind]["status"] == "passed", (kind, by_kind[kind]["status"])
-    assert by_kind["review_passed"]["status"] == "not_built"
+    assert by_kind["review_passed"]["status"] == "passed"
+    assert by_kind["review_passed"]["v6_status"] == "passed"
+    assert by_kind["review_passed"]["diff_hash"] == by_kind["policy_passed"]["diff_hash"]
     test_hash = by_kind["repro_failed"]["test_file_hash"]
     assert test_hash and by_kind["repro_passed"]["test_file_hash"] == test_hash
     final = by_kind["policy_passed"]["diff_hash"]

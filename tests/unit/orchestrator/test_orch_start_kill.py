@@ -19,6 +19,7 @@ from orch_harness import (
     reproduce_turns,
     triage_answer,
     triage_turn,
+    v6_pass_turns,
 )
 
 from sentinel.domain.common import Actor, Provenance, utc_now
@@ -69,7 +70,8 @@ def test_create_run_refuses_unknown_profile_and_an_adapter_claiming_to_be_live(t
 
 def test_start_run_twice_is_refused(tmp_path):
     h = make_harness(tmp_path)
-    model = ScriptedModel([triage_turn(), *fix_turns(reproduce_turns(Script())).steps])
+    model = ScriptedModel([triage_turn(),
+                           *v6_pass_turns(fix_turns(reproduce_turns(Script()))).steps])
     handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
     assert h.orch.start_run(handle) is Outcome.FIXED
     with pytest.raises(ValueError):

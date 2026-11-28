@@ -485,8 +485,25 @@ def test_n7_anchored_keys_between_words_are_caught_when_split() -> None:
     assert not sanitise("the AKIA prefix is documented", slot="root_cause", cap=400).omitted
 
 
+def _best_of(runs: int, payload: str) -> float:
+    """The fastest of `runs` timings: a load spike on a shared machine only slows some runs."""
+    best = float("inf")
+    for _ in range(runs):
+        start = time.perf_counter()
+        sanitise(payload, slot="summary", cap=300, raw_cap=len(payload))
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
 def test_n7_linear_time() -> None:
-    payload = "word " * 200_000
-    start = time.perf_counter()
-    sanitise(payload, slot="summary", cap=300, raw_cap=1_000_000)
-    assert time.perf_counter() - start < 5.0
+    # N7's word, pair and triple compactions must stay linear. A fixed wall-clock bound of
+    # 5 s for 1 MB failed under parallel load (it measured 3.6-5.1 s even when idle, P3-06br
+    # re-check 3 N10), so the test compares two sizes instead: doubling the input may at most
+    # roughly double the time (a quadratic step would quadruple it). The absolute ceiling only
+    # catches a pathological case.
+    small = "word " * 50_000
+    large = "word " * 100_000
+    t_small = _best_of(3, small)
+    t_large = _best_of(3, large)
+    assert t_large < 3.0 * t_small + 0.05, (t_small, t_large)
+    assert t_large < 30.0
