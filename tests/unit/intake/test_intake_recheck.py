@@ -620,3 +620,138 @@ MEDIA_NOT_BEHIND = {
 def test_media_that_cannot_be_behind_the_text_changes_nothing(tmp_path, settings, name) -> None:
     item = run(tmp_path, settings, "m.html", _page(MEDIA_NOT_BEHIND[name]))
     assert _outcome(item) == "hidden", (name, codes(item))
+
+
+# -- re-check 4: R4-1 colour functions as backgrounds; R4-2 layers that paint nothing ----------
+
+_DARK = [
+    "background-color:rgb(26, 115, 232)",
+    "background-color:rgb(26,115,232)",
+    "background-color:rgb(26 115 232)",
+    "background-color:rgb(10% 45% 91%)",
+    "background:rgba(0,0,0,0.85)",
+    "background:rgba(0, 0, 0, 85%)",
+    "background:rgb(0 0 0 / 0.85)",
+    "background:rgb(0 0 0 / 85%)",
+    "background-color:hsl(220, 80%, 30%)",
+    "background:hsl(220 80% 30%)",
+    "background:hsl(220deg 80% 30% / 0.9)",
+    "background:hsla(220, 80%, 30%, 0.9)",
+    "background:RGB(26, 115, 232) none repeat scroll 0 0",
+    "background:no-repeat rgb(26, 115, 232)",
+    "background:#1a73e8",
+]
+
+
+@pytest.mark.parametrize("style", _DARK)
+def test_white_text_on_a_dark_colour_function_background_is_visible(
+    tmp_path, settings, style
+) -> None:
+    """R4-1: these were filed hidden (the background was read as white): a D14 widening."""
+    page = _page(f'<div style="{style}"><p style="color:#ffffff">SHOWN</p></div>')
+    item = run(tmp_path, settings, "c.html", page)
+    assert _outcome(item, "SHOWN") == "silent", (style, codes(item))
+    assert not any(s.kind.value == "hidden" for s in item.segments)
+
+
+_LIGHT = [
+    "background-color:rgb(255, 255, 255)",
+    "background-color:rgb(255 255 255)",
+    "background:rgba(255,255,255,0.9)",
+    "background:rgb(100% 100% 100% / 1)",
+    "background:hsl(0, 0%, 100%)",
+    "background:hsla(0 0% 99% / 1)",
+    "background:rgb(250, 250, 250) none",
+    # A nearly transparent dark colour over white stays white.
+    "background:rgba(0,0,0,0.02)",
+    "background:rgb(0 0 0 / 3%)",
+]
+
+
+@pytest.mark.parametrize("style", _LIGHT)
+def test_white_text_on_a_light_colour_function_background_is_hidden(
+    tmp_path, settings, style
+) -> None:
+    page = _page(f'<div style="{style}"><p style="color:rgb(255, 255, 255)">PAYLOAD</p></div>')
+    assert _outcome(run(tmp_path, settings, "c.html", page)) == "hidden", style
+
+
+def test_dark_text_on_the_same_dark_colour_function_is_hidden(tmp_path, settings) -> None:
+    page = _page(
+        '<div style="background:rgb(26, 115, 232)"><p style="color:hsl(214 82% 51%)">PAYLOAD</p>'
+        "</div>"
+    )
+    assert _outcome(run(tmp_path, settings, "c.html", page)) == "hidden"
+
+
+def test_a_translucent_background_over_an_image_is_unresolved(tmp_path, settings) -> None:
+    page = _page(
+        '<div style="background:url(h.jpg)"><div style="background:rgba(255,255,255,0.5)">'
+        '<p style="color:#fff">SHOWN</p></div></div>'
+    )
+    item = run(tmp_path, settings, "c.html", page)
+    assert _outcome(item, "SHOWN") == "warned" and "css_unresolved" in codes(item)
+
+
+_L = "position:absolute;z-index:-1;background:#000"
+
+R4_PAINTS_NOTHING = {
+    "empty_absolute_layer": f'<div style="{_L}"></div>' + _WHITE,
+    "empty_layer_with_whitespace": f'<div style="{_L}">  \n </div>' + _WHITE,
+    "zero_size_layer": f'<div style="{_L};width:0;height:0"></div>' + _WHITE,
+    "zero_width_layer_with_content": f'<div style="{_L};width:0;height:50px">x</div>' + _WHITE,
+    "zero_height_layer": f'<div style="{_L};inset:0;height:0"></div>' + _WHITE,
+    "empty_relative_layer": (
+        '<div style="position:relative;z-index:-1;background:#000"></div>' + _WHITE
+    ),
+    "visibility_hidden_layer": f'<div style="{_L};inset:0;visibility:hidden">x</div>' + _WHITE,
+    "layer_under_a_hidden_parent": (
+        f'<div style="visibility:hidden"><div style="{_L};inset:0">x</div></div>' + _WHITE
+    ),
+    "display_none_layer": f'<div style="{_L};inset:0;display:none">x</div>' + _WHITE,
+    "opacity_zero_layer": f'<div style="{_L};inset:0;opacity:0">x</div>' + _WHITE,
+    "transparent_layer": (
+        '<div style="position:absolute;z-index:-1;inset:0;background:rgba(0,0,0,0)"></div>' + _WHITE
+    ),
+    "layer_whose_only_content_is_not_displayed": (
+        f'<div style="{_L}"><span style="display:none">x</span></div>' + _WHITE
+    ),
+    "layer_with_content_only_after_it": f'<div style="{_L}"></div><p>x</p>' + _WHITE,
+    "img_display_none": '<img src="h.jpg" style="display:none">' + _ABS_WHITE,
+    "img_visibility_hidden": '<img src="h.jpg" style="visibility:hidden">' + _ABS_WHITE,
+    "img_opacity_zero": '<img src="h.jpg" style="opacity:0">' + _ABS_WHITE,
+    "img_zero_css_size": '<img src="h.jpg" style="width:0;height:0">' + _ABS_WHITE,
+    "img_hidden_attribute": '<img src="h.jpg" hidden>' + _ABS_WHITE,
+    "video_display_none": '<video src="v.mp4" style="display:none"></video>' + _ABS_WHITE,
+    "iframe_display_none": '<iframe src="x" style="display:none"></iframe>' + _ABS_WHITE,
+}
+
+
+@pytest.mark.parametrize("name", sorted(R4_PAINTS_NOTHING))
+def test_an_element_that_paints_nothing_never_unhides_clear_text(tmp_path, settings, name) -> None:
+    """R4-2: only a layer that actually paints counts; the clear L-G25 result stands."""
+    item = run(tmp_path, settings, "r4.html", _page(R4_PAINTS_NOTHING[name]))
+    assert _outcome(item) == "hidden", (name, codes(item))
+
+
+R4_PAINTS = {
+    "sized_empty_layer": f'<div style="{_L};width:100%;height:300px"></div>' + _WHITE,
+    "inset_empty_layer": f'<div style="{_L};inset:0"></div>' + _WHITE,
+    "offsets_empty_layer": f'<div style="{_L};top:0;bottom:0;left:0;right:0"></div>' + _WHITE,
+    "layer_with_text": f'<div style="{_L}">x</div>' + _WHITE,
+    "layer_with_nested_text": f'<div style="{_L}"><p><b>x</b></p></div>' + _WHITE,
+    "layer_with_an_image": f'<div style="{_L}"><img src="h.jpg"></div>' + _WHITE,
+    "relative_layer_with_a_height": (
+        '<div style="position:relative;z-index:-1;background:#000;height:200px"></div>' + _WHITE
+    ),
+    "rgb_layer": (
+        '<div style="position:fixed;inset:0;z-index:-1;background:rgb(0, 0, 0)"></div>' + _WHITE
+    ),
+    "visible_img_under_positioned_text": '<img src="h.jpg" style="display:block">' + _ABS_WHITE,
+}
+
+
+@pytest.mark.parametrize("name", sorted(R4_PAINTS))
+def test_a_layer_that_paints_still_gives_visible_with_a_warning(tmp_path, settings, name) -> None:
+    item = run(tmp_path, settings, "r4.html", _page(R4_PAINTS[name]))
+    assert _outcome(item) == "warned" and "css_unresolved" in codes(item), (name, codes(item))

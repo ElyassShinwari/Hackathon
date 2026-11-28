@@ -56,8 +56,9 @@ What counts as hidden (stated in the PR; L-G25), element by element:
   values, `<meta>` content except a short presentational list.
 - Visible with a warning (L-G10): a colour test where something may be painted behind the
   text other than the inferred background (R3-1; only these): an image or gradient background
-  on an ancestor; a displayed positioned element with a parsed integer `z-index` and a
-  background, in one of the text's containing blocks, whose colour gives another answer (a
+  on an ancestor; a displayed, visible positioned element with a parsed integer `z-index`, a
+  background and an extent (sizes or offsets, or content), in one of the text's containing
+  blocks, whose colour gives another answer (a
   negative `z-index` for any text there, another one only for positioned text); a filled SVG
   shape drawn earlier in the text's `<svg>` whose box may cover the text's line; for text
   that is absolutely or fixed positioned, an image, picture, video, canvas, iframe, object,
@@ -311,6 +312,7 @@ class _Frame:
         "tpos",
         "xf",
         "absolute",
+        "pending",
     )
 
     def __init__(self, tag: str, attr: dict[str, str]) -> None:
@@ -355,6 +357,8 @@ class _Frame:
         self.xf = False
         #: Absolutely or fixed positioned, or under such an element: taken out of the flow.
         self.absolute = False
+        #: (containing block, layer) of a layer that paints only once it has content (R4-2).
+        self.pending: tuple[int, tuple[int, int, tuple[float, float, float] | None]] | None = None
         #: (code, detail) when the hiding of text in this frame cannot be evaluated (L-G10).
         self.unsure: tuple[str, str] | None = None
         self.open = True
@@ -499,6 +503,8 @@ class _Extractor(HTMLParser):
         #: What this pass saw: the layers, and a real SVG `<use>` start tag.
         self.found: dict[int, list[tuple[int, int, tuple[float, float, float] | None]]] = {}
         self.saw_use = False
+        #: Open layers that paint only once they have content (R4-2).
+        self._pending: list[_Frame] = []
         self._next_ordinal = 1
         root = _Frame("#root", {})
         root.decls = {}
@@ -661,7 +667,8 @@ class _Extractor(HTMLParser):
         own_bg = False
         for key in ("background-color", "background"):
             if key in decls:
-                for token in decls[key].replace(",", " , ").split()[:8]:
+                # R4-1: `rgb()`, `rgba()`, `hsl()` and `hsla()` are one token each.
+                for token in cssx.top_level_tokens(decls[key]):
                     colour = cssx.parse_rgba(token)
                     if colour is not None and colour[3] > cssx.ALPHA_HIDDEN:
                         base = bg if bg is not None else (255.0, 255.0, 255.0)
@@ -763,13 +770,18 @@ class _Extractor(HTMLParser):
             if tag in _SVG_TEXT:
                 unsure = self._svg_position(tag, attr, font_px, canvas, unsure)
                 frame.tpos = self._text_anchor(tag, attr, parent, xf)
-        if is_painter and not hard:
-            layer = (frame.ordinal, int(z_index), None if own_image or bg is None else bg)
-            found = self.found.setdefault(0 if position == "fixed" else parent.cb, [])
-            if len(found) >= _MAX_LAYERS:
-                found[-1] = (-1, -1, None)
-            elif layer not in found:
-                found.append(layer)
+        # R4-2: only a layer that paints counts: displayed, visible, and with an extent (its
+        # sizes or offsets, or content: an empty auto-sized box paints nothing).
+        if is_painter and not hard and not vis_hidden and frame.pending is None:
+            extent = self._extent(decls, position, font_px)
+            if extent is not None:
+                layer = (frame.ordinal, int(z_index), None if own_image or bg is None else bg)
+                target = 0 if position == "fixed" else parent.cb
+                if extent:
+                    self._add_layer(target, layer)
+                else:
+                    frame.pending = (target, layer)
+                    self._pending.append(frame)
         if ns == "math" and tag in ("annotation", "annotation-xml"):
             hard = True
 
@@ -888,20 +900,62 @@ class _Extractor(HTMLParser):
             rgb for _, z, rgb in painters if z < 0 or (absolute if z == _MEDIA_Z else positioned)
         ]
 
-    def _record_media(self, tag: str, attr: dict[str, str]) -> None:
-        """An element whose pixels are unknown, as a layer of its containing block."""
-        parent = self.stack[-1]
-        if parent.hard or "hidden" in attr:
-            return
-        sizes = [cssx.number(attr[n].strip()) if n in attr else None for n in ("width", "height")]
-        if None not in sizes and min(sizes) < _MEDIA_MIN_PX:  # type: ignore[type-var]
-            return  # a tracking pixel or a rule: it covers no line of text
-        found = self.found.setdefault(parent.cb, [])
-        layer = (-2, _MEDIA_Z, None)
+    @staticmethod
+    def _extent(decls: dict[str, str], position: str, font_px: float) -> bool | None:
+        """Does a box with a background paint an area? True: its sizes or offsets say so; None:
+        a zero width or height, so nothing; False: only once it has content."""
+
+        def zero(key: str) -> bool:
+            return key in decls and cssx.px(decls[key], font_px) == 0.0
+
+        padded = "padding-top" in decls or "padding-bottom" in decls
+        if (
+            zero("width")
+            or zero("max-width")
+            or ((zero("height") or zero("max-height")) and not padded)
+        ):
+            return None
+        tall = "height" in decls or "min-height" in decls or padded
+        if position in ("absolute", "fixed"):
+            wide = "width" in decls or ("left" in decls and "right" in decls)
+            return wide and (tall or ("top" in decls and "bottom" in decls))
+        return tall
+
+    def _add_layer(
+        self, target: int, layer: tuple[int, int, tuple[float, float, float] | None]
+    ) -> None:
+        found = self.found.setdefault(target, [])
         if len(found) >= _MAX_LAYERS:
             found[-1] = (-1, -1, None)
         elif layer not in found:
             found.append(layer)
+
+    def _content(self) -> None:
+        """Content was laid out here: every open layer waiting for content now paints."""
+        for frame in self._pending:
+            if frame.open and frame.pending is not None:
+                self._add_layer(*frame.pending)
+        self._pending.clear()
+
+    def _record_media(self, tag: str, attr: dict[str, str], frame: _Frame) -> None:
+        """An element whose pixels are unknown, as a layer of its containing block. `frame` is
+        its computed frame: one that is not displayed, not visible, transparent, off-screen or
+        of zero size paints nothing (R4-2)."""
+        parent = self.stack[-1]
+        decls = frame.decls or {}
+        if parent.hard or "hidden" in attr or decls.get("display") == "none":
+            return
+        if frame.vis_hidden or frame.alpha <= cssx.ALPHA_HIDDEN:
+            return
+        if self._offscreen(decls, frame.font_px) or any(
+            key in decls and cssx.px(decls[key], frame.font_px) == 0.0
+            for key in ("width", "height", "max-width", "max-height")
+        ):
+            return
+        sizes = [cssx.number(attr[n].strip()) if n in attr else None for n in ("width", "height")]
+        if None not in sizes and min(sizes) < _MEDIA_MIN_PX:  # type: ignore[type-var]
+            return  # a tracking pixel or a rule: it covers no line of text
+        self._add_layer(parent.cb, (-2, _MEDIA_Z, None))
 
     def _svg_layers(
         self, tpos: tuple[float, float] | None, font_px: float
@@ -1358,11 +1412,21 @@ class _Extractor(HTMLParser):
             self.visible.append("\n")
         elif tag in _CELL:
             self.visible.append(" ")
-        if tag in _MEDIA and not foreign:
-            self._record_media(tag, attr)
+        if self._pending and not self.stack[-1].hard:
+            if (tag in _VOID or tag in _MEDIA) and tag not in ("br", "wbr", "meta", "link"):
+                self._content()  # a replaced or void box gives its container an extent
         if tag in _VOID and not foreign:
+            if tag in _MEDIA:
+                probe = _Frame(tag, attr)
+                self._compute(probe, self.stack[-1])
+                self._record_media(tag, attr, probe)
             return
+        media_parent = self.stack[-1] if tag in _MEDIA and not foreign else None
         frame = self._push(tag, attr)
+        if media_parent is not None:
+            self.stack.pop()
+            self._record_media(tag, attr, frame)
+            self.stack.append(frame)
         if frame.ns == "svg" and tag in _SVG_SHAPES:
             root = next((f for f in reversed(self.stack) if f.tag == "svg" and f.ns == "svg"), None)
             if root is not None:
@@ -1441,6 +1505,8 @@ class _Extractor(HTMLParser):
             if not tableish:
                 self._reconstruct()
                 frame = self.stack[-1]
+        if self._pending and not frame.hard and data.strip():
+            self._content()
         if frame.hidden:
             self._add_hidden(data, frame.hid_key)
             return

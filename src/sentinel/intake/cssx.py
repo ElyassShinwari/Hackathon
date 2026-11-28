@@ -268,6 +268,30 @@ def parse_rgba(value: str) -> tuple[int, int, int, float] | None:
     return None
 
 
+def top_level_tokens(value: str, limit: int = 12) -> list[str]:
+    """`value` split at spaces, commas and slashes outside parentheses, so `rgb(0, 0, 0)` and
+    `hsl(220 80% 30% / 0.5)` stay one token each (R4-1). One linear scan; at most `limit`."""
+    tokens: list[str] = []
+    depth = 0
+    start = -1
+    for index, char in enumerate(value):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        if depth == 0 and char in " \t\n\r\f,/":
+            if start >= 0:
+                tokens.append(value[start:index])
+                start = -1
+                if len(tokens) >= limit:
+                    return tokens
+        elif start < 0:
+            start = index
+    if start >= 0:
+        tokens.append(value[start:])
+    return tokens
+
+
 def parse_colour(value: str) -> Colour | None:
     """An RGB triple, `TRANSPARENT` (alpha at or below `ALPHA_HIDDEN`), or None."""
     rgba = parse_rgba(value)
