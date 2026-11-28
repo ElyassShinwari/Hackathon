@@ -627,6 +627,9 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
     events.ManagerSkippedData: {"reason": "kill", "cancelled_queued_runs": [RUN_ID]},
     events.ManagerBackpressureData: {"queue_depth": 50, "max_queue": 50},
     events.ManagerRecoveredData: {"interrupted_runs": [RUN_ID]},
+    # P4-08 (16 L-J10): one export-gate decision
+    events.ExportCheckedData: {"sha256": SHA, "verdict": "DENY", "rule": "trace:keyed-verify-failed",
+                               "index": 1, "line": 2, "classes": ["edit"], "stage": "check"},
     # P3-LC2: the typed request of the reply-draft write
     evidence.ReplyDraftRequest: REPLY_DRAFT,
 }
