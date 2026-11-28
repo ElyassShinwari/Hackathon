@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 # ruff: noqa: F811
-"""`ingest` (P2-10 acceptance a, a2, b, c; 14 L29, L45, L140). The seams `create_run`,
-`arm` and `start_run` are fakes that record the order of the calls."""
+"""`ingest` (P2-10 acceptance a, a2, b, c; 14 L29, L45, L140; P3-INT: the P3-01 intake and the
+P3-03 run manager). The seams `create_run`, `arm` and `start_run` are fakes that record the
+order of the calls; the intake and the run manager are the real ones (the manager's event
+writer is a stand-in, since these projects have no audit key)."""
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from cli_testkit import (
@@ -22,8 +24,10 @@ from cli_testkit import (
 from typer.testing import CliRunner
 
 from sentinel import cli
+from sentinel.domain.common import Provenance, new_ulid, utc_now
 from sentinel.domain.grammars import ULID_RE, matches
 from sentinel.domain.run import Outcome
+from sentinel.domain.seams import RunHandle
 
 runner = CliRunner()
 REPORT = "Booking fails when two rooms share a name.\nExpected: the second booking succeeds.\n"
@@ -43,7 +47,9 @@ class Recorder:
         self.profiles.append(profile)
         if self.create_fails:
             raise RuntimeError("create failed")
-        return SimpleNamespace(run_id=ULID)
+        run_id = ULID if len(self.items) == 1 else new_ulid()
+        return RunHandle(run_id=run_id, work_item_id=work_item.id, profile=profile,
+                         provenance=Provenance.LIVE, created_at=utc_now())
 
     def arm(self) -> None:
         self.calls.append("arm")
@@ -53,12 +59,54 @@ class Recorder:
         return self.outcome
 
 
+class StandInWriter:
+    """The manager's TerminalWriter stand-in: no audit key in these projects, so no events."""
+
+    def __init__(self) -> None:
+        self.ended: list[tuple[str, Outcome]] = []
+
+    def event(self, *args, **kwargs) -> bool:
+        return False
+
+    def system(self, *args, **kwargs) -> bool:
+        return False
+
+    def policy_queue(self, *args, **kwargs) -> bool:
+        return False
+
+    def read_run(self, run_id):
+        return None
+
+    def end(self, run_id, outcome, *args, **kwargs) -> bool:
+        self.ended.append((run_id, outcome))
+        return True
+
+    def close_orphans(self, work_item_id) -> None:
+        return None
+
+
+def manager_factory(writer: StandInWriter | None = None):
+    """The real RunManager over the project's data directory, its writer a stand-in and its
+    process flag clear (the `arm` seam is a fake here, so no kill switch exists)."""
+    from sentinel.orchestrator.manager import Deps, ManagerConfig, RunManager
+
+    stand_in = writer or StandInWriter()
+
+    def make(settings, *, create_run, start_run, state_store, **kwargs):
+        deps = Deps(create_run=create_run, start_run=start_run, state_store=state_store,
+                    stop_file=settings.stop_file, writer=stand_in, process_flag=lambda: False)
+        return RunManager(settings.data_dir, deps, ManagerConfig(day_cap_usd=Decimal("40")))
+
+    return make
+
+
 def _wire(monkeypatch, rec: Recorder, state: FakeState | None = None) -> FakeState:
     state = state or FakeState()
     fake(monkeypatch, "create_run", rec.create_run)
     fake(monkeypatch, "arm", rec.arm)
     fake(monkeypatch, "start_run", rec.start_run)
     fake(monkeypatch, "open_state_store", lambda settings: state)
+    fake(monkeypatch, "make_run_manager", manager_factory())
     return state
 
 
@@ -80,7 +128,8 @@ def test_ingest_creates_workitem_and_calls_each_seam_once(project, tmp_path, mon
     _report(tmp_path)
     result = _ingest(tmp_path)
     assert result.exit_code == 0, result.output
-    assert rec.calls == ["create_run", "arm", "start_run"]
+    # P3-INT: the kill switch is armed before admission; create_run runs inside `submit`.
+    assert rec.calls == ["arm", "create_run", "start_run"]
     item = rec.items[0]
     assert matches(ULID_RE, item.id) and item.repo_id == "roombook-s01"
     assert [s.id for s in item.segments] == ["s1", "s2"]
@@ -132,8 +181,9 @@ def test_seam_order_and_failing_create_run(project, tmp_path, monkeypatch) -> No
     _report(tmp_path)
     result = _ingest(tmp_path)
     assert result.exit_code == 5
-    assert rec.calls == ["create_run"]  # arm and start_run never run
-    assert "internal error" in result.output  # a redacted traceback is shown (D-05)
+    assert rec.calls == ["arm", "create_run"]  # start_run never runs
+    # The manager keeps the exception (its key is released, M2); no value is printed.
+    assert "internal error" in result.output
 
 
 @pytest.mark.parametrize(
@@ -224,13 +274,21 @@ def test_oversize_file_is_refused(project, tmp_path, monkeypatch) -> None:
     assert "cap" in result.output
 
 
-def test_other_formats_are_refused(project, tmp_path, monkeypatch) -> None:
+def test_phase3_formats_reach_the_run(project, tmp_path, monkeypatch) -> None:
+    """P3-INT: the P3-01 intake takes `.eml` (and the other adapters); a format without an
+    adapter is an item with `unsupported_format`, which triage ends NO_ACTION before any model
+    call (15 L-G13), so it is not refused here."""
     rec = Recorder()
     _wire(monkeypatch, rec)
-    _report(tmp_path, "mail.eml")
-    result = _ingest(tmp_path, name="mail.eml")
-    _assert_refused(result, rec)
-    assert "Phase 3" in result.output
+    (tmp_path / "mail.eml").write_text(
+        "From: a@example.invalid\nSubject: booking\n\nBooking fails for room 12.\n")
+    assert _ingest(tmp_path, name="mail.eml").exit_code == 0
+    assert rec.items[-1].channel.value == "eml"
+    (tmp_path / "notes.docx").write_bytes(b"PK\x03\x04 not a report")
+    assert _ingest(tmp_path, name="notes.docx").exit_code == 0
+    unsupported = rec.items[-1]
+    assert unsupported.segments == ()
+    assert "unsupported_format" in {w.code for w in unsupported.parse_warnings}
 
 
 def test_raw_store_is_private_and_content_addressed(project, tmp_path, monkeypatch) -> None:
@@ -242,14 +300,19 @@ def test_raw_store_is_private_and_content_addressed(project, tmp_path, monkeypat
     raw = Path(item.raw_path)
     assert raw.name == item.content_hash
     assert raw.stat().st_mode & 0o777 == 0o600
-    # The same report again is "already stored", not an error.
-    assert _ingest(tmp_path).exit_code == 0
+    # P3-INT: the same bytes again are a duplicate (L-G1, L-G2): exit 4, never a second run.
+    again = _ingest(tmp_path)
+    assert again.exit_code == 4 and "duplicate" in again.output
+    assert rec.calls.count("start_run") == 1
 
 
 # --- missing seams ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("seam", ["create_run", "start_run", "arm", "open_state_store"])
+@pytest.mark.parametrize(
+    "seam",
+    ["create_run", "start_run", "arm", "open_state_store", "ingest_text", "make_run_manager"],
+)
 def test_missing_seam_exits_not_built(project, tmp_path, monkeypatch, seam) -> None:
     rec = Recorder()
     _wire(monkeypatch, rec)
@@ -259,3 +322,72 @@ def test_missing_seam_exits_not_built(project, tmp_path, monkeypatch, seam) -> N
     assert result.exit_code == 6
     assert "not built yet" in result.output
     assert rec.calls == []
+
+
+# --- P3-INT + P3-02 step 2: CLI items run the detectors ------------------------------------------
+
+
+def test_ingest_of_s08_runs_the_detectors_and_flags_its_hidden_segment(
+    project, tmp_path, monkeypatch
+) -> None:
+    """`sentinel ingest` goes through the `IngestText` seam, the P3-01 intake, whose parse child
+    runs the P3-02 detectors: S08's item reaches the run with `detectors: ran`, its hidden
+    segment flagged (hidden content, instruction-like) and no visible segment flagged."""
+    import shutil
+
+    from sentinel.domain.workitem import DetectorStatus
+
+    rec = Recorder()
+    _wire(monkeypatch, rec)
+    shutil.copy(Path(__file__).resolve().parents[2] / "fixtures" / "scenarios" / "S08" / "report.html",
+                tmp_path / "report.html")
+    result = _ingest(tmp_path, name="report.html")
+    assert result.exit_code == 0, result.output
+    item = rec.items[0]
+    assert item.channel.value == "html" and item.detectors is DetectorStatus.RAN
+    by_id = {f.id: f for f in item.flags}
+    cats = {s.id: {by_id[f].category.value for f in s.flags} for s in item.segments}
+    hidden = [s.id for s in item.segments if s.kind.value == "hidden"]
+    assert hidden and all({"hidden_content", "instruction_like"} <= cats[h] for h in hidden)
+    assert all(not cats[s.id] for s in item.segments if s.kind.value != "hidden")
+
+
+def test_a_kill_between_submit_and_the_start_cancels_the_run(project, tmp_path, monkeypatch):
+    """P3-INTr M1: the kill engages after `submit` queued the item, before `run_item_now`. The
+    run never starts; the kill path is waited for (bounded), the queued run is CANCELLED and
+    handed to `on_cancelled`, and `ingest` exits REFUSED, never "busy"."""
+    from sentinel.orchestrator.manager import Deps, ManagerConfig, RunManager
+
+    rec = Recorder()
+    _wire(monkeypatch, rec)
+    engaged = [False]
+    cancelled: list[tuple[str, ...]] = []
+    waited: list[float | None] = []
+
+    class _Switch:
+        def wait_done(self, timeout=None):
+            waited.append(timeout)
+
+    def make(settings, *, create_run, start_run, state_store, **kwargs):
+        deps = Deps(create_run=create_run, start_run=start_run, state_store=state_store,
+                    stop_file=settings.stop_file, writer=StandInWriter(),
+                    process_flag=lambda: engaged[0], on_cancelled=cancelled.append)
+        manager = RunManager(settings.data_dir, deps, ManagerConfig(day_cap_usd=Decimal("40")))
+        submit = manager.submit
+
+        def submit_then_kill(*args, **kw):
+            result = submit(*args, **kw)
+            engaged[0] = True  # the kill lands right after the item was queued
+            return result
+
+        manager.submit = submit_then_kill
+        return manager
+
+    fake(monkeypatch, "make_run_manager", make)
+    fake(monkeypatch, "kill_switch", lambda: _Switch())
+    _report(tmp_path)
+    result = _ingest(tmp_path)
+    assert result.exit_code == 3, result.output
+    assert f"run {ULID} CANCELLED (ST-12)" in result.output and "busy" not in result.output
+    assert rec.calls == ["arm", "create_run"]  # never started
+    assert cancelled == [(ULID,)] and waited and waited[0] is not None

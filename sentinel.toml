@@ -20,6 +20,8 @@ source = ".sentinel/sources/roombook-s01"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+# `description` and `packages` (trusted triage facts, 09 §4; P3-05 request 3) stay unset for the
+# fixtures: prompts never carry the fixture's domain (09 §1 item 6). A lead decision is open.
 
 # --- Budget (D19; 14 L194) ----------------------------------------------------------------------
 
@@ -179,6 +181,7 @@ repo_search_timeout_s = 10
 git_history_timeout_s = 10
 write_new_test_timeout_s = 5
 edit_source_timeout_s = 5
+result_max_chars = 24000       # the gate's cap on model-facing tool-result text (14 L208 (7))
 
 # --- Host git, forge, storage, traces --------------------------------------------------------
 
@@ -186,7 +189,9 @@ edit_source_timeout_s = 5
 timeout_s = 30         # planning default (16 L-I22)
 
 [forge]
-kind = "local"         # the GitHub forge comes with P3-04
+# "local", or "github": the GitHub forge is used only with [github] repo_id and owner_repo set
+# AND a GITHUB_TOKEN in .env (P3-04; 00 §7 H3). Never by default.
+kind = "local"
 push_timeout_s = 60    # local push; planning default (16 L-I22)
 
 [storage]
@@ -204,6 +209,45 @@ max_raw_bytes = 2097152
 max_text_chars = 200000
 max_segments = 400
 max_segment_chars = 500
+max_duplicate_records = 3    # records per idempotency key, then a counter (15 L-G4)
+
+# --- Run manager and inbox watcher (P3-03; 15 L-G3..L-G5, L-G22) ---------------------------------
+# The daily cap checked before admission is the host-wide UTC-day cap (the highest profile
+# day_usd, L181), never a separate figure (P3-03 M7).
+
+[manager]
+max_concurrency = 1          # in-process; 1 until an Opus review allows more (15 L-G5)
+max_queue = 50               # proposal
+max_queue_per_sender = 10    # proposal
+max_queue_per_channel = 25   # proposal
+poll_s = 0.5                 # one dispatcher pass: inbox poll, then admission; proposal
+recover_interval_s = 5.0     # dead-owner sweeps during admission; proposal
+max_files_per_poll = 100     # proposal; the size cap is intake.max_raw_bytes
+
+# --- Triage (P3-05) --------------------------------------------------------------------------------
+
+[triage]
+user_turn_max_chars = 60000  # P3-05 proposal; lower values only
+
+# --- GitHub (P3-04; 00 §7 H3; 15 L-H5..L-H8). Unused unless forge.kind = "github". ------------------
+# repo_id: the one registered repository the GitHub forge and intake serve; owner_repo: its
+# allowlisted GitHub name. Both stay unset until a human has set up the sandbox repository.
+
+[github]
+api_timeout_s = 20           # per request (P3-04a)
+max_prs_per_hour = 5         # POL-12 PR rate limit per repository (15 L-H8); lower values only
+
+[github.intake]
+label = "sentinel"           # the intake label a maintainer applies (POL-26)
+maintainers = []             # logins whose `labeled` event authorises an issue
+authors = []                 # author allowlist; the association must be OWNER/MEMBER/COLLABORATOR
+poll_s = 60                  # proposal; at least 30
+per_sender_per_hour = 3      # 15 L-H8; lower values only
+per_sender_per_day = 10      # 15 L-H8; lower values only
+queue_depth = 5              # 15 L-H8; lower values only
+page_size = 30
+max_issue_pages = 5
+max_event_pages = 10
 
 # --- Monitor (03 §11 "port only"; 14 L104: the host is 127.0.0.1, fixed in code) ---------------
 

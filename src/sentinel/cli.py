@@ -17,9 +17,11 @@ Safety properties of this module:
 * This module never reads the process environment (13 §2 L34); settings come from `config.py`.
 
 Exit codes (class `Exit`): 0 success; 2 usage error; 3 refused (kill flag, STOP file, missing
-key, configuration, bad input); 4 the run ended in a non-FIXED outcome; 5 internal error;
-6 a needed component is not built yet; 7 `trace show` found a malformed line. `trace verify`
-and `replay` return their own module's code (P2-17, P2-18).
+key, configuration, bad input); 4 the run ended in a non-FIXED outcome, or the report is a
+duplicate; 5 internal error; 6 a needed component is not built yet; 7 `trace show` found a
+malformed line; 10 `ingest` queued the item, but its repository or the concurrency limit is busy,
+so it has not started (P3-03, 15 L-G3); 11 the queue is full (L-G4). `trace verify` and `replay`
+return their own module's code (P2-17, P2-18).
 """
 
 from __future__ import annotations
@@ -59,7 +61,7 @@ from sentinel.domain.run import Outcome, StateConflict
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.domain.seams import SEAM_PATHS
 from sentinel.hostgit import HostGit, HostGitError
-from sentinel.intake.text import IngestRefused, channel_for
+from sentinel.intake.text import IngestRefused
 
 __all__ = ["Exit", "app", "main"]
 
@@ -74,6 +76,10 @@ class Exit(IntEnum):
     TRACE_DEFECT = 7
     #: `trace verify`: no value in the trace checks out under this audit key (L185).
     OTHER_KEY = 8
+    #: `ingest`: QUEUED, not started: the repository or the limit is busy (P3-03 `EXIT_BUSY`).
+    BUSY = 10
+    #: `ingest`: a queue cap refused the item (P3-03).
+    QUEUE_FULL = 11
 
 
 # --- Seams --------------------------------------------------------------------------------------
@@ -97,6 +103,21 @@ _CLI_SEAMS: dict[str, str] = {
     "verify_trace": "sentinel.audit.verify:verify_trace",
     # (path, settings) -> int: P2-18, returns the exit code.
     "replay_trace": "sentinel.audit.replay:replay_trace",
+    # P3-INT: (data, name, *, repo_id, settings) -> WorkItem, for the inbox watcher (H5).
+    "ingest_bytes": "sentinel.wiring:ingest_bytes",
+    # P3-INT: (settings, *, create_run, start_run, state_store, ...) -> RunManager (P3-03).
+    "make_run_manager": "sentinel.wiring:make_run_manager",
+    # P3-INT: (run_id, detail) -> bool, closes an unstarted run of this process CANCELLED.
+    "cancel_unstarted": "sentinel.orchestrator.entry:cancel_unstarted",
+    # P3-INT: (run_id, outcome, reason, detail, *, rule_ids, notes) -> bool, the manager's
+    # stops of an unstarted run of this process through the orchestrator (P3-14r M5(b)).
+    "end_unstarted": "sentinel.orchestrator.entry:end_unstarted_run",
+    # P3-INT: () -> KillSwitch, the armed kill switch (for the queued-item hand-off).
+    "kill_switch": "sentinel.killswitch:current",
+    # P3-INT: (manager, kill_switch) -> Thread, the kill switch's queued-item hand-off.
+    "start_kill_handoff": "sentinel.wiring:start_kill_handoff",
+    # P3-INTr H1: (settings) -> uvicorn.Server, the event page `serve --inbox` runs in a thread.
+    "build_monitor_server": "sentinel.monitor.server:build_server",
 }
 
 _LABELS = {
@@ -114,6 +135,14 @@ _LABELS = {
     "read_lifetime_total": "the lifetime spend record (P2-04)",
     "verify_trace": "trace verify (P2-17)",
     "replay_trace": "replay (P2-18)",
+    "ingest_text": "the intake (P3-01)",
+    "ingest_bytes": "the inbox intake (P3-01)",
+    "make_run_manager": "the run manager (P3-03)",
+    "cancel_unstarted": "the unstarted-run close (P3-INT)",
+    "end_unstarted": "the unstarted-run end with stop documents (P3-INT)",
+    "kill_switch": "the kill switch (P2-16)",
+    "start_kill_handoff": "the kill switch's queued-item hand-off (P3-INT)",
+    "build_monitor_server": "the monitor server (P2-15)",
 }
 
 #: Test hook: seam name -> object. Production code never fills it.
@@ -548,7 +577,9 @@ def _kill_refusal(settings: Settings, state: Any) -> str | None:
 @app.command()
 @guarded
 def ingest(
-    file: Path = typer.Argument(..., help="A text or Markdown report."),
+    file: Path = typer.Argument(
+        ..., help="A report: .txt, .md, .eml, .html, .pdf, .vtt, .srt or .json."
+    ),
     repo: str = typer.Option(..., "--repo", help="Repository ID from sentinel.toml."),
     revision: str | None = typer.Option(None, "--revision", help="Not carried yet; refused."),
     profile: str = typer.Option("default", "--profile", help="default or judge."),
@@ -575,32 +606,116 @@ def ingest(
             "--revision is not carried by create_run yet (14 L140 has no revision parameter); "
             "omit it to use the registered default branch",
         )
-    try:
-        channel = channel_for(file)
-    except IngestRefused as exc:
-        raise _fail(Exit.REFUSED, str(exc)) from None
-
     create_run = _resolve("create_run")
     start_run = _resolve("start_run")
     arm = _resolve("arm")
     ingest_text = _resolve("ingest_text")
+    make_manager = _resolve("make_run_manager")
     state = _resolve("open_state_store")(settings)
 
     refusal = _kill_refusal(settings, state)
     if refusal is not None:
         raise _fail(Exit.REFUSED, f"refused: {refusal}")
+    # P3-INT: the `IngestText` seam is the P3-01 intake (every adapter; the extension decides).
+    # An unsupported format becomes an item that triage ends NO_ACTION before any model call
+    # (L-G13). An input rejected unread (link, special file, oversize) is refused here: no run.
+    from sentinel.domain.workitem import Channel
+    from sentinel.intake.receive import channel_for_name
+    from sentinel.killswitch.stop_request import KillEngaged
+
+    found = channel_for_name(file.name)
+    channel = found[0] if found is not None else Channel.UNSUPPORTED
     try:
         work_item = ingest_text(file, channel, repo_id=repo, settings=settings)
-    except IngestRefused as exc:
+    except (IngestRefused, KillEngaged) as exc:
         raise _fail(Exit.REFUSED, f"refused: {exc}") from None
+    rejected = _rejection(work_item, settings)
+    if rejected is not None:
+        raise _fail(Exit.REFUSED, f"refused: {rejected}")
 
-    # L140: create the run (run.created is seq 1), print its ID, arm the kill path, then run.
-    handle = create_run(work_item, profile)
-    _say(f"run: {handle.run_id}")
+    # The kill switch is armed before admission (P3-03): the manager admits nothing while its
+    # flag is engaged, and the run registers with it. Then the single admission path (L-G3):
+    # submit (create_run writes run.created as seq 1), print the run ID, run in the foreground.
     arm()
-    outcome = start_run(handle)
+    manager = make_manager(settings, create_run=create_run, start_run=start_run,
+                           state_store=state, **_unstarted_hooks())
+    result = manager.submit(work_item, profile)
+    if result.run_id is not None:
+        _say(f"run: {result.run_id}")
+    if result.status.value != "queued":
+        _say(_SUBMIT_TEXT.get(result.status.value, f"not queued ({result.status.value})"))
+        raise typer.Exit(int(result.exit_code))
+    started, outcome = manager.run_item_now(result.item_id)
+    if not started and manager.kill_engaged():
+        # P3-INTr M1: a kill landed between `submit` and the start. Let the kill path finish
+        # (bounded), then cancel the queued items as the kill switch's hand-off does, so the
+        # run gets its CANCELLED records through `on_cancelled` and never starts (KS-I5, KS-I6).
+        _cancel_after_kill(manager)
+        _say(f"refused: the kill switch is engaged; run {result.run_id} CANCELLED (ST-12)")
+        raise typer.Exit(int(Exit.REFUSED))
+    if not started:
+        _say("queued: the repository or the concurrency limit is busy, or admission is paused; "
+             "the run starts when its turn comes")
+        raise typer.Exit(int(Exit.BUSY))
     _say(f"outcome: {getattr(outcome, 'value', outcome)}")
     raise typer.Exit(int(Exit.OK if outcome is Outcome.FIXED else Exit.OUTCOME))
+
+
+#: How long `ingest` waits for the kill path before it cancels its queued run (04 §7 bounds each
+#: step; this only lets the kill's own records come first).
+_KILL_WAIT_S = 10.0
+
+
+def _cancel_after_kill(manager: Any) -> None:
+    """The kill switch's queued-item step, inline (`wiring.start_kill_handoff`): wait for the
+    kill path, bounded, then CANCEL every QUEUED item and hand the run IDs to `on_cancelled`."""
+    switch = _try_resolve("kill_switch")
+    with contextlib.suppress(Exception):
+        if switch is not None:
+            switch().wait_done(_KILL_WAIT_S)
+    ids = manager.cancel_queued()
+    on_cancelled = manager.deps.on_cancelled
+    if ids and on_cancelled is not None:
+        on_cancelled(ids)
+
+
+def _unstarted_hooks() -> dict[str, Any]:
+    """The orchestrator's two ends of an unstarted run of this process, for the run manager:
+    CANCELLED after a kill (`on_cancelled`) and the manager's own stops, the ST-02 duplicate,
+    with the stop documents and gated drafts (P3-14r M5(b))."""
+    return {"cancel_unstarted": _try_resolve("cancel_unstarted"),
+            "end_unstarted": _try_resolve("end_unstarted")}
+
+
+#: What `ingest` prints when `submit` did not queue the item (P3-03 exit codes).
+_SUBMIT_TEXT = {
+    "duplicate": "duplicate: an identical report was already received (NO_ACTION, ST-02)",
+    "duplicate_counted": "duplicate: an identical report was already received (counted only)",
+    "duplicate_file": "duplicate: this file was already taken",
+    "refused_kill": "refused: the kill switch is engaged",
+    "refused_full": "refused: the queue is full; try again later",
+    "error": "internal error: the run could not be created (details withheld)",
+}
+
+#: Rejection codes of the P3-01 receive step, as `ingest` prints them.
+_REJECTION_TEXT = {
+    "rejected_symlink": "the input is a symbolic link",
+    "rejected_hard_link": "the input has more than one hard link",
+    "rejected_not_regular": "the input is not a regular file",
+    "rejected_unreadable": "the input cannot be opened",
+}
+
+
+def _rejection(work_item: Any, settings: Settings) -> str | None:
+    """Why the P3-01 receive step rejected this input unread, or None (`raw_path` is
+    `rejected:<code>` then). Only code-written text."""
+    raw = str(getattr(work_item, "raw_path", "") or "")
+    if not raw.startswith("rejected:"):
+        return None
+    code = raw.partition(":")[2]
+    if code == "rejected_oversize":
+        return f"the input is larger than the {settings.intake.max_raw_bytes}-byte cap"
+    return _REJECTION_TEXT.get(code, "the input was rejected unread")
 
 
 # --- serve --------------------------------------------------------------------------------------
@@ -608,12 +723,127 @@ def ingest(
 
 @app.command()
 @guarded
-def serve() -> None:
-    """Start the local event page (127.0.0.1 only)."""
+def serve(
+    inbox: Path | None = typer.Option(
+        None, "--inbox", help="Also watch this folder for reports (one inbox per repository)."
+    ),
+    repo: str | None = typer.Option(
+        None, "--repo", help="With --inbox: the repository ID the inbox is bound to."
+    ),
+    profile: str = typer.Option("default", "--profile", help="With --inbox: default or judge."),
+) -> None:
+    """Start the local event page (127.0.0.1 only); with --inbox, also the inbox watcher and
+    the run manager, which run each report in this process."""
     settings = _settings()
-    monitor_serve = _resolve("serve")
-    _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
-    monitor_serve(settings)
+    if inbox is None:
+        if repo is not None:
+            raise _fail(Exit.USAGE, "--repo binds an inbox; give --inbox too")
+        monitor_serve = _resolve("serve")
+        _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
+        monitor_serve(settings)
+        return
+    build_server = _resolve("build_monitor_server")
+    dispatcher = _start_inbox(settings, inbox, repo, profile)
+    code: int | None = None
+    try:
+        try:
+            server = build_server(settings)
+        except Exception as exc:  # the monitor's own refusal (no token, wrong host): exit 3
+            if type(exc).__name__ == "MonitorConfigError":
+                raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None
+            raise
+        _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
+        code = run_under_kill_switch(server, _resolve("kill_switch")())
+    finally:
+        dispatcher.stop()
+    if code is not None:
+        raise typer.Exit(code)
+
+
+#: Exit codes after a signal kill: "kill path, then exit" (04 §7), 128 + the signal number.
+_SIGNAL_EXIT = {"sigint": 128 + 2, "sigterm": 128 + 15}
+
+
+def run_under_kill_switch(server: Any, switch: Any) -> int | None:
+    """The event page of `serve --inbox`, with SENTINEL's kill path owning SIGINT and SIGTERM
+    (P3-INTr H1; 04 §7 OS-signal channel; KS-I1). uvicorn runs in its own thread, where it
+    installs no signal handler, so the kill switch's handlers (installed by `arm()` in the main
+    thread) stay in place: a signal engages the kill at once, whatever the page is serving.
+    Once the kill path has run, a signal kill asks uvicorn to exit without waiting for open
+    event streams (`force_exit`), waits at most 2 s, and returns 128 + the signal number. A kill
+    from another channel (STOP file, `sentinel stop`) leaves the page up; the dispatcher admits
+    nothing; the kill path runs once per process (KS-I5), so a later SIGINT or SIGTERM then only
+    stops the page. Returns None when the server stopped on its own."""
+    import signal
+
+    def stop_page(*_args: Any) -> None:
+        server.should_exit = True
+        server.force_exit = True
+
+    thread = threading.Thread(target=server.run, name="sentinel-monitor", daemon=True)
+    thread.start()
+    while thread.is_alive():
+        outcome = switch.wait_done(0.2)
+        crashed = getattr(switch, "crash", None) is not None
+        if outcome is None and not crashed:
+            continue
+        channel = getattr(getattr(outcome, "request", None), "channel", None)
+        code = _SIGNAL_EXIT.get(getattr(channel, "value", ""))
+        if code is None and not crashed:
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(signum, stop_page)
+            while thread.is_alive():
+                thread.join(0.2)
+            return None
+        stop_page()
+        thread.join(2.0)  # bounded: a held event stream never delays the exit
+        return code if code is not None else int(Exit.INTERNAL)
+    return None
+
+
+def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str) -> Any:
+    """`serve --inbox` (P3-03; 15 L-G3, L-G28): arm the kill switch, then one watcher and one
+    dispatcher for this data directory (the runner lock refuses a second one), bound to the
+    operator's `--repo` (the trusted binding, L-F5), plus the kill switch's queued-item
+    hand-off. The watcher hands the bytes it read to the intake, never a path (H5)."""
+    from sentinel.domain.seams import Trigger
+    from sentinel.orchestrator.manager import AlreadyRunning, Dispatcher, Watcher
+
+    if repo is None or repo not in settings.repos:
+        raise _fail(Exit.USAGE, "--inbox needs --repo with a registered repository ID; "
+                                f"registered: {', '.join(sorted(settings.repos))}")
+    if profile not in settings.profiles:
+        raise _fail(Exit.USAGE, f"unknown profile {safe_line(profile, max_line=40)!r}; "
+                                f"profiles are: {', '.join(sorted(settings.profiles))}")
+    create_run = _resolve("create_run")
+    start_run = _resolve("start_run")
+    arm = _resolve("arm")
+    ingest_bytes = _resolve("ingest_bytes")
+    make_manager = _resolve("make_run_manager")
+    state = _resolve("open_state_store")(settings)
+    refusal = _kill_refusal(settings, state)
+    if refusal is not None:
+        raise _fail(Exit.REFUSED, f"refused: {refusal}")
+    arm()
+    manager = make_manager(settings, create_run=create_run, start_run=start_run,
+                           state_store=state, **_unstarted_hooks())
+
+    def ingest(data: bytes, name: str) -> Any:
+        return ingest_bytes(data, name, repo_id=repo, settings=settings)
+
+    watcher = Watcher(manager, inbox, ingest, profile=profile,
+                      trigger=Trigger(actor=Actor.SYSTEM, channel="inbox"),
+                      max_file_bytes=settings.intake.max_raw_bytes,
+                      max_files_per_poll=settings.manager.max_files_per_poll)
+    dispatcher = Dispatcher(manager, poll_s=settings.manager.poll_s, watcher=watcher)
+    try:
+        dispatcher.start()
+    except AlreadyRunning:
+        raise _fail(Exit.REFUSED, "refused: another inbox watcher runs on this data "
+                                  "directory") from None
+    _resolve("start_kill_handoff")(manager, _resolve("kill_switch")())
+    _say(f"inbox: watching for repository {repo} (profile {profile})")
+    return dispatcher
 
 
 # --- status -------------------------------------------------------------------------------------

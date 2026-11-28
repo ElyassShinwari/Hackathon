@@ -51,6 +51,9 @@ class _Process:
 _LOCK = threading.Lock()
 _PROCESS: _Process | None = None
 _ORCHESTRATOR: Orchestrator | None = None
+#: P3-INTr L4: the one run-time orchestrator (one PermitIssuer) that ends unstarted runs with
+#: their gated drafts, per process state and kill switch; built on the first such end.
+_CLOSER: tuple[Any, Any, Orchestrator] | None = None
 
 
 def _process() -> _Process:
@@ -92,6 +95,7 @@ def config_from_settings(settings: Any) -> OrchestratorConfig:
         stop_file=settings.stop_file,
         report_dir=settings.data_dir / "reports",
         forge_is_local=settings.forge.kind == "local",
+        triage_user_turn_max_chars=settings.triage.user_turn_max_chars,
     )
 
 
@@ -140,6 +144,90 @@ def start_run(handle: RunHandle) -> Outcome:
     return orchestrator.start_run(handle)
 
 
+def cancel_unstarted(run_id: str, detail: str) -> bool:
+    """P3-INT (the run manager's `on_cancelled`, P3-03 M5): close a run that this process
+    created and never started, CANCELLED (ST-12), through the orchestrator's own unstarted-run
+    path under its terminal lock (L29, L58). False when this process did not create the run or
+    it has started (`start_run` takes it out of the creator first), so the caller never writes
+    over a run another writer owns."""
+    with _LOCK:
+        creator = _ORCHESTRATOR
+    if creator is None or run_id not in creator._memory:
+        return False
+    try:
+        run = creator._table.run(run_id)
+        provenance = creator._table.slot(run_id).provenance
+    except KeyError:
+        return False
+    handle = RunHandle(run_id=run_id, work_item_id=run.work_item_id, profile=run.profile,
+                       provenance=provenance, created_at=run.created_at)
+    creator.end_unstarted(handle, Outcome.CANCELLED, detail)
+    return True
+
+
+def end_unstarted_run(
+    run_id: str,
+    outcome: Outcome,
+    reason: Any,
+    detail: str,
+    *,
+    rule_ids: tuple[str, ...] = (),
+    notes: tuple[str, ...] = (),
+) -> bool:
+    """P3-INT (P3-14r M5(b); 09 §8; L-G17; L228): the run manager's stop of a run this process
+    created and never started (the ST-02 duplicate) goes through the orchestrator's own end
+    path, so it gets the stop documents of every other end: the maintainer summary, and the
+    reply draft through the ToolGate with a single-use permit and its ledger entries. That
+    needs the production gate: with the kill switch armed, a run-time orchestrator is wired as
+    `start_run` wires it and takes the run over (it never starts it); without one, the creator
+    ends the run and the draft is not written, with the reason recorded (no permit registry;
+    never a draft without a permit). False when this process did not create the run or it has
+    started; the caller then writes its own records."""
+    from sentinel.killswitch import KillSwitchUnavailable, current
+
+    with _LOCK:
+        creator, proc = _ORCHESTRATOR, _PROCESS
+    if creator is None or proc is None or run_id not in creator._memory:
+        return False
+    try:
+        run = creator._table.run(run_id)
+        provenance = creator._table.slot(run_id).provenance
+    except KeyError:
+        return False
+    handle = RunHandle(run_id=run_id, work_item_id=run.work_item_id, profile=run.profile,
+                       provenance=provenance, created_at=run.created_at)
+    closer = creator
+    try:
+        kill_switch = current()
+    except KillSwitchUnavailable:
+        kill_switch = None
+    if kill_switch is not None:
+        try:
+            closer = _closer(proc, kill_switch)
+            closer.adopt(creator, run_id)
+        except Exception:
+            closer = creator  # the documents still come; the draft records why it is absent
+    closer.end_unstarted(handle, outcome, detail, reason=reason, rule_ids=rule_ids, notes=notes)
+    return True
+
+
+def _closer(proc: _Process, kill_switch: Any) -> Orchestrator:
+    """The run-time orchestrator that ends unstarted runs (P3-INTr L4): built once per process
+    state and kill switch, wired as `start_run` wires a run (L120: its own PermitIssuer, whose
+    permits stay single-use and bound to each draft); it never starts a run."""
+    global _CLOSER
+    with _LOCK:
+        cached = _CLOSER
+    if cached is not None and cached[0] is proc and cached[1] is kill_switch:
+        return cached[2]
+    wired = build_orchestrator(
+        proc.settings, events=proc.events, index=proc.index, state_store=proc.state_store,
+        table=proc.table, kill_flag=kill_switch.flag, kill_switch=kill_switch)
+    with _LOCK:
+        _CLOSER = (proc, kill_switch, wired)
+    return wired
+
+
 def _creator(proc: _Process) -> Orchestrator:
     """An orchestrator that can only create runs and close unstarted ones: its gate, sandbox
     and forge slots hold refusing placeholders, so it can never run an action."""
@@ -173,10 +261,9 @@ def build_orchestrator(
 ) -> Orchestrator:
     """Production wiring (13 §4 P2-06a "Wiring"; P2-04, P2-05a, P2-06b, P2-06c, P2-09 notes).
 
-    One PermitIssuer per process: its registry goes to the sandbox, the forge and the write
+    One PermitIssuer per run-time orchestrator (one per started run, one shared for unstarted-run ends; P3-INTr L4): its registry goes to the sandbox, the forge and the write
     tools (L120). The write policy is shared by the gate's engine and V5 (P2-06c). The ledger
     is the one the gate's budget step reserves on (P2-04 note)."""
-    from sentinel.forge import make_local_forge
     from sentinel.hostgit import HostGit
     from sentinel.llm import SpendLedger, build_model_client
     from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
@@ -196,8 +283,11 @@ def build_orchestrator(
     redactor = Redactor.from_settings(settings)
     ledger = SpendLedger.from_settings(settings, state_store=state_store, sink=events)
     sandbox = DockerSandbox(settings, permits=issuer.registry, kill_flag=kill_flag)
-    forge = make_local_forge(settings, permits=issuer.registry, events=events,
-                             kill_flag=kill_flag)
+    # P3-INT: the configured forge; the GitHub forge only with forge.kind = "github", its
+    # repository and a token, else this raises and the run ends ERROR (never another forge).
+    from sentinel.wiring import make_forge
+
+    forge = make_forge(settings, permits=issuer.registry, events=events, kill_flag=kill_flag)
     git = HostGit(settings.hostgit_state_dir, timeout_s=settings.hostgit.timeout_s)
     repo_tools, workspace = _repo_tools(settings, engine, sandbox, issuer, git)
     tools = {

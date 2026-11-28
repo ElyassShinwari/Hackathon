@@ -13,6 +13,12 @@ trace.closed, then the saved Run) through the same EventSink and index. It is id
 whose saved record is already ENDED is left alone, so a recovery that itself crashed can be
 repeated.
 
+P3-INT (P3-14r M5(b)): with an `unstarted` delegate (`entry.end_unstarted_run`), a QUEUED run
+that this process created and never started, the ST-02 duplicate, ends through
+`Orchestrator.end_unstarted` with its own reason instead, so it gets the stop documents of every
+other end (maintainer summary, the reply draft through the ToolGate with a permit). A run of a
+dead process (INTERRUPTED, an orphan) keeps the records below: no run table holds its facts.
+
 It is also the manager's one path into the EventSink for its decisions (L-G8; P3-LC, M9): the
 typed `manager.*` run events, the system-scope `manager.*` events that belong to no run (13 §2
 L68), and a POL-19 wait as a real `policy.decision` QUEUE on the code action ADMIT (L27, L62).
@@ -20,6 +26,7 @@ L68), and a POL-19 wait as a real `policy.decision` QUEUE on the code action ADM
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -51,11 +58,18 @@ ALLOWED = frozenset({Outcome.NO_ACTION, Outcome.INTERRUPTED, Outcome.ERROR})
 POL19 = "POL-19"
 
 
+#: P3-INT (P3-14r M5(b)): ends a run this process created and never started through the
+#: orchestrator's own end path (stop documents, gated drafts); False when it cannot.
+Unstarted = Callable[..., bool]
+
+
 class TerminalWriter:
-    def __init__(self, *, events: Any, index: Any, report_dir: Path) -> None:
+    def __init__(self, *, events: Any, index: Any, report_dir: Path,
+                 unstarted: Unstarted | None = None) -> None:
         self._events = events
         self._index = index
         self._report_dir = Path(report_dir)
+        self._unstarted = unstarted
 
     def end(
         self,
@@ -75,6 +89,18 @@ class TerminalWriter:
             return False
         if run.state is RunState.ENDED:
             return True
+        if run.state is RunState.QUEUED and self._unstarted is not None:
+            # A run this process created and never started (the ST-02 duplicate) ends through
+            # the orchestrator's end path: the same stop documents and gated drafts as every
+            # other end (P3-14r M5(b)). Anything else keeps the records below.
+            try:
+                if self._unstarted(run_id, outcome, reason, detail, rule_ids=tuple(rule_ids),
+                                   notes=tuple(notes)):
+                    return True
+            except Exception:
+                ended = self._index.read_run(run_id)
+                if ended is not None and ended.state is RunState.ENDED:
+                    return True
         from_state = run.state
         ok = self._write(run_id, from_state, EventType.STATE_TRANSITION,
                          f"{from_state.value} -> ENDED: {outcome.value}",

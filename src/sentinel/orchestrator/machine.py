@@ -284,6 +284,8 @@ class OrchestratorConfig:
     #: The longest `start_run` waits for a kill path that has claimed or may still claim the
     #: run; each step of the kill path is bounded (L29, L210), so this is a backstop.
     kill_wait_total_seconds: float = KILL_WAIT_TOTAL_SECONDS
+    #: `triage.user_turn_max_chars` (P3-05 proposal; P3-INT).
+    triage_user_turn_max_chars: int = triage_input.TRIAGE_USER_TURN_MAX_CHARS
 
 
 # --- Internal results ----------------------------------------------------------------------------
@@ -464,11 +466,24 @@ class Orchestrator:
             raise ValueError(f"run {run_id} was not created in this process")
         self._memory[run_id] = memory
 
-    def end_unstarted(self, handle: RunHandle, outcome: Outcome, detail: str) -> Outcome:
+    def end_unstarted(
+        self,
+        handle: RunHandle,
+        outcome: Outcome,
+        detail: str,
+        *,
+        reason: ReasonCode | None = None,
+        rule_ids: tuple[str, ...] = (),
+        notes: tuple[str, ...] = (),
+    ) -> Outcome:
         """Close a created run that cannot start (no kill switch, wiring failure), so it never
-        stays open; the outcome is ERROR with the reason in the report."""
-        reason = ReasonCode.ST_12 if outcome is Outcome.CANCELLED else ReasonCode.ST_13
-        return self._terminate(handle.run_id, _End(outcome, reason, (), detail), registered=False)
+        stays open; the outcome is ERROR with the reason in the report. P3-INT (P3-14r M5(b)):
+        the run manager's stops of an unstarted run (the ST-02 duplicate) pass their own reason,
+        rule IDs and notes, so they get the same stop documents as every other end."""
+        if reason is None:
+            reason = ReasonCode.ST_12 if outcome is Outcome.CANCELLED else ReasonCode.ST_13
+        end = _End(outcome, reason, tuple(rule_ids), detail, tuple(notes))
+        return self._terminate(handle.run_id, end, registered=False)
 
     # === create_run (14 L140, L168; L88) ====================================================
 
@@ -731,7 +746,8 @@ class Orchestrator:
         entry = self._config.repos[run.repo_id]
         system = triage_input.system_prompt(run.repo_id, entry)
         turn = triage_input.user_turn(item, self._table.flags(run_id),
-                                      self._table.run_nonce(run_id))
+                                      self._table.run_nonce(run_id),
+                                      cap=self._config.triage_user_turn_max_chars)
         out_format = triage_input.output_format(run.repo_id)
 
         async def call_model(messages: list[dict[str, Any]]) -> Any:
@@ -1454,6 +1470,7 @@ class Orchestrator:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-12",),
                                  f"PROPOSING refused: {exc}")) from None
         self._d14_check(run_id)
+        self._d14_guard(run_id)  # P3-INT: the L-E10 transition-guard call, all three of D14
         self._transition(run_id, RunState.PROPOSING,
                          "V1-V6 passed for the diff hash (V6 review_passed)")
         state = RunState.PROPOSING
@@ -1942,6 +1959,29 @@ class Orchestrator:
         if run.security_deny_count >= POL24_THRESHOLD:
             raise _RunEnded(_End(Outcome.ESCALATED, ReasonCode.ST_09, ("POL-24",),
                                  f"D14 (b): {run.security_deny_count} counted security DENYs"))
+
+    def _d14_guard(self, run_id: str) -> None:
+        """The VERIFYING -> PROPOSING transition guard (15 L-E10; P3-INT): the one D14 function
+        (P3-12 `policy.d14_gate`) on the run table's facts, the same call gate step 5 makes on
+        every PROPOSING action: the claim P3-05 recorded at TRIAGING, the run's flags, the
+        counted DENYs and the taint flag. An ESCALATE ends the run ESCALATED at its rule; a fact
+        that cannot be evaluated (no recorded claim, an unknown segment) ends it ERROR (fail
+        closed). Nothing else blocks (D14; INC-003, INC-004)."""
+        from sentinel.policy import d14_gate
+
+        try:
+            outcomes = d14_gate.d14_outcomes(d14_gate.d14_facts_from_hooks(self._table, run_id))
+        except Exception as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-14",),
+                                 f"D14 guard: the facts cannot be read ({_name(exc)})")) from None
+        holding = d14_gate.first_holding(outcomes)
+        if holding is None:
+            return
+        if holding.outcome is Decision.ESCALATE:
+            raise _RunEnded(_End(Outcome.ESCALATED, ReasonCode.ST_09, (holding.rule_id,),
+                                 holding.detail))
+        raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (holding.rule_id,),
+                             f"D14 guard: {holding.detail}"))
 
     def _plan_updated(
         self, run_id: str, state: RunState, role: Role, attempt: int, turn: int,

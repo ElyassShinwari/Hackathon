@@ -59,7 +59,7 @@ from sentinel.domain.common import (
     POL24_THRESHOLD,
     STOP_FILE,
 )
-from sentinel.domain.grammars import PROFILE_RE, REPO_ID_RE, matches
+from sentinel.domain.grammars import GITHUB_LOGIN_RE, PROFILE_RE, REPO_ID_RE, matches
 from sentinel.domain.registry import RepoEntry, default_source
 
 __all__ = [
@@ -330,6 +330,9 @@ class ToolSettings(_Section):
     git_history_timeout_s: Seconds = 10.0
     write_new_test_timeout_s: Seconds = 5.0
     edit_source_timeout_s: Seconds = 5.0
+    #: The gate's cap on model-facing tool-result text (14 L208 item 7: 24000; the gate refuses
+    #: less than 1000).
+    result_max_chars: int = Field(default=24_000, ge=1000, le=200_000)
 
     @model_validator(mode="after")
     def _write_caps(self) -> Self:
@@ -344,10 +347,90 @@ class HostGitSettings(_Section):
 
 
 class ForgeSettings(_Section):
-    #: Phase 2 has the local forge only; the GitHub forge comes with P3-04 (03 §9, §11).
-    kind: Literal["local"] = "local"
+    #: The local forge unless this says "github" (P3-04; 03 §9, §11). The GitHub forge is used
+    #: only with `[github]` complete AND a `GITHUB_TOKEN` in `.env` (P3-INT; 00 §7 H3); the
+    #: token is checked when a run is wired, so `doctor` still reports it missing.
+    kind: Literal["local", "github"] = "local"
     #: Local push (L-I22: 60 s).
     push_timeout_s: Seconds = 60.0
+
+
+#: `owner/repo` as `GithubApi` accepts it (P3-04a).
+_OWNER_REPO_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
+
+
+def _string_tuple(value: Any) -> Any:
+    # TOML gives a list; the strict section accepts only a tuple of strings.
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(value)
+    return value
+
+
+def _logins(value: tuple[str, ...]) -> tuple[str, ...]:
+    for login in value:
+        if not matches(GITHUB_LOGIN_RE, login):
+            raise ValueError("a configured login is not a valid GitHub login")
+    return value
+
+
+Logins = Annotated[
+    tuple[str, ...], BeforeValidator(_string_tuple), AfterValidator(_logins), Field(max_length=50)
+]
+
+
+class GithubIntakeSettings(_Section):
+    """GitHub issue intake, POL-26 (P3-04b; 15 L-H5..L-H8, L-H20). The caps are L-H8's starting
+    values and may only be lowered (13 §2 L24). An empty maintainer list means no intake."""
+
+    label: str = Field(default="sentinel", min_length=1, max_length=50, pattern=r"[a-z0-9:_-]+")
+    maintainers: Logins = ()
+    #: Both must hold (L-H6): the login is listed here AND its association is OWNER, MEMBER
+    #: or COLLABORATOR.
+    authors: Logins = ()
+    #: Seconds between polls (proposal); never faster than 30 s.
+    poll_s: Annotated[float, Field(ge=30, le=3600, allow_inf_nan=False)] = 60.0
+    per_sender_per_hour: int = Field(default=3, ge=1, le=3)
+    per_sender_per_day: int = Field(default=10, ge=1, le=10)
+    queue_depth: int = Field(default=5, ge=1, le=5)
+    page_size: int = Field(default=30, ge=1, le=100)
+    max_issue_pages: int = Field(default=5, ge=1, le=20)
+    max_event_pages: int = Field(default=10, ge=1, le=50)
+
+
+class GithubSettings(_Section):
+    """The one GitHub repository (00 §7 H3): the registered `repo_id` it serves and its
+    allowlisted `owner/repo`. Both are required when `forge.kind = "github"`."""
+
+    repo_id: str | None = Field(default=None, min_length=1, max_length=64)
+    owner_repo: str | None = Field(default=None, pattern=_OWNER_REPO_PATTERN)
+    #: Per API request (P3-04a default 20 s; the API refuses more than 120 s).
+    api_timeout_s: Annotated[float, Field(gt=0, le=120, allow_inf_nan=False)] = 20.0
+    #: POL-12 PR rate limit per repository (15 L-H8; P3-04r M7): at most 5 per hour.
+    max_prs_per_hour: int = Field(default=5, ge=1, le=5)
+    intake: GithubIntakeSettings = GithubIntakeSettings()
+
+
+class ManagerSettings(_Section):
+    """The run manager and the inbox watcher (P3-03; 15 L-G3..L-G5, L-G22). The daily cap the
+    manager checks before admission is `Settings.host_day_usd`, the host-wide UTC-day cap
+    (P3-03 M7, L181): never a separate figure."""
+
+    #: In-process concurrency is 1 until an Opus review confirms side-by-side runs (L-G5).
+    max_concurrency: int = Field(default=1, ge=1, le=1)
+    max_queue: int = Field(default=50, ge=1, le=1000)
+    max_queue_per_sender: int = Field(default=10, ge=1, le=1000)
+    max_queue_per_channel: int = Field(default=25, ge=1, le=1000)
+    #: One dispatcher pass: an inbox poll, then admission (proposal).
+    poll_s: Annotated[float, Field(ge=0.05, le=60, allow_inf_nan=False)] = 0.5
+    #: Seconds between dead-owner sweeps inside admission (startup always sweeps).
+    recover_interval_s: Annotated[float, Field(gt=0, le=600, allow_inf_nan=False)] = 5.0
+    #: Inbox files read per pass (proposal). The size cap is `intake.max_raw_bytes`.
+    max_files_per_poll: int = Field(default=100, ge=1, le=1000)
+
+
+class TriageSettings(_Section):
+    #: The triage user turn's cap in characters (P3-05 proposal: 60000; lower values only).
+    user_turn_max_chars: int = Field(default=60_000, ge=4_000, le=60_000)
 
 
 class StorageSettings(_Section):
@@ -371,6 +454,8 @@ class IntakeSettings(_Section):
     max_text_chars: int = Field(default=200_000, ge=1000, le=10_000_000)
     max_segments: int = Field(default=400, ge=1, le=10_000)
     max_segment_chars: int = Field(default=500, ge=50, le=100_000)
+    #: Records written per idempotency key before only a counter moves (15 L-G4: 3).
+    max_duplicate_records: int = Field(default=3, ge=0, le=10)
 
 
 class MonitorSettings(_Section):
@@ -412,6 +497,9 @@ class _ConfigFile(_Section):
     trace: TraceSettings = TraceSettings()
     intake: IntakeSettings = IntakeSettings()
     monitor: MonitorSettings = MonitorSettings()
+    github: GithubSettings = GithubSettings()
+    manager: ManagerSettings = ManagerSettings()
+    triage: TriageSettings = TriageSettings()
 
 
 def _frozen_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -467,6 +555,9 @@ class Settings(BaseModel):
     trace: TraceSettings
     intake: IntakeSettings
     monitor: MonitorSettings
+    github: GithubSettings
+    manager: ManagerSettings
+    triage: TriageSettings
 
     @field_serializer("repos", "profiles", mode="wrap")
     def _plain_mapping(self, value: Mapping[str, Any], handler: Any) -> Any:
@@ -775,6 +866,13 @@ def load_settings(
         raise ConfigError(
             f"{config_path}: the worktree root must be outside the data directory (14 L126)"
         )
+    github = parsed.github
+    if github.repo_id is not None and github.repo_id not in repos:
+        raise ConfigError(f"{config_path}: github.repo_id: not a registered repository")
+    if parsed.forge.kind == "github" and (github.repo_id is None or github.owner_repo is None):
+        raise ConfigError(
+            f"{config_path}: forge.kind = \"github\" needs github.repo_id and github.owner_repo"
+        )
     for repo_id, entry in repos.items():
         source = _join(root, entry.source)
         for reserved in (data_dir / "mirrors", data_dir / "forge"):
@@ -812,6 +910,9 @@ def load_settings(
         trace=parsed.trace,
         intake=parsed.intake,
         monitor=parsed.monitor,
+        github=parsed.github,
+        manager=parsed.manager,
+        triage=parsed.triage,
     )
 
 
@@ -869,4 +970,7 @@ def load_stop_settings(
         trace=defaults.trace,
         intake=defaults.intake,
         monitor=defaults.monitor,
+        github=defaults.github,
+        manager=defaults.manager,
+        triage=defaults.triage,
     )

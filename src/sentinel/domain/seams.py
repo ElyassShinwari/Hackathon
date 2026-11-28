@@ -120,8 +120,10 @@ class KillSwitchArm(Protocol):
 
 
 class IngestText(Protocol):
-    """P2-10 `intake/text.py`: the Phase 2 text and Markdown adapter (14 L80). `repo_id` (the
-    trusted binding, 15 L-G28) and `settings` (raw store, caps) are keyword-only additions."""
+    """The intake of one file (14 L80): since P3-INT the P3-01 intake (`intake.api.ingest_path`
+    through `wiring.ingest_text`), every adapter, the extension deciding; `channel` must agree
+    with the extension. `repo_id` (the trusted binding, 15 L-G28) and `settings` (raw store,
+    caps) are keyword-only additions."""
 
     def __call__(
         self, path: Path, channel: Channel, *, repo_id: RepoId, settings: Settings
@@ -161,7 +163,7 @@ SEAM_PATHS: Final[dict[str, str]] = {
     "start_run": "sentinel.orchestrator.entry:start_run",
     "stop_request": "sentinel.killswitch.stop_request:stop_request",
     "arm": "sentinel.killswitch:arm",
-    "ingest_text": "sentinel.intake.text:ingest_text",
+    "ingest_text": "sentinel.wiring:ingest_text",
     "serve": "sentinel.monitor:serve",
     "create_app": "sentinel.monitor:create_app",
     "make_event_sink": "sentinel.wiring:make_event_sink",

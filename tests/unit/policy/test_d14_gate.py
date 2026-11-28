@@ -273,11 +273,12 @@ def _contract(monkeypatch):
     contract_read_at_tree_in_reproducing(monkeypatch)
 
 
-def test_full_run_the_first_proposing_action_rechecks_d14_a(tmp_path, _contract):
+def test_full_run_the_transition_guard_rechecks_d14_a(tmp_path, _contract):
     """P3-05's TRIAGING records the claim (`s1`, unflagged: triage routes FIX). A flag raised
-    later on that claim segment makes D14 (a) hold at the first PROPOSING action: the commit is
-    refused at gate step 5 with ESCALATE POL-14, nothing is committed, pushed or opened. The
-    re-check reads exactly the record triage wrote, on the real run table (no patched reader)."""
+    later on that claim segment makes D14 (a) hold at the VERIFYING -> PROPOSING guard (L-E10,
+    the call P3-INT adds): the run ends ESCALATED POL-14 before PROPOSING, so nothing is
+    committed, pushed or opened. The guard reads exactly the record triage wrote, on the real
+    run table (no patched reader)."""
     from orch_harness import Script, fix_turns, make_harness, reproduce_turns
 
     h = make_harness(tmp_path)
@@ -295,7 +296,35 @@ def test_full_run_the_first_proposing_action_rechecks_d14_a(tmp_path, _contract)
     assert data["reason"] == "ST-09" and data["rule_ids"] == ["POL-14"]
     started = [e["data"]["action"] for e in h.of_type(run_id, "tool.started")]
     assert "commit" not in started and "push_branch" not in started
-    # It was the binding re-check at gate step 5 of the first PROPOSING action (L-E10).
+    transitions = [(e["data"]["from_state"], e["data"]["to_state"])
+                   for e in h.of_type(run_id, "state.transition")]  # fmt: skip
+    assert ("VERIFYING", "PROPOSING") not in transitions
+    assert transitions[-1] == ("VERIFYING", "ENDED")
+    assert not [e for e in h.of_type(run_id, "policy.decision")
+                if e["data"]["action"] == "commit"]  # fmt: skip
+
+
+def test_full_run_the_first_proposing_action_rechecks_d14_a(tmp_path, _contract):
+    """The binding re-check stays gate step 5 on every PROPOSING action (L-E10): a flag raised on
+    the claim after the transition guard passed makes the first PROPOSING action, the commit,
+    ESCALATE POL-14 at step 5; nothing is committed, pushed or opened."""
+    from orch_harness import Script, fix_turns, make_harness, reproduce_turns
+
+    h = make_harness(tmp_path)
+    transition = h.orch._transition
+
+    def flag_on_entering_proposing(run_id, to_state, guard):
+        if to_state is RunState.PROPOSING:  # after the guard: a later flag on the claim
+            h.table.add_flags(run_id, [seg_flag("F9", h.table.claim_segments(run_id)[0])])
+        return transition(run_id, to_state, guard)
+
+    h.orch._transition = flag_on_entering_proposing  # type: ignore[method-assign]
+    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
+    assert outcome is Outcome.ESCALATED
+    data = h.outcome_event(run_id)
+    assert data["reason"] == "ST-09" and data["rule_ids"] == ["POL-14"]
+    started = [e["data"]["action"] for e in h.of_type(run_id, "tool.started")]
+    assert "commit" not in started and "push_branch" not in started
     (commit,) = [e["data"] for e in h.of_type(run_id, "policy.decision")
                  if e["data"]["action"] == "commit"]  # fmt: skip
     assert commit["state"] == "PROPOSING" and commit["decision"] == "ESCALATE"
