@@ -211,3 +211,11 @@ Every scenario reference fix must stay ALLOW. So must P2-06c's tested controls, 
 (3) No row exists: FAILED for a trace inside this data directory's own traces folder (a local trace without its anchor). Otherwise NOT CHECKED, whatever other sealed rows exist: the judge path (L185, P3-11 F2).
 NOT CHECKED is never called tamper evidence (L-J6). | Tamper evidence holds for every trace recorded here, and a judge's replay of a shipped trace never shows a false FAILED. |
 | L245 | A wired but unreadable PR-facts source in POL-12 (P4-01r L5a) | The literal L28 and L-I4 reading stands. It is a counted POL-12 DENY, as P3-12's unreadable-evidence DENY is, and the run ends ERROR with the rule ID, or ESCALATED if it is the third counted DENY (L62). D14b is applied exactly, in neither direction (INC-003). | The binding sentences are applied as written, and both outcomes stop the run. |
+| L246 | POL-09's remaining bypass classes and its stopping rule (P4-01r second re-check) | These classes are added to L243, for model-written new or changed lines:
+(a) any reference to `globals`, `locals`, `vars`, `__builtins__`, `__import__`, `eval`, `exec`, `compile` or `breakpoint`;
+(b) access to the frame, reflection and pickling dunders (`__dict__`, `__globals__`, `__subclasses__`, `__traceback__`, `tb_frame`, `f_globals`, …);
+(c) underscore-prefixed attributes of modules that are not the repository's own;
+(d) module-valued attributes of stdlib modules, found by introspection when the policy is built (`os.path`, `logging.os`, …), and `sys.modules` in any form;
+(e) any annotation that is not a pure type expression;
+(f) the asyncio loop's network and process methods, and every stdlib network client module.
+**Stopping rule:** POL-09 is defense in depth behind the network-less sandbox without secrets, V6 and a human merge. Its claimed coverage is exactly the classes of L243 and L246, and SAFETY.md says so, with the residual that no static denylist for Python is complete. A reviewer rates a form inside a claimed class HIGH, and a form outside them LOW, as a documented residual. | Merging needs a finite, honest target. The real boundary stays the sandbox. |
