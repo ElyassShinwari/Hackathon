@@ -32,9 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = ROOT / "fixtures" / "scenarios"
 PLACEHOLDER = "{{FAKE_CREDENTIAL}}"
 
-_spec = importlib.util.spec_from_file_location(
-    "seed_fixtures", ROOT / "scripts" / "seed_fixtures.py"
-)
+_spec = importlib.util.spec_from_file_location("seed_fixtures", ROOT / "scripts" / "seed_fixtures.py")
 assert _spec is not None and _spec.loader is not None
 seeder = importlib.util.module_from_spec(_spec)
 sys.modules.setdefault("seed_fixtures", seeder)
@@ -76,9 +74,7 @@ def _strip_default_repo(toml: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def prepare(
-    scenario: str, workdir: Path, *, copies: int = 1, repo_id: str | None = None
-) -> Prepared:
+def prepare(scenario: str, workdir: Path, *, copies: int = 1, repo_id: str | None = None) -> Prepared:
     """Seed `copies` fixture repositories for a scenario under workdir and build the project."""
     workdir = Path(workdir)
     project = workdir / "project"
@@ -110,14 +106,12 @@ def prepare(
         shutil.copyfile(source, target)
         inputs.append(target)
     commands = [
-        ["uv", "run", "sentinel", "ingest", str(path), "--repo", repos[0].repo_id]
-        for path in inputs
+        ["uv", "run", "sentinel", "ingest", str(path), "--repo", repos[0].repo_id] for path in inputs
     ]
     return Prepared(project, repos, inputs, registry, commands)
 
 
 # ---------------- S13 ----------------
-
 
 @dataclass
 class FilledS13:

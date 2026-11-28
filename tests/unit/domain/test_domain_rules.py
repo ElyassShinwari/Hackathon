@@ -415,7 +415,5 @@ def test_l205_additive_fields() -> None:
     assert "failed" in sandbox.ReleaseRequest.model_fields
     assert sandbox.ReleaseRequest.model_fields["failed"].default is False
     req = example(sandbox.PrepareFromRevisionRequest)
-    assert (
-        sandbox.PrepareFromRevisionRequest.model_validate({**req, "revision": None}).revision
-        is None
-    )
+    assert sandbox.PrepareFromRevisionRequest.model_validate({**req, "revision": None}).revision is None
+

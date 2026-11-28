@@ -53,13 +53,8 @@ CHILD = textwrap.dedent(
 
 def _spawn(mode: str, root: Path, key: str) -> subprocess.Popen[str]:
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(PATHS)}
-    return subprocess.Popen(
-        [sys.executable, "-c", CHILD, mode, str(root), key],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
+    return subprocess.Popen([sys.executable, "-c", CHILD, mode, str(root), key],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
 
 
 def test_two_processes_one_data_dir_one_winner(tmp_path: Path) -> None:
@@ -89,9 +84,8 @@ def test_crash_mid_run_then_recovery_reports_interrupted(tmp_path: Path) -> None
     child.send_signal(signal.SIGKILL)
     child.wait(30)
     # a restart (a new manager on the same data directory) recovers before accepting work
-    restarted = build_manager(
-        tmp_path, kit.writer, kit.engine, kit.state, kit.stop_file, kit.reports, max_queue=100
-    )
+    restarted = build_manager(tmp_path, kit.writer, kit.engine, kit.state, kit.stop_file,
+                              kit.reports, max_queue=100)
     report = restarted.startup()
     assert report.interrupted == [info["run"]]
     run = kit.writer.index.read_run(info["run"])

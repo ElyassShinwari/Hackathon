@@ -29,24 +29,14 @@ from sentinel.orchestrator.manager import EXIT_BUSY, SubmitStatus
 
 
 def _kill(kit: Kit) -> None:
-    kit.state.engage_kill(
-        KillSwitchRecord(
-            scope=KillScope.GLOBAL,
-            engaged=True,
-            reason="test",
-            actor="operator",
-            channel=KillChannel.CLI,
-            engaged_at=utc_now(),
-        )
-    )
+    kit.state.engage_kill(KillSwitchRecord(
+        scope=KillScope.GLOBAL, engaged=True, reason="test", actor="operator",
+        channel=KillChannel.CLI, engaged_at=utc_now()))
 
 
 def _budget_stop(kit: Kit) -> None:
-    kit.state.engage_budget_stop(
-        BudgetStop(
-            engaged=True, cause=next(iter(BudgetStopCause)), detail="test", engaged_at=utc_now()
-        )
-    )
+    kit.state.engage_budget_stop(BudgetStop(
+        engaged=True, cause=next(iter(BudgetStopCause)), detail="test", engaged_at=utc_now()))
 
 
 def _drain(kit: Kit) -> None:
@@ -79,16 +69,8 @@ def test_s16_second_is_duplicate_while_first_is_running(tmp_path: Path) -> None:
     assert kit.manager.admit_next() is None
 
 
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        Outcome.FIXED,
-        Outcome.ERROR,
-        Outcome.CANCELLED,
-        Outcome.INTERRUPTED,
-        Outcome.BUDGET_EXHAUSTED,
-    ],
-)
+@pytest.mark.parametrize("outcome", [Outcome.FIXED, Outcome.ERROR, Outcome.CANCELLED,
+                                     Outcome.INTERRUPTED, Outcome.BUDGET_EXHAUSTED])
 def test_s16_second_is_duplicate_after_any_first_outcome(tmp_path: Path, outcome: Outcome) -> None:
     kit = make_kit(tmp_path)
     kit.engine.outcome = outcome
@@ -135,12 +117,8 @@ def test_dedupe_race_two_managers_one_data_dir(tmp_path: Path) -> None:
 def test_duplicate_record_cap_follows_config(tmp_path: Path) -> None:
     kit = make_kit(tmp_path, max_duplicate_records=1)
     statuses = [kit.manager.submit(make_item("x"), "judge").status for _ in range(4)]
-    assert statuses == [
-        SubmitStatus.QUEUED,
-        SubmitStatus.DUPLICATE,
-        SubmitStatus.DUPLICATE_COUNTED,
-        SubmitStatus.DUPLICATE_COUNTED,
-    ]
+    assert statuses == [SubmitStatus.QUEUED, SubmitStatus.DUPLICATE,
+                        SubmitStatus.DUPLICATE_COUNTED, SubmitStatus.DUPLICATE_COUNTED]
 
 
 def test_failed_create_run_releases_the_key(tmp_path: Path) -> None:
@@ -188,12 +166,8 @@ def test_one_repo_never_overlaps_and_waiters_get_pol19(tmp_path: Path) -> None:
     assert kit.engine.max_total <= 3
     waited = 0
     for run_id in kit.engine.created:
-        pol = [
-            e
-            for e in kit.events(run_id)
-            if e["type"] == "policy.decision"
-            and [r["rule_id"] for r in e["data"]["rules"]] == ["POL-19"]
-        ]
+        pol = [e for e in kit.events(run_id) if e["type"] == "policy.decision"
+               and [r["rule_id"] for r in e["data"]["rules"]] == ["POL-19"]]
         assert len(pol) <= 1  # once per wait episode
         waited += len(pol)
         for e in pol:  # a real policy.decision since P3-LC (M9): QUEUE on ADMIT, the blocker
@@ -250,9 +224,7 @@ def test_lock_released_on_complete_error_and_raise(tmp_path: Path) -> None:
     run = kit.writer.index.read_run(r.run_id)
     assert run.outcome is Outcome.ERROR and run.reason is ReasonCode.ST_13
     kit.engine.raises = None
-    assert (
-        kit.manager.submit(make_item("after", repo="locked"), "judge").status is SubmitStatus.QUEUED
-    )
+    assert kit.manager.submit(make_item("after", repo="locked"), "judge").status is SubmitStatus.QUEUED
     assert kit.manager.run_item_now(kit.manager.store.items("QUEUED")[0].item_id)[0]
 
 
@@ -266,10 +238,8 @@ def test_recovery_of_a_dead_owner_interrupts_and_frees(tmp_path: Path, monkeypat
     assert adm is not None and adm.item.item_id == a.item_id
     # the owner (this process) "dies": pretend its PID is gone
     live = store_mod.pid_alive
-    monkeypatch.setattr(
-        "sentinel.orchestrator.manager.core.pid_alive",
-        lambda pid, start: False if pid == kit.manager.store.pid else live(pid, start),
-    )
+    monkeypatch.setattr("sentinel.orchestrator.manager.core.pid_alive",
+                        lambda pid, start: False if pid == kit.manager.store.pid else live(pid, start))
     survivor = kit.new_manager()
     monkeypatch.setattr(survivor.store, "pid", 999_999_999)  # the survivor is another process
     report = survivor.startup()
@@ -301,10 +271,8 @@ def test_two_recoverers_race_one_wins(tmp_path: Path, monkeypatch) -> None:
     r = kit.manager.submit(make_item("running"), "judge")
     adm = kit.manager.admit_next()
     assert adm is not None
-    monkeypatch.setattr(
-        "sentinel.orchestrator.manager.core.pid_alive",
-        lambda pid, start: pid != kit.manager.store.pid,
-    )
+    monkeypatch.setattr("sentinel.orchestrator.manager.core.pid_alive",
+                        lambda pid, start: pid != kit.manager.store.pid)
     managers = [kit.new_manager() for _ in range(4)]
     for i, m in enumerate(managers):
         monkeypatch.setattr(m.store, "pid", 900_000_000 + i)
@@ -318,15 +286,13 @@ def test_pending_item_of_a_dead_creator_releases_its_key(tmp_path: Path, monkeyp
     kit = make_kit(tmp_path)
     item = make_item("half submitted")
     with kit.manager.store.tx() as conn:  # a submit that died between its two steps
-        conn.execute(
-            "INSERT INTO keys (idem_key, first_item) VALUES (?,?)", (item.idempotency_key, item.id)
-        )
+        conn.execute("INSERT INTO keys (idem_key, first_item) VALUES (?,?)",
+                     (item.idempotency_key, item.id))
         conn.execute(
             "INSERT INTO items (item_id, repo_id, channel, idem_key, state, profile, "
             "trigger_actor, trigger_chan, work_item, creator_pid, creator_start, created_at, "
             "updated_at) VALUES (?,?,?,?,'PENDING','judge','operator','cli','{}',?,?,'x','x')",
-            (item.id, "roombook", "eml", item.idempotency_key, 999_999_999, "nope"),
-        )
+            (item.id, "roombook", "eml", item.idempotency_key, 999_999_999, "nope"))
     report = kit.manager.recover_dead()
     assert report.abandoned_pending == [item.id]
     assert kit.manager.submit(make_item("half submitted"), "judge").status is SubmitStatus.QUEUED
@@ -468,9 +434,7 @@ def test_queue_caps(tmp_path: Path) -> None:
     full = kit.manager.submit(make_item("c", sender="s"), "judge")
     assert full.status is SubmitStatus.REFUSED_FULL and full.exit_code == 11
     assert kit.manager.submit(make_item("d", sender="t"), "judge").status is SubmitStatus.QUEUED
-    assert (
-        kit.manager.submit(make_item("e", sender="u"), "judge").status is SubmitStatus.REFUSED_FULL
-    )
+    assert kit.manager.submit(make_item("e", sender="u"), "judge").status is SubmitStatus.REFUSED_FULL
     # a duplicate is still answered when the queue is full (it adds no queue entry)
     assert kit.manager.submit(make_item("a", sender="s"), "judge").status is SubmitStatus.DUPLICATE
 
@@ -482,15 +446,9 @@ def test_queued_run_cancelled_by_kill_thread_is_indexed_not_started(tmp_path: Pa
     from sentinel.orchestrator.manager import TerminalWriter  # noqa: F401
 
     run = kit.writer.index.read_run(r.run_id)
-    ended = type(run).model_validate(
-        {
-            **run.model_dump(),
-            "state": RunState.ENDED,
-            "outcome": Outcome.CANCELLED,
-            "reason": ReasonCode.ST_12,
-            "ended_at": utc_now(),
-        }
-    )
+    ended = type(run).model_validate({**run.model_dump(), "state": RunState.ENDED,
+                                      "outcome": Outcome.CANCELLED, "reason": ReasonCode.ST_12,
+                                      "ended_at": utc_now()})
     kit.writer.index.save_run(ended)
     assert kit.manager.admit_next() is None
     assert kit.manager.state_of(r.item_id) == "CANCELLED"

@@ -33,14 +33,8 @@ def test_seams_resolve_to_the_entry_functions():
 @pytest.fixture
 def process(tmp_path, monkeypatch):
     h = make_harness(tmp_path)
-    proc = entry._Process(
-        settings=h.settings,
-        events=h.writer,
-        index=h.writer.index,
-        state_store=h.store,
-        table=RunTable(),
-        pending={},
-    )
+    proc = entry._Process(settings=h.settings, events=h.writer, index=h.writer.index,
+                          state_store=h.store, table=RunTable(), pending={})
     monkeypatch.setattr(entry, "_PROCESS", proc)
     monkeypatch.setattr(entry, "_ORCHESTRATOR", None)
     return h, proc
@@ -54,7 +48,8 @@ def test_create_run_through_the_seam_writes_seq_1(process):
     assert proc.table.state(handle.run_id) is RunState.QUEUED
 
 
-def test_start_run_without_an_armed_kill_switch_ends_error_and_closes_the_run(process, monkeypatch):
+def test_start_run_without_an_armed_kill_switch_ends_error_and_closes_the_run(process,
+                                                                             monkeypatch):
     h, proc = process
     import sentinel.killswitch.thread as thread
 
@@ -105,15 +100,9 @@ def test_production_wiring_builds_every_collaborator_without_docker(process):
     from sentinel.tools.gate import ToolGate
 
     flag = KillFlag()
-    orch = entry.build_orchestrator(
-        h.settings,
-        events=h.writer,
-        index=h.writer.index,
-        state_store=h.store,
-        table=proc.table,
-        kill_flag=flag,
-        kill_switch=None,
-    )
+    orch = entry.build_orchestrator(h.settings, events=h.writer, index=h.writer.index,
+                                    state_store=h.store, table=proc.table, kill_flag=flag,
+                                    kill_switch=None)
     assert isinstance(orch._gate, ToolGate)
     assert set(orch._gate._tools) == set(ToolName)
     assert isinstance(orch._sandbox, DockerSandbox)

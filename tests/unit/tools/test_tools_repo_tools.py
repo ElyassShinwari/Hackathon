@@ -374,11 +374,7 @@ def test_r2_09_search_never_cuts_through_a_stand_in(env) -> None:
 
 
 def test_n01_search_shows_public_material_unchanged(env) -> None:
-    cert = [
-        "-----BEGIN CERTIFICATE-----",
-        *(_rand(64) for _ in range(8)),
-        "-----END CERTIFICATE-----",
-    ]
+    cert = ["-----BEGIN CERTIFICATE-----", *(_rand(64) for _ in range(8)), "-----END CERTIFICATE-----"]
     (env.worktree / "ca.txt").write_text("\n".join(cert) + "\n")
     _, _, search = tools()
     result = run(search, env, RepoSearchInput(query=cert[3][:10], path="ca.txt"))

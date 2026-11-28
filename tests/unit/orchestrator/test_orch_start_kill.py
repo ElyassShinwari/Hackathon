@@ -105,9 +105,8 @@ def test_start_refuses_while_the_kill_flag_or_record_is_engaged(tmp_path):
 
 def test_start_refuses_while_the_budget_stop_is_engaged(tmp_path):
     h = make_harness(tmp_path)
-    h.store.engage_budget_stop(
-        BudgetStop(engaged=True, cause=BudgetStopCause.LIFETIME_CAP, engaged_at=utc_now())
-    )
+    h.store.engage_budget_stop(BudgetStop(engaged=True, cause=BudgetStopCause.LIFETIME_CAP,
+                                          engaged_at=utc_now()))
     run_id, outcome = h.run(reproduce_turns(Script()))
     assert outcome is Outcome.BUDGET_EXHAUSTED
     _no_model_call(h, run_id)
@@ -128,24 +127,11 @@ def test_a_hidden_only_item_gets_the_triage_call_and_an_empty_claim_needs_info(t
     (15 L-F24); a bug answer with an empty claim ends NEEDS_INFO ST-03 (R8)."""
     h = make_harness(tmp_path)
     text = "hidden only"
-    item = h.work_item(
-        text,
-        segments=[
-            Segment(
-                id="h1",
-                kind=SegmentKind.HIDDEN,
-                location="body",
-                range=CharRange(start=0, end=len(text)),
-                text=text,
-            )
-        ],
-    )
-    answer = triage_answer(
-        claim_segments=[],
-        recommendation="needs_info",
-        stop_reason_id="ST-03",
-        missing_information=["steps"],
-    )
+    item = h.work_item(text, segments=[Segment(
+        id="h1", kind=SegmentKind.HIDDEN, location="body",
+        range=CharRange(start=0, end=len(text)), text=text)])
+    answer = triage_answer(claim_segments=[], recommendation="needs_info",
+                           stop_reason_id="ST-03", missing_information=["steps"])
     run_id, outcome = h.run(Script(), work_item=item, triage=[triage_turn(answer)])
     assert outcome is Outcome.NEEDS_INFO
     assert h.outcome_event(run_id)["reason"] == "ST-03"
@@ -203,11 +189,8 @@ def test_k01_kill_during_an_in_flight_model_call_ends_cancelled(tmp_path):
     assert outcomes[0]["actor"] == "system"
     assert h.types(run_id)[-1] == "trace.closed"
     # Nothing started after the kill: the repo_read of the script never ran.
-    assert [
-        e["data"]["action"]
-        for e in h.of_type(run_id, "tool.started")
-        if e["data"]["action"] == "repo_read"
-    ] == []
+    assert [e["data"]["action"] for e in h.of_type(run_id, "tool.started")
+            if e["data"]["action"] == "repo_read"] == []
     run = h.writer.index.read_run(run_id)
     assert run.state is RunState.ENDED and run.outcome is Outcome.CANCELLED
 

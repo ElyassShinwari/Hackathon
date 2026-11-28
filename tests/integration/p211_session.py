@@ -65,7 +65,6 @@ def s01_run(tmp_path_factory: pytest.TempPathFactory, docker_session) -> S01Run:
     finally:
         sweep_instance(env)
         mp.undo()
-    _CACHE["run"] = S01Run(
-        env=env, run_id=run_id, outcome=outcome, model=model, containers_after=left
-    )
+    _CACHE["run"] = S01Run(env=env, run_id=run_id, outcome=outcome, model=model,
+                           containers_after=left)
     return _CACHE["run"]

@@ -268,11 +268,7 @@ def test_r2_09_no_hunk_shows_key_text_and_key_hunks_taint(tmp_path: Path, layout
 
 
 def test_r2_09_public_material_in_history_is_shown_unchanged_and_sets_no_fact(tmp_path) -> None:
-    cert = [
-        "-----BEGIN CERTIFICATE-----",
-        *(_rand(64) for _ in range(12)),
-        "-----END CERTIFICATE-----",
-    ]
+    cert = ["-----BEGIN CERTIFICATE-----", *(_rand(64) for _ in range(12)), "-----END CERTIFICATE-----"]
     changed = list(cert)
     changed[6] = _rand(64)
     made = make_env(

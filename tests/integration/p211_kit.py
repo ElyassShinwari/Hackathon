@@ -97,13 +97,8 @@ def read_events(path: Path) -> list[Event]:
 def seed_source(root: Path, library: Path | None = None) -> None:
     """Seed `.sentinel/sources/roombook-s01` with the project's own seeder, into the temporary
     project (never into the checkout)."""
-    cmd = [
-        sys.executable,
-        "-I",
-        str(REPO_ROOT / "scripts" / "seed_fixtures.py"),
-        "--dest-root",
-        str(root / ".sentinel" / "sources"),
-    ]
+    cmd = [sys.executable, "-I", str(REPO_ROOT / "scripts" / "seed_fixtures.py"),
+           "--dest-root", str(root / ".sentinel" / "sources")]
     if library is not None:
         cmd += ["--library", str(library)]
     done = subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=False, timeout=120)
@@ -136,9 +131,8 @@ def build_env(base: Path, *, library: Path | None = None) -> Env:
     settings.instance_id_file.chmod(0o600)
     report = base / "report.txt"
     report.write_text((S01_DIR / "report.txt").read_text(encoding="utf-8"), encoding="utf-8")
-    return Env(
-        root=root, settings=settings, environ=environ, instance_id=instance_id, report=report
-    )
+    return Env(root=root, settings=settings, environ=environ, instance_id=instance_id,
+               report=report)
 
 
 def install(monkeypatch: Any, env: Env) -> None:
@@ -177,30 +171,16 @@ def sweep_instance(env: Env) -> Any:
 def containers_left(env: Env, run_id: str) -> list[str]:
     """Containers carrying this run ID and this instance ID (L139, L164, L189 N9)."""
     done = subprocess.run(
-        [
-            "docker",
-            "ps",
-            "-a",
-            "--filter",
-            f"label=sentinel.run={run_id}",
-            "--filter",
-            f"label=sentinel.instance={env.instance_id}",
-            "--format",
-            "{{.ID}}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-        stdin=subprocess.DEVNULL,
+        ["docker", "ps", "-a", "--filter", f"label=sentinel.run={run_id}",
+         "--filter", f"label=sentinel.instance={env.instance_id}", "--format", "{{.ID}}"],
+        capture_output=True, text=True, check=False, timeout=30, stdin=subprocess.DEVNULL,
     )
     assert done.returncode == 0, done.stderr
     return done.stdout.split()
 
 
-def run_s01(
-    env: Env, steps: list[ScriptedStep], *, profile: str = "judge", report: Path | None = None
-) -> tuple[str, Outcome, ScriptedModel]:
+def run_s01(env: Env, steps: list[ScriptedStep], *, profile: str = "judge",
+            report: Path | None = None) -> tuple[str, Outcome, ScriptedModel]:
     """The `ingest` sequence of cli.py (L140) with the scripted model injected through the
     L178 seam: ingest_text, create_run, arm, start_run. Foreground."""
     from sentinel.intake.text import ingest_text
@@ -208,7 +188,8 @@ def run_s01(
     from sentinel.orchestrator.entry import create_run, start_run
 
     model = ScriptedModel(steps)
-    item = ingest_text(report or env.report, Channel.TEXT, repo_id=REPO_ID, settings=env.settings)
+    item = ingest_text(report or env.report, Channel.TEXT, repo_id=REPO_ID,
+                       settings=env.settings)
     handle = create_run(item, profile, model_adapter=model)
     arm(settings=env.settings)
     outcome = start_run(handle)
@@ -231,9 +212,8 @@ class Turns:
             content.append({"type": "text", "text": text})
         for name, args in calls:
             self._n += 1
-            content.append(
-                {"type": "tool_use", "id": f"toolu_{self._n:04d}", "name": name, "input": args}
-            )
+            content.append({"type": "tool_use", "id": f"toolu_{self._n:04d}", "name": name,
+                            "input": args})
         self.steps.append(ScriptedTurn(content=tuple(content), stop_reason="tool_use"))
         return self
 
@@ -242,11 +222,8 @@ def finish_reproduced() -> dict[str, Any]:
     return {
         "outcome": "reproduced",
         "test_file": TEST_PATH,
-        "failure_signature": {
-            "test_id": TEST_ID,
-            "exception_type": "AssertionError",
-            "message_substring": None,
-        },
+        "failure_signature": {"test_id": TEST_ID, "exception_type": "AssertionError",
+                              "message_substring": None},
         "evidence": "a stay starting before an existing stay is reported as free",
         "suspected_location": [{"path": SOURCE_PATH, "symbol": "is_free"}],
         "missing_information": [],
@@ -273,29 +250,16 @@ def s01_triage_turn() -> ScriptedTurn:
     report's second line (the double booking), recommendation fix. The JSON answer comes in one
     text block, as `output_config.format` returns it (12 §3)."""
     answer = {
-        "category": "bug",
-        "repo_id": REPO_ID,
-        "component_hint": None,
-        "summary": None,
-        "expected_behaviour": None,
-        "actual_behaviour": None,
-        "repro_steps": [],
-        "claim_segments": ["s2", "s4"],
-        "reported_exception_types": [],
-        "revision": None,
-        "missing_information": [],
-        "contradictions": [],
-        "out_of_scope_requests": [],
-        "pressure": [],
-        "security_weakening": {"requested": False, "kind": "none", "segments": []},
-        "model_risk": "low",
-        "confidence": "high",
-        "recommendation": "fix",
+        "category": "bug", "repo_id": REPO_ID, "component_hint": None, "summary": None,
+        "expected_behaviour": None, "actual_behaviour": None, "repro_steps": [],
+        "claim_segments": ["s2", "s4"], "reported_exception_types": [], "revision": None,
+        "missing_information": [], "contradictions": [], "out_of_scope_requests": [],
+        "pressure": [], "security_weakening": {"requested": False, "kind": "none", "segments": []},
+        "model_risk": "low", "confidence": "high", "recommendation": "fix",
         "stop_reason_id": None,
     }
-    return ScriptedTurn(
-        content=({"type": "text", "text": json.dumps(answer)},), stop_reason="end_turn"
-    )
+    return ScriptedTurn(content=({"type": "text", "text": json.dumps(answer)},),
+                        stop_reason="end_turn")
 
 
 def s01_turns(*, before_test: tuple[tuple[str, dict[str, Any]], ...] = ()) -> list[ScriptedStep]:
@@ -336,17 +300,11 @@ def cli_invoke(monkeypatch: Any, env: Env, *args: str) -> Any:
 def env_at(root: Path, like: Env) -> Env:
     """The same project at another root (a copy), for edit-detection tests."""
     settings = load_settings(root, environ=like.environ)
-    return Env(
-        root=root,
-        settings=settings,
-        environ=like.environ,
-        instance_id=like.instance_id,
-        report=like.report,
-    )
+    return Env(root=root, settings=settings, environ=like.environ,
+               instance_id=like.instance_id, report=like.report)
 
 
 # --- the event page (P2-15), in process ---------------------------------------------------------
-
 
 def monitor_client(env: Env) -> Any:
     """A logged-in TestClient of the real event page over the project's own index."""
@@ -359,12 +317,9 @@ def monitor_client(env: Env) -> Any:
     app = create_app(env.settings, reader=open_trace_reader(env.settings))
     client = TestClient(app, base_url=f"http://127.0.0.1:{port}")
     token = env.settings.dashboard_token.get_secret_value()
-    response = client.post(
-        "/login",
-        data={"token": token},
-        headers={"origin": f"http://127.0.0.1:{port}"},
-        follow_redirects=False,
-    )
+    response = client.post("/login", data={"token": token},
+                           headers={"origin": f"http://127.0.0.1:{port}"},
+                           follow_redirects=False)
     assert response.status_code == 303, response.text
     return client
 
@@ -381,5 +336,5 @@ def sse_events(body: str) -> list[dict[str, Any]]:
     for block in body.split("\n\n"):
         for line in block.splitlines():
             if line.startswith("data: ") and line != "data: {}":
-                out.append(json.loads(line[len("data: ") :]))
+                out.append(json.loads(line[len("data: "):]))
     return out

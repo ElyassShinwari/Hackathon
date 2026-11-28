@@ -23,16 +23,14 @@ def test_an_unknown_tool_and_a_second_deny_in_one_turn_keep_their_own_flags(tmp_
     assert [f.location.ref for f in run.flags] == ["POL-01", "POL-03"]
     assert [e["data"]["rule_id"] for e in h.of_type(run_id, "flag.raised")] == ["POL-01", "POL-03"]
     unknown = [
-        e["data"]
-        for e in h.of_type(run_id, "policy.decision")
+        e["data"] for e in h.of_type(run_id, "policy.decision")
         if isinstance(e["data"]["action"], dict)
     ]
     assert [(d["action"]["name"], d["stage"], d["decision"], d["counted"]) for d in unknown] == [
         ("shell", "allowlist", "DENY", True)
     ]
     requested = [
-        e["data"]
-        for e in h.of_type(run_id, "tool.requested")
+        e["data"] for e in h.of_type(run_id, "tool.requested")
         if isinstance(e["data"]["action"], dict)
     ]
     assert [d["action"]["kind"] for d in requested] == ["unknown_tool"]

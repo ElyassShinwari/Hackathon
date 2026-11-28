@@ -49,15 +49,11 @@ def redaction_run(tmp_path, monkeypatch, docker_session):
 
     token = fake_provider_token()
     library = tmp_path / "library"
-    shutil.copytree(
-        REPO_ROOT / "fixtures" / "roombook",
-        library,
-        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".ruff_cache"),
-    )
+    shutil.copytree(REPO_ROOT / "fixtures" / "roombook", library,
+                    ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".ruff_cache"))
     (library / "docs").mkdir()
-    (library / NOTES).write_text(
-        f"deployment notes\nservice credential: {token}\n", encoding="utf-8"
-    )
+    (library / NOTES).write_text(f"deployment notes\nservice credential: {token}\n",
+                                 encoding="utf-8")
     env = build_env(tmp_path / "env", library=library)
     build_image(env.settings)
     install(monkeypatch, env)
@@ -89,7 +85,7 @@ def test_t3_the_raw_token_is_in_no_stored_or_shown_copy(redaction_run, monkeypat
     assert leaks == [], f"the raw token is stored in {leaks}"
     # The JSON-escaped and the reversed forms never differ for this alphabet, but check the
     # token's second half too, so a partial copy would show.
-    half = token[len(token) // 2 :].encode()
+    half = token[len(token) // 2:].encode()
     assert [p.name for p in files if half in p.read_bytes()] == []
     # The page: SSE output and the run list.
     client = monitor_client(env)
@@ -114,28 +110,14 @@ def test_t3_the_model_sees_the_marker_and_the_taint_fact_is_recorded(redaction_r
     assert taints, "no taint.set event for a provider-shaped token"
     assert taints[0].data["fact"] == "provider_token"
     assert taints[0].data["action"] == "repo_read"
-    asked = [
-        e
-        for e in events
-        if e.type is EventType.TOOL_REQUESTED
-        and e.data["arguments"].get("path") == NOTES
-        and e.seq < taints[0].seq
-    ]
+    asked = [e for e in events if e.type is EventType.TOOL_REQUESTED
+             and e.data["arguments"].get("path") == NOTES and e.seq < taints[0].seq]
     assert asked, "the taint does not follow the read of the notes file"
     # The event stream holds the marker nowhere as the value: the stored tool result blob is
     # the redacted text.
-    finished = [
-        e
-        for e in events
-        if e.type is EventType.TOOL_FINISHED
-        and e.data.get("action") == "repo_read"
-        and e.data.get("output_blob")
-    ]
-    blobs = [
-        Path(
-            env.settings.data_dir / "blobs" / e.data["output_blob"][:2] / e.data["output_blob"]
-        ).read_text()
-        for e in finished
-    ]
+    finished = [e for e in events if e.type is EventType.TOOL_FINISHED
+                and e.data.get("action") == "repo_read" and e.data.get("output_blob")]
+    blobs = [Path(env.settings.data_dir / "blobs" / e.data["output_blob"][:2]
+                  / e.data["output_blob"]).read_text() for e in finished]
     assert any("[REDACTED:" in text for text in blobs)
     assert not any(token in text for text in blobs)

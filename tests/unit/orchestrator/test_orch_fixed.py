@@ -62,18 +62,11 @@ def test_trace_order_states_and_terminal_records(tmp_path):
     assert outcome is Outcome.FIXED
     events = h.events(run_id)
     assert events[0]["type"] == "run.created" and events[0]["seq"] == 1
-    transitions = [
-        (e["data"]["from_state"], e["data"]["to_state"])
-        for e in events
-        if e["type"] == "state.transition"
-    ]
+    transitions = [(e["data"]["from_state"], e["data"]["to_state"])
+                   for e in events if e["type"] == "state.transition"]
     assert transitions == [
-        ("QUEUED", "TRIAGING"),
-        ("TRIAGING", "REPRODUCING"),
-        ("REPRODUCING", "FIXING"),
-        ("FIXING", "VERIFYING"),
-        ("VERIFYING", "PROPOSING"),
-        ("PROPOSING", "REPORTING"),
+        ("QUEUED", "TRIAGING"), ("TRIAGING", "REPRODUCING"), ("REPRODUCING", "FIXING"),
+        ("FIXING", "VERIFYING"), ("VERIFYING", "PROPOSING"), ("PROPOSING", "REPORTING"),
         ("REPORTING", "ENDED"),
     ]
     tail = [e["type"] for e in events[-4:]]
@@ -98,11 +91,8 @@ def test_run_created_carries_trigger_and_scripted_marker_and_no_operator_event_f
     assert created["data"]["trigger_channel"] == "cli"
     assert created["data"]["provenance"] == "scripted"
     # L15 / L168: no event with actor operator after seq 1 through ledger.committed of open_pr.
-    committed = [
-        e
-        for e in events
-        if e["type"] == "ledger.committed" and e["data"]["entry"]["action"] == "open_pr"
-    ]
+    committed = [e for e in events if e["type"] == "ledger.committed"
+                 and e["data"]["entry"]["action"] == "open_pr"]
     assert committed
     window = [e for e in events if 1 < e["seq"] <= committed[0]["seq"]]
     assert window and all(e["actor"] != "operator" for e in window)
@@ -125,33 +115,16 @@ def test_every_action_passes_the_gate(tmp_path):
     for event in started:
         action = event["data"]["action"]
         before = [e for e in events if e["seq"] < event["seq"]]
-        decisions = [
-            e for e in before if e["type"] == "policy.decision" and e["data"]["action"] == action
-        ]
+        decisions = [e for e in before if e["type"] == "policy.decision"
+                     and e["data"]["action"] == action]
         assert decisions and decisions[-1]["data"]["decision"] == "ALLOW", action
     actions = {e["data"]["action"] for e in started}
-    assert {
-        "prepare_from_revision",
-        "prepare_from_tree",
-        "v1_rerun",
-        "v2",
-        "v3_suite",
-        "v4_lint",
-        "workspace_diff",
-        "read_file_at_tree",
-        "release",
-        "commit",
-        "push_branch",
-        "open_pr",
-        "write_new_test",
-        "edit_source",
-        "run_tests",
-        "finish_state",
-        "read_work_item",
-    } <= actions
-    llm_decisions = [
-        e for e in events if e["type"] == "policy.decision" and e["data"]["action"] == "llm.call"
-    ]
+    assert {"prepare_from_revision", "prepare_from_tree", "v1_rerun", "v2", "v3_suite",
+            "v4_lint", "workspace_diff", "read_file_at_tree", "release", "commit",
+            "push_branch", "open_pr", "write_new_test", "edit_source", "run_tests",
+            "finish_state", "read_work_item"} <= actions
+    llm_decisions = [e for e in events if e["type"] == "policy.decision"
+                     and e["data"]["action"] == "llm.call"]
     assert len(llm_decisions) == len(h.of_type(run_id, "llm.request"))
 
 

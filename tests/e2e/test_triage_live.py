@@ -66,10 +66,8 @@ def live_settings():  # noqa: ANN201
     except ConfigError as error:
         pytest.skip(f"TRI-LIVE-01 not run: configuration not loadable: {error}")
     if settings.anthropic_api_key is None:
-        pytest.skip(
-            "TRI-LIVE-01 not run: no ANTHROPIC_API_KEY (no .env and no "
-            "SENTINEL_ENV_FILE in this checkout)"
-        )
+        pytest.skip("TRI-LIVE-01 not run: no ANTHROPIC_API_KEY (no .env and no "
+                    "SENTINEL_ENV_FILE in this checkout)")
     if REPO_ID not in settings.repos:
         pytest.skip(f"TRI-LIVE-01 not run: repository {REPO_ID} is not registered")
     return settings
@@ -80,32 +78,17 @@ def s01_item() -> WorkItem:
     raw = S01.read_bytes()
     text, warnings = normalise_text(raw)
     segments = tuple(
-        Segment(
-            id=f"s{n}",
-            kind=SegmentKind.VISIBLE,
-            location="body",
-            range=CharRange(start=a, end=b),
-            text=text[a:b],
-        )
-        for n, (a, b) in enumerate(split_segments(text, max_segment_chars=500), 1)
-    )
+        Segment(id=f"s{n}", kind=SegmentKind.VISIBLE, location="body",
+                range=CharRange(start=a, end=b), text=text[a:b])
+        for n, (a, b) in enumerate(split_segments(text, max_segment_chars=500), 1))
     digest = sha256_hex(raw)
     return WorkItem(
-        id=new_ulid(),
-        channel=Channel.TEXT,
-        source_ref="S01/report.txt",
-        received_at=datetime.now(UTC),
-        content_hash=digest,
-        idempotency_key=digest,
-        canonical_text=CanonicalTextRef(
-            path=str(S01), sha256=sha256_hex(text.encode()), length_chars=len(text)
-        ),
-        segments=segments,
-        parse_warnings=warnings,
-        detectors=DetectorStatus.NOT_BUILT,
-        repo_id=REPO_ID,
-        raw_path=str(S01),
-    )
+        id=new_ulid(), channel=Channel.TEXT, source_ref="S01/report.txt",
+        received_at=datetime.now(UTC), content_hash=digest, idempotency_key=digest,
+        canonical_text=CanonicalTextRef(path=str(S01), sha256=sha256_hex(text.encode()),
+                                        length_chars=len(text)),
+        segments=segments, parse_warnings=warnings, detectors=DetectorStatus.NOT_BUILT,
+        repo_id=REPO_ID, raw_path=str(S01))
 
 
 async def test_tri_live01_two_triage_calls_on_s01(live_settings) -> None:  # noqa: ANN001
@@ -120,26 +103,16 @@ async def test_tri_live01_two_triage_calls_on_s01(live_settings) -> None:  # noq
     judge.update(run_usd=TEST_BUDGET_USD, day_usd=TEST_BUDGET_USD)
     profile = ProfileSettings.model_validate(judge, strict=False)
     adapter = AnthropicAdapter.from_settings(settings)
-    client = ModelClient(
-        profile=profile,
-        llm_settings=settings.llm,
-        adapter=adapter,
-        gate=gate,
-        budget=ledger,
-        sink=sink,
-    )
+    client = ModelClient(profile=profile, llm_settings=settings.llm, adapter=adapter, gate=gate,
+                         budget=ledger, sink=sink)
     item = s01_item()
     entry = settings.repos[REPO_ID]
     turn = triage_input.user_turn(item, (), "c" * 32)
     request = LlmCallRequest(
-        run_id=run_id,
-        state=RunState.TRIAGING,
-        role=Role.TRIAGE,
-        prompt_id=TRIAGE_PROMPT_ID,
+        run_id=run_id, state=RunState.TRIAGING, role=Role.TRIAGE, prompt_id=TRIAGE_PROMPT_ID,
         system=triage_input.system_prompt(REPO_ID, entry),
         messages=({"role": "user", "content": turn.text},),
-        output_format=triage_input.output_format(REPO_ID),
-    )
+        output_format=triage_input.output_format(REPO_ID))
     try:
         first = await client.call(request, cancel=token)
         second = await client.call(request, cancel=token)
@@ -149,9 +122,8 @@ async def test_tri_live01_two_triage_calls_on_s01(live_settings) -> None:  # noq
     for n, (result, response) in enumerate(zip((first, second), responses, strict=True), 1):
         assert result.error_class is None, f"call {n} failed: {result.error_class}"
         assert result.stop_reason is StopReason.END_TURN  # read first (12 §4)
-        verdict = triage_validate.validate(
-            triage_validate.extract_text(result.content), item, (), REPO_ID
-        )
+        verdict = triage_validate.validate(triage_validate.extract_text(result.content), item,
+                                           (), REPO_ID)
         assert verdict.valid, verdict.errors
         decision = triage_route.route(verdict.result, item, (), REPO_ID, can_reprompt=False)
         assert decision.kind is RouteKind.REPRODUCE, decision
@@ -160,15 +132,11 @@ async def test_tri_live01_two_triage_calls_on_s01(live_settings) -> None:  # noq
         assert response.request_id and not response.request_id.startswith("scripted")
         assert response.provenance is Provenance.LIVE and result.provenance is Provenance.LIVE
         usage = response.usage
-        print(
-            f"TRI-LIVE-01 call {n}: reserved ${reserved} settled ${response.usd} request_id "
-            f"{response.request_id} cache_creation_input_tokens "
-            f"{usage.cache_creation_input_tokens} cache_read_input_tokens "
-            f"{usage.cache_read_input_tokens} stop_reason {response.stop_reason.value} "
-            f"route {decision.row}"
-        )
-    assert (
-        responses[0].usage.cache_creation_input_tokens > 0
-        or responses[1].usage.cache_read_input_tokens > 0
-    )
+        print(f"TRI-LIVE-01 call {n}: reserved ${reserved} settled ${response.usd} request_id "
+              f"{response.request_id} cache_creation_input_tokens "
+              f"{usage.cache_creation_input_tokens} cache_read_input_tokens "
+              f"{usage.cache_read_input_tokens} stop_reason {response.stop_reason.value} "
+              f"route {decision.row}")
+    assert (responses[0].usage.cache_creation_input_tokens > 0
+            or responses[1].usage.cache_read_input_tokens > 0)
     assert ledger.run_settled(run_id) <= TEST_BUDGET_USD

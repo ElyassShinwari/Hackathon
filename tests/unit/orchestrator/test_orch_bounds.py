@@ -42,11 +42,8 @@ def test_limits_come_from_the_configuration(tmp_path):
     loop = h.config.loop
     assert (loop.reproduce_turns, loop.fix_turns) == (12, 20)
     assert (loop.reproduce_attempts, loop.fix_attempts) == (2, 3)
-    assert (loop.consecutive_tool_errors, loop.finish_state_reprompts, loop.guard_rejections) == (
-        3,
-        2,
-        2,
-    )
+    assert (loop.consecutive_tool_errors, loop.finish_state_reprompts,
+            loop.guard_rejections) == (3, 2, 2)
 
 
 # (a) The 12-turn and 20-turn caps end the attempt. -------------------------------------------
@@ -97,9 +94,8 @@ def test_b_n_attempts_used_needs_info_with_combined_missing_information(tmp_path
     report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
     assert "missing information (combined): steps, version, error_output" in report
     # Attempt 2 is seeded only by the code-written previous_attempt (09 §5).
-    finished = [
-        e for e in h.of_type(run_id, "tool.finished") if e["data"]["action"] == "read_work_item"
-    ]
+    finished = [e for e in h.of_type(run_id, "tool.finished")
+                if e["data"]["action"] == "read_work_item"]
     assert finished
     seeded = h.requests()[2]["messages"][-1]["content"][0]["content"]
     assert "Previous reproduce attempt 1 ended: finished." in seeded
@@ -190,25 +186,12 @@ def test_e_two_guard_rejections_then_the_attempt_ends(tmp_path):
     script = Script()
     # The test file was never written by write_new_test: guard check (1) rejects it.
     for _ in range(2 * 3):
-        script.turn(
-            (
-                "finish_state",
-                {
-                    "outcome": "reproduced",
-                    "test_file": TEST_PATH,
-                    "failure_signature": {
-                        "test_id": f"{TEST_PATH}::test_x",
-                        "exception_type": "AssertionError",
-                        "message_substring": None,
-                    },
-                    "evidence": "e",
-                    "suspected_location": [],
-                    "missing_information": [],
-                    "escalate_reason": None,
-                    "actions_summary": [],
-                },
-            )
-        )
+        script.turn(("finish_state", {
+            "outcome": "reproduced", "test_file": TEST_PATH,
+            "failure_signature": {"test_id": f"{TEST_PATH}::test_x",
+                                  "exception_type": "AssertionError", "message_substring": None},
+            "evidence": "e", "suspected_location": [], "missing_information": [],
+            "escalate_reason": None, "actions_summary": []}))
     run_id, outcome = h.run(script)
     assert outcome is Outcome.NEEDS_INFO
     assert _llm_calls(h, run_id) == 6  # rejections 1 and 2 returned, the 3rd ends the attempt

@@ -49,13 +49,8 @@ _RUN_LINE = re.compile(r"^run: ([0-9A-Z]{26})$", re.MULTILINE)
 
 def _sentinel(*args: str, **kwargs):
     return subprocess.run(
-        ["uv", "run", "sentinel", *args],
-        cwd=REPO_ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=kwargs.get("timeout", 120),
+        ["uv", "run", "sentinel", *args], cwd=REPO_ROOT, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, check=False, timeout=kwargs.get("timeout", 120),
     )
 
 
@@ -73,22 +68,10 @@ def test_stop_against_a_live_run_cancels_it_and_leaves_no_container() -> None:
 
     reader = open_trace_reader(settings)
     process = subprocess.Popen(
-        [
-            "uv",
-            "run",
-            "sentinel",
-            "ingest",
-            str(REPORT),
-            "--repo",
-            "roombook-s01",
-            "--profile",
-            "judge",
-        ],
-        cwd=REPO_ROOT,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
+        ["uv", "run", "sentinel", "ingest", str(REPORT), "--repo", "roombook-s01",
+         "--profile", "judge"],
+        cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True,
     )
     run_id = None
     try:
@@ -129,11 +112,9 @@ def test_stop_against_a_live_run_cancels_it_and_leaves_no_container() -> None:
             process.kill()
             pytest.fail("the run process did not exit after stop")
         run_exited = time.monotonic() - started
-        print(
-            f"STOP: `sentinel stop` exit {stopped.returncode}, returned after "
-            f"{stop_returned * 1000:.0f} ms; run process exited after {run_exited * 1000:.0f} ms "
-            "(measured by this test: stop start to process exit; subprocess start-up included)"
-        )
+        print(f"STOP: `sentinel stop` exit {stopped.returncode}, returned after "
+              f"{stop_returned * 1000:.0f} ms; run process exited after {run_exited * 1000:.0f} ms "
+              "(measured by this test: stop start to process exit; subprocess start-up included)")
         print(stopped.stdout)
         assert stopped.returncode == 0, stopped.stdout + stopped.stderr
 
@@ -141,18 +122,13 @@ def test_stop_against_a_live_run_cancels_it_and_leaves_no_container() -> None:
         outcome = [e for e in events if e.type is EventType.RUN_OUTCOME]
         assert outcome and outcome[-1].data["outcome"] == "CANCELLED", outcome
         types = {e.type for e in events}
-        assert {
-            EventType.KILL_REQUESTED,
-            EventType.KILL_ACKNOWLEDGED,
-            EventType.KILL_COMPLETED,
-        } <= types
+        assert {EventType.KILL_REQUESTED, EventType.KILL_ACKNOWLEDGED,
+                EventType.KILL_COMPLETED} <= types
         acknowledged = next(e for e in events if e.type is EventType.KILL_ACKNOWLEDGED)
         completed = next(e for e in events if e.type is EventType.KILL_COMPLETED)
-        print(
-            f"kill.acknowledged latency_ms = {acknowledged.data['latency_ms']}; "
-            f"kill.completed steps = {[(s['step'], s.get('at_ms')) for s in completed.data['steps']]}"
-            f"; measured_how = {completed.data['measured_how']}"
-        )
+        print(f"kill.acknowledged latency_ms = {acknowledged.data['latency_ms']}; "
+              f"kill.completed steps = {[(s['step'], s.get('at_ms')) for s in completed.data['steps']]}"
+              f"; measured_how = {completed.data['measured_how']}")
         assert not completed.data["containers_remaining"]
         assert events[-1].type is EventType.TRACE_CLOSED
 
@@ -161,22 +137,9 @@ def test_stop_against_a_live_run_cancels_it_and_leaves_no_container() -> None:
         assert verify_trace(settings, run_id, system=False) == 0
         instance = settings.instance_id_file.read_text(encoding="ascii").strip()
         listed = subprocess.run(
-            [
-                "docker",
-                "ps",
-                "-a",
-                "--filter",
-                f"label=sentinel.run={run_id}",
-                "--filter",
-                f"label=sentinel.instance={instance}",
-                "--format",
-                "{{.ID}}",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-            stdin=subprocess.DEVNULL,
+            ["docker", "ps", "-a", "--filter", f"label=sentinel.run={run_id}",
+             "--filter", f"label=sentinel.instance={instance}", "--format", "{{.ID}}"],
+            capture_output=True, text=True, check=False, timeout=30, stdin=subprocess.DEVNULL,
         )
         assert listed.returncode == 0 and listed.stdout.split() == []
         print("Now run `uv run sentinel rearm` before the next run.")

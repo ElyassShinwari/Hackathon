@@ -305,9 +305,7 @@ def test_r2_09_head_and_tail_cut_inside_keys_show_no_key_text(env) -> None:
     whole = "\n".join(["start", begin, *body, end, "done"]) + "\n"
     kit = Kit(env)
     kit.sandbox.result = base.model_copy(
-        update={
-            "stdout": CapturedStream(head=whole, tail="", total_bytes=len(whole), truncated=False)
-        }
+        update={"stdout": CapturedStream(head=whole, tail="", total_bytes=len(whole), truncated=False)}
     )
     content = kit.run(ARGS).content
     assert not key_text(content) and content.endswith("done\n")
