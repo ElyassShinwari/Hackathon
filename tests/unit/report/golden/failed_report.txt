@@ -1,0 +1,25 @@
+# SENTINEL escalation report
+
+- Work item: 01JD0000000000000000000001
+- Run: 01JD0000000000000000000002
+- Outcome: FAILED
+- Stop reason: ST-10: Verification failed after the allowed attempts.
+- Rules: POL-12, POL-25
+
+## Approaches tried (model-written, not verified)
+
+- tried a bounds check
+- tried a cast
+
+## Flags (category and location only)
+
+- segment h1: hidden text was ignored
+
+## Suggested next step
+
+A person looks at the attempts listed above.
+
+## Trace
+
+- Trace: trace/01JD0000000000000000000002
+- Chain head: seq 42, hash dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd

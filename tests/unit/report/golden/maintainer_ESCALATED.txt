@@ -1,0 +1,38 @@
+# SENTINEL run summary
+
+- Work item: 01JD0000000000000000000001
+- Run: 01JD0000000000000000000002
+- Outcome: ESCALATED
+- Stop reason: ST-06: The fix would touch sensitive code.
+- Rules: POL-12, POL-25
+- Risk level: low
+- Attempts: reproduce 1 of 2, fix 1 of 3
+
+The run stopped and needs a person.
+
+## Evidence
+
+- V1 regression test fails on the original code: passed, exit code 1, test file hash cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, at 2026-11-27T20:00:00+00:00
+- V2 same test file passes with the fix: passed, exit code 0, tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, test file hash cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, at 2026-11-27T20:00:00+00:00
+- V3 full test suite: not run
+- V4 lint: not run
+- V5 policy check of the diff: not run
+- V6 security review: not run
+
+## Flags (category and location only)
+
+- segment h1: hidden text was ignored
+
+## Approaches tried (model-written, not verified)
+
+- tried a bounds check
+- tried a cast
+
+## Next step
+
+A person with the right access reviews the affected code.
+
+## Trace
+
+- Trace: trace/01JD0000000000000000000002
+- Chain head: seq 42, hash dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
