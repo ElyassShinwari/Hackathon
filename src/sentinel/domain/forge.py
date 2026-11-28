@@ -12,10 +12,11 @@ immediately before the effect; no forge method is exempt (13 §2 L18). The ledge
 
 from __future__ import annotations
 
+import unicodedata
 from enum import StrEnum
-from typing import Protocol, Self
+from typing import Final, Protocol, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from sentinel.domain.common import ContractModel, UtcDatetime, branch_name
 from sentinel.domain.events import TraceHead
@@ -45,6 +46,60 @@ class ForgeKind(StrEnum):
 #: The PR-record label while V6 does not exist (06 G2; 13 §2 L56). Removed at G3 (15 L-E11).
 V6_NOT_RUN_LABEL = "V6 not run (Phase 2 build)"
 
+# --- Caps of the rendered texts a forge request carries (P3-LC) ---------------------------------
+# The permit's request hash covers these fields, so the gate's step 5 checks (POL-10) and the
+# effect see the same text (L-E29, L-E35 (2)). Over a cap is refused, never truncated (L-H19).
+
+#: GitHub's pull-request title limit, in characters (15 L-H19; the P3-04a forge's limit).
+PR_TITLE_MAX_CHARS: Final = 256
+#: GitHub's pull-request body limit, in characters (15 L-H19).
+PR_BODY_MAX_CHARS: Final = 65_536
+#: The commit message: bounded, a subject line plus at most 49 more lines (T-15 template text).
+COMMIT_MESSAGE_MAX_CHARS: Final = 4_000
+COMMIT_MESSAGE_MAX_LINES: Final = 50
+
+#: Characters that end a line for `str.splitlines` but are not control characters.
+_LINE_SEPARATORS: Final = frozenset({" ", " "})
+
+
+def _is_control(ch: str) -> bool:
+    return unicodedata.category(ch) == "Cc"
+
+
+def _check_title(value: str | None) -> str | None:
+    """One line: no control character at all (NUL, CR, LF, tab, ESC ...) and no line or
+    paragraph separator; not blank."""
+    if value is None:
+        return value
+    if any(_is_control(ch) or ch in _LINE_SEPARATORS for ch in value):
+        raise ValueError("the title is one line without control characters")
+    if not value.strip():
+        raise ValueError("the title is not blank")
+    return value
+
+
+def _check_body(value: str | None) -> str | None:
+    if value is not None and "\x00" in value:
+        raise ValueError("the body has no NUL")
+    return value
+
+
+def _check_commit_message(value: str | None) -> str | None:
+    """Bounded multi-line: LF line ends only, no NUL, CR or other control character but tab,
+    at most `COMMIT_MESSAGE_MAX_LINES` lines, and a subject line that is not blank."""
+    if value is None:
+        return value
+    if any(_is_control(ch) and ch not in "\n\t" for ch in value):
+        raise ValueError("the commit message has no control character but LF and tab")
+    lines = value.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # one trailing newline ends the last line
+    if not lines or not lines[0].strip():
+        raise ValueError("the commit message starts with a subject line")
+    if len(lines) > COMMIT_MESSAGE_MAX_LINES:
+        raise ValueError(f"the commit message has at most {COMMIT_MESSAGE_MAX_LINES} lines")
+    return value
+
 
 class CommitRequest(ContractModel):
     """Commit by explicit pathspec from a temporary index; the tree must equal the evidence
@@ -57,6 +112,14 @@ class CommitRequest(ContractModel):
     base_commit: GitObjectId
     paths: tuple[str, ...] = Field(min_length=1)
     expected_tree: GitObjectId
+    #: P3-LC (P3-12 request 2): the rendered commit message, so the permit binds it and gate
+    #: step 5 can check it (POL-10). None: the forge renders its own fixed template (Phase 2).
+    message: str | None = Field(default=None, min_length=1, max_length=COMMIT_MESSAGE_MAX_CHARS)
+
+    @field_validator("message")
+    @classmethod
+    def _message_shape(cls, value: str | None) -> str | None:
+        return _check_commit_message(value)
 
 
 class CommitResult(ContractModel):
@@ -105,6 +168,21 @@ class OpenPrRequest(ContractModel):
     evidence: tuple[Evidence, ...]
     #: Published only as category and location (09 §8).
     flags: tuple[Flag, ...] = ()
+    #: P3-LC (P3-04a contract gap; P3-12 request 2): the rendered PR title and body, so the
+    #: permit binds the exact text and gate step 5 can check it (POL-10; L-E29). None: the
+    #: forge renders its own code-facts template (14 L85). Over a cap is refused (L-H19).
+    title: str | None = Field(default=None, min_length=1, max_length=PR_TITLE_MAX_CHARS)
+    body: str | None = Field(default=None, max_length=PR_BODY_MAX_CHARS)
+
+    @field_validator("title")
+    @classmethod
+    def _title_shape(cls, value: str | None) -> str | None:
+        return _check_title(value)
+
+    @field_validator("body")
+    @classmethod
+    def _body_shape(cls, value: str | None) -> str | None:
+        return _check_body(value)
 
     @model_validator(mode="after")
     def _evidence_for_this_diff(self) -> Self:

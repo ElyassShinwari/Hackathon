@@ -22,7 +22,8 @@ Modules:
 - `sandbox`: Sandbox, its typed requests and results, the three permit-exempt methods.
 - `forge`: Forge, its requests and the PR record.
 - `llm`: LlmClient and the ModelAdapter seam.
-- `triage`: TriageResult (Phase 3 consumers; 15 L-F32).
+- `triage`: TriageResult (Phase 3 consumers; 15 L-F32), the L-F8 stop-facts record
+  `TriageStopFacts` and the one `triage.summary` renderer `render_summary`.
 - `registry`: the `[repos.<repo_id>]` entry.
 - `seams`: cross-task signatures (`create_run`, `start_run`, `stop_request`, ...) and paths.
 """
@@ -69,7 +70,7 @@ from sentinel.domain.run import (
 )
 from sentinel.domain.sandbox import Sandbox, WorktreeHandle
 from sentinel.domain.tools import PrepareRefused, RunContext, Tool, ToolResult, Workspace
-from sentinel.domain.triage import TriageResult
+from sentinel.domain.triage import TriageResult, TriageStopFacts, render_summary
 from sentinel.domain.workitem import Flag, Segment, WorkItem
 
 __all__ = [
@@ -124,11 +125,13 @@ __all__ = [
     "PrepareRefused",
     "TraceReader",
     "TriageResult",
+    "TriageStopFacts",
     "V6Result",
     "WorkItem",
     "Workspace",
     "WorktreeHandle",
     "branch_name",
     "new_ulid",
+    "render_summary",
     "request_hash",
 ]
