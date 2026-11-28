@@ -234,6 +234,45 @@ class Script:
         return self
 
 
+def triage_answer(**changes: Any) -> dict[str, Any]:
+    """A valid scripted triage answer (P3-05): a bug in the bound repository, claimed by `s1`,
+    recommendation fix. `changes` override fields."""
+    answer: dict[str, Any] = {
+        "category": "bug",
+        "repo_id": REPO,
+        "component_hint": None,
+        "summary": None,
+        "expected_behaviour": None,
+        "actual_behaviour": None,
+        "repro_steps": [],
+        "claim_segments": ["s1"],
+        "reported_exception_types": [],
+        "revision": None,
+        "missing_information": [],
+        "contradictions": [],
+        "out_of_scope_requests": [],
+        "pressure": [],
+        "security_weakening": {"requested": False, "kind": "none", "segments": []},
+        "model_risk": "low",
+        "confidence": "high",
+        "recommendation": "fix",
+        "stop_reason_id": None,
+    }
+    answer.update(changes)
+    return answer
+
+
+def is_triage_request(request: Mapping[str, Any]) -> bool:
+    """The tool-less triage call sends `output_config.format` and no tools (09 §3)."""
+    return "format" in (request.get("output_config") or {}) and not request.get("tools")
+
+
+def triage_turn(answer: dict[str, Any] | None = None, *, stop: str = "end_turn") -> ScriptedTurn:
+    """The scripted triage call's response: the JSON answer in one text block (12 §3)."""
+    text = json.dumps(answer if answer is not None else triage_answer())
+    return ScriptedTurn(content=({"type": "text", "text": text},), stop_reason=stop)
+
+
 def finish_reproduced(test_id: str = TEST_ID, test_file: str = TEST_PATH,
                       exception: str = "AssertionError") -> dict[str, Any]:
     return {
@@ -632,8 +671,12 @@ class Harness:
             raw_path=str(self.tmp / "raw"))
 
     def run(self, script: Script | list[ScriptedStep], *, work_item: WorkItem | None = None,
-            profile: str = "judge") -> tuple[str, Any]:
+            profile: str = "judge", triage: list[ScriptedStep] | None = None
+            ) -> tuple[str, Any]:
+        """Run `script` after the scripted triage call (P3-05): `triage` replaces the default
+        valid answer; pass `[]` when the script plays the triage call itself."""
         steps = script.steps if isinstance(script, Script) else script
+        steps = [*(triage if triage is not None else [triage_turn()]), *steps]
         model = ScriptedModel(steps)
         self.models.append(model)
         handle = self.orch.create_run(work_item or self.work_item(), profile,
@@ -651,6 +694,10 @@ class Harness:
     def of_type(self, run_id: str, etype: str) -> list[dict[str, Any]]:
         return [e for e in self.events(run_id) if e["type"] == etype]
 
+    def loop_events(self, run_id: str, etype: str) -> list[dict[str, Any]]:
+        """Events of one type outside TRIAGING (P3-05: the triage call's own events left out)."""
+        return [e for e in self.of_type(run_id, etype) if e["state"] != "TRIAGING"]
+
     def evidence(self, run_id: str) -> list[dict[str, Any]]:
         return [e["data"]["evidence"] for e in self.of_type(run_id, "evidence.recorded")]
 
@@ -659,7 +706,13 @@ class Harness:
         return event["data"]
 
     def requests(self, index: int = -1) -> list[dict[str, Any]]:
-        return self.models[index].requests
+        """The tool-loop requests (P3-05: the tool-less triage call is left out, so positions
+        stay those of the reproducer and fixer turns)."""
+        return [r for r in self.models[index].requests if not is_triage_request(r)]
+
+    def triage_requests(self, index: int = -1) -> list[dict[str, Any]]:
+        """The triage call's requests (the first call and its re-prompts)."""
+        return [r for r in self.models[index].requests if is_triage_request(r)]
 
 
 def make_settings(tmp: Path) -> Any:

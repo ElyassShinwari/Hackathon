@@ -193,9 +193,9 @@ class FactHooks(FakeHooks):
             return None
         if self.claim is not None:
             return self.claim
-        from sentinel.policy.d14_gate import code_only_claim
-
-        return code_only_claim(self.item_value, self.item_value.flags)
+        # The claim a triage would record for the test item: its visible, unflagged segments.
+        return tuple(s.id for s in self.item_value.segments
+                     if s.kind is SegmentKind.VISIBLE and not s.flags)  # fmt: skip
 
 
 def with_claim(hooks: FactHooks) -> FactHooks:

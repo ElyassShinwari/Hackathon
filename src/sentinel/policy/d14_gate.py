@@ -40,19 +40,16 @@ from sentinel.domain.workitem import (
     FlagLocationKind,
     Segment,
     SegmentKind,
-    WorkItem,
 )
 from sentinel.policy.rules import rule_outcome
 
 __all__ = [
-    "CLAIM_CODE_ONLY",
     "CLAIM_TRIAGE",
     "D14_RULES",
     "POL24_COUNTED_RULES",
     "POL24_THRESHOLD",
     "D14Facts",
     "D14InputError",
-    "code_only_claim",
     "d14_facts_from_hooks",
     "d14_outcomes",
     "flagged_segment_ids",
@@ -64,10 +61,9 @@ __all__ = [
 
 #: The three D14 rules, in the order of 04 §4.5's table.
 D14_RULES: Final = ("POL-14", "POL-24", "POL-15")
-#: Where a claim came from: the model triage result (`TriageResult.claim_segments`, P3-05), or
-#: Phase 2's code-only triage, whose claim is every visible, unflagged segment (13 §2 L51).
+#: Where the claim comes from: the one record, the validated `TriageResult.claim_segments` that
+#: P3-05's TRIAGING stores in the run table (`RunTable.set_claim_segments`).
 CLAIM_TRIAGE: Final = "triage"
-CLAIM_CODE_ONLY: Final = "code_only_triage"
 _MAX_LISTED: Final = 8
 
 
@@ -109,18 +105,6 @@ def overlap_holds(
     return any(c in flagged for c in claim_segments)
 
 
-def code_only_claim(work_item: WorkItem, flags: Iterable[Flag]) -> tuple[str, ...]:
-    """The claim of Phase 2's code-only triage (13 §2 L51): every visible segment with no flag of
-    its own and no run flag naming it. The orchestrator's TRIAGING builds the same list; D14 (a)
-    cannot hold for it by construction."""
-    named = {f.location.ref for f in flags if f.location.kind is FlagLocationKind.SEGMENT}
-    return tuple(
-        s.id
-        for s in work_item.segments
-        if s.kind is SegmentKind.VISIBLE and not s.flags and s.id not in named
-    )
-
-
 # --- (b) policy pressure, POL-24, and (c) taint, POL-15 --------------------------------------
 
 
@@ -150,7 +134,7 @@ class D14Facts:
     flags: tuple[Flag, ...]
     #: The claim recorded at TRIAGING; None when none was recorded (POL-14 ERROR, M1).
     claim_segments: tuple[str, ...] | None
-    #: `CLAIM_TRIAGE` or `CLAIM_CODE_ONLY`.
+    #: `CLAIM_TRIAGE`: the record P3-05's TRIAGING wrote.
     claim_source: str
     security_deny_count: int
     taint: bool
@@ -248,21 +232,22 @@ def first_holding(outcomes: Sequence[RuleOutcome]) -> RuleOutcome | None:
 def d14_facts_from_hooks(hooks: Any, run_id: str) -> D14Facts:
     """The D14 facts of one run from the orchestrator's run table (the gate's `RunHooks`):
     `run(run_id)` for the taint flag, `work_item(run_id)` for the segments, `flags(run_id)` for
-    the run's flags, and `claim_segments(run_id)` for the claim recorded at TRIAGING (P3-12r
-    M1). The claim is never rebuilt here: no hook, or no recorded claim, is a missing claim,
-    which `d14_outcomes` refuses with POL-14 ERROR (fail closed). The DENY count is the larger
-    of the run record's and the run table's live counter (P3-12r L10). Raises when a fact
-    cannot be read; the caller fails closed."""
+    the run's flags, and `claim_segments(run_id)` for the claim P3-05's TRIAGING recorded, the
+    one record (`RunTable.set_claim_segments`; P3-12r M1). The claim is never rebuilt here. No
+    hook, or an empty record, is a missing claim, which `d14_outcomes` refuses with POL-14 ERROR
+    (fail closed): a run reaches PROPOSING only with a non-empty validated claim (the router
+    ends an empty one NEEDS_INFO, 15 L-F28). The DENY count is the larger of the run record's
+    and the run table's live counter (P3-12r L10). Raises when a fact cannot be read; the
+    caller fails closed."""
     run = hooks.run(run_id)
     work_item = hooks.work_item(run_id)
     flags = tuple(hooks.flags(run_id))
     if run.id != run_id or work_item.id != run.work_item_id:
         raise D14InputError("the run table returned another run's facts")
     source = getattr(hooks, "claim_segments", None)
-    recorded = source(run_id) if callable(source) else None
-    claim = None if recorded is None else tuple(recorded)
-    label = getattr(hooks, "claim_source", None)
-    claim_source = str(label(run_id)) if callable(label) and claim is not None else CLAIM_TRIAGE
+    recorded = tuple(source(run_id) or ()) if callable(source) else ()
+    claim = recorded or None
+    claim_source = CLAIM_TRIAGE
     count = int(run.security_deny_count)
     slot = getattr(hooks, "slot", None)
     if callable(slot):

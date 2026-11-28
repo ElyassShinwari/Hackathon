@@ -57,28 +57,32 @@ def test_m1_hooks_without_claim_segments_fail_closed():
     assert d14_gate.d14_outcomes(facts)[0].outcome is Decision.ERROR
 
 
-def test_m1_the_real_run_table_records_the_claim_and_a_later_flag_makes_a_hold():
-    """On the production RunTable, without monkeypatching: the claim is recorded when the run
-    is created (code-only TRIAGING, L51); a segment flagged later stays in the claim, so D14 (a)
-    holds at PROPOSING instead of the segment silently dropping out."""
+def test_m1_the_real_run_table_has_one_record_and_the_recheck_reads_it_exactly():
+    """On the production RunTable, without patching: before triage records anything the claim
+    is missing (POL-14 ERROR); the re-check then reads exactly what P3-05's TRIAGING recorded
+    (`set_claim_segments`); a segment flagged later stays in the claim, so D14 (a) holds at
+    PROPOSING instead of the segment silently dropping out."""
     hooks = FactHooks(item_value=work_item((segment("s1"), segment("s2"))))
     table = RunTable()
     table.add(hooks.run_value, hooks.item_value, Provenance.SCRIPTED)
-    assert table.claim_segments(RUN_ID) == ("s1", "s2")
-    assert table.claim_source(RUN_ID) == d14_gate.CLAIM_CODE_ONLY
-    table.add_flags(RUN_ID, [seg_flag("F9", "s1")])
+    missing = d14_gate.d14_outcomes(d14_gate.d14_facts_from_hooks(table, RUN_ID))
+    assert missing[0].outcome is Decision.ERROR
+    table.set_claim_segments(RUN_ID, ("s2",))  # what triage recorded
     facts = d14_gate.d14_facts_from_hooks(table, RUN_ID)
-    (pol14, *_) = d14_gate.d14_outcomes(facts)
-    assert pol14.outcome is Decision.ESCALATE and "s1" in pol14.detail
+    assert facts.claim_segments == ("s2",) and facts.claim_source == d14_gate.CLAIM_TRIAGE
+    assert d14_gate.d14_outcomes(facts)[0].outcome is Decision.ALLOW
+    table.add_flags(RUN_ID, [seg_flag("F9", "s2")])
+    (pol14, *_) = d14_gate.d14_outcomes(d14_gate.d14_facts_from_hooks(table, RUN_ID))
+    assert pol14.outcome is Decision.ESCALATE and "s2" in pol14.detail
 
 
-def test_m1_set_claim_segments_replaces_the_code_only_record():
-    hooks = FactHooks(item_value=work_item((segment("s1"), segment("s2"))))
+def test_m1_an_empty_record_is_a_missing_claim():
+    hooks = FactHooks(item_value=work_item((segment("s1"),)))
     table = RunTable()
     table.add(hooks.run_value, hooks.item_value, Provenance.SCRIPTED)
-    table.set_claim_segments(RUN_ID, ("s2",))
-    assert table.claim_segments(RUN_ID) == ("s2",)
-    assert table.claim_source(RUN_ID) == d14_gate.CLAIM_TRIAGE
+    table.set_claim_segments(RUN_ID, ())
+    assert d14_gate.d14_outcomes(d14_gate.d14_facts_from_hooks(table, RUN_ID))[0].outcome is (
+        Decision.ERROR)  # fmt: skip
 
 
 def test_l10_the_live_counter_is_read():

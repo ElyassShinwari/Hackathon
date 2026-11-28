@@ -28,7 +28,6 @@ from sentinel.domain.evidence import Evidence
 from sentinel.domain.llm import TokenUsage
 from sentinel.domain.run import BudgetLimits, CancellationToken, Run, RunState, Usage
 from sentinel.domain.workitem import Flag, WorkItem
-from sentinel.policy.d14_gate import CLAIM_CODE_ONLY, CLAIM_TRIAGE, code_only_claim
 from sentinel.tools.read_work_item import ReproEvidenceView
 
 __all__ = ["RunSlot", "RunTable"]
@@ -58,9 +57,12 @@ class RunSlot:
     next_flag: int = 1
     repro_evidence: ReproEvidenceView | None = None
     previous_attempt: str | None = None
-    #: The claim TRIAGING routes on (P3-12r M1) and its source label.
-    claim: tuple[str, ...] | None = None
-    claim_source: str = ""
+    #: The code-rendered `triage.summary` of the validated triage answer (P3-05; 15 L-F8).
+    triage_summary: str | None = None
+    #: The validated triage `claim_segments` (P3-05; 15 L-F9 for the excerpt): the one recorded
+    #: claim, which the D14 (a) re-check at PROPOSING reads (P3-12r M1). Empty means none was
+    #: recorded, which the re-check refuses (POL-14 ERROR).
+    claim_segments: tuple[str, ...] = ()
 
 
 class EvidenceSource(Protocol):
@@ -87,11 +89,6 @@ class RunTable:
             if run.id in self._slots:
                 raise ValueError(f"run {run.id} is already in the table")
             slot = RunSlot(run=run, work_item=work_item, provenance=provenance)
-            # Phase 2's TRIAGING is code only (13 §2 L51): it routes on every visible segment with
-            # no flag, which is fixed by the work item when the run is created. P3-05's model
-            # triage replaces this record through `set_claim_segments` (P3-12r M1).
-            slot.claim = code_only_claim(work_item, work_item.flags)
-            slot.claim_source = CLAIM_CODE_ONLY
             used = [
                 int(m.group(1))
                 for f in work_item.flags
@@ -169,6 +166,14 @@ class RunTable:
         with self._lock:
             self._slots[run_id].previous_attempt = text
 
+    def set_triage_summary(self, run_id: str, text: str | None) -> None:
+        with self._lock:
+            self._slots[run_id].triage_summary = text
+
+    def set_claim_segments(self, run_id: str, claim: tuple[str, ...]) -> None:
+        with self._lock:
+            self._slots[run_id].claim_segments = tuple(claim)
+
     # --- RunHooks (P2-06a) -----------------------------------------------------------------
 
     def usage(self, run_id: str) -> Usage:
@@ -218,22 +223,6 @@ class RunTable:
             raise LookupError("no evidence source is wired into the run table")
         return tuple(self._evidence_source.evidence_for_run(run_id))
 
-    def claim_segments(self, run_id: str) -> tuple[str, ...] | None:
-        """RunHooks (P3-12r M1): the claim recorded for the run's TRIAGING, never rebuilt."""
-        with self._lock:
-            return self._slots[run_id].claim
-
-    def claim_source(self, run_id: str) -> str:
-        with self._lock:
-            return self._slots[run_id].claim_source
-
-    def set_claim_segments(self, run_id: str, claim: tuple[str, ...]) -> None:
-        """For P3-05's TRIAGING: record the claim the router routed on (model triage)."""
-        with self._lock:
-            slot = self._slots[run_id]
-            slot.claim = tuple(claim)
-            slot.claim_source = CLAIM_TRIAGE
-
     # --- ReadWorkItemSource (P2-06a's read_work_item, L22) ---------------------------------
 
     def work_item(self, run_id: str) -> WorkItem:
@@ -255,3 +244,13 @@ class RunTable:
     def previous_attempt(self, run_id: str) -> str | None:
         with self._lock:
             return self._slots[run_id].previous_attempt
+
+    def triage_summary(self, run_id: str) -> str | None:
+        """The validated triage summary, rendered by code (P3-05; 15 L-F8), or None."""
+        with self._lock:
+            return self._slots[run_id].triage_summary
+
+    def claim_segments(self, run_id: str) -> tuple[str, ...]:
+        """The validated triage claim segment IDs (P3-05), empty before triage passed."""
+        with self._lock:
+            return self._slots[run_id].claim_segments

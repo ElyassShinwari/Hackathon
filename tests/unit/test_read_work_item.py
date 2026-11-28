@@ -104,6 +104,9 @@ class Source:
     def repro_evidence(self, run_id):
         return self.evidence
 
+    def claim_segments(self, run_id):
+        return ()
+
     def previous_attempt(self, run_id):
         return self.previous
 

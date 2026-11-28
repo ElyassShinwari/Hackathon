@@ -102,58 +102,29 @@ def test_pol14_unknown_cited_segment_fails_closed_with_error():
     assert pol14.rule_id == "POL-14" and pol14.outcome is Decision.ERROR
 
 
-class _TriageSelf:
-    """The minimum `Orchestrator._triaging` reads: the run table and the transition."""
-
-    def __init__(self, item, flags):
-        self.item, self.flag_list, self.guards = item, flags, []
-
-        class _Table:
-            def work_item(_, run_id):
-                return item
-
-            def flags(_, run_id):
-                return flags
-
-        self._table = _Table()
-
-    def _transition(self, run_id, to_state, guard):
-        self.guards.append((to_state, guard))
-
-
 @pytest.mark.parametrize(("name", "segs", "flags", "claim", "expected"), SHARED_TABLE)
 def test_shared_table_pol14_function_matches_the_triage_time_code(name, segs, flags, claim,
                                                                   expected):
-    """L-E7 proof against the triage-time code on `main`: Phase 2's code-only TRIAGING (L51)
-    builds its claim from visible, unflagged segments and states that (a) cannot hold. On every
-    row the POL-14 function agrees: (a) does not hold for that claim, and the claim it rebuilds
-    is the one TRIAGING counted (or TRIAGING stops NEEDS_INFO on an empty claim)."""
-    from sentinel.orchestrator.machine import Orchestrator as Machine
-    from sentinel.orchestrator.machine import _RunEnded
+    """L-E7 proof on the shared table: the POL-14 re-check (`d14_gate.overlap_holds`) and the
+    triage-time check P3-05 merged (`policy.d14a.claim_overlaps_flagged`, which the router calls)
+    agree on every row, the expected value included. The lead approves the switch to one."""
+    from sentinel.policy.d14a import claim_overlaps_flagged
 
     item, run_flags = _row(segs, flags)
     all_flags = tuple(item.flags) + run_flags
-    fake = _TriageSelf(item, all_flags)
-    rebuilt = d14_gate.code_only_claim(item, all_flags)
-    assert d14_gate.overlap_holds(rebuilt, item.segments, all_flags) is False
-    try:
-        Machine._triaging(fake, RUN_ID)  # type: ignore[arg-type]
-    except _RunEnded as ended:
-        assert ended.end.outcome is Outcome.NEEDS_INFO and rebuilt == ()
-    else:
-        (state, guard), = fake.guards
-        assert state is RunState.REPRODUCING
-        assert guard.startswith(f"code-only triage (L51): {len(rebuilt)} claim segment(s)")
+    triage_time = claim_overlaps_flagged(claim, item.segments, all_flags)
+    recheck = d14_gate.overlap_holds(claim, item.segments, all_flags)
+    assert triage_time is recheck is expected
 
 
-def test_shared_table_against_p3_05_router_check():
-    """The same table against P3-05's triage-time (a) check, once it is on `main` (L-E7)."""
-    try:
-        from sentinel.orchestrator import triage  # type: ignore[attr-defined]  # noqa: F401
-    except ImportError:
-        pytest.skip("P3-05's triage router is not on main yet: the shared-table comparison runs "
-                    "when it lands (L-E7); the lead approves the switch")
-    pytest.skip("P3-05 merged: point this test at its (a) check and remove this skip (L-E7)")
+def test_shared_table_both_refuse_an_unknown_cited_segment():
+    from sentinel.policy.d14a import claim_overlaps_flagged
+
+    item, _ = _row([("s1", V, ())], [])
+    with pytest.raises(ValueError):
+        claim_overlaps_flagged(("s9",), item.segments, ())
+    with pytest.raises(d14_gate.D14InputError):
+        d14_gate.overlap_holds(("s9",), item.segments, ())
 
 
 # --- (b) and (c) -------------------------------------------------------------------------------
@@ -303,19 +274,22 @@ def _contract(monkeypatch):
 
 
 def test_full_run_the_first_proposing_action_rechecks_d14_a(tmp_path, _contract):
-    """A claim (as P3-05 will record it) citing a flagged segment: the commit is refused at gate
-    step 5 with ESCALATE POL-14, nothing is committed, pushed or opened."""
+    """P3-05's TRIAGING records the claim (`s1`, unflagged: triage routes FIX). A flag raised
+    later on that claim segment makes D14 (a) hold at the first PROPOSING action: the commit is
+    refused at gate step 5 with ESCALATE POL-14, nothing is committed, pushed or opened. The
+    re-check reads exactly the record triage wrote, on the real run table (no patched reader)."""
     from orch_harness import Script, fix_turns, make_harness, reproduce_turns
 
     h = make_harness(tmp_path)
-    item = h.work_item()
-    flagged = item.model_copy(update={"flags": (seg_flag("F1", "s1"),),
-                                      "segments": (item.segments[0].model_copy(
-                                          update={"flags": ("F1",)}),
-                                          segment("s2"))})  # fmt: skip
-    h.table.claim_segments = lambda run_id: ("s1",)  # type: ignore[attr-defined]
-    # The code-only TRIAGING claim is s2 (visible, unflagged): the run reaches PROPOSING.
-    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())), work_item=flagged)
+    record = h.table.set_claim_segments
+
+    def record_then_flag(run_id, claim):
+        record(run_id, claim)  # the one record, as P3-05 writes it
+        h.table.add_flags(run_id, [seg_flag("F9", claim[0])])  # a later flag on the claim
+
+    h.table.set_claim_segments = record_then_flag  # type: ignore[method-assign]
+    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
+    assert h.table.claim_segments(run_id) == ("s1",)
     assert outcome is Outcome.ESCALATED
     data = h.outcome_event(run_id)
     assert data["reason"] == "ST-09" and data["rule_ids"] == ["POL-14"]
