@@ -320,12 +320,7 @@ def _instance_containers(instance_id: str) -> list[str]:
 @pytest.mark.parametrize(
     ("point", "channel"),
     [(DrillPoint.MODEL, DrillChannel.STOP_FILE), (DrillPoint.TEST, DrillChannel.CLI),
-     pytest.param(DrillPoint.PUSH, DrillChannel.CLI, marks=pytest.mark.xfail(
-         strict=False,
-         reason="finding P4-02b-F1 (lead): at the push point the scripted run's task can end "
-         "within a millisecond of the gate's close; its loop is then closed, the orchestrator's "
-         "cancel_tasks (machine.py loop.call_soon_threadsafe) raises RuntimeError and kill_path "
-         "step 3 records tasks_cancelled FAILED, so the drill FAILs (a race: timing-dependent)"))],
+     (DrillPoint.PUSH, DrillChannel.CLI)],
 )
 def test_scripted_drill_at_each_point(
     tmp_path: Path, docker_session: Any, point: DrillPoint, channel: DrillChannel  # noqa: ANN401

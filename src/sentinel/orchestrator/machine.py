@@ -708,12 +708,25 @@ class Orchestrator:
         if self._kill_switch is not None:
             from sentinel.killswitch import KillEngaged, RunRegistration
 
+            def cancel_tasks() -> None:
+                """Step 3 of the kill path: signal only, never awaited (P2-16 reading 3). A run
+                whose task is already done, or whose loop has already closed, has nothing left
+                to cancel: that is success, never a failed step (P4-02b drill F1; P4-10a). Any
+                other error still raises, so step 3 reports it."""
+                if main.done():
+                    return
+                try:
+                    loop.call_soon_threadsafe(main.cancel)
+                except RuntimeError:
+                    if loop.is_closed():
+                        return
+                    raise
+
             registration = RunRegistration(
                 run_id=run_id,
                 token=self._table.cancellation_token(run_id),
                 current_state=lambda: self._kill_view_state(run_id),
-                # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
-                cancel_tasks=lambda: loop.call_soon_threadsafe(main.cancel),
+                cancel_tasks=cancel_tasks,
                 provenance=self._table.slot(run_id).provenance,
                 # P4-02 call site 2 (P4-05r I1; L-I13): every run is watched from its
                 # registration, so a stall before the first beat is seen, and the watchdog's
