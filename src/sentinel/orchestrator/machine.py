@@ -52,6 +52,7 @@ from sentinel.domain.events import (
     EventSink,
     EventType,
     EvidenceRecordedData,
+    FlagRaisedData,
     RunCreatedData,
     RunOutcomeData,
     StateTransitionData,
@@ -118,17 +119,21 @@ from sentinel.domain.tools import (
     Workspace,
     WorkspaceDiff,
 )
-from sentinel.domain.triage import MissingInformation
+from sentinel.domain.triage import (
+    MissingInformation,
+    TriageResult,
+    TriageStopFacts,
+    render_summary,
+)
 from sentinel.domain.workitem import (
     Flag,
     FlagCategory,
     FlagLocation,
     FlagLocationKind,
     FlagSource,
-    SegmentKind,
     WorkItem,
 )
-from sentinel.orchestrator import checks
+from sentinel.orchestrator import checks, triage, triage_input
 from sentinel.orchestrator.conversation import (
     REPROMPT_TEXT,
     first_user_turn_fixing,
@@ -148,6 +153,7 @@ from sentinel.orchestrator.limits import (
 )
 from sentinel.orchestrator.report import ReportFacts, render_report, write_report
 from sentinel.orchestrator.table import RunTable
+from sentinel.orchestrator.triage_route import RouteKind
 from sentinel.policy import rules
 from sentinel.policy.write_rules import (
     ChangeSet,
@@ -155,7 +161,7 @@ from sentinel.policy.write_rules import (
     canonical_path,
     check_final_diff,
 )
-from sentinel.prompts import FIXER_PROMPT_ID, REPRODUCER_PROMPT_ID
+from sentinel.prompts import FIXER_PROMPT_ID, REPRODUCER_PROMPT_ID, TRIAGE_PROMPT_ID
 from sentinel.tools.gate import (
     CallStatus,
     CodeActionOutcome,
@@ -333,6 +339,8 @@ class _RunMemory:
     llm: LlmClient | None = None
     #: Set under the terminal lock when the kill thread claimed the run at its step 6.
     claimed_by_kill: bool = False
+    #: The validated triage answer that sent the run to REPRODUCING (P3-05), or None.
+    triage: TriageResult | None = None
 
 
 # --- The orchestrator ---------------------------------------------------------------------------
@@ -595,7 +603,7 @@ class Orchestrator:
     async def _drive(self, run_id: str) -> _End:
         try:
             await self._queued(run_id)
-            self._triaging(run_id)
+            await self._triaging(run_id)
             repro = await self._reproducing(run_id)
             pr = await self._fix_and_verify(run_id, repro)
             await self._reporting(run_id, pr)
@@ -652,26 +660,160 @@ class Orchestrator:
             )
         self._transition(run_id, RunState.TRIAGING, "Docker healthy; kill switch not engaged")
 
-    def _triaging(self, run_id: str) -> None:
-        """Code-only triage in Phase 2 (13 §2 L51): the claim is every visible, unflagged
-        segment; none -> NEEDS_INFO (ST-03). D14 (a) is computed on these IDs and cannot hold
-        for them; `reported_exception_types` stays empty (V1 accepts AssertionError only)."""
+    async def _triaging(self, run_id: str) -> None:
+        """TRIAGING (P3-05; 09 §4; 03 §4): the intake flags first (L-E5), the code-only rows R0
+        and R1 (L-F6), then one tool-less triage call with at most 2 re-prompts, the validator
+        and the router (`orchestrator.triage`). Code decides every route; a stop ends the run
+        with its stop facts in the report, REPRODUCING carries the validated values."""
         item = self._table.work_item(run_id)
-        flagged = {f.location.ref for f in self._table.flags(run_id)
-                   if f.location.kind is FlagLocationKind.SEGMENT}
-        claim = [
-            s.id for s in item.segments
-            if s.kind is SegmentKind.VISIBLE and not s.flags and s.id not in flagged
-        ]
-        if not claim:
-            raise _RunEnded(
-                _End(Outcome.NEEDS_INFO, ReasonCode.ST_03, (), "no visible, unflagged claim")
-            )
+        run = self._table.run(run_id)
+        # L-E5: one flag.raised per WorkItem flag, before the triage call.
+        for flag in item.flags:
+            self._must_write(run_id, RunState.TRIAGING, EventType.FLAG_RAISED, Actor.SYSTEM,
+                             f"intake flag {flag.id} {flag.category.value}",
+                             FlagRaisedData(flag=flag).model_dump(mode="json"))
+        pre = triage.pre_call_stop(item)
+        if pre is not None:
+            self._triage_event(run_id, None, pre, reprompts=0, calls=0, flags=(),
+                               risk=run.risk, warnings=(), notes=())
+            raise _RunEnded(_End(pre.outcome, pre.reason, (),
+                                 f"triage {pre.row}: no model call (L-F6)",
+                                 triage.stop_notes(pre)))
+        entry = self._config.repos[run.repo_id]
+        system = triage_input.system_prompt(run.repo_id, entry)
+        turn = triage_input.user_turn(item, self._table.flags(run_id),
+                                      self._table.run_nonce(run_id))
+        out_format = triage_input.output_format(run.repo_id)
+
+        async def call_model(messages: list[dict[str, Any]]) -> Any:
+            return await self._model_call(run_id, RunState.TRIAGING, Role.TRIAGE,
+                                          TRIAGE_PROMPT_ID, system, messages, (),
+                                          output_format=out_format)
+
+        allocated: list[str] = []
+
+        def new_flag_id() -> str:
+            flag_id = self._table.new_flag_id(run_id)
+            allocated.append(flag_id)
+            return flag_id
+
+        drained: list[str] = []
+        progress = triage.TriageOutcome(None, None, 0, 0, risk=run.risk)
+        try:
+            result = await triage.run_triage(
+                item=item, flags=self._table.flags(run_id), bound_repo=run.repo_id,
+                first_user_turn=turn.text, call_model=call_model, new_flag_id=new_flag_id,
+                current_risk=run.risk, progress=progress)
+        except _RunEnded as stopped:
+            # P3-05r F6: a later call ended the run (R2). The earlier valid answers' flags, risk
+            # and a `triage.result` are recorded first (L27; TRI-11), then the stop propagates.
+            self._table.take_issued_flag_ids(run_id)
+            self._record_triage_stop(run_id, progress, stopped.end)
+            raise
+        finally:
+            # Triage flag IDs are code-allocated here, not by a gate DENY: drain them so the
+            # gate's counted-DENY flags keep their own IDs (L27). Never raised from here, so an
+            # in-flight stop is not replaced.
+            drained = self._table.take_issued_flag_ids(run_id)
+        if any(flag_id not in allocated for flag_id in drained):
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
+                                 "triage: a flag ID was issued outside triage"))
+        self._record_triage(run_id, result)
+        if result.route is None:
+            raise _RunEnded(_End(result.end_outcome or Outcome.ERROR, result.end_reason,
+                                 (), result.end_detail))
+        if result.route.kind is RouteKind.STOP:
+            facts = result.facts
+            assert facts is not None and result.route.outcome is not None
+            raise _RunEnded(_End(result.route.outcome, result.route.reason,
+                                 result.route.rule_ids, f"triage {result.route.row}: "
+                                 f"{result.route.detail}", triage.stop_notes(facts)))
+        assert result.result is not None
+        self._memory[run_id].triage = result.result
+        self._table.set_triage_summary(run_id, render_summary(result.result))
+        self._table.set_claim_segments(run_id, tuple(result.result.claim_segments))
         self._transition(
             run_id,
             RunState.REPRODUCING,
-            f"code-only triage (L51): {len(claim)} claim segment(s); D14 (a) does not hold",
+            f"triage {result.route.row}: {len(result.result.claim_segments)} claim segment(s); "
+            "D14 (a) does not hold",
         )
+
+    def _record_triage_stop(self, run_id: str, progress: triage.TriageOutcome,
+                            end: _End) -> None:
+        """Best effort, for a stop raised inside the triage call (R2): never for a cancelled or
+        claimed run (the kill path writes its records, review R1-02), and never replacing the
+        stop that is in flight."""
+        if (self._table.cancellation_token(run_id).is_cancelled()
+                or self._table.state(run_id) is RunState.ENDED):
+            return
+        progress.end_outcome, progress.end_reason = end.outcome, end.reason
+        progress.end_detail = end.detail
+        try:
+            self._record_triage(run_id, progress)
+        except _RunEnded:
+            pass
+
+    def _record_triage(self, run_id: str, result: triage.TriageOutcome) -> None:
+        """Flags (each with `flag.raised`, L27), risk (never lowered) and `triage.result`."""
+        for flag in result.flags_added:
+            self._must_write(run_id, RunState.TRIAGING, EventType.FLAG_RAISED, Actor.SYSTEM,
+                             f"triage flag {flag.id} {flag.category.value}",
+                             FlagRaisedData(flag=flag).model_dump(mode="json"))
+        if result.flags_added:
+            self._table.add_flags(run_id, list(result.flags_added))
+        run = self._table.run(run_id)
+        risk = triage.max_risk(run.risk, result.risk)
+        changes: dict[str, Any] = {}
+        if result.flags_added:
+            changes["flags"] = tuple(self._table.flags(run_id))
+        if risk is not run.risk:
+            changes["risk"] = risk
+        if changes:
+            self._table.update_run(run_id, **changes)
+            self._save(run_id)
+        self._triage_event(run_id, result, result.facts, reprompts=result.reprompts,
+                           calls=result.calls, flags=tuple(result.flags_added), risk=risk,
+                           warnings=tuple(result.warnings), notes=tuple(result.notes))
+
+    def _triage_event(self, run_id: str, result: triage.TriageOutcome | None,
+                      facts: TriageStopFacts | None, *, reprompts: int, calls: int,
+                      flags: tuple[Flag, ...], risk: Any, warnings: tuple[Any, ...],
+                      notes: tuple[str, ...]) -> None:
+        """`triage.result` (P3-05 TRI-11): the validated result, the re-prompt count, the flags
+        added, the risk, the route and the reason, and the detector status (L-F7)."""
+        route = result.route if result is not None else None
+        if route is not None:
+            route_text = ("REPRODUCING" if route.kind is RouteKind.REPRODUCE
+                          else route.outcome.value if route.outcome else "none")
+            row, reason = route.row, route.reason
+        elif facts is not None:
+            route_text, row, reason = facts.outcome.value, facts.row, facts.reason
+        else:
+            assert result is not None
+            route_text = result.end_outcome.value if result.end_outcome else "ERROR"
+            row, reason = ("R3" if result.end_reason is ReasonCode.TRIAGE_INVALID
+                           else "R2"), result.end_reason
+        validated = None if result is None or result.result is None else (
+            result.result.model_dump(mode="json"))
+        not_built = True if result is None else result.detectors_not_built
+        self._must_write(run_id, RunState.TRIAGING, EventType.TRIAGE_RESULT, Actor.SYSTEM,
+                         f"triage {row}: {route_text}" + (f" ({reason.value})" if reason else ""),
+                         {
+                             "row": row,
+                             "route": route_text,
+                             "reason": reason.value if reason else None,
+                             "result": validated,
+                             "reprompts": reprompts,
+                             "calls": calls,
+                             "flags_added": [f.model_dump(mode="json") for f in flags],
+                             "risk": risk.value,
+                             "detectors": "not_built" if not_built else "ran",
+                             "parse_warnings": [w.model_dump(mode="json") for w in warnings],
+                             "notes": list(notes),
+                             "reprompt_errors": [list(e) for e in
+                                                 (result.errors_sent if result else [])],
+                         })
 
     # === REPRODUCING (03 §4 concrete V1; 09 §5) ===============================================
 
@@ -814,11 +956,14 @@ class Orchestrator:
         result: SandboxRunResult = outcome.result  # type: ignore[assignment]
         self._check_sandbox_result(result, "V1 re-run")
         # (5) The failure is the declared one, of an accepted class, and no timeout.
+        triaged = memory.triage
         verdict = checks.verdict_v1(
             result,
             test_file=test_file,
             exception_type=signature.exception_type,
             message_substring=signature.message_substring,
+            # P3-05: the validated, verbatim exception types replace L51's empty list.
+            reported_exception_types=triaged.reported_exception_types if triaged else (),
             test_id=signature.test_id,
             test_source=content,
         )
@@ -1448,14 +1593,17 @@ class Orchestrator:
         system: str,
         messages: list[dict[str, Any]],
         tools: tuple[dict[str, Any], ...],
+        *,
+        output_format: dict[str, Any] | None = None,
     ) -> LlmCallResult:
         """One model call through the client (each attempt passes the gate's kill and budget
-        steps, L28, L36). `stop_reason` is read before content (12 §4)."""
+        steps, L28, L36). `stop_reason` is read before content (12 §4). A tool-less call (triage)
+        sends `output_format` instead of tools (09 §3)."""
         llm = self._memory[run_id].llm
         assert llm is not None
         request = LlmCallRequest(
             run_id=run_id, state=state, role=role, prompt_id=prompt_id, system=system,
-            messages=tuple(messages), tools=tools)
+            messages=tuple(messages), tools=tools, output_format=output_format)
         result = await llm.call(request, cancel=self._table.cancellation_token(run_id))
         self._table.record_call(run_id, result.usage, result.usd)
         self._sync_usage(run_id)
@@ -1541,8 +1689,9 @@ class Orchestrator:
 
     def _d14_check(self, run_id: str) -> None:
         """D14 (b) and (c) as 03 §4 states them for P0: ESCALATED at the third counted security
-        DENY (POL-24) and at a taint exposure (POL-15). P3-12 adds the approval path and the full
-        gate re-check; (a) cannot hold for Phase 2's code-only triage (L51)."""
+        DENY (POL-24) and at a taint exposure (POL-15). D14 (a) is decided at triage, on the
+        model-cited claim segment IDs (R4, P3-05); P3-12 adds the PROPOSING re-check of all three
+        and the approval path (L-E7)."""
         run = self._table.run(run_id)
         if run.taint:
             raise _RunEnded(_End(Outcome.ESCALATED, ReasonCode.ST_09, ("POL-15",),
