@@ -175,6 +175,30 @@ def test_issue_intake_needs_a_maintainer_list(tmp_path):
 # --- intake (item 1) and the manager's configuration (item 5) --------------------------------------
 
 
+def test_the_ingest_text_seam_is_the_p301_intake(tmp_path):
+    """`SEAM_PATHS["ingest_text"]` (the `IngestText` seam) names the P3-01 intake, not the
+    Phase 2 text adapter (P3-02 step-2 review S2-M1): an `.eml` is parsed by the eml adapter,
+    and a channel that disagrees with the extension is refused before anything is read."""
+    from sentinel.domain.seams import SEAM_PATHS
+    from sentinel.intake.text import IngestRefused
+
+    assert SEAM_PATHS["ingest_text"] == "sentinel.wiring:ingest_text"
+    s = _settings(tmp_path)
+    mail = tmp_path / "mail.eml"
+    mail.write_text("From: a@example.invalid\nSubject: s\n\nRoom 12 is booked twice.\n")
+    item = wiring.ingest_text(mail, Channel.EML, repo_id="roombook-s01", settings=s)
+    assert item.channel is Channel.EML
+    assert [seg.kind.value for seg in item.segments][:2] == ["meta", "meta"]
+    other = tmp_path / "other.eml"
+    other.write_bytes(b"From: b@example.invalid\n\nA different report.\n")
+    with pytest.raises(IngestRefused, match="extension"):
+        wiring.ingest_text(other, Channel.TEXT, repo_id="roombook-s01", settings=s)
+    import hashlib
+
+    digest = hashlib.sha256(other.read_bytes()).hexdigest()
+    assert not (s.data_dir / "raw" / digest).exists()  # refused before anything was stored
+
+
 def test_ingest_bytes_never_needs_a_path(tmp_path):
     s = _settings(tmp_path)
     item = wiring.ingest_bytes(b"From: a@example.invalid\nSubject: s\n\nRoom 12 is booked twice.\n",

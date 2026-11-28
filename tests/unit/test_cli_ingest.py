@@ -311,7 +311,7 @@ def test_raw_store_is_private_and_content_addressed(project, tmp_path, monkeypat
 
 @pytest.mark.parametrize(
     "seam",
-    ["create_run", "start_run", "arm", "open_state_store", "ingest_file", "make_run_manager"],
+    ["create_run", "start_run", "arm", "open_state_store", "ingest_text", "make_run_manager"],
 )
 def test_missing_seam_exits_not_built(project, tmp_path, monkeypatch, seam) -> None:
     rec = Recorder()

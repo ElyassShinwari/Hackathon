@@ -466,11 +466,24 @@ class Orchestrator:
             raise ValueError(f"run {run_id} was not created in this process")
         self._memory[run_id] = memory
 
-    def end_unstarted(self, handle: RunHandle, outcome: Outcome, detail: str) -> Outcome:
+    def end_unstarted(
+        self,
+        handle: RunHandle,
+        outcome: Outcome,
+        detail: str,
+        *,
+        reason: ReasonCode | None = None,
+        rule_ids: tuple[str, ...] = (),
+        notes: tuple[str, ...] = (),
+    ) -> Outcome:
         """Close a created run that cannot start (no kill switch, wiring failure), so it never
-        stays open; the outcome is ERROR with the reason in the report."""
-        reason = ReasonCode.ST_12 if outcome is Outcome.CANCELLED else ReasonCode.ST_13
-        return self._terminate(handle.run_id, _End(outcome, reason, (), detail), registered=False)
+        stays open; the outcome is ERROR with the reason in the report. P3-INT (P3-14r M5(b)):
+        the run manager's stops of an unstarted run (the ST-02 duplicate) pass their own reason,
+        rule IDs and notes, so they get the same stop documents as every other end."""
+        if reason is None:
+            reason = ReasonCode.ST_12 if outcome is Outcome.CANCELLED else ReasonCode.ST_13
+        end = _End(outcome, reason, tuple(rule_ids), detail, tuple(notes))
+        return self._terminate(handle.run_id, end, registered=False)
 
     # === create_run (14 L140, L168; L88) ====================================================
 

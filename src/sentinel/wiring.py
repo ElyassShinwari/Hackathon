@@ -44,6 +44,7 @@ __all__ = [
     "github_unusable",
     "ingest_bytes",
     "ingest_file",
+    "ingest_text",
     "kill_flag_engaged",
     "make_forge",
     "make_github_forge",
@@ -123,6 +124,22 @@ def ingest_file(path: Path, *, repo_id: str, settings: Settings) -> Any:
     from sentinel.intake.api import ingest_path
 
     return ingest_path(path, repo_id=repo_id, settings=settings)
+
+
+def ingest_text(path: Path, channel: Any, *, repo_id: str, settings: Settings) -> Any:
+    """The seam `sentinel.domain.seams.IngestText` (`SEAM_PATHS["ingest_text"]`): the P3-01
+    intake through `ingest_file`. The channel is decided by the extension (never sniffed); a
+    `channel` that disagrees with it is refused before anything is read, so no caller can make
+    one format parse as another. A name without a known extension is `unsupported`."""
+    from sentinel.domain.workitem import Channel
+    from sentinel.intake.receive import channel_for_name
+    from sentinel.intake.text import IngestRefused
+
+    found = channel_for_name(Path(path).name)
+    expected = found[0] if found is not None else Channel.UNSUPPORTED
+    if Channel(channel) is not expected:
+        raise IngestRefused("the channel does not match the file's extension; refused")
+    return ingest_file(path, repo_id=repo_id, settings=settings)
 
 
 def ingest_bytes(data: bytes, name: str, *, repo_id: str, settings: Settings) -> Any:
@@ -255,6 +272,7 @@ def make_run_manager(
     events: Any = None,
     index: Any = None,
     cancel_unstarted: Callable[[str, str], bool] | None = None,
+    end_unstarted: Callable[..., bool] | None = None,
     on_finished: Iterable[Callable[[str], None]] = (),
     process_flag: Callable[[], bool] = kill_flag_engaged,
 ) -> Any:
@@ -263,7 +281,9 @@ def make_run_manager(
     `process_flag` (admission blocked while the kill is engaged) and `on_cancelled` (every run
     cancelled by a kill is closed CANCELLED and never started). `on_finished` hooks get the
     work-item ID when an item leaves the queue, after its run ended or was cancelled (the
-    GitHub intake's `mark_done`, P3-04b L8)."""
+    GitHub intake's `mark_done`, P3-04b L8). `end_unstarted` (`entry.end_unstarted_run`) routes
+    the manager's own stops of an unstarted run of this process, the ST-02 duplicate, through
+    the orchestrator's stop documents and gated drafts (P3-14r M5(b))."""
     from sentinel.orchestrator.manager import Deps, ManagerConfig, RunManager, TerminalWriter
 
     events = events if events is not None else make_event_sink(settings)
@@ -296,7 +316,8 @@ def make_run_manager(
         start_run=start if finished else start_run,
         state_store=state_store,
         stop_file=settings.stop_file,
-        writer=TerminalWriter(events=events, index=index, report_dir=report_dir),
+        writer=TerminalWriter(events=events, index=index, report_dir=report_dir,
+                              unstarted=end_unstarted),
         process_flag=process_flag,
         on_cancelled=closer,
     )

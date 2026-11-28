@@ -162,6 +162,56 @@ def cancel_unstarted(run_id: str, detail: str) -> bool:
     return True
 
 
+def end_unstarted_run(
+    run_id: str,
+    outcome: Outcome,
+    reason: Any,
+    detail: str,
+    *,
+    rule_ids: tuple[str, ...] = (),
+    notes: tuple[str, ...] = (),
+) -> bool:
+    """P3-INT (P3-14r M5(b); 09 §8; L-G17; L228): the run manager's stop of a run this process
+    created and never started (the ST-02 duplicate) goes through the orchestrator's own end
+    path, so it gets the stop documents of every other end: the maintainer summary, and the
+    reply draft through the ToolGate with a single-use permit and its ledger entries. That
+    needs the production gate: with the kill switch armed, a run-time orchestrator is wired as
+    `start_run` wires it and takes the run over (it never starts it); without one, the creator
+    ends the run and the draft is not written, with the reason recorded (no permit registry;
+    never a draft without a permit). False when this process did not create the run or it has
+    started; the caller then writes its own records."""
+    from sentinel.killswitch import KillSwitchUnavailable, current
+
+    with _LOCK:
+        creator, proc = _ORCHESTRATOR, _PROCESS
+    if creator is None or proc is None or run_id not in creator._memory:
+        return False
+    try:
+        run = creator._table.run(run_id)
+        provenance = creator._table.slot(run_id).provenance
+    except KeyError:
+        return False
+    handle = RunHandle(run_id=run_id, work_item_id=run.work_item_id, profile=run.profile,
+                       provenance=provenance, created_at=run.created_at)
+    closer = creator
+    try:
+        kill_switch = current()
+    except KillSwitchUnavailable:
+        kill_switch = None
+    if kill_switch is not None:
+        try:
+            wired = build_orchestrator(
+                proc.settings, events=proc.events, index=proc.index,
+                state_store=proc.state_store, table=proc.table, kill_flag=kill_switch.flag,
+                kill_switch=kill_switch)
+            wired.adopt(creator, run_id)
+            closer = wired
+        except Exception:
+            closer = creator  # the documents still come; the draft records why it is absent
+    closer.end_unstarted(handle, outcome, detail, reason=reason, rule_ids=rule_ids, notes=notes)
+    return True
+
+
 def _creator(proc: _Process) -> Orchestrator:
     """An orchestrator that can only create runs and close unstarted ones: its gate, sandbox
     and forge slots hold refusing placeholders, so it can never run an action."""

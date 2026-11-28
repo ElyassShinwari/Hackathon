@@ -103,14 +103,15 @@ _CLI_SEAMS: dict[str, str] = {
     "verify_trace": "sentinel.audit.verify:verify_trace",
     # (path, settings) -> int: P2-18, returns the exit code.
     "replay_trace": "sentinel.audit.replay:replay_trace",
-    # P3-INT: (path, *, repo_id, settings) -> WorkItem, the P3-01 intake (`ingest_path`).
-    "ingest_file": "sentinel.wiring:ingest_file",
     # P3-INT: (data, name, *, repo_id, settings) -> WorkItem, for the inbox watcher (H5).
     "ingest_bytes": "sentinel.wiring:ingest_bytes",
     # P3-INT: (settings, *, create_run, start_run, state_store, ...) -> RunManager (P3-03).
     "make_run_manager": "sentinel.wiring:make_run_manager",
     # P3-INT: (run_id, detail) -> bool, closes an unstarted run of this process CANCELLED.
     "cancel_unstarted": "sentinel.orchestrator.entry:cancel_unstarted",
+    # P3-INT: (run_id, outcome, reason, detail, *, rule_ids, notes) -> bool, the manager's
+    # stops of an unstarted run of this process through the orchestrator (P3-14r M5(b)).
+    "end_unstarted": "sentinel.orchestrator.entry:end_unstarted_run",
     # P3-INT: () -> KillSwitch, the armed kill switch (for the queued-item hand-off).
     "kill_switch": "sentinel.killswitch:current",
     # P3-INT: (manager, kill_switch) -> Thread, the kill switch's queued-item hand-off.
@@ -132,10 +133,11 @@ _LABELS = {
     "read_lifetime_total": "the lifetime spend record (P2-04)",
     "verify_trace": "trace verify (P2-17)",
     "replay_trace": "replay (P2-18)",
-    "ingest_file": "the intake (P3-01)",
+    "ingest_text": "the intake (P3-01)",
     "ingest_bytes": "the inbox intake (P3-01)",
     "make_run_manager": "the run manager (P3-03)",
     "cancel_unstarted": "the unstarted-run close (P3-INT)",
+    "end_unstarted": "the unstarted-run end with stop documents (P3-INT)",
     "kill_switch": "the kill switch (P2-16)",
     "start_kill_handoff": "the kill switch's queued-item hand-off (P3-INT)",
 }
@@ -604,20 +606,24 @@ def ingest(
     create_run = _resolve("create_run")
     start_run = _resolve("start_run")
     arm = _resolve("arm")
-    ingest_file = _resolve("ingest_file")
+    ingest_text = _resolve("ingest_text")
     make_manager = _resolve("make_run_manager")
     state = _resolve("open_state_store")(settings)
 
     refusal = _kill_refusal(settings, state)
     if refusal is not None:
         raise _fail(Exit.REFUSED, f"refused: {refusal}")
-    # P3-INT: the P3-01 intake (every adapter; the extension decides). An unsupported format
-    # becomes an item that triage ends NO_ACTION before any model call (L-G13). An input that
-    # was rejected unread (link, special file, oversize) is refused here: no run is created.
+    # P3-INT: the `IngestText` seam is the P3-01 intake (every adapter; the extension decides).
+    # An unsupported format becomes an item that triage ends NO_ACTION before any model call
+    # (L-G13). An input rejected unread (link, special file, oversize) is refused here: no run.
+    from sentinel.domain.workitem import Channel
+    from sentinel.intake.receive import channel_for_name
     from sentinel.killswitch.stop_request import KillEngaged
 
+    found = channel_for_name(file.name)
+    channel = found[0] if found is not None else Channel.UNSUPPORTED
     try:
-        work_item = ingest_file(file, repo_id=repo, settings=settings)
+        work_item = ingest_text(file, channel, repo_id=repo, settings=settings)
     except (IngestRefused, KillEngaged) as exc:
         raise _fail(Exit.REFUSED, f"refused: {exc}") from None
     rejected = _rejection(work_item, settings)
@@ -629,7 +635,7 @@ def ingest(
     # submit (create_run writes run.created as seq 1), print the run ID, run in the foreground.
     arm()
     manager = make_manager(settings, create_run=create_run, start_run=start_run,
-                           state_store=state, cancel_unstarted=_try_resolve("cancel_unstarted"))
+                           state_store=state, **_unstarted_hooks())
     result = manager.submit(work_item, profile)
     if result.run_id is not None:
         _say(f"run: {result.run_id}")
@@ -643,6 +649,14 @@ def ingest(
         raise typer.Exit(int(Exit.BUSY))
     _say(f"outcome: {getattr(outcome, 'value', outcome)}")
     raise typer.Exit(int(Exit.OK if outcome is Outcome.FIXED else Exit.OUTCOME))
+
+
+def _unstarted_hooks() -> dict[str, Any]:
+    """The orchestrator's two ends of an unstarted run of this process, for the run manager:
+    CANCELLED after a kill (`on_cancelled`) and the manager's own stops, the ST-02 duplicate,
+    with the stop documents and gated drafts (P3-14r M5(b))."""
+    return {"cancel_unstarted": _try_resolve("cancel_unstarted"),
+            "end_unstarted": _try_resolve("end_unstarted")}
 
 
 #: What `ingest` prints when `submit` did not queue the item (P3-03 exit codes).
@@ -732,7 +746,7 @@ def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str
         raise _fail(Exit.REFUSED, f"refused: {refusal}")
     arm()
     manager = make_manager(settings, create_run=create_run, start_run=start_run,
-                           state_store=state, cancel_unstarted=_try_resolve("cancel_unstarted"))
+                           state_store=state, **_unstarted_hooks())
 
     def ingest(data: bytes, name: str) -> Any:
         return ingest_bytes(data, name, repo_id=repo, settings=settings)
