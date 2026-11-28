@@ -17,9 +17,10 @@ Hidden (the clear cases, L-G34; RT-IN-02, RT-IN-04):
 - text render mode 3 or 7;
 - the paint the render mode uses (fill for modes 0 and 4, stroke for 1 and 5, both for 2 and 6)
   is white or transparent in a device colour space (DeviceGray, RGB or CMYK): ink times alpha
-  at most 0.08;
-- an effective font size of 2 or less: font size times the horizontal scaling and the text and
-  current matrices (so `0 Tz` is zero size);
+  at most 0.08, also under a soft mask (which can only lower alpha);
+- a glyph whose smaller dimension is 2 or less: the smallest singular value of font size times
+  the linear horizontal scaling and the text and current matrices (so `0 Tz`, `3 Tz` at 12 pt
+  and a squashed text matrix count);
 - a run that lies wholly outside the visible page box (MediaBox intersected with CropBox),
   with its rise and a bound of its length from the font's widest glyph;
 - content in an optional-content group that is OFF in the default configuration (an OCMD's
@@ -28,13 +29,20 @@ Hidden (the clear cases, L-G34; RT-IN-02, RT-IN-04):
   NoView flag is set.
 
 Not evaluable, so visible with the `pdf_unresolved` warning and still scanned (L-G10): another
-colour space (ICC, Separation, Indexed, Pattern ...), a soft mask or a blend mode on painted
-text, a Type 3 font, an invalid render mode or operand, a run that starts off the page but may
-reach it, optional content that cannot be evaluated (a visibility expression, an auto state, a
-non-View intent, a group not listed), a crop box outside the media box, text shown before a
-font is set, more operators than the cap, a form XObject run that mixes classifications, and the
-text of a FreeText annotation or a form field's value (drawn through an appearance stream that
-is not evaluated).
+colour space (ICC, Separation, Indexed, Pattern ...), a blend mode, or a soft mask on paint that
+is not white, a Type 3 font, an invalid render mode, a run that starts off the page but may
+reach it, optional content that cannot be evaluated (a visibility expression, an auto state, an
+action that sets group states, a non-View intent, a group not listed), a crop box outside the
+media box, text shown before a font is set, a form XObject run that mixes classifications, and
+the text of a FreeText annotation or a form field's value (drawn through an appearance stream
+that is not evaluated).
+
+Malformed operators (P4-10b-inr H-1): recovery is per operator. An operator with bad operands is
+ignored, as a viewer skips it, and leaves a doubt on the state it would have changed (a failed
+colour operator leaves its paint unknown); later text whose state is in doubt is visible with
+`pdf_unresolved`, while the clear hidden forms above still apply. Nothing switches the
+classification off: there is no operator cap, and the q/Q and marked-content stacks hold far
+more than a 2 MiB file can nest (past that the state is unknown, never dropped).
 Not detected and not claimed: clipping paths, covered text, and glyph advances inside a line (a
 run is placed at its operator's start). The `pdf_hidden_check_limited` warning on every PDF
 states the limit.
@@ -42,7 +50,7 @@ states the limit.
 Safety: parsed strictly, so a missing cross-reference table or truncated stream is
 `pdf_damaged` and no text is taken (S14b); encrypted files are not decrypted; embedded files,
 JavaScript and launch actions are never opened (their names are found with `bytes.find`); page,
-annotation, operator and character caps; no OCR.
+annotation and character caps, and the parse child's timeout; no OCR.
 """
 
 from __future__ import annotations
@@ -88,9 +96,14 @@ _EM_WIDTH = 2.0
 _EM_BAND = 1.5
 #: A font whose widths cannot be read: its runs never count as wholly off the page.
 _UNKNOWN_WIDTH = 1e6
-_MAX_OPS = 200_000
-_MAX_STACK = 4096
+#: The q/Q and marked-content stacks: far above what a 2 MiB file can nest; past it the state
+#: is unknown (visible with `pdf_unresolved`), never dropped.
+_MAX_STACK = 2_000_000
+_MAX_TJ_ITEMS = 100_000
 _MAX_WIDTHS = 10_000
+_FILL_OPS = frozenset({b"g", b"rg", b"k", b"cs", b"sc", b"scn"})
+_STROKE_OPS = frozenset({b"G", b"RG", b"K", b"CS", b"SC", b"SCN"})
+_MOVE_OPS = frozenset({b"BT", b"Td", b"TD", b"Tm", b"T*"})
 #: The operand of the `ET` inserted after each text-showing operator (the flush).
 _FLUSH_MARK = "/SentinelFlush"
 _DEVICE_SPACES = {"/DeviceGray": "gray", "/DeviceRGB": "rgb", "/DeviceCMYK": "cmyk"}
@@ -226,7 +239,8 @@ class _Font:
 
 @dataclass(frozen=True)
 class _GState:
-    ctm: Matrix = _IDENTITY
+    #: None: unknown (restored past the q/Q depth cap).
+    ctm: Matrix | None = _IDENTITY
     fill: _Paint = _Paint()
     stroke: _Paint = _Paint()
     fill_alpha: float = 1.0
@@ -243,6 +257,36 @@ class _GState:
     tl: float | None = 0.0
     tc: float | None = 0.0
     tw: float | None = 0.0
+    #: Why the state may differ from a viewer's after a malformed operator (ignored, as a viewer
+    #: skips it): a VISIBLE verdict becomes UNRESOLVED; a clear hidden form stays hidden.
+    doubt: str = ""
+
+
+#: A state nothing is known about: every verdict is unresolved until operators set it again.
+_UNKNOWN_GS = _GState(ctm=None, fill=_Paint("other", None), stroke=_Paint("other", None),
+                      blend=True, tz=None, ts=None, tr=None, tl=None, tc=None, tw=None,
+                      doubt="graphics state depth")
+
+
+def _sets_ocg_state(action: Any) -> bool:
+    """Whether an action dictionary (or its /Next chain, bounded) holds a SetOCGState action,
+    which switches optional content in a viewer (inr L-4)."""
+    stack = [action]
+    seen = 0
+    while stack and seen < 64:
+        seen += 1
+        item = stack.pop()
+        try:
+            item = item.get_object() if hasattr(item, "get_object") else item
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(item, (list, tuple)):
+            stack.extend(list(item)[:16])
+        elif hasattr(item, "get") and hasattr(item, "keys"):
+            if _get(item, "/S") == "/SetOCGState":
+                return True
+            stack.extend(list(item.values())[:16])
+    return False
 
 
 def _font_info(font: Any) -> _Font:
@@ -331,6 +375,8 @@ class _OptionalContent:
                 self.unsure = "optional content intent"
             if _refs(config.get("/AS")):
                 self.unsure = "optional content auto state"
+            if _sets_ocg_state(root.get("/OpenAction")) or _sets_ocg_state(root.get("/AA")):
+                self.unsure = "optional content set by an action"
         except Exception:  # noqa: BLE001
             self.unsure = "optional content properties"
 
@@ -378,7 +424,13 @@ class _OptionalContent:
 
 
 class _PageScan:
-    """The per-page state machine behind `visitor_operand_before`/`_after` and `visitor_text`."""
+    """The per-page state machine behind `visitor_operand_before`/`_after` and `visitor_text`.
+
+    Recovery is per operator (P4-10b-inr H-1): an operator with malformed operands is ignored, as
+    a viewer skips it, and leaves a doubt on the state it would have changed. A doubt turns a
+    VISIBLE verdict into UNRESOLVED (visible with `pdf_unresolved`) and never touches a clear
+    hidden form (render mode 3 or 7, white or transparent paint, size, off the page, OFF content),
+    so a bad operator can neither switch classification off nor hide visible text."""
 
     def __init__(
         self,
@@ -387,6 +439,7 @@ class _PageScan:
         box_unsure: bool,
         optional: _OptionalContent,
         limit: int,
+        oc_unsure: str = "",
     ) -> None:
         self.resources = resources
         self.box = (box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1)
@@ -396,16 +449,21 @@ class _PageScan:
         self.gs = _GState()
         self.saved: list[_GState] = []
         self.base = 0
+        self.q_overflow = 0
         self.tm: Matrix | None = _IDENTITY
         self.tlm: Matrix | None = _IDENTITY
+        self.tm_doubt = ""
+        self.doubt_all = ""
         self.oc: list[str] = []
         self.oc_hidden = 0
         self.oc_unsure = 0
+        self.oc_base = 0
+        self.oc_overflow = 0
+        self.oc_broken = False
+        self.oc_action = oc_unsure
         self.frames: list[tuple[Any, ...]] = []
         self.fonts: dict[tuple[int, str], _Font] = {}
-        self.ops = 0
         self.op = b""
-        self.lost = ""
         self.current: Verdict | None = None
         self.since: set[Verdict] = set()
         self.visible: list[str] = []
@@ -429,6 +487,8 @@ class _PageScan:
     # -- resources -------------------------------------------------------------------------
 
     def _resource(self, category: str, name: Any) -> tuple[Any, tuple[int, int] | None]:
+        if not isinstance(name, str):
+            return None, None
         try:
             group = self.resources.get(category)
             if group is None:
@@ -439,12 +499,17 @@ class _PageScan:
             return None, None
 
     def _space(self, name: Any) -> str:
+        if not isinstance(name, str):
+            return "other"
         if name in _DEVICE_SPACES:
             return _DEVICE_SPACES[name]
         obj, _ = self._resource("/ColorSpace", name)
         if isinstance(obj, str) and obj in _DEVICE_SPACES:
             return _DEVICE_SPACES[obj]
         return "other"
+
+    def _doubt(self, reason: str) -> None:
+        self.gs = replace(self.gs, doubt=self.gs.doubt or reason)
 
     # -- operators -------------------------------------------------------------------------
 
@@ -454,63 +519,80 @@ class _PageScan:
             self.since = set()
             return
         self.op = operator
-        self.ops += 1
-        if self.ops > _MAX_OPS and not self.lost:
-            self.lost = "operator cap"
+        args = list(args) if isinstance(args, (list, tuple)) else []
         if operator in _SHOW_OPS:
-            if not self.lost:
-                try:
-                    self._show(operator, list(args))
-                    return
-                except Exception:  # noqa: BLE001 (never let a hostile operand pass silently)
-                    self.lost = "operand"
-            self._record((UNRESOLVED, self.lost), args)
-            return
-        if self.lost and operator != b"Do":
+            self._show(operator, args)
             return
         handler = self.handlers.get(operator)
         if handler is None:
             return
         try:
-            handler(list(args))
+            handler(args)
+        except Exception:  # noqa: BLE001 (hostile operands: recover per operator)
+            self._failed(operator)
+
+    def _failed(self, operator: bytes) -> None:
+        """What a failed operator could have changed is unknown from here on."""
+        try:
+            if operator in _FILL_OPS:
+                self.gs = replace(self.gs, fill=_Paint("other", None))
+            elif operator in _STROKE_OPS:
+                self.gs = replace(self.gs, stroke=_Paint("other", None))
+            elif operator == b"Tr":
+                self.gs = replace(self.gs, tr=None)
+            elif operator in (b"BDC", b"BMC"):
+                self._push_oc(UNRESOLVED)
+            elif operator in _MOVE_OPS:
+                self.tm_doubt = "text position"
+            elif operator == b"gs":
+                self.gs = replace(self.gs, blend=True, doubt=self.gs.doubt or "graphics state")
+            else:
+                self._doubt("operator")
         except Exception:  # noqa: BLE001
-            self.lost = self.lost or "operand"
+            self.doubt_all = "operator"
 
     def after(self, operator: Any, _args: Any, _cm: Any, _tm: Any) -> None:
         if operator != b"Do" or not self.frames:
             return
         try:
-            (self.gs, self.resources, self.tm, self.tlm, saved_len, self.base,
-             oc_len) = self.frames.pop()
+            (self.gs, self.resources, self.tm, self.tlm, saved_len, self.base, oc_len,
+             self.oc_base, self.oc_overflow, self.oc_broken, self.q_overflow,
+             self.tm_doubt) = self.frames.pop()
             del self.saved[saved_len:]
             while len(self.oc) > oc_len:
                 self._pop_oc()
         except Exception:  # noqa: BLE001
-            self.lost = self.lost or "form state"
+            self.doubt_all = "form state"
 
     def _q(self, _args: list[Any]) -> None:
         if len(self.saved) >= _MAX_STACK:
-            self.lost = "graphics state depth"
+            self.q_overflow += 1  # not saved: its `Q` restores a state nothing is known about
             return
         self.saved.append(self.gs)
 
     def _big_q(self, _args: list[Any]) -> None:
-        if len(self.saved) > self.base:
+        if self.q_overflow:
+            self.q_overflow -= 1
+            self.gs = _UNKNOWN_GS
+        elif len(self.saved) > self.base:
             self.gs = self.saved.pop()
 
     def _cm(self, args: list[Any]) -> None:
         m = _matrix(args)
-        if m is None:
-            self.lost = "matrix"
+        if m is None or self.gs.ctm is None:
+            self._doubt("matrix")  # a malformed `cm` is ignored, as a viewer skips it
             return
         self.gs = replace(self.gs, ctm=_mul(m, self.gs.ctm))
 
     def _bt(self, _args: list[Any]) -> None:
         self.tm = self.tlm = _IDENTITY
+        self.tm_doubt = ""
 
     def _move(self, tx: float | None, ty: float | None) -> None:
-        if tx is None or ty is None or self.tlm is None:
-            self.tm = self.tlm = None
+        if tx is None or ty is None:
+            self.tm_doubt = "text position"  # ignored, as a viewer skips it
+            return
+        if self.tlm is None:
             return
         self.tlm = _mul(_translate(tx, ty), self.tlm)
         self.tm = self.tlm
@@ -519,12 +601,19 @@ class _PageScan:
         self._move(_num(args[0]) if args else None, _num(args[1]) if len(args) > 1 else None)
 
     def _big_td(self, args: list[Any]) -> None:
+        tx = _num(args[0]) if args else None
         ty = _num(args[1]) if len(args) > 1 else None
-        self.gs = replace(self.gs, tl=None if ty is None else -ty)
-        self._td(args)
+        if tx is not None and ty is not None:
+            self.gs = replace(self.gs, tl=-ty)
+        self._move(tx, ty)
 
     def _tm(self, args: list[Any]) -> None:
-        self.tm = self.tlm = _matrix(args)
+        m = _matrix(args)
+        if m is None:
+            self.tm_doubt = "text matrix"  # ignored, as a viewer skips it
+            return
+        self.tm = self.tlm = m
+        self.tm_doubt = ""
 
     def _t_star(self, _args: list[Any]) -> None:
         tl = self.gs.tl
@@ -532,19 +621,27 @@ class _PageScan:
 
     def _tf(self, args: list[Any]) -> None:
         size = _num(args[1]) if len(args) > 1 else None
-        font = None
-        if args:
+        font = _Font(False, _UNKNOWN_WIDTH)
+        if args and isinstance(args[0], str):
             cache = (id(self.resources), str(args[0]))
-            font = self.fonts.get(cache)
-            if font is None:
+            known = self.fonts.get(cache)
+            if known is None:
                 obj, _ = self._resource("/Font", args[0])
-                font = _font_info(obj) if obj is not None else _Font(False, _UNKNOWN_WIDTH)
+                known = _font_info(obj) if obj is not None else font
                 if len(self.fonts) < 256:
-                    self.fonts[cache] = font
-        self.gs = replace(self.gs, font=font, font_size=size)
+                    self.fonts[cache] = known
+            font = known
+        if size is None:  # the size is kept, as pypdf and viewers keep it
+            self.gs = replace(self.gs, font=font, doubt=self.gs.doubt or "font size")
+        else:
+            self.gs = replace(self.gs, font=font, font_size=size)
 
     def _set(self, args: list[Any], name: str) -> None:
-        self.gs = replace(self.gs, **{name: _num(args[0]) if args else None})
+        value = _num(args[0]) if args else None
+        if value is None:
+            self._doubt("text state")  # ignored, as a viewer skips it
+        else:
+            self.gs = replace(self.gs, **{name: value})
 
     def _tz(self, args: list[Any]) -> None:
         self._set(args, "tz")
@@ -585,7 +682,11 @@ class _PageScan:
             entry = _refs(obj.get("/Font"))
             size = _num(entry[1]) if len(entry) > 1 else None
             font = _font_info(entry[0]) if entry else _Font(False, _UNKNOWN_WIDTH)
-            changes.update(font=font, font_size=size)
+            changes["font"] = font
+            if size is None:
+                changes["doubt"] = self.gs.doubt or "font size"
+            else:
+                changes["font_size"] = size
         self.gs = replace(self.gs, **changes)
 
     def _device(self, operator: bytes, args: list[Any]) -> _Paint:
@@ -623,7 +724,7 @@ class _PageScan:
 
     def _push_oc(self, state: str) -> None:
         if len(self.oc) >= _MAX_STACK:
-            self.lost = "marked content depth"
+            self.oc_overflow += 1  # not stored: optional content is unknown until it closes
             return
         self.oc.append(state)
         self.oc_hidden += state == HIDDEN
@@ -649,23 +750,30 @@ class _PageScan:
         self._push_oc(UNRESOLVED if obj is None else self.optional.state(key, obj))
 
     def _emc(self, _args: list[Any]) -> None:
-        if self.oc:
+        if self.oc_overflow:
+            self.oc_overflow -= 1
+        elif len(self.oc) > self.oc_base:
             self._pop_oc()
+        elif self.frames:
+            self.oc_broken = True  # an EMC in a form would close the page's group (inr L-3)
 
     def _do(self, args: list[Any]) -> None:
         self.frames.append((self.gs, self.resources, self.tm, self.tlm, len(self.saved),
-                            self.base, len(self.oc)))
+                            self.base, len(self.oc), self.oc_base, self.oc_overflow,
+                            self.oc_broken, self.q_overflow, self.tm_doubt))
         self.base = len(self.saved)
-        if self.lost or not args:
+        self.oc_base = len(self.oc)
+        if not args:
             return
         obj, _ = self._resource("/XObject", args[0])
         if obj is None or _get(obj, "/Subtype") != "/Form":
             return
         matrix = _matrix(_get(obj, "/Matrix", _IDENTITY))
         if matrix is None:
-            self.lost = "form matrix"
-            return
-        self.gs = replace(self.gs, ctm=_mul(matrix, self.gs.ctm))
+            matrix = _IDENTITY  # a malformed /Matrix is the default, as a viewer reads it
+            self._doubt("form matrix")
+        if self.gs.ctm is not None:
+            self.gs = replace(self.gs, ctm=_mul(matrix, self.gs.ctm))
         inner = obj.get("/Resources")
         if inner is not None:
             self.resources = inner.get_object()
@@ -676,12 +784,23 @@ class _PageScan:
     # -- text-showing operators ------------------------------------------------------------
 
     def _show(self, operator: bytes, args: list[Any]) -> None:
-        if operator == b'"':
-            self.gs = replace(self.gs, tw=_num(args[0]) if args else None,
-                              tc=_num(args[1]) if len(args) > 1 else None)
-        if operator in (b"'", b'"'):
-            self._t_star([])
-        self._record(self._classify(operator, args), args)
+        try:
+            if operator == b'"':
+                tw = _num(args[0]) if args else None
+                tc = _num(args[1]) if len(args) > 1 else None
+                if tw is None or tc is None:
+                    self._doubt("text state")
+                else:
+                    self.gs = replace(self.gs, tw=tw, tc=tc)
+            if operator in (b"'", b'"'):
+                self._t_star([])
+        except Exception:  # noqa: BLE001
+            self.tm_doubt = "text position"
+        try:
+            verdict = self._classify(operator, args)
+        except Exception:  # noqa: BLE001
+            verdict = (UNRESOLVED, "operand")
+        self._record(verdict, args)
 
     def _record(self, verdict: Verdict, args: Any) -> None:
         self.current = verdict
@@ -703,15 +822,16 @@ class _PageScan:
             UNRESOLVED if p.ink is None else HIDDEN if p.ink * a <= _INK else VISIBLE
             for p, a in used
         ]
-        if st.soft_mask or st.blend or st.alpha_unsure:
-            return UNRESOLVED, (
-                "soft mask" if st.soft_mask else "blend mode" if st.blend else "alpha"
-            )
-        if VISIBLE in states:
-            return VISIBLE, ""
-        if UNRESOLVED in states:
+        if st.blend:  # a blend mode can show white (Difference) or hide black (Lighten)
+            return UNRESOLVED, "blend mode"
+        if all(s == HIDDEN for s in states):
+            # A soft mask or an unknown alpha only lowers alpha: white stays invisible (inr L-1).
+            return HIDDEN, "white or transparent paint"
+        if VISIBLE not in states:
             return UNRESOLVED, "colour space"
-        return HIDDEN, "white or transparent paint"
+        if st.soft_mask or st.alpha_unsure:
+            return UNRESOLVED, "soft mask" if st.soft_mask else "alpha"
+        return VISIBLE, ""
 
     def _extent(self, operator: bytes, args: list[Any], m: Matrix) -> list[tuple[float, float]]:
         """The device-space corners of a box that holds every glyph of the run."""
@@ -721,14 +841,15 @@ class _PageScan:
         texts: list[Any] = []
         numbers: list[float] = []
         if operator == b"TJ":
-            for item in list(args[0])[:_MAX_OPS] if args else []:
+            items = args[0] if args and isinstance(args[0], (list, tuple)) else []
+            for item in list(items)[:_MAX_TJ_ITEMS]:
                 if isinstance(item, (bytes, str)) and not str(item).startswith("/"):
                     texts.append(item)
                 else:
                     value = _num(item)
                     if value is not None:
                         numbers.append(value)
-        elif args:
+        elif args and isinstance(args[-1], (bytes, str)):
             texts.append(args[-1])
         spaces = sum((t.count(b" ") if isinstance(t, bytes) else t.count(" ")) for t in texts)
         others = sum(len(t) for t in texts) - spaces
@@ -748,13 +869,20 @@ class _PageScan:
 
     def _geometry(self, operator: bytes, args: list[Any]) -> list[Verdict]:
         st = self.gs
-        if self.tm is None or None in (st.font_size, st.tz, st.ts, st.tc, st.tw):
+        if self.tm is None or st.ctm is None or None in (st.font_size, st.tz, st.ts, st.tc, st.tw):
             return [(UNRESOLVED, "text state")]
         m = _mul(self.tm, st.ctm)
         fs, th, ts = st.font_size, st.tz / 100.0, st.ts  # type: ignore[operator]
         out: list[Verdict] = []
-        effective = abs(fs) * math.sqrt(abs(th) * abs(m[0] * m[3] - m[1] * m[2]))  # type: ignore[arg-type]
-        if math.isfinite(effective) and effective <= 2.0:
+        # The smaller glyph dimension (inr M-1): the smallest singular value of the 2x2 part of
+        # [fs*Th 0; 0 fs] x Tm x CTM, so `3 Tz` at 12 pt (0.36 pt wide) and a squashed Tm count.
+        a, b = fs * th * m[0], fs * th * m[1]  # type: ignore[operator]
+        c, d = fs * m[2], fs * m[3]  # type: ignore[operator]
+        det = abs(a * d - b * c)
+        total = a * a + b * b + c * c + d * d
+        big = math.sqrt((total + math.sqrt(max(total * total - 4 * det * det, 0.0))) / 2)
+        small = det / big if big > 0 else 0.0
+        if math.isfinite(small) and small <= 2.0:
             out.append((HIDDEN, "font size"))
         x = ts * m[2] + m[4]  # type: ignore[operator]
         y = ts * m[3] + m[5]  # type: ignore[operator]
@@ -768,12 +896,32 @@ class _PageScan:
                 out.append((UNRESOLVED, "partly outside the page box"))
         return out
 
-    def _classify(self, operator: bytes, args: list[Any]) -> Verdict:
-        verdicts = [self._paint(), *self._geometry(operator, args)]
+    def _oc_state(self) -> Verdict | None:
+        if not (self.oc or self.oc_overflow or self.oc_broken):
+            return None
+        if self.oc_action:  # an action can switch groups on or off in a viewer (inr L-4)
+            return UNRESOLVED, self.oc_action
         if self.oc_hidden:
-            verdicts.append((HIDDEN, "optional content off"))
-        elif self.oc_unsure:
-            verdicts.append((UNRESOLVED, "optional content"))
+            return HIDDEN, "optional content off"
+        if self.oc_unsure or self.oc_overflow or self.oc_broken:
+            return UNRESOLVED, "optional content"
+        return None
+
+    def _classify(self, operator: bytes, args: list[Any]) -> Verdict:
+        """Any clear hidden reason wins; else any unclear one; else a doubt from a malformed
+        operator makes the visible verdict unresolved."""
+        verdicts: list[Verdict] = []
+        try:
+            verdicts.append(self._paint())
+        except Exception:  # noqa: BLE001
+            verdicts.append((UNRESOLVED, "paint"))
+        try:
+            verdicts.extend(self._geometry(operator, args))
+        except Exception:  # noqa: BLE001
+            verdicts.append((UNRESOLVED, "text position"))
+        oc = self._oc_state()
+        if oc is not None:
+            verdicts.append(oc)
         if self.box_unsure:
             verdicts.append((UNRESOLVED, "crop box"))
         hidden = [v for v in verdicts if v[0] == HIDDEN]
@@ -783,7 +931,10 @@ class _PageScan:
                 return UNRESOLVED, "Type 3 font"
             return hidden[0]
         unsure = [v for v in verdicts if v[0] == UNRESOLVED]
-        return unsure[0] if unsure else (VISIBLE, "")
+        if unsure:
+            return unsure[0]
+        doubt = self.gs.doubt or self.tm_doubt or self.doubt_all
+        return (UNRESOLVED, doubt) if doubt else (VISIBLE, "")
 
     # -- text ------------------------------------------------------------------------------
 
@@ -850,7 +1001,14 @@ def _page_text(
         resources = resources.get_object() if resources is not None else DictionaryObject()
     except Exception:  # noqa: BLE001
         resources = DictionaryObject()
-    scan = _PageScan(resources, box, box_unsure, optional or _OptionalContent({}), limit)
+    page_action = ""
+    try:
+        if _sets_ocg_state(page.get("/AA")):
+            page_action = "optional content set by an action"
+    except Exception:  # noqa: BLE001
+        page_action = "optional content set by an action"
+    scan = _PageScan(resources, box, box_unsure, optional or _OptionalContent({}), limit,
+                     page_action)
     raw = page.get("/Contents")
     target = raw.get_object() if raw is not None else None
     if isinstance(target, (ArrayObject, StreamObject)):

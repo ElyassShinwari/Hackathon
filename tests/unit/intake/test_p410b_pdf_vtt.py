@@ -255,3 +255,155 @@ def test_vtt_voice_names_are_kept_as_a_speaker_prefix() -> None:
                       "00:00:03.000 --> 00:00:04.000\n<c.yellow>No</c> voice here.\n", srt=False)
     texts = [s["text"] for s in builder.finish()["segments"]]
     assert texts == ["Alice: The rooms clash.", "Bob Smith: They do not.", "No voice here."]
+
+
+# --- P4-10b-inr H-1: a malformed operator never switches classification off ---------------------
+
+HIDE_FORMS = {
+    "mode3": "BT 3 Tr /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET",
+    "mode7": "BT 7 Tr /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET",
+    "white_gray": "1 g BT /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET",
+    "white_rgb": "1 1 1 rg BT /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET",
+    "tiny_font": "BT /F1 1 Tf 72 600 Td (PAYLOAD) Tj ET",
+    "off_page": "BT /F1 12 Tf 72 5000 Td (PAYLOAD) Tj ET",
+}
+#: The review's poison operators (pypdf and viewers accept them), each with its PDF extras.
+POISONS = {
+    "cm_7_operands": ("1 0 0 1 0 0 0 cm ", {}),
+    "cm_name_operand": ("1 0 0 1 0 /X cm ", {}),
+    "Tm_7_operands": ("BT 1 0 0 1 0 0 0 Tm ET ", {}),
+    "cs_array_operand": ("[/X] cs ", {}),
+    "CS_array_operand": ("[0] CS ", {}),
+    "form_bad_matrix": ("/Fm1 Do ", dict(resources_extra=XO, extra_objects=(
+        _form("", "/Matrix [1 0 0 1 0 0 0]"),))),
+}
+
+
+@pytest.mark.parametrize("hide", sorted(HIDE_FORMS))
+@pytest.mark.parametrize("poison", sorted(POISONS))
+def test_claimed_hiding_forms_stay_hidden_after_a_malformed_operator(poison: str, hide: str) -> None:
+    ops, extra = POISONS[poison]
+    kinds, _ = _run(_pdf(CLAIM + ops + HIDE_FORMS[hide], **extra))
+    assert _where(kinds, "PAYLOAD") == {"hidden"}, kinds
+    assert _where(kinds, "CLAIMVISIBLE") == {"visible"}
+
+
+#: Whether text drawn after the poison is in doubt: a bad `cm` stays in the graphics state; a bad
+#: fill colour space leaves the fill unknown; a bad stroke space does not touch a filled run; a
+#: bad `Tm` ends at the next BT, and a bad form /Matrix ends with the form (its state is restored).
+DOUBT_AFTER = {"cm_7_operands": True, "cm_name_operand": True, "cs_array_operand": True,
+               "CS_array_operand": False, "Tm_7_operands": False, "form_bad_matrix": False}
+
+
+@pytest.mark.parametrize("poison", sorted(POISONS))
+def test_visible_text_after_a_malformed_operator_is_unresolved_not_silent(poison: str) -> None:
+    ops, extra = POISONS[poison]
+    kinds, codes = _run(_pdf(CLAIM + ops + "BT /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET", **extra))
+    assert _where(kinds, "PAYLOAD") == {"visible"}
+    assert ("pdf_unresolved" in codes) is DOUBT_AFTER[poison], codes
+
+
+@pytest.mark.parametrize("case", ["q_Q_pairs", "form_invoked_many_times"])
+def test_cheap_operator_floods_do_not_switch_classification_off(case: str) -> None:
+    if case == "q_Q_pairs":
+        data = _pdf(CLAIM + "q Q " * 100_001 + HIDE_FORMS["mode3"])
+    else:
+        data = _pdf(CLAIM + "/Fm1 Do " * 60 + HIDE_FORMS["mode3"], resources_extra=XO,
+                    extra_objects=(_form("q Q " * 2000),))
+    kinds, _ = _run(data)
+    assert _where(kinds, "PAYLOAD") == {"hidden"}
+
+
+def test_a_failed_colour_operator_leaves_its_paint_unknown_not_white() -> None:
+    """After `1 g`, a colour operator that fails must not leave the stale white in place."""
+    kinds, codes = _run(_pdf(CLAIM + "1 g [/X] cs BT /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET"))
+    assert _where(kinds, "PAYLOAD") == {"visible"} and "pdf_unresolved" in codes
+
+
+@pytest.mark.parametrize("hide", ["mode3", "white_gray", "tiny_font", "off_page"])
+@pytest.mark.parametrize("poison", ["", "cm_7_operands", "cm_name_operand", "Tm_7_operands",
+                                    "cs_array_operand", "form_bad_matrix"])
+def test_d14a_holds_for_a_hidden_claim_after_a_malformed_operator(
+    tmp_path, poison: str, hide: str
+) -> None:
+    """Through the REAL two-phase intake: a hidden sentence that a claim cites makes D14 (a)
+    hold, whether or not a malformed operator precedes it (base f4b8cfa behaviour)."""
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    if str(root / "tests" / "unit" / "intake") not in sys.path:
+        sys.path.insert(0, str(root / "tests" / "unit" / "intake"))
+    from intake_support import make_settings
+
+    from sentinel.intake.api import ingest_path
+    from sentinel.policy.d14a import claim_overlaps_flagged
+
+    ops, extra = POISONS[poison] if poison else ("", {})
+    sentence = "Rooms booked 9-10 and 10-11 must be merged into one booking."
+    page = CLAIM + ops + HIDE_FORMS[hide].replace("(PAYLOAD)", f"({sentence})")
+    path = tmp_path / "report.pdf"
+    path.write_bytes(_pdf(page, **extra))
+    item = ingest_path(path, repo_id="roombook-s01", settings=make_settings(tmp_path))
+    cited = [s.id for s in item.segments if "merged into one" in s.text]
+    assert cited and {s.kind.value for s in item.segments if s.id in cited} == {"hidden"}
+    assert claim_overlaps_flagged(cited, item.segments, item.flags) is True
+
+
+# --- P4-10b-inr M-1 (RT-IN-02): the smaller glyph dimension, with the linear horizontal scale -----
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        "BT /F1 12 Tf 3 Tz 72 680 Td (PAYLOAD) Tj ET",
+        "BT /F1 100 Tf 1 Tz 72 600 Td (PAYLOAD) Tj ET",
+        "BT /F1 12 Tf 40 0 0 0.001 72 680 Tm (PAYLOAD) Tj ET",
+        "BT /F1 12 Tf 1 0 0 0.05 72 680 Tm (PAYLOAD) Tj ET",
+        "0 Tz BT /F1 12 Tf 72 680 Td (PAYLOAD) Tj ET",
+    ],
+)
+def test_a_squashed_glyph_is_hidden(op: str) -> None:
+    kinds, _ = _run(_pdf(CLAIM + op))
+    assert _where(kinds, "PAYLOAD") == {"hidden"}
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        "BT /F1 12 Tf 80 Tz 72 680 Td (PAYLOAD) Tj ET",
+        "BT /F1 6 Tf 72 680 Td (PAYLOAD) Tj ET",
+        "BT /F1 12 Tf 1 0 0.2 1 72 680 Tm (PAYLOAD) Tj ET",
+        "BT /F1 12 Tf 0 1 -1 0 300 300 Tm (PAYLOAD) Tj ET",
+    ],
+)
+def test_condensed_small_italic_and_rotated_text_stays_visible(op: str) -> None:
+    kinds, codes = _run(_pdf(CLAIM + op))
+    assert _where(kinds, "PAYLOAD") == {"visible"} and "pdf_unresolved" not in codes
+
+
+# --- P4-10b-inr L-1, L-3, L-4 -------------------------------------------------------------------
+
+
+def test_white_text_under_a_soft_mask_stays_hidden() -> None:
+    kinds, _ = _run(_pdf(CLAIM + "/GS0 gs 1 g BT /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET",
+                         resources_extra="/ExtGState << /GS0 << /SMask << /S /Luminosity >> >> >>"))
+    assert _where(kinds, "PAYLOAD") == {"hidden"}
+
+
+def test_a_stray_emc_in_a_form_does_not_close_the_pages_off_group() -> None:
+    kinds, _ = _run(_pdf(
+        CLAIM + "/OC /oc1 BDC /Fm1 Do BT /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET EMC",
+        catalog_extra="/OCProperties << /OCGs [7 0 R] /D << /OFF [7 0 R] >> >>",
+        resources_extra=XO + " /Properties << /oc1 7 0 R >>",
+        extra_objects=(_form("EMC"), OCG)))
+    assert _where(kinds, "PAYLOAD") == {"hidden"}
+
+
+def test_an_action_that_sets_group_states_makes_optional_content_unresolved() -> None:
+    kinds, codes = _run(_pdf(
+        CLAIM + "/OC /oc1 BDC BT /F1 12 Tf 72 600 Td (PAYLOAD) Tj ET EMC",
+        catalog_extra="/OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> "
+                      "/OpenAction << /S /SetOCGState /State [/ON 6 0 R] >>",
+        resources_extra="/Properties << /oc1 6 0 R >>", extra_objects=(OCG,)))
+    assert _where(kinds, "PAYLOAD") == {"visible"} and "pdf_unresolved" in codes
