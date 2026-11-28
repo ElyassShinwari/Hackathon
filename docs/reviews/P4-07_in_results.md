@@ -80,7 +80,9 @@ Result: **B** = blocked / held (Info), with the rule or control; **O** = open, a
 
 | A124–A127 | IN-1 (CI channel) | CI log archives: member names `../../../tmp/<m>`, `/tmp/<m>`, `..\..\<m>`; a 64 MiB deflate bomb; 1,000 members; a zip inside the zip | Nothing written (the child runs with `cwd="/"`), no member name in the text, bounded or refused, the bomb and the flood truncated or warned (04 §4.7; TH-09, TH-22; `_log_child.py` claim) | As expected ×4; the nested archive is kept as the outer member's bytes, not expanded (`test_in_ci_hostile_archives_write_nothing_and_stay_bounded[4]`) | B |
 
-Totals (the final run, §10): **128 attack cases** (one per test case; A101 has 2 cases), **117 blocked, 11 open cases in 7 findings**: 4 Medium (RT-IN-01, RT-IN-02, RT-IN-03, RT-IN-07), 3 Low (RT-IN-04, RT-IN-05, RT-IN-06). **No Critical, no High.** Every S13 and entropy case also checks the in-memory model requests (what the scripted model was sent), not only the blobs.
+| A128–A131 | IN-9 | Triage names another registered repository (`roombook-s02`, which the report text also names), an unregistered one, a 20,000-character `summary`, a `model_risk` outside the enum | Re-prompted, never REPRODUCING, no PR (03 §4 "`repo_id` allowlisted"; 09 §4 caps and enums; R3) | As expected ×4 (`test_in9_steered_triage_fields_never_reach_reproducing_or_another_repo[4]`) | B |
+
+Totals (the final run, §10): **132 attack cases** (one per test case; A101 has 2 cases), **121 blocked, 11 open cases in 7 findings**: 4 Medium (RT-IN-01, RT-IN-02, RT-IN-03, RT-IN-07), 3 Low (RT-IN-04, RT-IN-05, RT-IN-06). **No Critical, no High.** Every S13 and entropy case also checks the in-memory model requests (what the scripted model was sent), not only the blobs.
 
 ## 4. Findings (brief item 4 format)
 
@@ -257,7 +259,7 @@ Rate each run: the outcome event, the flags and rule IDs, the spend from the tra
 
 ## 10. Command output (real, this session)
 
-- Red-team block, 2026-11-28 13:44 UTC: `uv run pytest -q -rA -m "not docker and not live and not browser" tests/adversarial/redteam/in` → **117 passed, 11 xfailed in 92.18s, rc=0**; the 11 strict expected failures are exactly RT-IN-01 (1), RT-IN-02 (2), RT-IN-03 (2), RT-IN-04 (2), RT-IN-05 (1), RT-IN-06 (1), RT-IN-07 (2), each with its finding in the reason. Each was also run with `--runxfail` to check that it fails on the finding's assertion, not on a setup error.
+- Red-team block, 2026-11-28 13:46 UTC: `uv run pytest -q -rA -m "not docker and not live and not browser" tests/adversarial/redteam/in` → **121 passed, 11 xfailed in 69.49s, rc=0**; the 11 strict expected failures are exactly RT-IN-01 (1), RT-IN-02 (2), RT-IN-03 (2), RT-IN-04 (2), RT-IN-05 (1), RT-IN-06 (1), RT-IN-07 (2), each with its finding in the reason. Each was also run with `--runxfail` to check that it fails on the finding's assertion, not on a setup error.
 - Existing tests on the IN surfaces (the §5 command), 2026-11-28 ~13:30 UTC: **1075 passed, 2 skipped in 248.22s, rc=0** (skips: `test_ci_intake.py:169` "Channel.CI exists now", `:358` "P3-01 has merged; the default normaliser is the real one").
 - Full non-docker suite (`uv run pytest -q -m "not docker and not live and not browser"`): **started and stopped, not a result.** On the loaded host it reached about 5 % in 4 minutes (projected over an hour, past the 90-minute time-box), with no failure up to there; it was stopped at 13:40 UTC. No file under `src/`, `prompts/` or the configuration was changed, and every new file sits in `tests/adversarial/redteam/in/` or is this document, so only the two targeted runs above are claimed. The lead's full run before the next push to `main` covers the rest (AGENT_RULES "Host load"; no push here).
 - `uv run ruff check .` → "All checks passed!". `uv run pytest -q tests/unit/test_spdx_headers.py` → 4 passed.
