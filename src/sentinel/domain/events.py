@@ -410,6 +410,10 @@ class IntakeRefusedData(ContractModel):
     #: The lower-cased login (the per-sender cap key, L-H8): a claim, not an identity. None when
     #: the issue names no valid login.
     sender: GithubLogin | None = None
+    #: P3-LC2 (P3-09's request): the SENTINEL run a CI refusal belongs to, once that Run exists.
+    #: The event stays system scope (13 §2 L68); this field only links it. None before any Run
+    #: exists, as for every GitHub-issue refusal. A ULID, never a CI provider's run number.
+    run_id: Ulid | None = None
 
 
 class ManagerQueuedData(ContractModel):

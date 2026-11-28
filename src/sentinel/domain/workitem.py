@@ -29,7 +29,7 @@ from sentinel.domain.grammars import (
 
 
 class Channel(StrEnum):
-    """Intake channel (13 §2 L68). `ci` arrives in P1 and is not listed yet."""
+    """Intake channel (13 §2 L68). `ci` (P1 in L68) arrived with P3-09 (P3-LC2)."""
 
     TEXT = "text"
     MARKDOWN = "markdown"
@@ -42,6 +42,9 @@ class Channel(StrEnum):
     #: so it is no longer labelled `text`. Such an item has no segment and carries the
     #: `unsupported_format` warning (02 §3; 15 L-G13, L-F6); triage row R0 ends it NO_ACTION.
     UNSUPPORTED = "unsupported"
+    #: P3-LC2 (P3-09's request; 13 §2 L68): a failing CI run, read from a local log or from
+    #: GitHub Actions by `intake/`.
+    CI = "ci"
 
 
 #: The parse-warning code of an input no adapter can read (02 §3, §12; 15 L-G13). Equal to

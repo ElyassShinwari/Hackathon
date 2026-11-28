@@ -20,8 +20,9 @@ import pytest
 
 from sentinel.domain import forge as forge_contract
 from sentinel.domain import sandbox as sandbox_contract
-from sentinel.domain.actions import CodeAction, ToolName
+from sentinel.domain.actions import PERMIT_ACTIONS, CodeAction, ToolName
 from sentinel.domain.common import public_surface
+from sentinel.domain.evidence import ReplyDraftRequest
 from sentinel.domain.policy import (
     Permit,
     PermitBinding,
@@ -337,3 +338,58 @@ def test_local_forge_accepts_a_gate_permit_once_and_refuses_the_rest(tmp_path) -
     assert result.tree_id
     with pytest.raises(PermitRefused):
         forge.commit(request, permit=permit, cancel=h.cancel)
+
+
+# --- The reply-draft write (P3-LC2; 15 L-G14; 13 §2 L18; 04 POL-13) ------------------------------
+
+ITEM = "01JDQ8Z5V3W6X7Y8Z9ABCDEFGJ"
+
+
+def _draft(run_id: str = RUN, text: str = "Thank you for your report.\n", **update):
+    fields = {"path": f"{RUN}.reply_draft.md", **update}
+    return ReplyDraftRequest(run_id=run_id, work_item_id=ITEM, text=text, **fields)
+
+
+def test_write_reply_draft_permit_is_single_use_and_bound_to_path_and_text() -> None:
+    assert CodeAction.WRITE_REPLY_DRAFT in PERMIT_ACTIONS
+    issuer = PermitIssuer()
+    action = CodeAction.WRITE_REPLY_DRAFT
+    permit = issuer.issue(binding_for(action, _draft()))
+    for other in (
+        _draft(text="Thank you for your report!\n"),  # one character of the text
+        _draft(path="other.md"),
+        _draft(run_id=OTHER_RUN),
+    ):
+        with pytest.raises(PermitRefused):
+            issuer.registry.consume(permit, binding_for(action, other))
+    with pytest.raises(PermitRefused):  # another action's binding over the same request
+        issuer.registry.consume(permit, binding_for(CodeAction.RELEASE, _draft()))
+    issuer.registry.consume(permit, binding_for(action, _draft()))
+    with pytest.raises(PermitRefused):
+        issuer.registry.consume(permit, binding_for(action, _draft()))
+    with pytest.raises(PermitRefused):
+        RefuseAllPermitRegistry().consume(
+            issuer.issue(binding_for(action, _draft())), binding_for(action, _draft())
+        )
+
+
+#: The method name of a reply-draft writer: the action's own name (P3-14 builds the writer).
+DRAFT_WRITER_METHODS = frozenset({CodeAction.WRITE_REPLY_DRAFT.value})
+
+
+def test_every_reply_draft_writer_takes_a_permit() -> None:
+    """GATE-02 for the local-file effect (P3-LC2): every class anywhere in `sentinel` that defines
+    `write_reply_draft` has a `permit` parameter on it, so P3-14's writer is walked on merge."""
+    classes = _classes_defining("sentinel", DRAFT_WRITER_METHODS)
+    assert _permit_gaps(classes, DRAFT_WRITER_METHODS) == set()
+
+
+def test_the_draft_walk_catches_a_writer_without_a_permit() -> None:
+    class SilentWriter:
+        def write_reply_draft(self, request: object) -> None: ...
+
+    class PermittedWriter:
+        def write_reply_draft(self, request: object, *, permit: object, cancel: object) -> None: ...
+
+    gaps = _permit_gaps([SilentWriter, PermittedWriter], DRAFT_WRITER_METHODS)
+    assert gaps == {f"{__name__}.{SilentWriter.__qualname__}"}
