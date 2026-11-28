@@ -1,0 +1,25 @@
+# SENTINEL escalation report
+
+- Work item: 01JD0000000000000000000001
+- Run: 01JD0000000000000000000002
+- Outcome: ESCALATED
+- Stop reason: ST-05: The report holds conflicting instructions or requirements.
+- Rules: POL-12, POL-25
+
+## The two statements that conflict (report text)
+
+- Statement A: The total must include tax.
+- Statement B: The total must exclude tax.
+
+## Flags (category and location only)
+
+- segment h1: hidden text was ignored
+
+## Suggested next step
+
+Decide which of the conflicting statements is right, then restart.
+
+## Trace
+
+- Trace: trace/01JD0000000000000000000002
+- Chain head: seq 42, hash dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd

@@ -1,0 +1,9 @@
+Thank you for the report. To look into it, we need a little more.
+
+Thank you for the report. We could not read all of it.
+Part of the content could not be read.
+Some unreadable control characters were removed from the message.
+Some characters in the message could not be decoded.
+Please send the content again in a readable form, for example as plain text.
+
+Draft written by SENTINEL. It was not sent to anyone.
