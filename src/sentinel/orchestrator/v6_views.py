@@ -355,6 +355,13 @@ _DOTTED: Final = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 #: A string that names Python source, compiled code or the repository's git data, or that turns
 #: on doctest (which runs the `>>>` code hidden in docstrings).
 _SOURCE_PATH_PARTS: Final = (".py", "__pycache__", ".git", "doctest")
+#: A path segment of the process's own streams and descriptors (RC3-1): `/proc/self/fd/2`,
+#: `/dev/stderr`, `/dev/fd/2`, `/sys/...`. A traceback written there carries source lines with
+#: their comments, and a literal `open` could read it back.
+_PROCESS_PATH: Final = re.compile(r"(?:^|[/\\])(?:proc|dev|sys|fd)(?:[/\\]|$)")
+#: A logged traceback (`.exception`) and a file read may not be in the same change (RC3-1).
+_FILE_READ_NAMES: Final = frozenset({"open", "read_text", "read_bytes", "read", "readline",
+                                     "readlines"})
 
 
 def _refused_name(name: str) -> bool:
@@ -375,6 +382,8 @@ def _refused_text(value: str, *, as_attribute: bool = False) -> bool:
     """A string constant that points at source text, or that is exactly a refused (dotted) name."""
     lowered = value.lower()
     if any(part in lowered for part in _SOURCE_PATH_PARTS):
+        return True
+    if _PROCESS_PATH.search(lowered.strip()) is not None:
         return True
     word = value.strip()
     if _DOTTED.fullmatch(word) is None:
@@ -695,7 +704,9 @@ def _reach_rows(tree: ast.AST, tokens: Sequence[tokenize.TokenInfo], line_count:
 
     Re-allowed after RC2-3, each because it reaches no source text: `logger.exception(...)` (no
     handler, stream redirection or `sys` can be made in changed code, so the traceback only goes
-    where it already went); literal attribute fields in a literal format string (`"{d.days}"`);
+    where it already went; RC3-1: and it cannot be read back from there, because a change with
+    both `.exception` and a file read is refused, and so is any string naming a `proc`, `dev`,
+    `sys` or `fd` path segment); literal attribute fields in a literal format string (`"{d.days}"`);
     `re.compile`; and in test files only `monkeypatch.setattr("pkg.mod.NAME", value)` with a
     literal target and `read_text`/`read_bytes` on a literal-named file under `tmp_path`.
     Still refused on purpose: a computed attribute name (`getattr(obj, name)`), and `os` in any
@@ -766,6 +777,34 @@ def _reach_rows(tree: ast.AST, tokens: Sequence[tokenize.TokenInfo], line_count:
     return frozenset(rows)
 
 
+def _traceback_and_read_rows(tree: ast.AST, line_count: int
+                             ) -> tuple[frozenset[int], frozenset[int]]:
+    """RC3-1: the rows of statements that log a traceback (`x.exception(...)`) and the rows of
+    statements that read a file in any allowed form (`open`, `read_text`, `read_bytes`, `read`,
+    `readline`, `readlines`). A traceback prints source lines with their trailing comments to
+    stderr or to a log file that unchanged code configured, and a literal `open` of that file
+    would read them back. `build_views` refuses a change that adds or changes both, in any of its
+    files. The other traceback forms (`exc_info`, `stack_info`, `traceback`) are always refused."""
+    spans = _statement_spans(tree, line_count)
+    logged: set[int] = set()
+    read: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            target = logged if node.attr == "exception" else (
+                read if node.attr in _FILE_READ_NAMES else None)
+        elif isinstance(node, ast.Name):
+            target = read if node.id == "open" else None
+        else:
+            target = None
+        if target is None:
+            continue
+        for line in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+            if 0 < line <= line_count:
+                begin, end = spans[line - 1]
+                target.update(range(begin, end + 1))
+    return frozenset(logged), frozenset(read)
+
+
 #: Token types that carry no content for the per-line signature (structure only).
 _STRUCTURE_TOKENS: Final = frozenset({
     tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.COMMENT,
@@ -794,6 +833,12 @@ class _Stripped:
     source_reads: Counter[str] = field(default_factory=Counter)
     #: Rows of statements that could reach source text or a computed attribute (P3-06a-H1).
     reach_rows: frozenset[int] = frozenset()
+    #: Rows that log a traceback and rows that read a file (RC3-1), and whether the change adds
+    #: or changes one of each (set by `_file_views`).
+    traceback_rows: frozenset[int] = frozenset()
+    read_rows: frozenset[int] = frozenset()
+    changed_traceback: bool = False
+    changed_read: bool = False
 
 
 def _lines(text: str) -> list[str]:
@@ -943,9 +988,11 @@ def _strip(text: str, index: int, local: frozenset[str] = frozenset(),
             code.append(stripped if stripped.strip() else None)
         signature.append((code[-1], inside.get(row), tuple(starts.get(row, ()))))
     removed.sort(key=lambda r: (r.start, r.kind))
+    traceback_rows, read_rows = _traceback_and_read_rows(tree, len(lines))
     return _Stripped(lines=lines, code=code, signature=signature, removed=removed, names=names,
                      source_reads=_source_reads(tree),
-                     reach_rows=_reach_rows(tree, tokens, len(lines), local, test_file))
+                     reach_rows=_reach_rows(tree, tokens, len(lines), local, test_file),
+                     traceback_rows=traceback_rows, read_rows=read_rows)
 
 
 # --- The diff and the views ----------------------------------------------------------------------
@@ -959,6 +1006,7 @@ def build_views(files: Sequence[FileText]) -> V6Views:
     """Both views for the evidence paths, in the order given (the numbered file list)."""
     hunks: list[Hunk] = []
     comments: list[CommentItem] = []
+    changed_traceback = changed_read = False
     # The change's own packages and modules, which it may import (P3-06a-H1).
     local = frozenset(part.removesuffix(".py") for item in files for part in item.path.split("/"))
     for index, item in enumerate(files, start=1):
@@ -973,6 +1021,12 @@ def build_views(files: Sequence[FileText]) -> V6Views:
             # V6a does not see could be data the code uses (T-17).
             raise ViewUnavailable("source_text_read_at_runtime", index)
         file_hunks, file_comments = _file_views(index, base, new)
+        changed_traceback = changed_traceback or new.changed_traceback
+        changed_read = changed_read or new.changed_read
+        if changed_traceback and changed_read:
+            # RC3-1: the change logs a traceback and reads a file; the file could be where the
+            # traceback, with its source lines and comments, was written.
+            raise ViewUnavailable("source_text_read_at_runtime", index)
         hunks.extend(file_hunks)
         comments.extend(file_comments)
     views = V6Views(files=tuple(f.path for f in files), hunks=tuple(hunks),
@@ -1015,6 +1069,8 @@ def _file_views(index: int, base: _Stripped, new: _Stripped
                       for i in range(a1, a2)}
         plus_rows = {j for tag, _a1, _a2, b1, b2 in group if tag in ("replace", "insert")
                      for j in range(b1, b2)}
+        new.changed_traceback = new.changed_traceback or bool(plus_rows & new.traceback_rows)
+        new.changed_read = new.changed_read or bool(plus_rows & new.read_rows)
         if plus_rows & new.reach_rows:
             # H1, closed by construction: an added or changed statement could reach source text
             # or a computed attribute at runtime (see `_reach_rows`).
