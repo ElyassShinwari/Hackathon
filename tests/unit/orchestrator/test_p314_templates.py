@@ -96,15 +96,33 @@ def test_every_stop_writes_a_template_summary_and_a_ledger_free_run_report(tmp_p
     assert len(written) == 1 and "maintainer_summary" in written[0]["data"]["documents"]
 
 
-def test_reply_draft_is_not_written_without_a_gated_action_and_never_sent(tmp_path):
-    """The draft needs a permit through the gate (L18). The contract has no gated action for it
-    yet (P3-14 report): the draft is withheld and the trace says so; nothing is sent (POL-13)."""
+def test_reply_draft_needs_a_permit_registry_and_is_never_sent(tmp_path):
     h = make_harness(tmp_path)
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.FIXED
     docs = h.of_type(run_id, "report.written")[0]["data"]["documents"]
     assert docs["reply_draft"]["written"] is False
     assert not list((h.settings.data_dir / "reports").glob("*.reply_draft.md"))
+    assert h.of_type(run_id, "ledger.intent") == [] or all(
+        e["data"]["entry"]["action"] != "write_reply_draft" for e in h.of_type(run_id, "ledger.intent"))
+
+
+def test_reply_draft_is_gated_with_a_permit_and_ledger_entries(tmp_path):
+    h = make_harness(tmp_path)
+    h.orch._draft_permits = h.issuer.registry
+    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
+    assert outcome is Outcome.FIXED
+    draft = h.settings.data_dir / "reports" / f"{run_id}.reply_draft.md"
+    assert draft.is_file() and "draft" in draft.read_text().lower()
+    entries = [(e["type"], e["data"]["entry"]["status"]) for e in h.events(run_id)
+               if e["type"].startswith("ledger.")
+               and e["data"]["entry"]["action"] == "write_reply_draft"]
+    assert entries == [("ledger.intent", "INTENT"), ("ledger.committed", "COMMITTED")]
+    started = [e for e in h.of_type(run_id, "tool.started")
+               if e["data"]["action"] == "write_reply_draft"]
+    assert len(started) == 1
+    types = h.types(run_id)
+    assert types.index("ledger.committed") < types.index("trace.closed")
 
 
 def test_hostile_model_slot_is_omitted_with_a_flag_and_the_pr_still_ships(tmp_path, monkeypatch):

@@ -66,6 +66,7 @@ from sentinel.domain.evidence import (
     LedgerEntry,
     LedgerReader,
     LedgerStatus,
+    ReplyDraftRequest,
 )
 from sentinel.domain.forge import (
     CommitRequest,
@@ -2312,45 +2313,52 @@ class Orchestrator:
 
     def _write_reply_draft(self, run_id: str, name: str, text: str) -> dict[str, Any]:
         """A reply or clarification draft: a local file only (POL-13), through the ToolGate with
-        a single-use permit and a `write_reply_draft` ledger entry (L18; L-G14). Without the
-        gated action or a permit registry nothing is written (fail closed)."""
-        action = getattr(CodeAction, "WRITE_REPLY_DRAFT", None)
+        a single-use permit bound to the path and the full text (`ReplyDraftRequest`), and a
+        `write_reply_draft` ledger entry: INTENT first, the file only once that event persisted,
+        then COMMITTED or FAILED (L18, L228; D12). The text was verified by `verify_outbound`
+        (POL-10, POL-25) at build time, before this request. No permit registry: nothing is
+        written (fail closed)."""
         registry = self._draft_permits
-        if action is None or registry is None:
-            return {"written": False, "reason": "no gated action or permit registry"}
-        from sentinel.domain.common import ContractModel
-
-        class _DraftRequest(ContractModel):
-            run_id: str
-            work_item_id: str
-            kind: str
-            text_sha256: str
-
+        if registry is None:
+            return {"written": False, "reason": "no permit registry"}
+        action = CodeAction.WRITE_REPLY_DRAFT
         run = self._table.run(run_id)
-        typed = _DraftRequest(run_id=run_id, work_item_id=run.work_item_id, kind=name,
-                              text_sha256=sha256_hex(text.encode("utf-8")))
-        target = f"{run_id}.{name}.md"
+        data_dir = self._config.report_dir.parent
+        rel = f"{self._config.report_dir.name}/{run_id}.{name}.md"
+        try:
+            typed = ReplyDraftRequest(run_id=run_id, work_item_id=run.work_item_id, path=rel,
+                                      text=text)
+        except ValidationError:
+            return {"written": False, "reason": "the draft is not a valid request"}
         created = utc_now()
-        self._ledger_event(run_id, name, run.work_item_id, target, LedgerStatus.INTENT, created)
+        if not self._ledger_event(run_id, name, run.work_item_id, rel,
+                                  LedgerStatus.INTENT, created):
+            return {"written": False, "reason": "the INTENT was not persisted"}
         request = GateRequest(
             run_id=run_id, state=RunState.ENDED, requester=Requester.CODE, action=action,
-            arguments={"request_sha256": request_hash(typed), "kind": name},
+            arguments={"request_sha256": request_hash(typed), "path": rel},
             permit_request_hash=request_hash(typed))
 
         def execute(permit: Any) -> str:
             registry.consume(permit, binding_for(action, typed))
-            path, _ = write_report(self._config.report_dir, run_id, text, name)
+            path, _ = write_report(data_dir / self._config.report_dir.name, run_id, text, name)
             return str(path)
 
-        outcome = self._gate.run_code_action(request, execute, typed_request=typed)
-        status = LedgerStatus.COMMITTED if outcome.executed else LedgerStatus.FAILED
-        self._ledger_event(run_id, name, run.work_item_id, target, status, created,
-                           external_ref=outcome.result if outcome.executed else None)
-        return ({"path": outcome.result, "sha256": typed.text_sha256, "ledger": "COMMITTED"}
-                if outcome.executed else {"written": False, "ledger": "FAILED"})
+        try:
+            outcome = self._gate.run_code_action(request, execute, typed_request=typed)
+            ok = outcome.executed
+        except Exception:
+            outcome, ok = None, False
+        self._ledger_event(run_id, name, run.work_item_id, rel,
+                           LedgerStatus.COMMITTED if ok else LedgerStatus.FAILED, created,
+                           external_ref=outcome.result if ok and outcome else None)
+        if ok and outcome is not None:
+            return {"path": outcome.result, "sha256": sha256_hex(text.encode("utf-8")),
+                    "ledger": "COMMITTED"}
+        return {"written": False, "ledger": "FAILED"}
 
     def _ledger_event(self, run_id: str, name: str, work_item_id: str, target: str,
-                      status: LedgerStatus, created: Any, external_ref: str | None = None) -> None:
+                      status: LedgerStatus, created: Any, external_ref: str | None = None) -> bool:
         from sentinel.domain.events import LedgerEventData
         from sentinel.forge.ledger import idempotency_key
 
@@ -2361,8 +2369,8 @@ class Orchestrator:
         etype = {LedgerStatus.INTENT: EventType.LEDGER_INTENT,
                  LedgerStatus.COMMITTED: EventType.LEDGER_COMMITTED,
                  LedgerStatus.FAILED: EventType.LEDGER_FAILED}[status]
-        self._write(run_id, RunState.ENDED, etype, Actor.SYSTEM, f"{etype.value} {name}",
-                    LedgerEventData(entry=entry).model_dump(mode="json"))
+        return self._write(run_id, RunState.ENDED, etype, Actor.SYSTEM, f"{etype.value} {name}",
+                           LedgerEventData(entry=entry).model_dump(mode="json"))
 
     def _finish_record(self, run_id: str) -> None:
         """The kill thread wrote the terminal records: save the (claimed, ENDED) run record."""

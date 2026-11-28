@@ -58,9 +58,16 @@ def _process() -> _Process:
     with _LOCK:
         if _PROCESS is None:
             from sentinel.config import load_settings
-            from sentinel.wiring import make_event_sink, open_state_store, open_trace_reader
+            from sentinel.wiring import (
+                install_report_hooks,
+                make_event_sink,
+                open_state_store,
+                open_trace_reader,
+            )
 
             settings = load_settings()
+            # P3-14: the report sanitiser's secret scan from this process's redactor (L-G31).
+            install_report_hooks(settings)
             index = open_trace_reader(settings)
             _PROCESS = _Process(
                 settings=settings,
@@ -234,6 +241,7 @@ def build_orchestrator(
         llm_factory=llm_factory,
         register_budget=register_budget,
         kill_switch=kill_switch,
+        draft_permits=issuer.registry,
     )
 
 
