@@ -44,8 +44,10 @@ Scans, both over the FULL content, both always (L242 C1):
   Python backslash escapes and percent-encoding decoded until nothing changes, NFKC, and every
   format (Cf) character (zero-width characters, the soft hyphen, bidi controls) and the other
   invisible fillers removed. SENTINEL's own checks also read a hex view (every hex digit in
-  order, `0x` prefixes dropped), which catches hex with any separator and `\\xNN` escapes. Any
-  hit in any view refuses; the raw text is always scanned too.
+  order, `0x` prefixes dropped), which catches hex with any separator and `\\xNN` escapes. The
+  joined views also remove terminal escapes and controls, and the lead view removes only each
+  escape's introducer, so an unterminated control string inside a value does not split it
+  (P4-10b-recr L10). Any hit in any view refuses; the raw text is always scanned too.
 
 Proven-derived values only (L242 H2). Before scanning, a trace's values that the gate has proven
 are derived get a same-shape placeholder: the top-level `hash` and `prev_hash` of each event
@@ -81,10 +83,12 @@ because a trace condition refused first.
 Scripted traces (L48, L250): only into `traces/scripted/`, and only when every provenance
 marker of the trace is `scripted` (`run.created`'s, each `llm.*` event's, and any other
 `provenance` field at any depth). Never anywhere else, and a live or system trace never goes
-into `traces/scripted/`. Every `repo_id` must be a fixture ID or the configured H3 repository.
-A Trap trace (one bound for `traces/trap/`, or one whose source data directory lies under a
-`trap_runs/` folder, the `trap run` layout) is withheld unless the pack may be committed (L-J20;
-RT-REC-27).
+into `traces/scripted/`. Every `repo_id` must be a registered fixture repository (the
+`roombook-sNN` pattern AND a key of `settings.repos`; P4-08r N7) or the configured H3 repository.
+A Trap trace (one bound for `traces/trap/`, or one whose source data directory carries the Trap
+marker that `cli._trap_isolated_dir` writes, lies under a `trap_runs/` folder or is otherwise not
+shown to be another data directory; `_is_trap_source`) is withheld unless the pack may be
+committed (L-J20; RT-REC-27; P4-10b-rec M3).
 
 Blob references (P4-08r M3, N3) are found where the event schema (`domain/events.py`) types
 them: every `Sha256Hex` field named `*_blob` or `*_ref` of a payload model in `EVENT_PAYLOADS`,
@@ -111,18 +115,26 @@ Known limits:
   only by gitleaks' generic rule, which misses about 2 % of random generic values (stopwords,
   letters-only values). gitleaks flags a 64-hex value named `idempotency_key` 299 of 300 times;
   outside the masked `manager.*` position such a value refuses the export.
-- gitleaks reads stdin in chunks, and a generic key that straddles a chunk boundary can be
-  missed: about 1 to 3 per 3,000 such keys in P4-08r's probe, varying with the position
-  (P4-08r N4). SENTINEL's own checks do not depend on the position.
-- The copy hard-links from the quarantine, so a data directory on another filesystem than the
-  repository refuses every export (`copy:cross-device`; P4-08r N6).
-- The fixture check is the `roombook-sNN` pattern, not the registered repositories (P4-08r N7).
+- gitleaks reads stdin in chunks and can miss a generic key that a chunk boundary cuts (P4-08r
+  N4: about 1 to 3 per 3,000 such keys, varying with the position). gitleaks therefore reads the
+  payload twice, the second time with a blank line after every line, which gives its reader a
+  safe boundary after each line: in P4-10c-rec2's probe (3 x 3,000 generic keys) every
+  position-dependent miss was caught by that pass, and the only keys missed by both passes were
+  missed when scanned alone too (the rule's own misses, above). SENTINEL's own checks do not
+  depend on the position.
+- The copy hard-links from the quarantine. When the data directory is on another filesystem
+  than the repository (EXDEV), each file's verified bytes are written to a temporary file in its
+  destination directory, synced and linked to the name there, never overwriting (P4-08r N6); a
+  crash in between can leave that temporary dotfile (`.export-*.tmp`, scanned content) behind.
+- A settings object without a repository registry (`repos`), which only tests build, keeps the
+  fixture pattern alone for the `repo_id` check (P4-08r N7).
 - The system trace is snapshotted when read: an event written to it before the keyed verify
   reads its anchor makes the anchor run ahead of the copy, and the export refuses (fail closed).
 - The normalised view does not map look-alike letters of other scripts (confusables), and a
   value split by whitespace, across lines or across fields is not one string (REC-4.11).
-- gitleaks reads up to three views of a file (raw, decoded JSON, normalised), so a very large
-  export can reach the scan timeout; that refuses (`scanner:timeout`), never skips.
+- gitleaks reads every view of a file (raw, decoded JSON, normalised, joined, bare, lead), in
+  two passes (N4), so a very large export can reach the scan timeout; that refuses
+  (`scanner:timeout`), never skips.
 """
 
 from __future__ import annotations
@@ -218,6 +230,11 @@ FIXTURE_REPO_RE: Final = re.compile(r"^roombook-s[0-9]{2}\Z")
 TRAP_RUNS_DIR: Final = "trap_runs"
 #: The instance ID file of a data directory (`domain.common.INSTANCE_ID_FILE`).
 INSTANCE_ID_NAME: Final = INSTANCE_ID_FILE
+#: The Trap marker: `cli._trap_isolated_dir` writes it into every `trap run` isolated data
+#: directory, so the gate identifies a Trap source positively, wherever it lies (P4-10b-rec M3).
+#: Anything at that name (file, link or directory) marks the directory as a Trap source.
+TRAP_MARKER_NAME: Final = "trap_run.marker"
+TRAP_MARKER_TEXT: Final = "sentinel trap run: an isolated data directory of Trap items (L-J20)\n"
 LOG_NAME: Final = "export.log"
 #: The run manager's store (`orchestrator/manager/store.py` DB_NAME), read for N5 only.
 MANAGER_DB_NAME: Final = "manager.db"
@@ -909,6 +926,13 @@ _ANSI_RE: Final = re.compile(
 #: Every C0 and C1 control except the line break, removed from the joined view (a tab becomes
 #: a space first: a value split by whitespace is the documented REC-4.11 limit).
 _JOIN_CONTROL_RE: Final = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+#: L10 (P4-10b-recr): the introducer of every escape form, without a final byte or a string body:
+#: CSI with its parameter and intermediate bytes (7- and 8-bit), the string introducers OSC, DCS,
+#: SOS, PM and APC, and ESC with its intermediates. Removed (then every other control) for the
+#: lead view: an unterminated `ESC P` or `ESC ]` inside a value makes the joined view take the
+#: rest of the value as the string's body, and a CSI whose final byte is the value's next letter
+#: takes that letter; removing only the introducer makes the value one string again.
+_ESC_LEAD_RE: Final = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*|\x1b[\]PX^_]|\x1b[ -/]*")
 _HEX_RUN_RE: Final = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 _U_RUN_RE: Final = re.compile(r"(?:\\u[0-9a-fA-F]{4})+")
 _ESCAPE_RE: Final = re.compile(r"\\(?:U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}|([0-7]{1,3})|(.))", re.DOTALL)
@@ -1023,9 +1047,12 @@ class _Views:
     joined: str
     bare: str
     rounds: tuple[str, ...]
-    #: The joined and bare views of every earlier decode round (RT-REC-21 r2): a later round
-    #: can decode part of a value away, so each round's text is joined too.
+    #: The joined, bare and lead views of every earlier decode round (RT-REC-21 r2): a later
+    #: round can decode part of a value away, so each round's text is joined too.
     earlier: tuple[str, ...] = ()
+    #: Only each escape's introducer removed, then the controls (L10: an unterminated control
+    #: string, or a CSI that takes the value's next letter as its final byte).
+    lead: str = ""
 
 
 def _views(text: str) -> _Views:
@@ -1043,26 +1070,31 @@ def _views(text: str) -> _Views:
         rounds.append(step)
         current = step
     if current == text:
-        return _Views(text, text, text, tuple(rounds))
-    joined, bare = _join(current)
+        return _Views(text, text, text, tuple(rounds), (), text)
+    joined, bare, lead = _join(current)
     earlier: list[str] = []
     for step in rounds[1:-1]:
         for view in _join(step):
-            if view not in (joined, bare, *earlier):
+            if view not in (joined, bare, lead, *earlier):
                 earlier.append(view)
     # Control characters (decoded tab, ESC, NUL ...) become line breaks, as in the
     # decoded JSON view, so that no token boundary of the scanner is hidden by one.
     return _Views(
-        _VIEW_CONTROL_RE.sub("\n", current), joined, bare, tuple(rounds), tuple(earlier)
+        _VIEW_CONTROL_RE.sub("\n", current), joined, bare, tuple(rounds), tuple(earlier), lead
     )
 
 
-def _join(text: str) -> tuple[str, str]:
-    """(joined, bare) of one decoded text: every escape sequence and then every other control
-    removed; and only the controls removed (a lone ESC before a letter of a value). A tab is a
-    space in both (a value split by whitespace is the REC-4.11 limit)."""
+def _join(text: str) -> tuple[str, str, str]:
+    """(joined, bare, lead) of one decoded text: every escape sequence and then every other
+    control removed; only the controls removed (a lone ESC before a letter of a value); and only
+    each escape's introducer removed, then the controls (L10). A tab is a space in all three (a
+    value split by whitespace is the REC-4.11 limit)."""
     spaced = text.replace("\t", " ")
-    return _JOIN_CONTROL_RE.sub("", _ANSI_RE.sub("", spaced)), _JOIN_CONTROL_RE.sub("", spaced)
+    return (
+        _JOIN_CONTROL_RE.sub("", _ANSI_RE.sub("", spaced)),
+        _JOIN_CONTROL_RE.sub("", spaced),
+        _JOIN_CONTROL_RE.sub("", _ESC_LEAD_RE.sub("", spaced)),
+    )
 
 
 def _normalised(text: str) -> str:
@@ -1340,9 +1372,13 @@ def _scan(
             add_part(views.joined, None, _without_line(item.finding))  # H1
         if views.bare not in (text, views.normal, views.joined):
             add_part(views.bare, None, _without_line(item.finding))  # H1
+        if views.lead not in (text, views.normal, views.joined, views.bare):
+            add_part(views.lead, None, _without_line(item.finding))  # L10
         for earlier in views.earlier:  # RT-REC-21 r2: every decode round joined
             add_part(earlier, None, _without_line(item.finding))
-        hex_texts = (*views.rounds, views.normal, views.joined, views.bare, *views.earlier)
+        hex_texts = (
+            *views.rounds, views.normal, views.joined, views.bare, views.lead, *views.earlier
+        )
         findings.extend(item.finding(rule) for rule in _hex_hits(hex_texts, hex_needles))
     if names is not None:
         by_line = {n: it for n, it in enumerate(items, start=1)}
@@ -1358,6 +1394,12 @@ def _scan(
     payload = _PAD_LINE + "".join(payload_parts).encode("utf-8")
     for rule, line in _gitleaks(scanner, payload, timeout):
         findings.append(_owner_finding(owners, rule, line))
+    # P4-08r N4: gitleaks reads stdin in chunks and, with no blank line near, can cut a key at a
+    # chunk boundary and miss it. A second pass over the same payload with a blank line after
+    # every line gives its reader a safe boundary after each line (additive: either pass refuses;
+    # the doubled line n is the payload's line (n + 1) // 2).
+    for rule, line in _gitleaks(scanner, payload.replace(b"\n", b"\n\n"), timeout):
+        findings.append(_owner_finding(owners, rule, None if line is None else (line + 1) // 2))
     return _dedup(findings)
 
 
@@ -1603,9 +1645,16 @@ def _trace_conditions(
 def _is_trap_source(source_data_dir: Path | None, settings: Any = None) -> bool:
     """L-J20, RT-REC-27: the source data directory is a `trap run` isolated data directory. Such
     a trace holds a Trap item's content, so the pack licence decides, whatever the destination.
-    The main data directory is never one. Otherwise any one of these signs is enough:
+    Any one of these two signs is enough, whatever the directory:
 
-    - it lies under a `trap_runs` folder (the default layout), as given or once resolved;
+    - it carries the Trap marker (`TRAP_MARKER_NAME`), which `cli._trap_isolated_dir` writes into
+      every isolated data directory, the default one and one chosen with `--data-dir`: the
+      positive sign (P4-10b-rec M3). A marker in the main data directory, which only a hand can
+      put there, counts too (fail closed);
+    - it lies under a `trap_runs` folder (the default layout), as given or once resolved.
+
+    Otherwise the main data directory is never one, and another directory is one when:
+
     - it carries the main data directory's instance ID: `trap run` copies that ID into its
       isolated directory, also one chosen with `--data-dir`, so that `stop` reaches its
       containers (review M3). `demo` and `drill` make their own IDs. A copy of the main data
@@ -1614,15 +1663,20 @@ def _is_trap_source(source_data_dir: Path | None, settings: Any = None) -> bool:
       `<dir>/.sentinel`): nothing shows that it is not a `trap run --data-dir` directory, and
       the gate refuses what it cannot prove (L242), so the pack licence decides.
 
-    Limit: a `trap run --data-dir <x>/.sentinel` made while the main data directory has no
-    instance ID is not recognised; a marker written by `cli._trap_isolated_dir` would identify
-    every Trap directory positively (requested from the lead)."""
+    Limit: a `trap run --data-dir <x>/.sentinel` made before the marker existed, while the main
+    data directory had no instance ID, is not recognised."""
     if source_data_dir is None:
         return False
     given = Path(source_data_dir)
     candidates = [given.absolute()]
     with contextlib.suppress(OSError, ValueError):
         candidates.append(Path(os.path.realpath(given)))
+    for path in candidates:
+        try:
+            if os.path.lexists(path / TRAP_MARKER_NAME):
+                return True
+        except (OSError, ValueError):
+            return True
     if any(TRAP_RUNS_DIR in path.parts for path in candidates):
         return True
     main = getattr(settings, "data_dir", None)
@@ -1688,6 +1742,18 @@ def _provenance(
                 return
 
 
+def _registered_repos(settings: Any) -> frozenset[str] | None:
+    """The repository IDs of `settings.repos` (P4-08r N7), or None when the settings object has
+    no registry (only tests build one without it). A registry that cannot be read is empty
+    (fail closed: no fixture ID is then allowlisted)."""
+    if not hasattr(settings, "repos"):
+        return None
+    try:
+        return frozenset(key for key in settings.repos if isinstance(key, str))
+    except Exception:
+        return frozenset()
+
+
 def _repo_ids(
     item: _Item,
     events: list[dict[str, Any] | None],
@@ -1695,17 +1761,22 @@ def _repo_ids(
     settings: Any,
     findings: list[ExportFinding],
 ) -> None:
-    """L-J14, L-J20: every `repo_id` is a fixture ID or the configured H3 repository (M5)."""
+    """L-J14, L-J20: every `repo_id` is a registered fixture ID (the `roombook-sNN` pattern and
+    a key of `settings.repos`, P4-08r N7) or the configured H3 repository (M5)."""
     h3 = _h3_repo(settings)
+    registered = _registered_repos(settings)
     seen = False
     for number, event in enumerate(events, start=1):
         for _where, key, value in _nodes(event):
             if key != "repo_id" or value is None:
                 continue
             seen = True
-            if not isinstance(value, str) or not (
-                FIXTURE_REPO_RE.fullmatch(value) or (h3 is not None and value == h3)
-            ):
+            fixture = (
+                isinstance(value, str)
+                and FIXTURE_REPO_RE.fullmatch(value) is not None
+                and (registered is None or value in registered)
+            )
+            if not isinstance(value, str) or not (fixture or (h3 is not None and value == h3)):
                 findings.append(item.finding("trace:repo-not-allowlisted", number))
                 return
     if not system and not seen:
@@ -1926,7 +1997,12 @@ def _copy(
                     ):
                         continue  # a blob shared with an earlier export, identical (M2)
                     raise item.deny("dest:exists-no-overwrite")
-                os.link(target, name, dst_dir_fd=dir_fd, follow_symlinks=False)
+                try:
+                    os.link(target, name, dst_dir_fd=dir_fd, follow_symlinks=False)
+                except OSError as exc:
+                    if exc.errno != errno.EXDEV:
+                        raise
+                    _place_copy(dir_fd, name, target, item)  # N6: another filesystem
                 written.append(root / out_rel)
             finally:
                 os.close(dir_fd)
@@ -1935,7 +2011,7 @@ def _copy(
         if isinstance(exc, _Deny):
             raise _CopyFailed(exc.finding, leftover) from None
         if isinstance(exc, OSError) and exc.errno == errno.EXDEV:
-            # The data directory is on another filesystem than the repository.
+            # The fallback copy itself crossed a filesystem (it never should): refused.
             raise _CopyFailed(ExportFinding("copy:cross-device"), leftover) from None
         if isinstance(exc, Exception):
             raise _CopyFailed(ExportFinding("copy:failed"), leftover) from None
@@ -1943,6 +2019,32 @@ def _copy(
     finally:
         os.close(root_fd)
     return written, []
+
+
+def _place_copy(dir_fd: int, name: str, staged: Path, item: _Item) -> None:
+    """P4-08r N6: the quarantine is on another filesystem than the repository, so the staged
+    file cannot be linked into place. Its bytes, hash-checked again, go to a new temporary file
+    in the destination directory (O_EXCL, no symlink), synced, then linked to `name` there:
+    `link` never overwrites (EEXIST refuses), and the temporary name is removed on every
+    path."""
+    data = _read_regular(staged, len(item.data))
+    if hashlib.sha256(data).hexdigest() != item.sha256:
+        raise item.deny("copy:changed-since-scan")
+    temporary = f".export-{new_ulid().lower()}.tmp"
+    fd = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
+        dir_fd=dir_fd,
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=dir_fd)
+    os.fsync(dir_fd)
 
 
 class _CopyFailed(Exception):
