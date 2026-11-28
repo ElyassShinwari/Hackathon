@@ -71,7 +71,8 @@ FORMS = [
      "annotation that is not a pure type expression"),
 ]  # fmt: skip
 
-ROW3 = [
+#: L249 (3): the loop's starters are a recoverable DENY on any receiver, never row 3.
+STARTERS = [
     ("create_connection", "def f(loop):\n    return loop.create_connection(None, 'h', 1)\n"),
     ("create_server", "def f(loop):\n    return loop.create_server(None, 'h', 1)\n"),
     ("sock_connect", "def f(loop, s):\n    return loop.sock_connect(s, ('h', 1))\n"),
@@ -79,6 +80,9 @@ ROW3 = [
     ("create_unix_connection", "def f(loop):\n    return loop.create_unix_connection(None, 'p')\n"),
     ("subprocess_exec", "def f(loop):\n    return loop.subprocess_exec(None, 'x')\n"),
     ("two hops", "import asyncio\na = asyncio\na.open_connection('h', 1)\n"),
+]
+
+ROW3 = [
     ("wsgiref", "from wsgiref.simple_server import make_server\n"),
     ("nntplib", "import nntplib\n"),
     ("selectors", "import selectors\n"),
@@ -110,9 +114,16 @@ def test_l246_classes_are_denied(label, source, why):
 
 
 @pytest.mark.parametrize(("label", "source"), ROW3, ids=[r[0] for r in ROW3])
-def test_l246_network_and_process_starters_join_row_3(label, source):
+def test_l246_network_modules_join_row_3(label, source):
     result = check_code_patterns(PATH, None, source)
     assert result.outcome is Decision.ESCALATE, (label, result.detail)
+
+
+@pytest.mark.parametrize(("label", "source"), STARTERS, ids=[r[0] for r in STARTERS])
+def test_l249_loop_starters_are_a_recoverable_deny_on_any_receiver(label, source):
+    result = check_code_patterns(PATH, None, source)
+    assert result.outcome is Decision.DENY, (label, result.detail)
+    assert "refused attribute name" in result.detail
 
 
 @pytest.mark.parametrize("source", CONTROLS)

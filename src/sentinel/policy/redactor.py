@@ -58,6 +58,7 @@ from sentinel.policy.entropy import entropy_spans
 __all__ = [
     "MARKER_OVER_CAP",
     "MAX_INPUT_CHARS",
+    "PROVIDER_PATTERNS",
     "MAX_VALUES",
     "MAX_VALUE_CHARS",
     "MIN_VALUE_CHARS",
@@ -123,7 +124,9 @@ MARKER_OVER_CAP: Final = marker("over_cap")
 # No group repeats, no two adjacent pieces can match the same character ambiguously, and every
 # lookaround is one character wide, so each scan is linear in the input (T-07).
 
-_PROVIDER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
+#: The provider token patterns, (kind, compiled pattern): public, because the POL-27 export gate
+#: (`audit/export_gate.py`) scans with the very same patterns.
+PROVIDER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
     (kind, re.compile(pattern, re.ASCII))
     for kind, pattern in (
         # Anthropic: API, admin and OAuth keys all start `sk-ant-`.
@@ -158,6 +161,8 @@ _PROVIDER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
         ("pypi_token", r"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{20,}"),
     )
 )
+#: The former private name, kept as an alias so no existing import breaks.
+_PROVIDER_PATTERNS: Final = PROVIDER_PATTERNS
 
 # Private keys (PEM, OpenSSH, PGP). Found procedurally (`private_key_spans`), on the armour lines
 # only (R2-09):
@@ -477,7 +482,7 @@ class Redactor:
                 spans.append((start, end, _REGISTERED_KIND, True))
                 registered_hits += 1
         provider_kinds: set[str] = set()
-        for kind, pattern in _PROVIDER_PATTERNS:
+        for kind, pattern in PROVIDER_PATTERNS:
             for match in pattern.finditer(window):
                 spans.append((match.start(), match.end(), kind, False))
                 provider_kinds.add(kind)

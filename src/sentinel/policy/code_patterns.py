@@ -88,9 +88,16 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
     attributes, subscripts, `|`, tuples and lists of those, None, Ellipsis, and constants
     inside `Literal[...]`; anything else → DENY (annotations are evaluated by
     `get_type_hints`, `singledispatch` and `from __future__ import annotations` readers);
-  - (f) the asyncio loop's network and process starters (`create_connection`, `sock_connect`,
-    `subprocess_shell`, ...) on any receiver, and the modules `wsgiref`, `nntplib`, `select` and
-    `selectors`, join row 3 (ESCALATE).
+  - (f) the modules `wsgiref`, `nntplib`, `select` and `selectors` join row 3 (ESCALATE); the
+    loop's network and process starters are refused by name (L249 below), never escalated.
+- Lead decision L249 (P4-01r re-check round 3), receiver-independent names, so no module
+  identity has to be proven: `X.<name>`, a literal `getattr(X, "<name>")` (also `hasattr`,
+  `setattr`, `delattr`), an `attrgetter`/`methodcaller` literal and a `match` keyword `<name>=`
+  are a recoverable DENY for the names of `_REFUSED_ATTR_NAMES` (and the `spawn*`, `execl*`,
+  `execv*`, `posix_spawn*`, `sock_*` and `create_unix_*` prefixes), whatever X is. The only
+  receivers excepted are a proven `re` for `compile` and a proven `platform` for `system`.
+  `__annotations__` and `__annotate__` are dangerous attributes; `make_dataclass` field types
+  must be pure type expressions; `venv` and `ensurepip` join row 3.
 - Stopping rule (L246): POL-09 is defense in depth behind the network-less sandbox without
   secrets, V6 and a human merge; it claims exactly the classes of L243 and L246. A static
   denylist for Python cannot be complete.
@@ -117,6 +124,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final
 
 from sentinel.domain.policy import Decision, RuleOutcome, most_severe
@@ -209,6 +217,8 @@ EXTRA_DENYLISTED_MODULES: Final = frozenset(
         "zipimport",
         # L246 (f): the remaining stdlib network servers and clients, and I/O multiplexing.
         "wsgiref", "nntplib", "select", "selectors",
+        # L249 (4): environment builders that start processes.
+        "venv", "ensurepip",
     }
 )  # fmt: skip
 #: P4-01: `asyncio`'s process starters count as row-4 calls (stricter; any receiver).
@@ -218,7 +228,7 @@ _EXTRA_PROCESS_FUNCTIONS: Final = frozenset({"create_subprocess_shell", "create_
 #: import is refused like an introspection module.
 _STRING_EXEC_MODULES: Final = frozenset(
     {"timeit", "cProfile", "profile", "code", "codeop", "runpy", "trace", "doctest", "pdb",
-     "pydoc"}  # L243: `pydoc.locate` resolves a computed name, `pipepager` runs a command
+     "pydoc", "bdb"}  # L243: `pydoc.locate` resolves a name; L249: `bdb.Bdb().run` execs
 )  # fmt: skip
 #: `operator` factories that read attributes or call methods by name (R2-11 residual).
 _GETTER_FACTORIES: Final = frozenset({"attrgetter", "methodcaller"})
@@ -247,6 +257,45 @@ _ROW3_STARTERS: Final = frozenset(
      "create_datagram_endpoint", "sock_connect", "sock_accept", "sock_sendall", "sock_recv",
      "open_connection", "start_server", "subprocess_exec", "subprocess_shell"}
 )  # fmt: skip
+#: L249 (1): attribute names refused whatever the receiver: a recoverable DENY, never an
+#: escalation. Each is rare as an ordinary attribute; the common ones (`compile`, `system`,
+#: `socket`, `create_connection`) are listed in the P4-01 notes. `eval` is not here: it is the
+#: common `model.eval()` and a P2-06c control; `X.eval` stays row 4 on a proven builtins
+#: receiver, and `enum.bltns.eval` is refused through `bltns`.
+_REFUSED_ATTR_NAMES: Final = frozenset(
+    {
+        "bltns", "builtins", "__builtins__",
+        "exec", "compile", "globals", "locals", "vars", "__import__", "import_module",
+        "load_module",
+        "system", "popen", "Popen", "fork", "forkpty",
+        "socket", "subprocess", "ctypes", "CDLL", "cdll", "pickle", "_pickle", "marshal",
+        "_create_fn", "BaseConfigurator", "DictConfigurator", "dictConfig", "fileConfig",
+        # Round 4 re-check: `logging.config.dictConfigClass` is DictConfigurator, and the
+        # Converting* containers resolve `ext://` names through a configurator.
+        "dictConfigClass", "ConvertingMixin", "ConvertingDict", "ConvertingList",
+        "ConvertingTuple",
+        "Bdb", "bdb", "pdb", "runpy", "run_path", "run_module", "resolve_name", "locate",
+        "create_connection", "create_server", "create_datagram_endpoint", "open_connection",
+        "start_server", "urlopen", "load_extension", "enable_load_extension",
+        # The loop's process starters and the rest of L246 (f), and the logging and executor
+        # starters of L243 (M1), now by name as well (round 3: `l = logging; l.handlers.X`).
+        "subprocess_exec", "subprocess_shell", "connect_accepted_socket",
+        "SocketHandler", "DatagramHandler", "SysLogHandler", "HTTPHandler", "SMTPHandler",
+        "NTEventLogHandler", "pipepager", "ProcessPoolExecutor", "open_unix_connection",
+        "start_unix_server",
+    }
+)  # fmt: skip
+_REFUSED_ATTR_PREFIXES: Final = ("spawn", "execl", "execv", "posix_spawn", "sock_", "create_unix_")
+#: The receivers proven safe for a refused name: `re.compile`, `platform.system` (P2-06c's
+#: control). The receiver must be a name bound by `import re` or `import platform`.
+_SAFE_RECEIVERS: Final = {"compile": frozenset({"re", "regex"}), "system": frozenset({"platform"})}
+
+
+def _refused_attr_name(name: str) -> bool:
+    """L249 (1): a receiver-independent refused attribute name."""
+    return name in _REFUSED_ATTR_NAMES or name.startswith(_REFUSED_ATTR_PREFIXES)
+
+
 #: L246 (a): the reflection builtins; any reference is refused.
 _REFLECTION_BUILTIN_NAMES: Final = frozenset(
     {"globals", "locals", "vars", "__builtins__", "__import__", "eval", "exec", "compile",
@@ -258,7 +307,9 @@ _DANGEROUS_ATTRS: Final = frozenset(
     {"__dict__", "__globals__", "__builtins__", "__code__", "__closure__", "__subclasses__",
      "__mro__", "__bases__", "__base__", "__traceback__", "tb_frame", "tb_next", "f_globals",
      "f_locals", "f_builtins", "f_back", "gi_frame", "cr_frame", "ag_frame",
-     "__getattribute__", "__reduce__", "__reduce_ex__", "__loader__", "__spec__", "__self__"}
+     "__getattribute__", "__reduce__", "__reduce_ex__", "__loader__", "__spec__", "__self__",
+     # L249 (2): run-time annotations, which `singledispatch` and `get_type_hints` evaluate.
+     "__annotations__", "__annotate__"}
 )  # fmt: skip
 #: L243 (H1): the builtins that read or write an attribute by name.
 _ATTR_NAME_BUILTINS: Final = frozenset({"getattr", "setattr", "delattr", "hasattr"})
@@ -453,7 +504,7 @@ _SAFE_DUNDERS: Final = frozenset(
     {
         # data
         "__name__", "__qualname__", "__doc__", "__module__", "__class__",
-        "__file__", "__version__", "__all__", "__slots__", "__annotations__",
+        "__file__", "__version__", "__all__", "__slots__",
         "__members__", "__dataclass_fields__", "__cause__", "__context__",
         "__notes__", "__suppress_context__",
         # special methods, as in `super().__init__()`
@@ -540,15 +591,35 @@ def _module_valued_attrs() -> dict[str, dict[str, str]]:
     in `_MODULE_VALUED`). Imports stdlib modules only, warnings silenced; a module that cannot
     be imported here is skipped (its attributes are then judged by the name rules alone)."""
     import importlib
+    import importlib.util
+    import sysconfig
     import types
     import warnings
 
     stdlib = getattr(sys, "stdlib_module_names", frozenset())
+    roots = {
+        str(Path(path).resolve())
+        for key in ("stdlib", "platstdlib")
+        if (path := sysconfig.get_paths().get(key))
+    }
     loaded: dict[str, types.ModuleType] = {}
     # Import every listed module first, so a submodule shows on its parent (`logging.handlers`).
     for name in _INTROSPECTED:
         if name.split(".", 1)[0] not in stdlib:
             continue
+        if name not in sys.modules:
+            # Round-3 LOW: a module that is not loaded yet is imported only when its file is
+            # under the stdlib directory (or built in), never a shadowing `trace.py` in the cwd.
+            try:
+                spec = importlib.util.find_spec(name)
+            except (ImportError, ValueError):
+                continue
+            origin = getattr(spec, "origin", None) if spec is not None else None
+            if origin not in ("built-in", "frozen") and not (
+                isinstance(origin, str)
+                and any(str(Path(origin).resolve()).startswith(root + "/") for root in roots)
+            ):
+                continue
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -875,8 +946,10 @@ class _Scanner:
                 self.found.add_reflection(f"dangerous attribute {node.attr}", line)
             if node.attr in _REFLECTION_BUILTIN_NAMES and self._module_of(node.value) == "builtins":
                 self.found.add_reflection(f"reflection builtin builtins.{node.attr}", line)
-            if node.attr in _ROW3_STARTERS:
-                self.found.add_import(f"{node.attr} (network or process starter)", line)
+            if _refused_attr_name(node.attr) and not self._safe_receiver(node.attr, node.value):
+                # L249 (1): a recoverable DENY whatever the receiver (`self.create_connection()`
+                # included, which L246 (f) had escalated as row 3: the MEDIUM of round 3).
+                self.found.add_reflection(f"refused attribute name {node.attr}", line)
             receiver = node.value
             receiver_module = self._static_module(receiver)
             if receiver_module is None and (
@@ -906,8 +979,8 @@ class _Scanner:
                     self.found.add_reflection("import sys.modules", line)
                 if node.level == 0 and module in _BUILTINS_MODULES and name in _REFLECTION_BUILTIN_NAMES:
                     self.found.add_reflection(f"reflection builtin {name} imported", line)
-                if name in _ROW3_STARTERS:
-                    self.found.add_import(f"{name} (network or process starter)", line)
+                if _refused_attr_name(name) and not (node.level == 0 and module in ("re", "platform")):
+                    self.found.add_reflection(f"refused name {name} imported", line)
                 if (
                     name.startswith("_")
                     and not _is_dunder(name)
@@ -992,11 +1065,25 @@ class _Scanner:
         self.found.add_reflection(f"module object used as a value ({what})",
                                   getattr(node, "lineno", 0))  # fmt: skip
 
+    def _safe_receiver(self, name: str, receiver: ast.AST) -> bool:
+        """L249: `re.compile` and `platform.system` on a name bound by `import re` or
+        `import platform` (the only proven-safe receivers of a refused name)."""
+        allowed = _SAFE_RECEIVERS.get(name)
+        if allowed is None or not isinstance(receiver, ast.Name):
+            return False
+        if receiver.id not in self.module_names:
+            return False
+        return self.import_source.get(receiver.id, "").split(".", 1)[0] in allowed
+
     def _match_names(self, names: Iterable[str], node: ast.AST) -> None:
         """L243 (H2): keyword and key patterns of `match` are attribute reads: a row-4 name, a
-        module name, an unsafe dunder or a frame attribute in one → DENY."""
+        module name, an unsafe dunder or a frame attribute in one → DENY; and every L249
+        refused name."""
         line = getattr(node, "lineno", 0)
         for name in names:
+            if _refused_attr_name(name):
+                self.found.add_reflection(f"refused attribute name {name} in a match pattern", line)
+                continue
             if name in _ROW4_NAMES or name in _OS_ATTRS or name in _BUILTINS_ATTRS:
                 self.found.add_reflection(f"{name} read through a match pattern", line)
             elif name in _CAPABILITY_MODULES or name in _FRAME_ATTRS:
@@ -1359,6 +1446,11 @@ class _Scanner:
             last = name.rsplit(".", 1)[-1]
             if last in _ROW4_NAMES:
                 self.found.add_call(last, node.lineno)
+            for part in name.split("."):
+                if _refused_attr_name(part):
+                    # L249 (1): a refused name through a getter, whatever it is applied to.
+                    self.found.add_reflection(f"refused attribute name {part} in {called}",
+                                              node.lineno)  # fmt: skip
 
     def _attr_name_builtin(self, func: ast.expr) -> str | None:
         """`getattr`, `setattr`, `delattr` or `hasattr`, called by name or on builtins."""
@@ -1374,9 +1466,48 @@ class _Scanner:
 
     def _l243_call(self, node: ast.Call) -> None:
         """L243 (H2): `Formatter().get_field(...)`, `vformat` with a computed format, and
-        `mock.patch` with a computed target → DENY."""
+        `mock.patch` with a computed target → DENY. L249: a literal refused name or private name
+        in `getattr`, `hasattr`, `setattr` or `delattr`, and `make_dataclass` field types that are
+        not pure type expressions → DENY."""
         func = node.func
         line = node.lineno
+        builtin = self._attr_name_builtin(func)
+        if builtin is not None and len(node.args) >= 2:
+            name = _literal_str(node.args[1])
+            receiver = node.args[0]
+            module = self._static_module(receiver)
+            if module is None and isinstance(receiver, ast.Name) and receiver.id in self.module_names:
+                module = self.import_source.get(receiver.id, receiver.id)
+            private_of_module = (
+                name is not None
+                and name.startswith("_")
+                and not _is_dunder(name)
+                and module is not None
+                and not self._own_package(module)
+            )
+            if name is not None and (
+                (_refused_attr_name(name) and not self._safe_receiver(name, receiver))
+                or private_of_module
+                or name in _DANGEROUS_ATTRS
+            ):
+                # L249 (1); a private name of a proven non-repository module (round 3, class 7).
+                self.found.add_reflection(f"refused attribute name {name} in {builtin}", line)
+        called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if called == "make_dataclass" and len(node.args) >= 2:
+            fields = node.args[1]
+            pure = isinstance(fields, (ast.List, ast.Tuple)) and all(
+                isinstance(item, ast.Constant)
+                or (
+                    isinstance(item, (ast.Tuple, ast.List))
+                    and len(item.elts) >= 2
+                    and self._pure_annotation(item.elts[1])
+                )
+                for item in fields.elts
+            )
+            if not pure:
+                # L249 (2): run-time annotations built from strings (round 3, class 9).
+                self.found.add_reflection("make_dataclass with a field type that is not pure",
+                                          line)  # fmt: skip
         if isinstance(func, ast.Attribute) and func.attr in ("get_field", "vformat"):
             receiver = func.value
             if self._is_formatter_instance(receiver) or self._is_formatter(receiver):
