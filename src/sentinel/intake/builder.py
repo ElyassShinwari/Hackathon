@@ -29,7 +29,9 @@ TRUNCATION_MARKER = "[intake: input truncated]"
 #: Header and metadata segments kept (a hostile header block cannot crowd out the body).
 MAX_META = 16
 #: Unresolved-hiding facts are kept once per location (L-G10).
-_ONCE_CODES = frozenset({"css_unresolved", "html_unresolved", "svg_unresolved", "md_unresolved"})
+_ONCE_CODES = frozenset(
+    {"css_unresolved", "html_unresolved", "svg_unresolved", "md_unresolved", "pdf_unresolved"}
+)
 
 # `(?<=[.!?])\s+`: a one-character lookbehind then one whitespace run; no backtracking blow-up.
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")

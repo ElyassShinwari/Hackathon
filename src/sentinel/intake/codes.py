@@ -62,7 +62,8 @@ CODES: Final[dict[str, str]] = {
     "pdf_encrypted": "encrypted PDF; not decrypted",
     "pdf_no_text_layer": "no text layer; no OCR",
     "pdf_active_content": "embedded files, JavaScript or launch actions present; never opened",
-    "pdf_hidden_check_limited": "only font size and position are checked for invisible text",
+    "pdf_hidden_check_limited": "invisible text is checked by render mode, paint, size, page box and optional content; clipping and covered text are not",
+    "pdf_unresolved": "PDF visibility could not be evaluated (colour space, soft mask, blend mode, Type 3 font, partly off the page, optional content, mixed form run); text kept visible (L-G10)",
     "pdf_annotations_hidden": "annotation or form-field text not drawn on the page; hidden segment",
     # Transcripts
     "transcript_invalid": "invalid JSON, wrong shape, too deep or too large",
