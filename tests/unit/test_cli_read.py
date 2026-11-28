@@ -227,7 +227,7 @@ def test_trace_show_prints_the_full_policy_decision_and_v6(project, tmp_path, mo
         "POL-02 ALLOW",
         "short_reason: POL-03: secret-like file",
         "full_reason: path matches a secret-like glob (full)",
-        "v6: not_built",
+        "review_passed: not_built",
         "does not check the chain",
     ):
         assert expected in result.output

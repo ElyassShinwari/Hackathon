@@ -38,7 +38,6 @@ from sentinel.domain.common import public_surface
 from sentinel.domain.events import EventType
 from sentinel.domain.forge import (
     FORGE_PERMIT_EXEMPT_METHODS,
-    V6_NOT_RUN_LABEL,
     ForgeAction,
     PushRequest,
 )
@@ -280,7 +279,7 @@ def test_pr_record_holds_chain_head_evidence_and_the_v6_label(harness: Harness) 
     res = harness.do_commit()
     harness.do_push(res.commit_id)
     record = harness.do_pr(res.commit_id, res.tree_id)
-    assert record.v6_label == harness.extra.get("v6_label", V6_NOT_RUN_LABEL)
+    assert record.v6_label is None
     assert record.chain_head.seq >= 3  # the push's two events and the PR's INTENT
     assert record.chain_head.run_id == harness.run_id
     kinds = {e.kind.value: e.status.value for e in record.evidence_summary}
@@ -290,7 +289,7 @@ def test_pr_record_holds_chain_head_evidence_and_the_v6_label(harness: Harness) 
         "suite_passed": "passed",
         "lint_passed": "passed",
         "policy_passed": "passed",
-        "review_passed": harness.extra.get("v6", "not_built"),
+        "review_passed": "passed",
     }
     assert record.commit_id == res.commit_id
     assert record.tree_id == res.tree_id
@@ -327,6 +326,25 @@ def test_failed_v6_is_refused(harness: Harness) -> None:
         )
 
 
+def test_not_built_missing_and_other_tree_v6_are_refused(harness: Harness) -> None:
+    """06 G3 / 15 L-E11: both forges refuse a not_built, a missing and a wrong-tree V6."""
+    res = harness.do_commit()
+    harness.do_push(res.commit_id)
+    full = evidence_set(harness.run_id, res.tree_id)
+    wrong = evidence_set(harness.run_id, "e" * 40)[-1]
+    cases = {
+        "not_built": [*full[:5], evidence_set(harness.run_id, res.tree_id, v6="not_built")[-1]],
+        "missing": full[:5],
+        "other_tree": [*full[:5], wrong],
+    }
+    for name, evidence in cases.items():
+        consumed = len(harness.permits.consumed)
+        with pytest.raises((ValidationError, ForgeRefused)):
+            harness.do_pr(res.commit_id, res.tree_id, evidence=evidence)
+        assert len(harness.permits.consumed) == consumed, name
+        assert not list(harness.records_dir.rglob("*.json")), name
+
+
 def test_pr_for_a_branch_that_was_not_pushed_is_refused(harness: Harness) -> None:
     res = harness.do_commit()
     with pytest.raises(ForgeRefused):
@@ -341,7 +359,7 @@ def test_a_pr_for_a_commit_whose_tree_is_not_the_evidenced_tree_is_refused(
     res = harness.do_commit()
     harness.do_push(res.commit_id)
     other = harness.base_tree  # a consistent request for another tree
-    evidence = evidence_set(harness.run_id, other, v6=harness.extra.get("v6", "not_built"))
+    evidence = evidence_set(harness.run_id, other, v6="passed")
     consumed = len(harness.permits.consumed)
     with pytest.raises(ForgeRefused):
         harness.do_pr(res.commit_id, other, evidence=evidence)

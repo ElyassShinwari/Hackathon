@@ -21,7 +21,7 @@ from sentinel.config import load_settings
 from sentinel.domain.actions import CodeAction
 from sentinel.domain.run import KillFlag
 from sentinel.forge import ForgeRefused, make_local_forge
-from sentinel.forge.local import _phase2_v6_acceptance, check_item_branch
+from sentinel.forge.local import _require_full_evidence, check_item_branch
 from sentinel.hostgit import GitRefused, HostGit
 
 pytestmark = pytest.mark.skipif(GIT is None, reason="git not installed on the fixed PATH")
@@ -104,14 +104,14 @@ def test_the_record_is_json_and_markdown_with_the_required_facts(harness: Harnes
     assert data["commit_id"] == res.commit_id
     assert data["tree_id"] == res.tree_id
     assert data["chain_head"]["seq"] >= 3
-    assert data["v6_label"] == "V6 not run (Phase 2 build)"
+    assert data["v6_label"] is None
     assert any(
-        e["kind"] == "review_passed" and e["status"] == "not_built"
+        e["kind"] == "review_passed" and e["status"] == "passed"
         for e in data["evidence_summary"]
     )
     assert data["created_at"].endswith("Z")
     text = md_path.read_text()
-    for needle in (harness.item_id, harness.run_id, res.commit_id, "V6 not run (Phase 2 build)"):
+    for needle in (harness.item_id, harness.run_id, res.commit_id):
         assert needle in text
     assert not list(json_path.parent.glob(".*.tmp"))
 
@@ -181,19 +181,23 @@ def test_a_corrupt_record_is_not_silently_replaced(harness: Harness) -> None:
 # --- the V6 rule, in one named place (L56) ----------------------------------------------------
 
 
-def test_phase2_v6_acceptance_is_one_function(harness: Harness) -> None:
+def test_v6_rule_is_the_github_rule_and_no_not_built_path_remains(harness: Harness) -> None:
     from forge_support import evidence_set
 
     tree = harness.edited_tree
-    assert _phase2_v6_acceptance(tuple(evidence_set(harness.run_id, tree))) == (
-        "V6 not run (Phase 2 build)"
-    )
-    with pytest.raises(ForgeRefused):
-        _phase2_v6_acceptance(tuple(evidence_set(harness.run_id, tree)[:5]))
-    source = (FORGE_SRC / "local.py").read_text()
-    assert source.count("V6_NOT_RUN_LABEL") == 2  # the import and the one code path
-    assert source.count("EvidenceStatus.NOT_BUILT") == 1
-    assert "L56" in source
+    _require_full_evidence(tuple(evidence_set(harness.run_id, tree)), tree)
+    for bad in (
+        evidence_set(harness.run_id, tree, v6="not_built"),
+        evidence_set(harness.run_id, tree)[:5],
+        evidence_set(harness.run_id, "e" * 40),
+    ):
+        with pytest.raises(ForgeRefused):
+            _require_full_evidence(tuple(bad), tree)
+    owned = ("forge/local.py", "orchestrator/checks.py", "orchestrator/report.py", "audit/render.py")
+    for rel in owned:
+        text = (FORGE_SRC.parent / rel).read_text()
+        for needle in ("EvidenceStatus.NOT_BUILT", "V6_NOT_RUN_LABEL", "Phase 2 build", "v6: not_built"):
+            assert needle not in text, (rel, needle)
 
 
 # --- host git only (L124; POL-22) ---------------------------------------------------------------
