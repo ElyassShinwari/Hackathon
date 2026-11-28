@@ -1247,8 +1247,9 @@ class Orchestrator:
         so a test with a lint finding could never pass V4.
 
         A finding in the test file is a recoverable guard rejection, never a counted DENY
-        (L28): the reproducer gets the lint output back as data (redacted by the gate's
-        after-step, capped, inside the run's untrusted-data block) and rewrites the test within
+        (L28): the reproducer gets the lint output back as data (redacted as untrusted text,
+        entropy detector included, by the gate's `redact_for_model`, P4-INTr M1; capped; inside
+        the run's untrusted-data block) and rewrites the test within
         its own turn, rejection and attempt limits. Returns None when the test may be frozen. A
         failure that does not name the test file (a base file's finding, a ruff error, a
         timeout) is left to V4, which still lints the whole final tree. A sandbox fault or a
@@ -1268,7 +1269,9 @@ class Orchestrator:
         self._check_sandbox_result(result, label)
         if not checks.lint_names_file(result, test_file):
             return None
-        capped = cap_text(checks.run_text(result), FEEDBACK_MAX_CHARS)[0]
+        masked = await self._for_model(run_id, state, checks.run_text(result),
+                                       SandboxAction.V4_LINT.value)
+        capped = cap_text(masked, FEEDBACK_MAX_CHARS)[0]
         nonce = self._table.run_nonce(run_id)
         return _Guard(
             False,
@@ -1568,7 +1571,10 @@ class Orchestrator:
                     diff_hash=cand.tree_id, exit_code=result.exit_code,
                     output_ref=text_ref, ts=utc_now()))
                 if not passed:
-                    capped = cap_text(text, FEEDBACK_MAX_CHARS)[0]
+                    # P4-INTr M1: the fixer's copy is redacted as untrusted text (entropy
+                    # included); the evidence blob above keeps the stream the check read.
+                    masked = await self._for_model(run_id, state, text, action.value)
+                    capped = cap_text(masked, FEEDBACK_MAX_CHARS)[0]
                     why = ("timed out" if result.timed_out else report_problem
                            or f"exit {result.exit_code}")
                     nonce = self._table.run_nonce(run_id)
@@ -2584,6 +2590,17 @@ class Orchestrator:
 
     async def _ablob(self, run_id: str, text: str) -> str | None:
         return await asyncio.to_thread(self._blob, run_id, text)
+
+    async def _for_model(self, run_id: str, state: RunState, text: str, source: str) -> str:
+        """Sandbox output that goes to a model as data, redacted as untrusted text by the gate
+        (P4-INTr M1; P4-10a item 3), off the loop. If it cannot be redacted, or its entropy
+        flag cannot be recorded, the run ends ERROR (fail closed)."""
+        masked = await asyncio.to_thread(self._gate.redact_for_model, run_id, state, text, source)
+        if masked is None:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-18",),
+                                 "sandbox output for the model was not redacted or its entropy "
+                                 "flag was not recorded: fail closed"))
+        return masked
 
     async def _must_blob(self, run_id: str, text: str) -> str:
         """A blob stored before the event that references it; one that is not stored (a full
