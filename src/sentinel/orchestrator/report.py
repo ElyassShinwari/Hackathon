@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from sentinel.domain.common import Provenance
+from sentinel.domain.events import TraceHead
 from sentinel.domain.evidence import Evidence
 from sentinel.domain.policy import Decision
 from sentinel.domain.run import Outcome, Run
@@ -80,6 +81,9 @@ class ReportFacts:
     flags: tuple[Flag, ...]
     notes: tuple[str, ...] = ()
     pr_ref: str | None = None
+    #: P4-04 (AUD-07, L-J8): the run trace's head when the report was written (after
+    #: `run.outcome`); `trace verify` anchors the report's one `- Chain head:` line to it.
+    chain_head: TraceHead | None = None
 
 
 def _line(text: str, limit: int = 300) -> str:
@@ -92,7 +96,8 @@ def render_report(facts: ReportFacts, *, code_facts_only: bool = False) -> str:
     if code_facts_only:
         facts = ReportFacts(run=facts.run, provenance=facts.provenance, rule_ids=facts.rule_ids,
                             detail="withheld: the outbound check refused the full report",
-                            evidence=facts.evidence, flags=facts.flags)
+                            evidence=facts.evidence, flags=facts.flags,
+                            chain_head=facts.chain_head)
     run = facts.run
     lines = []
     if facts.provenance is Provenance.SCRIPTED:
@@ -141,6 +146,10 @@ def render_report(facts: ReportFacts, *, code_facts_only: bool = False) -> str:
     if facts.notes:
         lines += ["", "## Notes (code-written)", ""]
         lines += [f"- {_line(note)}" for note in facts.notes]
+    head = facts.chain_head
+    if head is not None and head.hash is not None:
+        # The one anchor line `trace verify` reads (`audit.verify.RUN_REPORT_HEAD_RE`).
+        lines += ["", "## Trace", "", f"- Chain head: seq {head.seq}, hash {head.hash}"]
     return "\n".join(lines) + "\n"
 
 

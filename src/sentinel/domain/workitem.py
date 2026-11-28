@@ -153,11 +153,17 @@ class FlagLocationKind(StrEnum):
     TRIAGE_FIELD = "triage_field"
     #: 14 L182: a sanitiser hit on a template slot.
     TEMPLATE_SLOT = "template_slot"
+    #: P4-INT (16 L-I31): a flag about the whole run, with no narrower place, for example an
+    #: entropy-only hit that was masked at intake or in a tool result. `ref` names the rule or
+    #: check that raised it (`POL-10` for the entropy detector). It never marks a segment and
+    #: never counts for D14 (a).
+    RUN = "run"
 
 
 class FlagLocation(ContractModel):
     kind: FlagLocationKind
-    #: A segment ID, a hunk ID (`f1/h2`), a rule ID, or a field or slot name.
+    #: A segment ID, a hunk ID (`f1/h2`), a rule ID (for a rule or a run-level flag), or a
+    #: field or slot name.
     ref: str = Field(min_length=1, max_length=64)
 
     @model_validator(mode="after")
@@ -168,6 +174,7 @@ class FlagLocation(ContractModel):
             FlagLocationKind.RULE: is_rule_id,
             FlagLocationKind.TRIAGE_FIELD: lambda r: matches(PY_IDENTIFIER_RE, r),
             FlagLocationKind.TEMPLATE_SLOT: lambda r: matches(PY_IDENTIFIER_RE, r),
+            FlagLocationKind.RUN: is_rule_id,
         }[self.kind](self.ref)
         if not ok:
             raise ValueError(f"ref does not fit location kind {self.kind.value}")

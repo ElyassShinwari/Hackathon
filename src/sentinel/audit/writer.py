@@ -84,6 +84,7 @@ from sentinel.domain.events import (
     TraceTornTailData,
     WriteResult,
     WriteStatus,
+    untrusted_fields,
 )
 from sentinel.domain.run import RunState
 from sentinel.storage.db import Database
@@ -185,11 +186,18 @@ class EventWriter:
         system_lock_timeout_s: float = _SYSTEM_LOCK_TIMEOUT_S,
         system_retry_total_s: float = _SYSTEM_RETRY_TOTAL_S,
         system_retry_max_queued: int = _SYSTEM_RETRY_MAX_QUEUED,
+        untrusted_redactor: Redactor | None = None,
     ) -> None:
+        """`untrusted_redactor` (P4-INT; 16 L-I48; P4-01 call site 10): when given, the `data`
+        keys the event schema marks untrusted (`domain.events.untrusted_fields`) get it after
+        the redactor; production passes `Redactor.redact_untrusted` (the entropy detector)."""
         if not callable(redactor):
             raise TypeError("an EventWriter needs a redactor; there is no pass-through (L64)")
+        if untrusted_redactor is not None and not callable(untrusted_redactor):
+            raise TypeError("the untrusted redactor takes a string and returns a string (L-I48)")
         self._chain = Chain(audit_key)  # raises ChainKeyError: no key, no writer (L82)
         self._redactor = redactor
+        self._untrusted_redactor = untrusted_redactor
         self.layout = layout
         self._max_event_bytes = int(max_event_bytes)
         self._max_blob_bytes = int(max_blob_bytes)
@@ -551,11 +559,55 @@ class EventWriter:
             return {self._redact_str(k): self._redact_value(v) for k, v in value.items()}
         return value
 
+    def _redact_untrusted_str(self, value: str) -> str:
+        """An untrusted field's string (16 L-I48): the redaction every field gets, then the
+        untrusted redactor (the entropy detector in production) on the result."""
+        first = self._redact_str(value)
+        try:
+            out = self._untrusted_redactor(first)  # type: ignore[misc]
+        except Exception:
+            raise _Refused("redaction_failed") from None
+        if not isinstance(out, str):
+            raise _Refused("redaction_failed")
+        return out
+
+    def _redact_untrusted_value(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self._redact_untrusted_str(value)
+        if isinstance(value, list):
+            return [self._redact_untrusted_value(item) for item in value]
+        if isinstance(value, dict):
+            return {
+                self._redact_untrusted_str(k): self._redact_untrusted_value(v)
+                for k, v in value.items()
+            }
+        return value
+
+    def _redact_data(self, event_type: EventType, data: Any) -> Any:
+        """Every string of `data`, keys included, with the redactor (L64). With an untrusted
+        redactor, the top-level keys the event schema marks untrusted (`untrusted_fields`,
+        16 L-I48) also get it, everything inside them included; other keys stay exactly as
+        before. No system event type is marked, so kill-path writes never pay for it."""
+        untrusted = (
+            untrusted_fields(event_type) if self._untrusted_redactor is not None else frozenset()
+        )
+        if not untrusted or not isinstance(data, dict):
+            return self._redact_value(data)
+        return {
+            self._redact_str(key): (
+                self._redact_untrusted_value(value)
+                if key in untrusted
+                else self._redact_value(value)
+            )
+            for key, value in data.items()
+        }
+
     def _redact(self, draft: EventDraft) -> EventDraft:
-        """Redact the summary and every string in `data`, then validate again (L20, L64)."""
+        """Redact the summary and every string in `data`, then validate again (L20, L64); the
+        untrusted fields also with the untrusted redactor (L-I48)."""
         fields = draft.model_dump(mode="json")
         fields["summary"] = self._redact_str(fields["summary"])
-        fields["data"] = self._redact_value(fields["data"])
+        fields["data"] = self._redact_data(draft.type, fields["data"])
         if draft.type is EventType.RUN_CREATED:
             # P2-03 fills the key fingerprint (14 L185); the caller's value is replaced.
             fields["data"]["key_fingerprint"] = self._chain.fingerprint()

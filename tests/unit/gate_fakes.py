@@ -91,6 +91,7 @@ class FakeSink:
         self.blobs: dict[str, bytes] = {}
         self.fail_types: set[EventType] = set()
         self.fail_blobs = False
+        self.blob_run_ids: list[str | None] = []
         self.on_write: Any = None
 
     def write(self, draft: EventDraft) -> WriteResult:
@@ -102,7 +103,8 @@ class FakeSink:
         n = len(self.drafts)
         return WriteResult(status=WriteStatus.PERSISTED, seq=n, hash=sha(str(n)))
 
-    def put_blob(self, data: bytes) -> BlobWriteResult:
+    def put_blob(self, data: bytes, *, run_id: str | None = None) -> BlobWriteResult:
+        self.blob_run_ids.append(run_id)  # P4-INT: the per-run blob cap needs the run (L-J7)
         if self.fail_blobs:
             return BlobWriteResult(status=WriteStatus.FAILED, error_class="disk_full")
         digest = hashlib.sha256(data).hexdigest()

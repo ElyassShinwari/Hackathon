@@ -47,20 +47,31 @@ def _contract(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class ReusingForge(FakeForge):
     """The local forge's idempotence in memory: a repeated `open_pr` for the same item returns
-    the recorded PR and writes no second INTENT (the real forges look up before they create)."""
+    the recorded PR and writes no second INTENT (the real forges look up before they create).
+
+    P4-INT (lead decision L239, now that POL-12 check 7 reads the ledger): as on the real
+    forges, an answer lost after the PR was created leaves the key at INTENT (`lose_answer`),
+    and the retry's reuse is what records COMMITTED."""
 
     def __init__(self, *a, **k) -> None:
         super().__init__(*a, **k)
         self.created: dict[str, object] = {}
         self.creations = 0
+        self.lose_answer = False
 
     def open_pr(self, request, *, permit, cancel):
         if request.work_item_id in self.created:
+            from sentinel.domain.evidence import LedgerAction, LedgerStatus
             from sentinel.domain.policy import binding_for
 
             self.registry.consume(permit, binding_for(CodeAction.OPEN_PR, request))
             self.calls.append("open_pr(reuse)")
-            return self.created[request.work_item_id]
+            record = self.created[request.work_item_id]
+            if self.lose_answer:
+                self._ledger(request.run_id, LedgerAction.OPEN_PR, record.external_ref,
+                             f"{request.work_item_id}:open_pr", LedgerStatus.COMMITTED)
+            return record
+        self.skip_commit_ledger = self.lose_answer
         record = super().open_pr(request, permit=permit, cancel=cancel)
         self.created[request.work_item_id] = record
         self.creations += 1
@@ -138,6 +149,7 @@ def test_row7_a_forge_timeout_after_the_request_was_sent_never_creates_a_second_
     the PR; one PR exists and one INTENT was written for the key."""
     h, faults, inner, _ = rig(
         tmp_path, {CodeAction.OPEN_PR: [After(ForgeInDoubt("answer lost"))]}, reusing=True)
+    inner.lose_answer = True  # the key stays at INTENT until the reuse (L239)
     run_id, outcome = h.run(fixed_script())
     assert outcome is Outcome.FIXED, h.outcome_event(run_id)
     assert inner.creations == 1

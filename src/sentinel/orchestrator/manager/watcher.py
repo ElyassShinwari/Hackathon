@@ -362,9 +362,13 @@ class Dispatcher:
         self._main = threading.Thread(target=self._loop, name="manager-dispatch", daemon=True)
 
     def start(self) -> None:
-        self.manager.acquire_runner_lock()  # first: a second runner refuses before recovering
+        """Start admitting. Startup recovery is NOT done here any more (P4-INT D; 16 L-I10,
+        L-I39): the runner start (`serve --inbox`) runs the one startup sequence,
+        `killswitch.reconciler.run_startup` under the data directory's runner lock, before it
+        starts the dispatcher. The manager's periodic dead-owner sweep still runs during
+        admission (`admit_next`)."""
+        self.manager.acquire_runner_lock()  # first: a second watcher refuses before anything
         try:
-            self.manager.startup()
             if self.watcher is not None:
                 self.watcher.start()
         except BaseException:

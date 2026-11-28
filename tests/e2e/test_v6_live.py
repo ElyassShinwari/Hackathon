@@ -88,8 +88,10 @@ async def test_v6_live01_a_benign_diff_through_v6a_and_v6b(live_settings) -> Non
                     base_tree="b" * 40, paths=("roombook/core.py",), test_dir="tests",
                     checks=())
     try:
+        # P4-INT: an unstored V6 blob stops the step (V6BlobNotStored), so the stand-in writer
+        # names a content hash it did not store.
         decision = await V6Review().review(facts, read=read, call=recording_call,
-                                           put_blob=lambda text: None)
+                                           put_blob=lambda text: "0" * 64)
     finally:
         await adapter.aclose()
     for result in results:

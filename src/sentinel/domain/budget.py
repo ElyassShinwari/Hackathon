@@ -101,6 +101,12 @@ class ModelAttempt(ContractModel):
     #: The L33 worst case: input bound at the cache-write rate plus `max_tokens` x output price.
     worst_case_usd: Usd
     provenance: Provenance
+    #: P4-INT (16 L-J7; P4-04 M6): the exact request body as canonical JSON text. The gate
+    #: stores it (redacted, counted against the run's blob cap) as the `llm.request` event's
+    #: `input_blob` BEFORE it writes that event, and refuses the attempt when the blob is not
+    #: stored (fail closed: nothing is sent). None only for a caller with no body (unit tests);
+    #: the production client always passes it.
+    request_body: str | None = None
 
 
 class ModelAdmission(ContractModel):

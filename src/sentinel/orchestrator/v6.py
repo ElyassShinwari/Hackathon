@@ -77,6 +77,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "V6A_PROMPT_ID",
     "V6B_PROMPT_ID",
+    "V6BlobNotStored",
     "V6Decision",
     "V6Facts",
     "V6Review",
@@ -293,13 +294,22 @@ Caller = Callable[[LlmCallRequest], Awaitable[LlmCallResult]]
 BlobWriter = Callable[[str], "str | None | Awaitable[str | None]"]
 
 
-async def _put(put_blob: BlobWriter, text: str) -> str | None:
+class V6BlobNotStored(RuntimeError):
+    """A V6 record's blob was not stored (a full disk, the run's blob cap): the review step
+    stops, and the orchestrator ends the run ERROR (16 L-J7; P4-04 M6: fail closed, never a
+    record without its blob)."""
+
+
+async def _put(put_blob: BlobWriter, text: str) -> str:
     """One blob write. The orchestrator passes an async writer, which runs the write off the
-    event loop (16 L-I37; P4-05r N1); a plain function works too."""
+    event loop (16 L-I37; P4-05r N1); a plain function works too. A writer that stored nothing
+    (None) raises `V6BlobNotStored` (P4-INT; L-J7)."""
     ref = put_blob(text)
     if inspect.isawaitable(ref):
         ref = await ref
-    return ref  # type: ignore[return-value]
+    if not isinstance(ref, str):
+        raise V6BlobNotStored("a V6 blob was not stored: the review step stops (fail closed)")
+    return ref
 
 
 # --- Answers ---------------------------------------------------------------------------------------

@@ -266,6 +266,12 @@ class ModelClient:
         sha = prompt_sha256(params)
         key = (request.run_id, request.role.value, model, sha)
         worst_case = worst_case_usd(model, self._tracker.input_bound(key, params), route.max_tokens)
+        try:
+            # L-J7 (P4-04 M6): the exact request body; the gate stores it (redacted) as the
+            # `llm.request` event's `input_blob` before that event, or refuses the attempt.
+            body = canonical_json_bytes(params).decode("utf-8")
+        except (TypeError, ValueError):
+            return _Outcome(kind="gate", model=shown, error_class=ErrorClass.PERMANENT)
         # Off the loop (L-I37; P4-05r N1): the gate's entry reserves under the ledger's file
         # locks and reads SQLite, and every settle and event write below does I/O too, so each
         # runs through `asyncio.to_thread` and the call awaits its persisted result.
@@ -283,6 +289,7 @@ class ModelClient:
                     prompt_sha256=sha,
                     worst_case_usd=worst_case,
                     provenance=self._provenance,
+                    request_body=body,
                 ),
             )
         )
@@ -528,8 +535,10 @@ class ModelClient:
                 ColdCacheMark(request.run_id, request.role.value, shown, key[3])
             )
         try:
+            # Counted against the run's blob cap (L-J7; P4-04 M6); not stored -> fail closed below.
             blob = await asyncio.to_thread(
-                self._sink.put_blob, canonical_json_bytes(list(content))
+                lambda: self._sink.put_blob(
+                    canonical_json_bytes(list(content)), run_id=request.run_id)
             )
         except Exception:
             blob = None

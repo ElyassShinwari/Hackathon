@@ -2,8 +2,10 @@
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 """The operator's command line (P2-10; 13 §2 L29, L45, L46; 14 L79-L81, L87, L140, L142, L194).
 
-Commands: `doctor`, `ingest`, `serve`, `status`, `stop`, `rearm` (`--budget`), `trace show`,
-`trace verify`, `replay` and `trap run` (P3-13). Every command that another task builds is imported lazily through
+Commands: `doctor`, `ingest`, `serve`, `status`, `stop` (`stop <run>` for one run, P4-02),
+`rearm` (`--budget`), `trace show` (`--blobs`, `--type`, `--state`, `--questions`), `trace
+verify` (`--no-key`), `trace check` (P4-04), `replay` (`--no-key`) and `trap run` (P3-13). Every
+command that another task builds is imported lazily through
 `_resolve`; a missing seam makes the command exit with `Exit.NOT_BUILT` and a "not built yet"
 message, never a silent no-op (14 L80).
 
@@ -19,9 +21,11 @@ Safety properties of this module:
 Exit codes (class `Exit`): 0 success; 2 usage error; 3 refused (kill flag, STOP file, missing
 key, configuration, bad input); 4 the run ended in a non-FIXED outcome, or the report is a
 duplicate; 5 internal error; 6 a needed component is not built yet; 7 `trace show` found a
-malformed line; 10 `ingest` queued the item, but its repository or the concurrency limit is busy,
-so it has not started (P3-03, 15 L-G3); 11 the queue is full (L-G4). `trace verify` and `replay`
-return their own module's code (P2-17, P2-18).
+malformed line, or `trace check` found a FAIL; 10 `ingest` queued the item, but its repository
+or the concurrency limit is busy, so it has not started (P3-03, 15 L-G3); 11 the queue is full
+(L-G4). `trace verify` and `replay` return their own module's code (P2-17, P2-18). `stop <run>`
+exits 3 for a run this data directory does not know (nothing written) and 5 when the stop may
+be incomplete.
 """
 
 from __future__ import annotations
@@ -145,6 +149,7 @@ _LABELS = {
     "kill_switch": "the kill switch (P2-16)",
     "start_kill_handoff": "the kill switch's queued-item hand-off (P3-INT)",
     "build_monitor_server": "the monitor server (P2-15)",
+    "request_kill": "the kill request (P4-02)",
 }
 
 #: Test hook: seam name -> object. Production code never fills it.
@@ -598,6 +603,49 @@ class IngestResult:
     outcome: Outcome | None = None
 
 
+# --- The runner start (P4-INT D; 16 L-I10, L-I11, L-I39) -----------------------------------------
+
+#: The `_OVERRIDES` key of the runner start (tests only); production uses `wiring.start_runner`.
+RUNNER_START_SEAM = "runner_start"
+
+
+def _runner_start(settings: Settings, manager: Any) -> Any:
+    """The one startup sequence of a runner (`ingest`, `serve --inbox`), before any work is
+    accepted: the data directory's runner lock, then the reconciler (`wiring.start_runner`,
+    which replaces P3-03's startup recovery). Refuses, exit 3, when another runner holds the
+    data directory or unless reconciliation is ok; nothing has been submitted then. The lock is
+    held for the life of the process. Only code-written text is printed."""
+    from sentinel.killswitch import KillSwitchUnavailable
+    from sentinel.killswitch.runner_lock import RunnerLocked
+
+    start = _OVERRIDES.get(RUNNER_START_SEAM)
+    if start is None:
+        from sentinel.wiring import start_runner as start
+    try:
+        outcome = start(settings, manager=manager)
+    except (RunnerLocked, KillSwitchUnavailable) as exc:
+        raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=300)}") from None
+    if not outcome.ok:
+        raise _fail(Exit.REFUSED, "refused: " + _startup_problem(outcome.result))
+    return outcome
+
+
+def _startup_problem(result: Any) -> str:
+    """Why the startup reconciliation is not ok, from its code-written error list."""
+    errors = tuple(getattr(result, "errors", ()) or ())
+    remaining = tuple(getattr(result, "containers_remaining", ()) or ())
+    parts = [safe_line(e, max_line=160) for e in errors[:3]]
+    if len(errors) > 3:
+        parts.append(f"and {len(errors) - 3} more")
+    if remaining:
+        parts.append(f"{len(remaining)} container(s) of this instance remain after the sweep")
+    hint = ""
+    if any("InstanceIdUnavailable" in e for e in errors):
+        hint = "; run `sentinel doctor` to create this data directory's instance ID"
+    return ("the startup reconciliation did not complete (" + ("; ".join(parts) or "unknown")
+            + "); nothing was started" + hint)
+
+
 def _ingest_with(
     settings: Settings,
     file: Path,
@@ -656,11 +704,13 @@ def _ingest_with(
         raise _fail(Exit.REFUSED, f"refused: {rejected}")
 
     # The kill switch is armed before admission (P3-03): the manager admits nothing while its
-    # flag is engaged, and the run registers with it. Then the single admission path (L-G3):
-    # submit (create_run writes run.created as seq 1), print the run ID, run in the foreground.
+    # flag is engaged, and the run registers with it. Then the one startup sequence under the
+    # runner lock (P4-INT D), then the single admission path (L-G3): submit (create_run writes
+    # run.created as seq 1), print the run ID, run in the foreground.
     arm()
     manager = make_manager(settings, create_run=create_run, start_run=start_run,
                            state_store=state, **_unstarted_hooks())
+    _runner_start(settings, manager)
     result = manager.submit(work_item, profile)
     if result.run_id is not None:
         say(f"run: {result.run_id}")
@@ -841,10 +891,12 @@ def run_under_kill_switch(server: Any, switch: Any) -> int | None:
 
 
 def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str) -> Any:
-    """`serve --inbox` (P3-03; 15 L-G3, L-G28): arm the kill switch, then one watcher and one
-    dispatcher for this data directory (the runner lock refuses a second one), bound to the
-    operator's `--repo` (the trusted binding, L-F5), plus the kill switch's queued-item
-    hand-off. The watcher hands the bytes it read to the intake, never a path (H5)."""
+    """`serve --inbox` (P3-03; 15 L-G3, L-G28): arm the kill switch, then the one startup
+    sequence under the runner lock (P4-INT D: a second runner refuses), then one watcher and
+    one dispatcher for this data directory, bound to the operator's `--repo` (the trusted
+    binding, L-F5), plus the kill switch's queued-item hand-off. The watcher hands the bytes it
+    read to the intake, never a path (H5). The event page's dashboard kill reaches this
+    process's armed kill switch through `request_kill` (`killswitch.current()`)."""
     from sentinel.domain.seams import Trigger
     from sentinel.orchestrator.manager import AlreadyRunning, Dispatcher, Watcher
 
@@ -866,6 +918,9 @@ def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str
     arm()
     manager = make_manager(settings, create_run=create_run, start_run=start_run,
                            state_store=state, **_unstarted_hooks())
+    # P4-INT D: the one startup sequence under the runner lock, before the watcher reads a file
+    # or the dispatcher admits an item (it replaces the dispatcher's own startup recovery).
+    _runner_start(settings, manager)
 
     def ingest(data: bytes, name: str) -> Any:
         return ingest_bytes(data, name, repo_id=repo, settings=settings)
@@ -987,21 +1042,10 @@ def _stop_settings_fallback() -> Settings:
         ) from None
 
 
-@app.command()
-@guarded
-def stop(
-    run: str | None = typer.Argument(None, help="Not accepted in v0."),
-    reason: str = typer.Option("operator stop", "--reason", help="A short reason."),
-    all_instances: bool = typer.Option(
-        False, "--all-instances", help="Also stop every SENTINEL container on this host."
-    ),
-) -> None:
-    """Stop everything: set the kill flag, write the STOP file, kill the containers."""
-    if run is not None:
-        raise _fail(Exit.USAGE, "stop is global in v0; per-run stop arrives in P4-02")
-    # D-01: a stop must not depend on `.env` or a valid `sentinel.toml`. When the full settings
-    # fail to load, for any reason (D-01a: not only ConfigError), fall back to the minimal
-    # stop-only view and still attempt every step.
+def _stop_settings() -> Settings:
+    """D-01: a stop must not depend on `.env` or a valid `sentinel.toml`. When the full settings
+    fail to load, for any reason (D-01a: not only ConfigError), fall back to the minimal
+    stop-only view and still attempt every step."""
     try:
         settings = load_settings()
         _CURRENT["settings"] = settings
@@ -1010,6 +1054,71 @@ def stop(
         detail = safe_line(exc, max_line=160) if isinstance(exc, ConfigError) else _name(exc)
         _err(f"configuration refused ({detail}); stopping with minimal settings")
         settings = _stop_settings_fallback()
+    return settings
+
+
+def _run_stop_code(message: str) -> Exit:
+    """The exit code of a refused `stop <run>`. `request_kill` refuses a run this data
+    directory does not know before anything is written (P4-02r M2; its own wording starts
+    "unknown run"): REFUSED. When the run index could not be asked, the request was still
+    persisted (fail closed), and every other failure may have taken effect in part (the
+    message says what): INTERNAL, and the operator runs the stop again, as for an incomplete
+    global stop."""
+    if message.startswith("unknown run ") and "persisted" not in message:
+        return Exit.REFUSED
+    return Exit.INTERNAL
+
+
+def _stop_run(run_id: str, reason: str, settings: Settings) -> None:
+    """`stop <run>` (P4-02, call site 10; 16 L-I12, L-I50): the one kill entry,
+    `request_kill(scope run, channel cli, actor operator)`, which refuses an unknown run ID
+    (P4-02r M2) instead of persisting a request for a run that does not exist. Without a live
+    kill switch in this process it is the cross-process run stop: the per-run request file, the
+    system-trace events and the run's own label kill. The global flag and the STOP file are not
+    touched."""
+    from sentinel.domain.run import KillScope
+    from sentinel.killswitch.channels import KillRequestFailed
+
+    request_kill = _resolve("request_kill")
+    # Capped and stripped here; `request_kill` redacts the text before it is recorded (L64).
+    clean_reason = safe_line(reason, max_line=_REASON_CAP)
+    try:
+        receipt = request_kill(
+            KillScope.RUN, run_id, KillChannel.CLI, Actor.OPERATOR, datetime.now(UTC),
+            reason=clean_reason, settings=settings,
+        )  # fmt: skip
+    except KillRequestFailed as exc:
+        raise _fail(
+            _run_stop_code(str(exc)), f"stop {run_id}: {safe_line(exc, max_line=600)}"
+        ) from None
+    if not receipt:  # never falsy by the L-I50 contract; fail closed if it ever is
+        raise _fail(Exit.INTERNAL, f"stop {run_id}: the kill request returned no receipt")
+    _say(f"run kill requested: {run_id}")
+    _say(f"request: {safe_line(getattr(receipt, 'request_id', '?'), max_line=40)}")
+    _say("the run ends CANCELLED; `sentinel status <run>` shows it")
+
+
+@app.command()
+@guarded
+def stop(
+    run: str | None = typer.Argument(
+        None, help="A run ID: stop only that run (its containers too). Absent: stop everything."
+    ),
+    reason: str = typer.Option("operator stop", "--reason", help="A short reason."),
+    all_instances: bool = typer.Option(
+        False, "--all-instances", help="Also stop every SENTINEL container on this host."
+    ),
+) -> None:
+    """Stop everything: set the kill flag, write the STOP file, kill the containers. With a run
+    ID, stop only that run."""
+    if run is not None:
+        if all_instances:
+            raise _fail(Exit.USAGE, "a run stop takes no --all-instances: it stops one run only")
+        if not is_ulid(run):
+            raise _fail(Exit.USAGE, "the run argument is not a run ID")
+        _stop_run(run, reason, _stop_settings())
+        return
+    settings = _stop_settings()
     stop_request = _resolve("stop_request")
     scope = ContainerScope.ALL_INSTANCES if all_instances else ContainerScope.INSTANCE
     # Capped and stripped here; the event sink redacts the text before it is written (L64).
@@ -1042,6 +1151,23 @@ def _typed_confirmation(phrase: str, read_line: Callable[[str], str]) -> bool:
     return answer.strip() == phrase
 
 
+def _kill_rearm_blockers(settings: Settings) -> tuple[str, ...]:
+    """P4-02's `rearm_blockers` (call site 5; L29, L-I15, L-I55): either STOP file (this data
+    directory's, or the host-level one of `stop --all-instances`), or a kill still in progress
+    in a live runner. It clears nothing. A check that cannot run is a blocker (fail closed)."""
+    from sentinel.killswitch.stop_request import host_stop_file, rearm_blockers
+
+    try:
+        return tuple(
+            rearm_blockers(
+                stop_file=settings.stop_file,
+                host_stop_file=host_stop_file(settings.host_cache_dir),
+            )
+        )
+    except Exception as exc:
+        return (f"the rearm checks could not run ({type(exc).__name__}); fail closed",)
+
+
 def do_rearm(
     settings: Settings,
     *,
@@ -1050,16 +1176,20 @@ def do_rearm(
     read_line: Callable[[str], str],
 ) -> Exit:
     """The rearm logic (14 L87), separate from the command so tests can drive it without a
-    terminal. It never skips the terminal check or the typed confirmation."""
+    terminal. It never skips the terminal check or the typed confirmation. A kill rearm also
+    asks `rearm_blockers` before and again after the confirmation (P4-02): a stop may arrive
+    while the operator types. `rearm --budget` is separate and never checks them."""
     what = "budget stop" if budget else "kill flag"
     if not interactive:
         _err(f"refused: rearm needs an interactive terminal; the {what} is unchanged")
         return Exit.REFUSED
     state = _resolve("open_state_store")(settings)
     sink = _resolve("make_event_sink")(settings)
-    if not budget and os.path.lexists(settings.stop_file):
-        _err("refused: the STOP file exists; the kill flag is unchanged. Remove the cause first.")
-        return Exit.REFUSED
+    if not budget:
+        blockers = _kill_rearm_blockers(settings)
+        if blockers:
+            _err("refused: " + "; ".join(blockers) + ". The kill flag is unchanged.")
+            return Exit.REFUSED
     try:
         current = state.read_budget_stop() if budget else state.read_kill_switch()
     except Exception as exc:
@@ -1077,9 +1207,14 @@ def do_rearm(
         _err("refused: confirmation not given; nothing changed")
         return Exit.REFUSED
     # A stop may have arrived while the operator was typing.
-    if not budget and os.path.lexists(settings.stop_file):
-        _err("refused: the STOP file appeared; the kill flag is unchanged")
-        return Exit.REFUSED
+    if not budget:
+        blockers = _kill_rearm_blockers(settings)
+        if blockers:
+            _err(
+                "refused: a stop arrived during the confirmation: " + "; ".join(blockers)
+                + ". The kill flag is unchanged."
+            )
+            return Exit.REFUSED
     now = utc_now()
     try:
         if budget:
@@ -1193,29 +1328,119 @@ def _settings_for(data_dir: Path | None) -> Settings:
     return other
 
 
+def _type_filter(values: list[str] | None) -> list[str] | None:
+    """`--type`: each value is an event type or a prefix of one (`tool.`, `llm.request`). A value
+    that names no event type is a usage error, so a typo never shows an empty timeline."""
+    if not values:
+        return None
+    known = [t.value for t in EventType]
+    for value in values:
+        if not value or not any(name.startswith(value) for name in known):
+            raise _fail(Exit.USAGE, f"--type {safe_line(value, max_line=40)!r} names no event "
+                                    "type (for example tool., llm.request, policy.decision)")
+    return list(values)
+
+
+def _state_filter(values: list[str] | None) -> list[str] | None:
+    """`--state`: run states, case-insensitive (QUEUED ... ENDED)."""
+    if not values:
+        return None
+    from sentinel.domain.run import RunState
+
+    known = {s.value for s in RunState}
+    chosen = []
+    for value in values:
+        if value.upper() not in known:
+            raise _fail(Exit.USAGE, f"--state {safe_line(value, max_line=40)!r} is not a run "
+                                    f"state ({', '.join(s.value for s in RunState)})")
+        chosen.append(value.upper())
+    return chosen
+
+
 @trace_app.command("show")
 @guarded
 def trace_show(
     run: str | None = typer.Argument(None, help="A run ID."),
     system: bool = typer.Option(False, "--system", help="Show the system trace."),
     data_dir: Path | None = _DATA_DIR_OPTION,
+    blobs: bool = typer.Option(
+        False, "--blobs", help="Show the model and tool input and output stored as blobs."
+    ),
+    event_type: list[str] | None = typer.Option(
+        None, "--type", help="Only events of this type or type prefix (repeatable)."
+    ),
+    state: list[str] | None = typer.Option(
+        None, "--state", help="Only events written in this run state (repeatable)."
+    ),
+    questions: bool = typer.Option(
+        False, "--questions",
+        help="Tag each event with the question it answers: saw, decided, called, got back.",
+    ),
 ) -> None:
     """Print a trace as a timeline. This does not check the chain."""
     if (run is None) == (not system) or (run is not None and system):
         raise _fail(Exit.USAGE, "give a run ID, or --system for the system trace")
     if run is not None and not is_ulid(run):
         raise _fail(Exit.USAGE, "the run argument is not a run ID")
+    types = _type_filter(event_type)
+    states = _state_filter(state)
     settings = _settings_for(data_dir)
     path = _resolve("trace_path")(settings, None if system else run)
     raw = _iter_trace_lines(
         Path(path), settings.trace.max_line_bytes, settings.trace.max_file_bytes
     )
     lines = list(parse_trace_lines(raw, max_line_bytes=settings.trace.max_line_bytes))
-    _say(render_timeline(lines))
+    layout = None
+    if blobs:
+        from sentinel.storage.layout import StorageLayout
+
+        layout = StorageLayout(settings.data_dir)  # read-only: blobs are read by hash
+    # P4-04's renderer v2: the filters, the blobs and the four questions (04 §9; L67). A torn
+    # line stops it with its banner; every other malformed line is shown in place (L-J19).
+    _say(render_timeline(lines, event_types=types, states=states, layout=layout,
+                         questions=questions))
     bad = sum(1 for line in lines if line.event is None)
     _say(f"{len(lines)} line(s), {bad} malformed.")
     _say("Note: this command does not check the chain; use `sentinel trace verify`.")
     if bad:
+        raise typer.Exit(int(Exit.TRACE_DEFECT))
+
+
+@trace_app.command("check")
+@guarded
+def trace_check(
+    run: str | None = typer.Argument(None, help="A run ID."),
+    system: bool = typer.Option(False, "--system", help="Check the system trace."),
+    data_dir: Path | None = _DATA_DIR_OPTION,
+) -> None:
+    """List what makes a trace incomplete (FAIL, WARN, INFO). It reads the trace and its blobs
+    only and does not check the chain; `sentinel trace verify` does."""
+    if (run is None) == (not system) or (run is not None and system):
+        raise _fail(Exit.USAGE, "give a run ID, or --system for the system trace")
+    if run is not None and not is_ulid(run):
+        raise _fail(Exit.USAGE, "the run argument is not a run ID")
+    from sentinel.audit.check import check_trace
+    from sentinel.storage.layout import StorageLayout
+
+    settings = _settings_for(data_dir)
+    path = Path(_resolve("trace_path")(settings, None if system else run))
+    if not os.path.lexists(path):
+        raise _fail(Exit.USAGE, "no trace file for that run")
+    findings = check_trace(
+        path, StorageLayout(settings.data_dir),
+        max_file_bytes=settings.trace.max_file_bytes,
+        max_line_bytes=settings.trace.max_line_bytes,
+    )  # fmt: skip
+    _say(f"trace check: {'system' if system else run}")
+    counts = {"FAIL": 0, "WARN": 0, "INFO": 0}
+    for finding in findings:
+        level = finding.level if finding.level in counts else "FAIL"  # unknown: fail closed
+        counts[level] += 1
+        where = f" seq {finding.seq}" if finding.seq is not None else ""
+        _say(f"{level}{where}: {safe_line(finding.message, max_line=300)}")
+    _say(f"{counts['FAIL']} FAIL, {counts['WARN']} WARN, {counts['INFO']} INFO.")
+    _say("Note: this command does not check the chain; use `sentinel trace verify`.")
+    if counts["FAIL"]:
         raise typer.Exit(int(Exit.TRACE_DEFECT))
 
 
@@ -1249,10 +1474,18 @@ def trace_verify(
 def replay(
     path: Path = typer.Argument(..., help="A local JSONL trace; replay takes no action."),
     data_dir: Path | None = _DATA_DIR_OPTION,
+    no_key: bool = typer.Option(
+        False,
+        "--no-key",
+        help="Do not use the audit key: the chain is shown as not checked, never as tamper "
+        "evidence (L-J6).",
+    ),
 ) -> None:
     """Render a recorded trace, labelled as a replay. Takes no action."""
     settings = _settings_for(data_dir)
-    code = _resolve("replay_trace")(path, settings)
+    replay_trace = _resolve("replay_trace")
+    # P4-04: `replay_trace(path, settings, *, no_key=False)`; the flag is passed only when set.
+    code = replay_trace(path, settings, no_key=True) if no_key else replay_trace(path, settings)
     raise typer.Exit(int(code))
 
 

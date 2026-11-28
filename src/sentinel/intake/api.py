@@ -68,11 +68,55 @@ from sentinel.intake.text import IngestRefused, _store
 from sentinel.killswitch.children import ProcessGroupRegistry, parse_children
 from sentinel.killswitch.stop_request import KillEngaged
 from sentinel.policy.detectors import flags_from_signals, unscanned_warnings
+from sentinel.policy.entropy import ENTROPY_FLAG_RULE
 from sentinel.policy.redactor import MAX_INPUT_CHARS
 
 __all__ = ["ingest_path", "normalise", "normalise_text"]
 
 _KINDS = {k.value for k in SegmentKind}
+_FLAG_NUMBER = re.compile(r"F([1-9][0-9]{0,5})")
+
+
+class _ItemRedaction:
+    """The item's text redaction (P4-INT J; 16 L-I31; P4-01 call site 9): every text field the
+    item keeps (segment texts, subject, sender, file and attachment names) goes through the
+    redactor's untrusted pass, `redact_untrusted` (registered values, provider patterns AND the
+    entropy detector), and the entropy-only hits are counted. Each hit masks its span; the item
+    then gets ONE run-level flag (`_entropy_run_flag`), never a segment flag, so no segment is
+    marked, hidden from a role or counted for D14 (a). A redactor without `redact_untrusted` (a
+    test double) gets its plain `redact`: the exact values and provider patterns, as before."""
+
+    def __init__(self, redactor: Any) -> None:
+        self._redactor = redactor
+        untrusted = getattr(redactor, "redact_untrusted", None)
+        self._untrusted = untrusted if callable(untrusted) else None
+        self.entropy_hits = 0
+
+    def __call__(self, value: str) -> str:
+        if self._untrusted is None:
+            return str(self._redactor.redact(value).text)
+        result = self._untrusted(value)
+        hits = getattr(getattr(result, "facts", None), "entropy_hits", 0)
+        if isinstance(hits, int) and not isinstance(hits, bool) and hits > 0:
+            self.entropy_hits += hits
+        return str(result.text)
+
+
+def _entropy_run_flag(flags: list[Flag]) -> Flag:
+    """The one run-level flag of an item with entropy-only hits (16 L-I31; 15 L-F27): category
+    `entropy_secret`, source `entropy_redaction`, located at the run (rule `POL-10`, the secret
+    scan the detector serves). Its ID continues after the item's highest `F<n>`."""
+    number = max(
+        (int(m.group(1)) for flag in flags if (m := _FLAG_NUMBER.fullmatch(flag.id))), default=0
+    )
+    return Flag(
+        id=f"F{number + 1}",
+        category=FlagCategory.ENTROPY_SECRET,
+        location=FlagLocation(kind=FlagLocationKind.RUN, ref=ENTROPY_FLAG_RULE),
+        source=FlagSource.ENTROPY_REDACTION,
+    )
+
+
 _LOCATION = re.compile(r"[a-z_]{1,30}|attachment\[[0-9]{1,3}\]|page [0-9]{1,4}")
 _DETAIL_BAD = re.compile(r"[^a-z0-9=+,._: \-\[\]/]")
 _MAX_LABEL_EXTRA = 40  # "Subject: " style prefix on a meta segment
@@ -183,7 +227,7 @@ def _check_warnings(raw: Any, limits: IntakeLimits) -> list[ParseWarning]:
 
 
 def _attachments(
-    raw: Any, settings: Any, limits: IntakeLimits, redactor: Any
+    raw: Any, settings: Any, limits: IntakeLimits, red: _ItemRedaction
 ) -> tuple[Attachment, ...]:
     if not isinstance(raw, list):
         return ()
@@ -215,13 +259,9 @@ def _attachments(
                     content_hash=digest,
                     stored_name=digest,
                     original_name=(
-                        redactor.redact(clean_name(name)).text[:255]
-                        if isinstance(name, str)
-                        else None
+                        red(clean_name(name))[:255] if isinstance(name, str) else None
                     ),
-                    media_type=(
-                        redactor.redact(media[:127]).text if isinstance(media, str) else None
-                    ),
+                    media_type=red(media[:127]) if isinstance(media, str) else None,
                     size_bytes=int(entry.get("size_bytes", 0)),
                 )
             )
@@ -238,7 +278,7 @@ def _build(
     repo_id: str,
     settings: Any,
     limits: IntakeLimits,
-    redactor: Any,
+    red: _ItemRedaction,
     github: GithubItemMeta | None,
     idempotency_key: str | None,
 ) -> WorkItem | None:
@@ -276,7 +316,7 @@ def _build(
                 kind=SegmentKind(row["kind"]),
                 location=row["location"],
                 range=CharRange(start=start, end=end),
-                text=redactor.redact(row["text"]).text,
+                text=red(row["text"]),
                 flags=flag_ids,
             )
         )
@@ -325,7 +365,14 @@ def _build(
     def _red(value: Any, limit: int) -> str | None:
         if not isinstance(value, str) or not value:
             return None
-        return redactor.redact(value).text[:limit] or None
+        return red(value)[:limit] or None
+
+    claimed_sender = _red(answer.get("claimed_sender"), 512)
+    subject = _red(answer.get("subject"), 1024)
+    attachments = _attachments(answer.get("attachments"), settings, limits, red)
+    if red.entropy_hits:
+        # P4-INT J (16 L-I31): the spans are masked above; the item gets one run-level flag.
+        flags.append(_entropy_run_flag(flags))
 
     return WorkItem(
         id=new_ulid(),
@@ -334,11 +381,11 @@ def _build(
         received_at=utc_now(),
         content_hash=received.content_hash,
         idempotency_key=idempotency_key or received.idempotency_key,
-        claimed_sender=_red(answer.get("claimed_sender"), 512),
-        subject=_red(answer.get("subject"), 1024),
+        claimed_sender=claimed_sender,
+        subject=subject,
         canonical_text=ref,
         segments=tuple(segments),
-        attachments=_attachments(answer.get("attachments"), settings, limits, redactor),
+        attachments=attachments,
         parse_warnings=tuple(warnings[: limits.max_warnings + 2]) + unscanned,
         injection_signals=tuple(signals),
         flags=tuple(flags),
@@ -367,9 +414,11 @@ def normalise(
 
     limits = limits or IntakeLimits.from_settings(settings)
     redactor = redactor or Redactor.from_settings(settings)
+    # P4-INT J: every text the item keeps, through the untrusted pass (entropy included).
+    red = _ItemRedaction(redactor)
     # The file name is input text too (09 §2): redacted before it is stored on the item.
     received = dataclasses.replace(
-        received, source_name=redactor.redact(received.source_name).text[:255] or "input"
+        received, source_name=red(received.source_name)[:255] or "input"
     )
     common: dict[str, Any] = {
         "repo_id": repo_id,
@@ -410,7 +459,7 @@ def normalise(
             truncated=True,
             **common,
         )
-    item = _build(received, outcome.result, warnings, redactor=redactor, limits=limits, **common)
+    item = _build(received, outcome.result, warnings, red=red, limits=limits, **common)
     if item is None:
         return _empty_item(
             received, [*warnings, _warning("child_output_invalid")], truncated=True, **common

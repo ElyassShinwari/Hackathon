@@ -10,8 +10,10 @@ Sources: 04 §7, §9; 03 §1 item 5, §3.2, §10; REG J-11, J-12; 05 §5a REPLAY
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Protocol, Self
+from types import MappingProxyType
+from typing import Annotated, Final, Literal, Protocol, Self
 
 from pydantic import AfterValidator, Field, JsonValue, model_validator
 
@@ -310,6 +312,10 @@ class KillRequestedData(ContractModel):
     reason: str = Field(max_length=500)
     #: When the request was made (STOP-file creation or the `stop` call), for latency.
     requested_at: UtcDatetime
+    #: P4-INT (P4-02 request, L-I50): the `request_id` of the `KillReceipt` that
+    #: `request_kill` returned, so a receipt can be found in the system trace. None for the
+    #: channels that issue no receipt (signals, STOP files) and in traces written before it.
+    request_id: Ulid | None = None
 
 
 class KillAcknowledgedData(ContractModel):
@@ -349,6 +355,20 @@ class KillCompletedData(ContractModel):
     containers_remaining: tuple[str, ...] = ()
     #: How the latencies were measured, and whether the run was scripted (CL rule 3).
     measured_how: str = Field(max_length=300)
+    #: P4-INT (KS-I6; P4-02 request): the kill's channel, scope, killed run and this data
+    #: directory's instance, as fields (the summary line carried them before). All optional:
+    #: traces written before them stay valid, and a writer that does not know one leaves it
+    #: None rather than guess.
+    channel: KillChannel | None = None
+    scope: KillScope | None = None
+    run_id: Ulid | None = None
+    instance_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def _run_scope_names_its_run(self) -> Self:
+        if self.scope is KillScope.GLOBAL and self.run_id is not None:
+            raise ValueError("a global kill names no run")
+        return self
 
 
 class KillRearmedData(ContractModel):
@@ -583,6 +603,33 @@ EVENT_PAYLOADS: dict[EventType, type[ContractModel]] = {
     EventType.EXPORT_CHECKED: ExportCheckedData,
 }
 
+#: L-I48 (P4-INT A5): the top-level `data` keys of each event type that carry untrusted text
+#: (model output, repository content or text derived from the work item). The EventSink applies
+#: the exact-value and provider-pattern redaction to every field of every event, as before, and
+#: the entropy detector (`Redactor.redact_untrusted`) ONLY to these keys (P4-01 call site 10).
+#: No system event type is listed: kill, rearm, budget, reconciler and manager events carry
+#: code-written text only, so the kill thread's 200 ms write budget (13 §2 L29) never pays for
+#: the entropy detector (P4-01r L1). Adding a key here is a contract change.
+UNTRUSTED_FIELDS: Final[Mapping[EventType, frozenset[str]]] = MappingProxyType(
+    {
+        # The model's own arguments (13 §2 L64: logged redacted).
+        EventType.TOOL_REQUESTED: frozenset({"arguments"}),
+        # A refused input's summary quotes the model's arguments (the schema error).
+        EventType.TOOL_FINISHED: frozenset({"summary"}),
+        EventType.TOOL_FAILED: frozenset({"summary"}),
+        # Rule details quote model-supplied paths and values (L27, L63).
+        EventType.POLICY_DECISION: frozenset({"full_reason", "rules"}),
+        # The validated triage answer and the errors sent back to the model (P3-05 TRI-11).
+        EventType.TRIAGE_RESULT: frozenset({"result", "reprompt_errors"}),
+    }
+)
+
+
+def untrusted_fields(event_type: EventType) -> frozenset[str]:
+    """The `data` keys of `event_type` that the EventSink redacts as untrusted (L-I48)."""
+    return UNTRUSTED_FIELDS.get(event_type, frozenset())
+
+
 #: Event types that may appear in the system trace (13 §2 L68; 03 §10: kill, rearm, budget
 #: stop, startup reconciliation), plus the trace markers, the intake refusal (15 L-H20), the
 #: manager events that belong to no run (P3-LC) and the export gate's decisions (16 L-J10).
@@ -692,6 +739,12 @@ class TraceHead(ContractModel):
 class WriteStatus(StrEnum):
     PERSISTED = "persisted"
     FAILED = "failed"
+    #: P4-INT (P4-04 request): a kill-path system-trace write that found the trace lock busy
+    #: and was queued, in order, for a bounded retry. It is NOT persisted yet and NOT a failure
+    #: report: its final status follows (`EventWriter.deferred_results`). Like FAILED it has no
+    #: seq or hash and carries an error class (`deferred`); `persisted` is False, so a caller
+    #: that must act only on a persisted write still fails closed.
+    DEFERRED = "deferred"
 
 
 class WriteResult(ContractModel):
@@ -715,6 +768,11 @@ class WriteResult(ContractModel):
     @property
     def persisted(self) -> bool:
         return self.status is WriteStatus.PERSISTED
+
+    @property
+    def deferred(self) -> bool:
+        """Queued for a bounded retry; its final status is still pending (P4-04)."""
+        return self.status is WriteStatus.DEFERRED
 
 
 class BlobWriteResult(ContractModel):
@@ -744,9 +802,11 @@ class EventSink(Protocol):
 
     def write(self, draft: EventDraft) -> WriteResult: ...
 
-    def put_blob(self, data: bytes) -> BlobWriteResult:
+    def put_blob(self, data: bytes, *, run_id: str | None = None) -> BlobWriteResult:
         """Redact, then store under the SHA-256 of the redacted bytes; written before the event
-        that references it (brief B item 4; 04 §9). Never raises for a write failure."""
+        that references it (brief B item 4; 04 §9). Never raises for a write failure. With
+        `run_id`, the blob counts against that run's blob cap (L-J7; P4-04 M6): a blob that
+        takes the run past it is refused, and the caller stops the run (fail closed)."""
         ...
 
     def head(self, scope: EventScope, run_id: str | None = None) -> TraceHead: ...

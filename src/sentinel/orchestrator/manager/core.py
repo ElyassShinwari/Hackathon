@@ -72,6 +72,7 @@ from sentinel.orchestrator.manager.store import (
 )
 from sentinel.orchestrator.manager.terminal import TerminalWriter
 from sentinel.orchestrator.recovery import (
+    RecoveryTools,
     ResumeRefused,
     recover_interrupted,
     tools_from_writer,
@@ -81,11 +82,22 @@ __all__ = [
     "Admission",
     "Deps",
     "ManagerConfig",
+    "RecoveryIncomplete",
     "RecoveryReport",
     "RunManager",
+    "RunOwnerAlive",
     "SubmitResult",
     "SubmitStatus",
 ]
+
+
+class RunOwnerAlive(RuntimeError):  # noqa: N818 - the name states the refusal
+    """The startup reconciler found a run held by a live process (P4-INT D; H4): it is not
+    recovered, and the runner refuses work."""
+
+
+class RecoveryIncomplete(RuntimeError):  # noqa: N818 - the name states the refusal
+    """A run's recovery records were not all written (P4-05): the next sweep retries it."""
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -855,53 +867,12 @@ class RunManager:
         recovery report is kept in `RecoveryReport.interrupted_reports`; `reaped` is the list of
         containers the reconciler removed."""
         report = RecoveryReport()
-        tools = tools_from_writer(
-            self.deps.writer, self.deps.ledger, self.deps.settle_reservations,
-            keep_worktree_on_failure=self.deps.keep_worktree_on_failure,
-            unattributed=self.deps.unattributed_reservations)
+        tools = self.recovery_tools()
         conn = self.store.connection()
         for row in conn.execute(
                 "SELECT item_id, run_id, owner_pid, owner_start FROM items WHERE state='ACTIVE'"
         ).fetchall():
-            pid, start = row["owner_pid"], row["owner_start"]
-            with self._mutex:
-                retrying = row["item_id"] in self._retry
-            if not retrying and pid is not None and pid_alive(int(pid), start or ""):
-                continue
-            with self.store.tx() as c:  # compare-and-set claim: one recoverer wins
-                won = c.execute(
-                    "UPDATE items SET owner_pid=?, owner_start=? WHERE item_id=? AND state="
-                    "'ACTIVE' AND owner_pid IS ? AND owner_start IS ?",
-                    (self.store.pid, self.store.start, row["item_id"], pid, start)).rowcount
-            if won != 1:
-                continue
-            outcome = Outcome.INTERRUPTED
-            ok = True
-            if row["run_id"]:
-                ended = None
-                with contextlib.suppress(Exception):
-                    ended = self.deps.writer.read_run(row["run_id"])
-                if ended is not None and ended.outcome is not None:
-                    outcome = ended.outcome  # the run did end; only the item row was stale (L3)
-                else:
-                    interrupted = recover_interrupted(
-                        row["run_id"],
-                        reaped.get(row["run_id"], ()) if isinstance(reaped, Mapping) else reaped,
-                        tools)
-                    ok = interrupted.ended
-                    report.interrupted_reports.append(interrupted)
-            if ok:
-                with self._mutex:
-                    self._retry.discard(row["item_id"])
-                self._finish(row["item_id"], outcome)
-                if outcome is Outcome.INTERRUPTED:
-                    report.interrupted.append(row["run_id"] or row["item_id"])
-            else:
-                # Keep this process as the owner (its own liveness now governs) and retry at
-                # the next sweep; never null the owner (H4).
-                with self._mutex:
-                    self._retry.add(row["item_id"])
-                report.failures.append(row["item_id"])
+            self._recover_active(row, reaped, tools, report, live="skip")
         for item in self.store.items("PENDING"):
             if pid_alive(item.creator_pid, item.creator_start):
                 continue
@@ -913,6 +884,18 @@ class RunManager:
                 with contextlib.suppress(Exception):
                     self.deps.writer.close_orphans(item.item_id)
                 report.abandoned_pending.append(item.item_id)
+        self._record_recovery(report)
+        return report
+
+    def recovery_tools(self) -> RecoveryTools:
+        """The collaborators of `recovery.recover_interrupted` over this manager's writer,
+        ledger and spend records (P4-05)."""
+        return tools_from_writer(
+            self.deps.writer, self.deps.ledger, self.deps.settle_reservations,
+            keep_worktree_on_failure=self.deps.keep_worktree_on_failure,
+            unattributed=self.deps.unattributed_reservations)
+
+    def _record_recovery(self, report: RecoveryReport) -> None:
         if (report.interrupted or report.abandoned_pending or report.duplicates_closed
                 or report.failures):  # only a pass that found something writes (M9)
             self.system_event(
@@ -921,12 +904,124 @@ class RunManager:
                 abandoned_items=tuple(report.abandoned_pending),
                 duplicates_closed=tuple(report.duplicates_closed),
                 failed_items=tuple(report.failures))
+
+    def _recover_active(
+        self,
+        row: Any,
+        reaped: Mapping[str, Sequence[str]] | Sequence[str],
+        tools: RecoveryTools,
+        report: RecoveryReport,
+        *,
+        live: str,
+    ) -> None:
+        """One ACTIVE item of `recover_dead` (or of `recover_run`): its owner must be gone (H4).
+        `live="skip"` leaves a live owner's item alone (the periodic sweep); `live="raise"`
+        raises `RunOwnerAlive` (the startup reconciler, which holds the runner lock, so a live
+        owner means a process that runs without it: refuse, fail closed)."""
+        pid, start = row["owner_pid"], row["owner_start"]
+        with self._mutex:
+            retrying = row["item_id"] in self._retry
+        if not retrying and pid is not None and pid_alive(int(pid), start or ""):
+            if live == "raise":
+                raise RunOwnerAlive(
+                    f"run {row['run_id'] or row['item_id']} is held by a live process "
+                    f"(PID {int(pid)}); it is not recovered")
+            return
+        with self.store.tx() as c:  # compare-and-set claim: one recoverer wins
+            won = c.execute(
+                "UPDATE items SET owner_pid=?, owner_start=? WHERE item_id=? AND state="
+                "'ACTIVE' AND owner_pid IS ? AND owner_start IS ?",
+                (self.store.pid, self.store.start, row["item_id"], pid, start)).rowcount
+        if won != 1:
+            if live == "raise":
+                raise RunOwnerAlive(
+                    f"run {row['run_id'] or row['item_id']} was claimed by another recoverer")
+            return
+        outcome = Outcome.INTERRUPTED
+        ok = True
+        if row["run_id"]:
+            ended = None
+            with contextlib.suppress(Exception):
+                ended = self.deps.writer.read_run(row["run_id"])
+            if ended is not None and ended.outcome is not None:
+                outcome = ended.outcome  # the run did end; only the item row was stale (L3)
+            else:
+                interrupted = recover_interrupted(
+                    row["run_id"],
+                    reaped.get(row["run_id"], ()) if isinstance(reaped, Mapping) else reaped,
+                    tools)
+                ok = interrupted.ended
+                report.interrupted_reports.append(interrupted)
+        if ok:
+            with self._mutex:
+                self._retry.discard(row["item_id"])
+            self._finish(row["item_id"], outcome)
+            if outcome is Outcome.INTERRUPTED:
+                report.interrupted.append(row["run_id"] or row["item_id"])
+        else:
+            # Keep this process as the owner (its own liveness now governs) and retry at
+            # the next sweep; never null the owner (H4).
+            with self._mutex:
+                self._retry.add(row["item_id"])
+            report.failures.append(row["item_id"])
+
+    def recover_run(self, run_id: str, reaped: Sequence[str] = ()) -> RecoveryReport:
+        """P4-INT D (16 L-I10, L-I39, L-I50): the startup reconciler's recovery of ONE admitted
+        run, under the runner lock. The manager's ACTIVE item of that run goes through the
+        same steps as `recover_dead` (INTERRUPTED through `recovery.recover_interrupted`, then
+        its POL-19 claim freed), with only this run's reaped containers. A run of the index
+        that no ACTIVE item holds ends INTERRUPTED through the same function. A run that has
+        already ended is left as it is. Raises `RunOwnerAlive` when a live process owns it,
+        and `RecoveryIncomplete` when a record could not be written; the reconciler lists
+        either as an error and the runner refuses work."""
+        report = RecoveryReport()
+        tools = self.recovery_tools()
+        rows = self.store.connection().execute(
+            "SELECT item_id, run_id, owner_pid, owner_start FROM items WHERE state='ACTIVE' "
+            "AND run_id=?", (run_id,)).fetchall()
+        for row in rows:
+            self._recover_active(row, {run_id: tuple(reaped)}, tools, report, live="raise")
+        if not rows:
+            run = self.deps.writer.read_run(run_id)
+            if run is not None and run.outcome is None:
+                interrupted = recover_interrupted(run_id, tuple(reaped), tools)
+                report.interrupted_reports.append(interrupted)
+                if interrupted.ended:
+                    report.interrupted.append(run_id)
+                else:
+                    report.failures.append(run_id)
+        self._record_recovery(report)
+        if report.failures:
+            raise RecoveryIncomplete(f"run {run_id}: a recovery record was not written; the "
+                                     "next sweep retries it")
         return report
+
+    def cancel_queued_run(self, run_id: str) -> bool:
+        """P4-INT D (P4-02r L11; KS-I5; 15 L-G29): the startup reconciler's cancel of exactly
+        ONE queued run (under a kill, a STOP file or its own per-run request): CANCELLED,
+        never started, its records written through `on_cancelled`. Never `cancel_queued()`,
+        which cancels every queued item. True when this call cancelled its manager item."""
+        with self.store.tx() as conn:
+            changed = conn.execute(
+                "UPDATE items SET state='CANCELLED', outcome='CANCELLED', updated_at=? "
+                "WHERE run_id=? AND (state='QUEUED' OR (state='PENDING' AND dup_of IS NULL))",
+                (_now(), run_id)).rowcount
+        if changed:
+            self._report_cancelled((run_id,), note="startup_cancelled_queued")
+        elif self.deps.on_cancelled is not None:
+            # No manager item: the index's QUEUED run still gets its CANCELLED records (the
+            # closer writes them only for a run that is QUEUED there).
+            with contextlib.suppress(Exception):
+                self.deps.on_cancelled((run_id,))
+        return changed > 0
 
     def startup(
         self, reaped: Mapping[str, Sequence[str]] | Sequence[str] = ()
     ) -> RecoveryReport:
-        """Before accepting work (04 §7 startup). QUEUED items stay QUEUED, except under a
+        """P3-03's startup recovery (04 §7 startup). Since P4-INT D no runner start calls it:
+        `ingest`, `serve --inbox` and `demo` run `killswitch.reconciler.run_startup` through
+        `wiring.start_runner` (16 L-I10, L-I39), which reaches `recover_run` and
+        `cancel_queued_run` here. Kept for its tests. QUEUED items stay QUEUED, except under a
         persisted global kill, where they are CANCELLED so nothing starts by itself after a
         rearm (L-G29, KS-I5); their run IDs are returned for the kill thread to record. After a
         rearm, the items the kill should have cancelled but no runner saw (created at or before

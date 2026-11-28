@@ -75,15 +75,23 @@ class WiringRefused(NotBuiltError):
 def make_event_sink(settings: Settings) -> EventWriter:
     """The seam `sentinel.domain.seams.MakeEventSink` (14 L142): P2-03's writer with P2-06c's
     redactor (every non-empty `.env` value, from the settings object only) and the audit key.
-    The writer refuses a missing or short audit key itself; `sentinel doctor` creates one."""
+    The writer refuses a missing or short audit key itself; `sentinel doctor` creates one.
+
+    P4-INT: the fields the event schema marks untrusted also get the entropy detector (16
+    L-I48, P4-01 call site 10: `Redactor.redact_untrusted`, same values), every other field the
+    exact values and provider patterns only, as before; and each run's blobs count against
+    `audit.max_run_blob_bytes` (a planning default; P4-04 M6, L-J7)."""
     layout = StorageLayout(settings.data_dir)
     layout.ensure_dirs()
+    redactor = Redactor.from_settings(settings)
     return EventWriter(
         layout=layout,
         audit_key=settings.audit_key,
-        redactor=Redactor.from_settings(settings),
+        redactor=redactor,
+        untrusted_redactor=lambda text: redactor.redact_untrusted(text).text,
         busy_timeout_s=settings.storage.busy_timeout_s,
         max_event_bytes=settings.storage.max_event_bytes,
+        max_run_blob_bytes=settings.audit.max_run_blob_bytes,
     )
 
 
@@ -507,3 +515,117 @@ def install_report_hooks(settings: Settings) -> report_hooks.Checks:
     and free-text checks are left exactly as installed. Returns the previous checks."""
     scan = report_hooks.secret_scan_from_redactor(Redactor.from_settings(settings))
     return report_hooks.install(replace(report_hooks.current(), secret_scan=scan))
+
+
+# --- The runner start: the one startup sequence (P4-INT D; 16 L-I10, L-I11, L-I39, L-I50) -------
+
+
+def reaped_for_run(run_id: str, reaped: Iterable[str]) -> tuple[str, ...]:
+    """The containers of one run among a startup sweep's names (`sentinel-<run ULID, lower
+    case>-<8 hex>`, `sandbox.launch.CONTAINER_NAME_RE`): each run's recovery report lists only
+    its own containers, never another run's (P4-05 L7)."""
+    prefix = f"sentinel-{run_id.lower()}-"
+    return tuple(name for name in reaped if isinstance(name, str) and name.startswith(prefix))
+
+
+class ManagerStartupRuns:
+    """The reconciler's `StartupRuns` (`killswitch.reconciler`, L-I50) over the run manager and
+    this data directory's run index (P4-INT D). The reconciler is then the one caller of the
+    recovery at startup (L-I10, L-I39):
+
+    - `open_runs()`: every run without a terminal outcome. Admitted means the manager holds an
+      ACTIVE item for it (its POL-19 claim) or the run record is past QUEUED (15 L-G29). A run
+      whose manager item is ACTIVE but whose record already ended is left to the manager's
+      sweep (only its item row is stale, L3);
+    - `recover_interrupted(run_id, reaped)`: the manager's `recover_run` with only that run's
+      containers (P4-05 `recovery.recover_interrupted`; the claim is freed); a live owner or an
+      unwritten record raises, and the runner refuses work;
+    - `cancel_queued_run(run_id)`: exactly that one queued run (P4-02r L11), never every item.
+    """
+
+    def __init__(self, manager: Any, index: Any) -> None:
+        self._manager = manager
+        self._index = index
+
+    def open_runs(self) -> tuple[Any, ...]:
+        from sentinel.domain.run import RunState
+        from sentinel.killswitch.reconciler import OpenRun
+
+        active = {item.run_id for item in self._manager.store.items("ACTIVE") if item.run_id}
+        queued = {item.run_id for item in self._manager.store.items("QUEUED") if item.run_id}
+        runs = tuple(self._index.list_runs())
+        found: dict[str, Any] = {}
+        for run in runs:
+            if run.outcome is not None or run.state is RunState.ENDED:
+                continue
+            admitted = run.id in active or run.state is not RunState.QUEUED
+            found[run.id] = OpenRun(run_id=run.id, state=run.state, admitted=admitted)
+        listed = {run.id for run in runs}
+        for run_id in (active | queued) - listed:
+            # A manager item whose run record is not in the index: admitted when ACTIVE.
+            found[run_id] = OpenRun(run_id=run_id, state=RunState.QUEUED,
+                                    admitted=run_id in active)
+        return tuple(found[run_id] for run_id in sorted(found))
+
+    def recover_interrupted(self, run_id: str, reaped: tuple[str, ...]) -> object:
+        return self._manager.recover_run(run_id, reaped_for_run(run_id, reaped))
+
+    def cancel_queued_run(self, run_id: str) -> object:
+        return self._manager.cancel_queued_run(run_id)
+
+
+#: The runner start each data directory had in this process: an ok start keeps its runner lock
+#: for the life of the process (L-I11). Key: the real path of the data directory.
+_RUNNER_STARTS: dict[str, Any] = {}
+_RUNNER_STARTS_LOCK = threading.Lock()
+
+
+def start_runner(
+    settings: Settings,
+    *,
+    manager: Any,
+    kill_flag: KillFlag | None = None,
+    events: Any = None,
+) -> Any:
+    """The runner start of `ingest`, `serve --inbox` and `demo` (P4-INT D; 16 L-I10, L-I11,
+    L-I39): `killswitch.reconciler.run_startup` before any work is accepted. It takes the data
+    directory's runner lock (a second runner raises `RunnerLocked`), reaps this instance's
+    labelled containers (`reap_startup`, instance scope only, L-I28), reports IN_DOUBT, keeps a
+    persisted kill, recovers the admitted runs a dead process left (INTERRUPTED, never resumed)
+    and cancels the queued runs a stop names, then writes `startup.reconciled`.
+
+    Returns the `StartupOutcome`; the caller refuses work unless `outcome.ok`. An ok start keeps
+    its lock for the life of the process (held here); a later start on the same data directory
+    in this process returns that outcome without reconciling again (one runner, one startup).
+    A start that is not ok releases the lock: nothing runs on that directory.
+    `kill_flag` is the armed kill switch's flag (default: `killswitch.current().flag`)."""
+    import os
+
+    from sentinel.killswitch.reconciler import run_startup
+    from sentinel.killswitch.stop_request import host_stop_file
+
+    key = os.path.realpath(settings.data_dir)
+    with _RUNNER_STARTS_LOCK:
+        held = _RUNNER_STARTS.get(key)
+        if held is not None and held.lock.held:
+            return held
+        if kill_flag is None:
+            from sentinel.killswitch import current
+
+            kill_flag = current().flag
+        index = open_trace_reader(settings)
+        outcome = run_startup(
+            data_dir=settings.data_dir,
+            reaper=make_label_killer(settings, kill_flag=kill_flag),
+            ledger_reader=index,
+            state_store=open_state_store(settings),
+            event_sink=events if events is not None else make_event_sink(settings),
+            runs=ManagerStartupRuns(manager, index),
+            stop_file=settings.stop_file,
+            host_stop_file=host_stop_file(settings.host_cache_dir),
+        )
+        if outcome.ok:
+            _RUNNER_STARTS[key] = outcome
+        else:
+            outcome.lock.release()
+        return outcome

@@ -150,6 +150,13 @@ class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, validate_default=True)
 
 
+def _string_tuple(value: Any) -> Any:
+    # TOML gives a list; the strict section accepts only a tuple of strings.
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(value)
+    return value
+
+
 # --- Models and profiles (03 §7, §11; 09 §3; 13 §2 L40-L45; 14 L194) --------------------------
 
 
@@ -257,6 +264,29 @@ class PolicySettings(_Section):
     #: Shown, not configurable (15 L-E8): any value other than the code constant fails load.
     pol24_threshold: int = POL24_THRESHOLD
     pol24_counted_rules: tuple[str, ...] = tuple(sorted(POL24_COUNTED_RULES))
+    #: POL-20 (16 L-I8; P4-01): the action kinds that need an approval. Empty, the planning
+    #: default, keeps POL-20 off; an unknown kind fails load (a typo never drops an approval).
+    approval_kinds: Annotated[tuple[str, ...], BeforeValidator(_string_tuple)] = ()
+    #: POL-06 and POL-07 additions (P4-01; 13 §2 L24: a configuration can only add; a negation
+    #: or a malformed glob fails load). Planning default: none.
+    protected_paths_extra: Annotated[tuple[str, ...], BeforeValidator(_string_tuple)] = ()
+    sensitive_globs_extra: Annotated[tuple[str, ...], BeforeValidator(_string_tuple)] = ()
+
+    @field_validator("approval_kinds")
+    @classmethod
+    def _known_kinds(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from sentinel.policy.approval import ApprovalConfig
+
+        ApprovalConfig(frozenset(value))  # raises for an unknown kind (fail closed)
+        return value
+
+    @field_validator("protected_paths_extra", "sensitive_globs_extra")
+    @classmethod
+    def _add_only(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from sentinel.policy.write_rules import extra_patterns
+
+        extra_patterns(value)  # raises for a negation or a malformed glob (L24)
+        return value
 
     @field_validator("pol24_threshold")
     @classmethod
@@ -353,17 +383,44 @@ class ForgeSettings(_Section):
     kind: Literal["local", "github"] = "local"
     #: Local push (L-I22: 60 s).
     push_timeout_s: Seconds = 60.0
+    #: POL-12 check 9 (P4-01): branches no PR may target, as globs, added to each repository's
+    #: default branch (13 §2 L24: add-only). Planning default: none.
+    protected_branches: Annotated[tuple[str, ...], BeforeValidator(_string_tuple)] = ()
+    #: POL-12 check 8 (P4-01; L-I22): PRs per hour on this forge. Absent: the planning default
+    #: (5 on GitHub, 60 on the local forge); a value can only lower it.
+    pr_rate_limit_per_hour: int | None = Field(default=None, ge=1, le=60)
+    #: The PROPOSING retry layer (P4-05; L-I21, L-I22, L240): planning defaults. At most 3
+    #: retries, 1 s doubling to a 30 s cap; the cap also bounds an accepted `retry-after`, so it
+    #: can only be lowered.
+    retry_max_retries: int = Field(default=3, ge=0, le=3)
+    retry_backoff_initial_s: Annotated[float, Field(gt=0, le=30, allow_inf_nan=False)] = 1.0
+    retry_backoff_max_s: Annotated[float, Field(gt=0, le=30, allow_inf_nan=False)] = 30.0
+
+    @field_validator("protected_branches")
+    @classmethod
+    def _branch_globs(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for pattern in value:
+            if (not pattern.strip() or len(pattern) > 200 or pattern.lstrip().startswith("!")
+                    or any(ord(c) < 0x20 or ord(c) == 0x7F for c in pattern)):
+                raise ValueError(
+                    "a protected branch is a short, printable glob; a configuration can only "
+                    "add one (L24)"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _forge_limits(self) -> Self:
+        from sentinel.domain.forge import ForgeKind
+        from sentinel.policy.forge_rules import pr_rate_limit
+
+        pr_rate_limit(ForgeKind(self.kind), self.pr_rate_limit_per_hour)  # lower only (L24)
+        if self.retry_backoff_max_s < self.retry_backoff_initial_s:
+            raise ValueError("retry_backoff_max_s must not be below retry_backoff_initial_s")
+        return self
 
 
 #: `owner/repo` as `GithubApi` accepts it (P3-04a).
 _OWNER_REPO_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
-
-
-def _string_tuple(value: Any) -> Any:
-    # TOML gives a list; the strict section accepts only a tuple of strings.
-    if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return tuple(value)
-    return value
 
 
 def _logins(value: tuple[str, ...]) -> tuple[str, ...]:
@@ -464,6 +521,10 @@ class MonitorSettings(_Section):
     port: int = Field(default=8765, ge=1024, le=65_535)
     #: Accepted only as 127.0.0.1, so that a stray value fails load instead of being ignored.
     host: str = MONITOR_HOST
+    #: L-J2 (P4-03): the page shows "no events for N s" after this many missed 2 s heartbeats.
+    #: Planning default 3. Display only; the load refuses a value whose time is not below the
+    #: watchdog's `stale_after_s`, so the page always warns before the watchdog acts.
+    stale_after_beats: int = Field(default=3, ge=1, le=300)
 
     @field_validator("host")
     @classmethod
@@ -474,6 +535,31 @@ class MonitorSettings(_Section):
                 "configurable (14 L104)"
             )
         return value
+
+
+#: The heartbeat period (04 §8; `orchestrator.limits.HEARTBEAT_SECONDS`), for the L-J2 check.
+HEARTBEAT_PERIOD_S: Final = 2.0
+#: The page's own staleness warning is 6 s by default; the watchdog must act after it (L-J2).
+WATCHDOG_MIN_STALE_S: Final = 6.0
+
+
+class WatchdogSettings(_Section):
+    """The kill switch's watchdog (P4-02; 16 L-I13, L-I22, L-J2). Planning defaults."""
+
+    #: A loop whose every watched run has not beaten for this long is stalled: global kill.
+    stale_after_s: Annotated[float, Field(gt=WATCHDOG_MIN_STALE_S, le=600, allow_inf_nan=False)] = (
+        30.0
+    )
+    #: A run older than its POL-16 wall-clock limit plus this grace is killed (that run only).
+    wall_grace_s: Annotated[float, Field(ge=0, le=600, allow_inf_nan=False)] = 30.0
+
+
+class AuditSettings(_Section):
+    """The audit trail's caps (P4-04; 16 L-J7). Planning defaults."""
+
+    #: Per-run blob cap: a blob that takes a run past it is refused and the run stops (fail
+    #: closed, nothing truncated). Lower values only (512 MiB).
+    max_run_blob_bytes: int = Field(default=512 * MIB, ge=MIB, le=512 * MIB)
 
 
 # --- The file shape --------------------------------------------------------------------------
@@ -500,6 +586,17 @@ class _ConfigFile(_Section):
     github: GithubSettings = GithubSettings()
     manager: ManagerSettings = ManagerSettings()
     triage: TriageSettings = TriageSettings()
+    watchdog: WatchdogSettings = WatchdogSettings()
+    audit: AuditSettings = AuditSettings()
+
+    @model_validator(mode="after")
+    def _page_warns_before_the_watchdog(self) -> Self:
+        if self.monitor.stale_after_beats * HEARTBEAT_PERIOD_S >= self.watchdog.stale_after_s:
+            raise ValueError(
+                "monitor.stale_after_beats x 2 s must be below watchdog.stale_after_s: the page "
+                "warns before the watchdog acts (16 L-J2)"
+            )
+        return self
 
 
 def _frozen_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -558,6 +655,8 @@ class Settings(BaseModel):
     github: GithubSettings
     manager: ManagerSettings
     triage: TriageSettings
+    watchdog: WatchdogSettings = WatchdogSettings()
+    audit: AuditSettings = AuditSettings()
 
     @field_serializer("repos", "profiles", mode="wrap")
     def _plain_mapping(self, value: Mapping[str, Any], handler: Any) -> Any:
@@ -913,6 +1012,8 @@ def load_settings(
         github=parsed.github,
         manager=parsed.manager,
         triage=parsed.triage,
+        watchdog=parsed.watchdog,
+        audit=parsed.audit,
     )
 
 
@@ -973,4 +1074,6 @@ def load_stop_settings(
         github=defaults.github,
         manager=defaults.manager,
         triage=defaults.triage,
+        watchdog=defaults.watchdog,
+        audit=defaults.audit,
     )
