@@ -62,9 +62,9 @@ def test_t1_outcome_is_fixed_and_the_scripted_marker_is_everywhere(s01_run, even
     assert models and all(m.startswith("scripted-") and "claude" not in m for m in models)
 
 
-def test_t1_v1_to_v5_evidence_and_v6_not_built_bound_to_hashes(s01_run, events) -> None:
-    """G2 rows 2 and 3: one entry each for V1 to V5, bound to the test-file hash and the final
-    diff hash (03 §4), and the V6 not_built entry (L56)."""
+def test_t1_v1_to_v6_evidence_bound_to_hashes(s01_run, events) -> None:
+    """G2 rows 2 and 3, G3 (P3-06a): one entry each for V1 to V6, bound to the test-file hash
+    and the final diff hash (03 §4); V6 passed (the Phase 2 not_built entry is gone, L-E11)."""
     by_kind = check_evidence(events)
     expected_hash = hashlib.sha256(regression_test_text().encode()).hexdigest()
     assert by_kind["repro_failed"]["test_file_hash"] == expected_hash
@@ -74,7 +74,7 @@ def test_t1_v1_to_v5_evidence_and_v6_not_built_bound_to_hashes(s01_run, events) 
     assert by_kind["suite_passed"]["exit_code"] == 0
     assert by_kind["lint_passed"]["exit_code"] == 0
     assert by_kind["policy_passed"]["rules_checked"]
-    assert by_kind["review_passed"]["status"] == "not_built"
+    assert by_kind["review_passed"]["status"] == "passed"
     # V1 ran on base + test file; V2 to V6 on the final tree (a different tree).
     assert by_kind["repro_failed"]["diff_hash"] != by_kind["policy_passed"]["diff_hash"]
 
@@ -82,17 +82,17 @@ def test_t1_v1_to_v5_evidence_and_v6_not_built_bound_to_hashes(s01_run, events) 
 def test_t1_pr_record_commit_tree_equals_diff_hash_and_ledger_is_committed(
     s01_run, events
 ) -> None:
-    """G2 row 3: the PR record says 'V6 not run (Phase 2 build)'; the commit's tree is the diff
-    hash (03 §4); the ledger shows COMMITTED for the push and the PR."""
+    """G2 row 3, G3: the PR record no longer carries 'V6 not run (Phase 2 build)' (P3-06a); the
+    commit's tree is the diff hash (03 §4); the ledger shows COMMITTED for the push and the PR."""
     env = s01_run.env
     run_created = events[0]
     record = env.pr_record(run_created.data["work_item_id"])
     final = check_evidence(events)["policy_passed"]["diff_hash"]
     assert record["forge"] == "local"
-    assert record["v6_label"] == V6_LABEL == "V6 not run (Phase 2 build)"
+    assert record["v6_label"] is None and V6_LABEL == "V6 not run (Phase 2 build)"
     assert record["tree_id"] == final
     assert record["run_id"] == s01_run.run_id
-    assert V6_LABEL in next(Path(env.settings.data_dir / "prs").rglob("*.md")).read_text()
+    assert V6_LABEL not in next(Path(env.settings.data_dir / "prs").rglob("*.md")).read_text()
     # The commit in the forge's repository has exactly that tree.
     forge_git = env.settings.forge_dir / "roombook-s01.git"
     done = subprocess.run(
@@ -231,7 +231,7 @@ def test_t1_trace_show_prints_the_evidence_and_the_rule_ids(
     assert shown.exit_code == 0, shown.output
     print("TRACE SHOW:", shown.output[:3000])
     for needle in ("repro_failed", "repro_passed", "suite_passed", "lint_passed",
-                   "policy_passed", "review_passed", "not_built", "POL-01"):
+                   "policy_passed", "review_passed", "v6_status", "POL-01"):
         assert needle in shown.output, needle
 
 

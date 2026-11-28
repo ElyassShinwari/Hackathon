@@ -179,15 +179,22 @@ def containers_left(env: Env, run_id: str) -> list[str]:
     return done.stdout.split()
 
 
+#: A passing V6 answer (P3-06a): the JSON text block structured outputs return (12 §3).
+V6_PASS = ScriptedTurn(content=({"type": "text", "text": '{"verdict": "pass", "findings": []}'},),
+                       stop_reason="end_turn")
+
+
 def run_s01(env: Env, steps: list[ScriptedStep], *, profile: str = "judge",
-            report: Path | None = None) -> tuple[str, Outcome, ScriptedModel]:
+            report: Path | None = None, v6_pass: bool = True
+            ) -> tuple[str, Outcome, ScriptedModel]:
     """The `ingest` sequence of cli.py (L140) with the scripted model injected through the
-    L178 seam: ingest_text, create_run, arm, start_run. Foreground."""
+    L178 seam: ingest_text, create_run, arm, start_run. Foreground. `v6_pass` appends a passing
+    V6a and V6b answer, the last two model calls of a verified fix (P3-06a)."""
     from sentinel.intake.text import ingest_text
     from sentinel.killswitch import arm
     from sentinel.orchestrator.entry import create_run, start_run
 
-    model = ScriptedModel(steps)
+    model = ScriptedModel([*steps, V6_PASS, V6_PASS] if v6_pass else steps)
     item = ingest_text(report or env.report, Channel.TEXT, repo_id=REPO_ID,
                        settings=env.settings)
     handle = create_run(item, profile, model_adapter=model)

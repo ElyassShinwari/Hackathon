@@ -53,7 +53,7 @@ def test_a_the_12_turn_reproduce_cap_ends_each_attempt(tmp_path):
     script = Script()
     for _ in range(2 * 12):
         script.turn(("repo_read", {"path": SOURCE_PATH}))
-    run_id, outcome = h.run(script)
+    run_id, outcome = h.run(script, v6_pass=False)  # never reaches V6
     assert outcome is Outcome.NEEDS_INFO
     assert h.outcome_event(run_id)["reason"] == "ST-04"
     assert _llm_calls(h, run_id) == 24  # exactly 12 per attempt, then the attempt ended
@@ -71,7 +71,7 @@ def test_a_the_20_turn_fix_cap_ends_the_attempt_and_the_next_starts_fresh(tmp_pa
     fix_turns(script)  # attempt 2 fixes it
     run_id, outcome = h.run(script)
     assert outcome is Outcome.FIXED
-    assert _llm_calls(h, run_id) == 5 + 20 + 3
+    assert _llm_calls(h, run_id) == 5 + 20 + 3 + 2  # + V6a and V6b (P3-06a)
     fix_attempt_2 = h.requests()[25]["messages"]
     assert len(fix_attempt_2) == 1 and "Fix attempt 2 of 3" in fix_attempt_2[0]["content"]
     run = h.writer.index.read_run(run_id)

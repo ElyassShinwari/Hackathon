@@ -287,16 +287,17 @@ def test_v5_escalate_ends_the_run_escalated(tmp_path):
 # --- (i) PROPOSING ----------------------------------------------------------------------------
 
 
-def test_i_only_the_local_forge_takes_a_not_built_pr(tmp_path):
+def test_i_with_v6_passed_no_forge_needs_the_phase2_exception(tmp_path):
+    # P3-06a (L-E11): runs carry a passed V6 for the diff hash, so the PR needs no `not_built`
+    # exception on any forge; a `not_built` record is refused everywhere (test_orch_units).
     h = make_harness(tmp_path, forge_is_local=False)
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
-    assert outcome is Outcome.ERROR
-    data = h.outcome_event(run_id)
-    assert data["rule_ids"] == ["POL-12"]
-    assert h.forge.calls == []  # refused before any forge action
+    assert outcome is Outcome.FIXED
+    assert h.forge.calls == ["commit", "push_branch", "open_pr"]
+    assert not [e for e in h.evidence(run_id) if e["status"] == "not_built"]
 
 
-def test_i_the_pr_carries_v1_to_v5_for_the_diff_hash_and_the_v6_label(tmp_path):
+def test_i_the_pr_carries_v1_to_v6_for_the_diff_hash_and_no_phase2_label(tmp_path):
     h = make_harness(tmp_path)
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.FIXED
@@ -304,6 +305,8 @@ def test_i_the_pr_carries_v1_to_v5_for_the_diff_hash_and_the_v6_label(tmp_path):
     assert "PR record:" in report
     record_events = [e for e in h.events(run_id) if e["type"] == "ledger.committed"]
     assert [e["data"]["entry"]["action"] for e in record_events] == ["push_branch", "open_pr"]
+    assert "V6 not run" not in report
+    assert "passed the V6 security review" in report
 
 
 def test_in_doubt_ledger_ends_error(tmp_path):
