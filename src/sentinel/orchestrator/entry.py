@@ -146,12 +146,17 @@ def _creator(proc: _Process) -> Orchestrator:
     global _ORCHESTRATOR
     with _LOCK:
         if _ORCHESTRATOR is None:
+            from sentinel.policy.redactor import Redactor
+
             _ORCHESTRATOR = Orchestrator.creator(
                 config=config_from_settings(proc.settings),
                 table=proc.table,
                 events=proc.events,
                 index=proc.index,
                 state_store=proc.state_store,
+                # Redaction is not an action: the stop documents of an unstarted run are
+                # checked for secrets like every other (P3-14r M5).
+                redactor=Redactor.from_settings(proc.settings),
             )
         return _ORCHESTRATOR
 

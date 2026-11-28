@@ -73,6 +73,7 @@ __all__ = [
     "SecretScanner",
     "Slot",
     "SlotOrigin",
+    "derived_slot_residue",
     "disposition",
     "slot_flag",
     "verify_outbound",
@@ -493,6 +494,23 @@ def _slot_residue(slot: Slot, context: OutboundContext) -> list[str]:
                 if hit:
                     found.append("flagged_span")
     return found
+
+
+#: The context of `derived_slot_residue`: no code link, no repository, and a flagged-span check
+#: that never hits, because the sanitiser's step 8 calls the run's check itself (L-G31).
+_SANITISER_CONTEXT: Final = OutboundContext(flagged_span=lambda _text: False)
+
+
+def derived_slot_residue(
+    text: str, origin: SlotOrigin = SlotOrigin.MODEL, *, fenced: bool = False
+) -> tuple[str, ...]:
+    """This verifier's own POL-25 rules for one model- or report-derived slot, the flagged-span
+    check left out (the sanitiser's step 8 runs the same check). The sanitiser calls this before
+    it passes a slot (P3-14r H3), so every slot it passes also passes the verifier (L-G31); the
+    matchers stay this module's own (L-E27). Residue kinds only, never the text."""
+    if origin is SlotOrigin.CODE:
+        raise ValueError("only a model- or report-derived slot has derived-slot rules")
+    return tuple(_slot_residue(Slot("slot", text, origin, fenced), _SANITISER_CONTEXT))
 
 
 def _joined_residue(artefact: Artefact, context: OutboundContext) -> list[str]:

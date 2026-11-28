@@ -170,7 +170,9 @@ def test_a_refused_text_ends_error_before_any_commit_or_push(tmp_path, monkeypat
 def test_run_table_records_code_links(tmp_path):
     h = make_harness(tmp_path)
     run_id, _ = h.run(fix_turns(reproduce_turns(Script())))
-    assert h.table.code_links(run_id) == frozenset({f"sentinel trace show {run_id}"})
+    # The trace link and, since P3-14r M2, the PR reference the forge returned (L-G15).
+    links = h.table.code_links(run_id)
+    assert f"sentinel trace show {run_id}" in links and len(links) == 2
     h.table.add_code_link(run_id, "link-two")
     assert "link-two" in h.table.code_links(run_id)
 

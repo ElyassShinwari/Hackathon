@@ -166,8 +166,11 @@ from sentinel.orchestrator.report import (
     TemplateRefused,
     build_proposal_text,
     contradiction_quote,
+    flag_worthy,
+    flagged_span_check,
     render_report,
     render_stop_documents,
+    report_secret_free,
     trace_link,
     write_report,
 )
@@ -373,6 +376,8 @@ class _RunMemory:
     fix_args: Any = None
     repro: Any = None
     pr: PrRecord | None = None
+    #: Sanitiser check steps that did not run (8b until P3-02): recorded, never silent (M6).
+    checks_absent: tuple[str, ...] = ()
 
 
 # --- The orchestrator ---------------------------------------------------------------------------
@@ -436,14 +441,18 @@ class Orchestrator:
         events: EventSink,
         index: RunIndex,
         state_store: StateStore,
+        redactor: V5Redactor | None = None,
     ) -> Orchestrator:
         """An orchestrator that can create runs and close unstarted ones, before the kill switch
-        is armed (14 L140). Its action collaborators refuse every use, so it can never act."""
+        is armed (14 L140). Its action collaborators refuse every use, so it can never act.
+        `redactor` (redaction is not an action) lets it write the stop documents of an
+        unstarted run; without one they are skipped with a recorded reason (P3-14r M5)."""
         unwired = _Unwired()
         return cls(
             config=config, table=table, events=events, index=index, state_store=state_store,
             kill_flag=KillFlag(), gate=unwired, sandbox=unwired, forge=unwired,  # type: ignore[arg-type]
-            workspace=unwired, write_policy=unwired, redactor=unwired,  # type: ignore[arg-type]
+            workspace=unwired, write_policy=unwired,  # type: ignore[arg-type]
+            redactor=redactor if redactor is not None else unwired,  # type: ignore[arg-type]
             ledger_reader=unwired, llm_factory=unwired, register_budget=unwired,  # type: ignore[arg-type]
             kill_switch=None,
         )
@@ -1484,20 +1493,29 @@ class Orchestrator:
         self._check_ledger(run_id)
         memory.pr_ref = record.external_ref
         memory.pr = record
+        # The PR reference is a code-built link (L-G15): REPORTING's documents may show it.
+        self._table.add_code_link(run_id, record.external_ref)
         self._transition(run_id, RunState.REPORTING,
                          "commit tree equals the diff hash; ledger COMMITTED for push and PR")
         return record
 
-    def _report_checks(self) -> report_hooks.Checks:
-        """The installed checks (P3-02's two, as they are) with the real secret scan of this
-        run's redactor (15 L-G31; P3-14)."""
-        return replace(report_hooks.current(),
-                       secret_scan=report_hooks.secret_scan_from_redactor(self._redactor))  # type: ignore[arg-type]
+    def _flagged_span(self, run_id: str) -> Callable[[str], bool]:
+        """The run's flagged-span check (L-G31, L-E35 (1); P3-14r H1), ORed with an installed
+        P3-02 check, if any. A check that raises is a hit (fail closed)."""
+        ours = flagged_span_check(self._table.work_item(run_id), tuple(self._table.flags(run_id)))
+        installed = report_hooks.current().flagged_span
 
-    def _repository_name(self, run_id: str) -> str | None:
-        entry = self._config.repos.get(self._table.run(run_id).repo_id)
-        full = getattr(entry, "github_repo", None) or getattr(entry, "repository", None)
-        return full if isinstance(full, str) and "/" in full else None
+        def check(text: str) -> bool:
+            return ours(text) or (installed is not None and bool(installed(text)))
+
+        return check
+
+    def _report_checks(self, run_id: str) -> report_hooks.Checks:
+        """The installed checks with the real secret scan of this run's redactor and the run's
+        flagged-span check (15 L-G31; P3-14)."""
+        return replace(report_hooks.current(),
+                       secret_scan=report_hooks.secret_scan_from_redactor(self._redactor),  # type: ignore[arg-type]
+                       flagged_span=self._flagged_span(run_id))
 
     def _stop_facts(self, run_id: str, end: _End | None = None) -> StopFacts:
         """The one place the REPORTING templates' input is built (L-F8). A triage stop maps the
@@ -1523,7 +1541,8 @@ class Orchestrator:
         if memory.triage_stop is not None and end is not None:
             quote = contradiction_quote(
                 item, memory.triage_stop.contradictions[0]
-                if memory.triage_stop.contradictions else None)
+                if memory.triage_stop.contradictions else None,
+                (*memory.triage_stop.flags, *self._table.flags(run_id)))
             return StopFacts.from_triage(memory.triage_stop, contradiction=quote, **common)
         repro = memory.repro
         regression = (RegressionTest(repro.test_file, repro.test_id)
@@ -1539,25 +1558,55 @@ class Orchestrator:
             **common)
 
     def _build_proposal_text(self, run_id: str, repro: _Repro, cand: _Candidate) -> ProposalText:
+        """The template-build step (L-E29). The slot flags are raised first and the text is then
+        rendered again with the same slot decisions, so the body's Flags section lists the
+        flags the PR record carries (P3-14r L3)."""
         memory = self._memory[run_id]
         facts = self._stop_facts(run_id)
         facts = replace(facts, outcome=Outcome.FIXED, reason=None, evidence=tuple(memory.evidence))
         try:
-            text = build_proposal_text(
-                facts, scanner=self._redactor, checks=self._report_checks(),
-                repository=self._repository_name(run_id))
+            text = self._proposal_text(run_id, facts)
+            names = [*flag_worthy(text.findings), *self._code_only_slots(text)]
+            if names:
+                self._flag_slots(run_id, RunState.PROPOSING, names)
+                facts = replace(facts, flags=tuple(self._table.flags(run_id)))
+                text = self._proposal_text(run_id, facts, text)
         except TemplateRefused as exc:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
                                  tuple(r for r in exc.rule_ids if is_rule_id(r)),
                                  f"PROPOSING refused before any commit or push: "
                                  f"{exc.detail}")) from None
-        record = getattr(self._table, "add_code_link", None)
-        if callable(record):  # the run table's `code_links` (L-G15): the only links allowed
-            for link in text.links:
-                record(run_id, link)
-        self._flag_slots(run_id, RunState.PROPOSING,
-                         [f.slot for f in text.findings if f.action == "omitted"])
+        for link in text.links:  # the run table's `code_links` (L-G15): the only links allowed
+            self._table.add_code_link(run_id, link)
+        self._record_checks_absent(run_id, text.checks_absent)
         return text
+
+    def _proposal_text(self, run_id: str, facts: StopFacts,
+                       previous: ProposalText | None = None) -> ProposalText:
+        return build_proposal_text(
+            facts, scanner=self._redactor, checks=self._report_checks(run_id),
+            flagged_span=self._flagged_span(run_id),
+            omit=previous.omitted if previous else frozenset(),
+            code_only=previous.code_only if previous else frozenset())
+
+    @staticmethod
+    def _code_only_slots(text: ProposalText) -> list[str]:
+        """An artefact rendered code-facts-only (residue across its slots) is flagged at the
+        slot `artefact` (L-E15; P3-14r H3)."""
+        return ["*"] if text.code_only else []
+
+    def _record_checks_absent(self, run_id: str, absent: Sequence[str]) -> None:
+        """L-G36: the sanitiser's absent checks are recorded, never silent (P3-14r M6)."""
+        memory = self._memory.get(run_id)
+        if memory is None or not absent:
+            return
+        merged = tuple(sorted({*memory.checks_absent, *absent}))
+        if merged != memory.checks_absent:
+            memory.checks_absent = merged
+            note = f"template checks absent: {', '.join(merged)} (no check installed; L-G36)"
+            memory.notes[:] = [n for n in memory.notes
+                               if not n.startswith("template checks absent")]
+            memory.notes.append(note)
 
     def _flag_slots(self, run_id: str, state: RunState, slots: Sequence[str]) -> None:
         """A flag with the location "template slot" for each omitted or refused slot (L-E15);
@@ -2294,13 +2343,20 @@ class Orchestrator:
         if end.outcome is Outcome.CANCELLED:
             return {}  # the kill thread's own report is the one text (L29, L-G17)
         written: dict[str, Any] = {}
+        if isinstance(self._redactor, _Unwired):
+            # No secret scanner (an unstarted run of the create-only orchestrator): nothing is
+            # written, with the reason, and no flag is raised for it (P3-14r M5).
+            return {"skipped": {"written": False, "reason": "no secret scanner wired"}}
         try:
             facts = self._stop_facts(run_id, end)
-            documents, findings, failing = render_stop_documents(
-                facts, scanner=self._redactor, checks=self._report_checks(),
-                links=frozenset({trace_link(run_id)}), repository=self._repository_name(run_id))
-            self._flag_slots(run_id, RunState.ENDED, [f.slot for f in findings if f.action == "omitted"]
-                             + list(failing))
+            documents, findings, failing, refused = render_stop_documents(
+                facts, scanner=self._redactor, checks=self._report_checks(run_id),
+                links=frozenset({trace_link(run_id), *self._table.code_links(run_id)}),
+                flagged_span=self._flagged_span(run_id))
+            self._flag_slots(run_id, RunState.ENDED, [*flag_worthy(findings), *failing])
+            self._record_checks_absent(run_id, self._absent_checks(run_id))
+            for name, reason in refused.items():
+                written[name] = {"written": False, "reason": reason}
             for name, text in documents.items():
                 if name in DRAFT_NAMES:
                     written[name] = self._write_reply_draft(run_id, name, text)
@@ -2308,8 +2364,15 @@ class Orchestrator:
                 path, digest = write_report(self._config.report_dir, run_id, text, name)
                 written[name] = {"path": str(path), "sha256": digest}
         except Exception as exc:  # a template failure never changes the outcome
-            written["error"] = {"reason": _name(exc)}
+            written["error"] = {"written": False, "reason": _name(exc)}
         return written
+
+    def _absent_checks(self, run_id: str) -> tuple[str, ...]:
+        """The sanitiser steps with no installed check for this run: 8b until P3-02 (step 8 is
+        the run's own flagged-span check)."""
+        checks = self._report_checks(run_id)
+        return tuple(step for step, check in (("8", checks.flagged_span),
+                                              ("8b", checks.free_text)) if check is None)
 
     def _write_reply_draft(self, run_id: str, name: str, text: str) -> dict[str, Any]:
         """A reply or clarification draft: a local file only (POL-13), through the ToolGate with
@@ -2331,6 +2394,8 @@ class Orchestrator:
         except ValidationError:
             return {"written": False, "reason": "the draft is not a valid request"}
         created = utc_now()
+        target = data_dir / self._config.report_dir.name / f"{run_id}.{name}.md"
+        existed = target.exists()
         if not self._ledger_event(run_id, name, run.work_item_id, rel,
                                   LedgerStatus.INTENT, created):
             return {"written": False, "reason": "the INTENT was not persisted"}
@@ -2349,9 +2414,20 @@ class Orchestrator:
             ok = outcome.executed
         except Exception:
             outcome, ok = None, False
-        self._ledger_event(run_id, name, run.work_item_id, rel,
-                           LedgerStatus.COMMITTED if ok else LedgerStatus.FAILED, created,
-                           external_ref=outcome.result if ok and outcome else None)
+        if not ok and not existed and target.exists():
+            # The file was created but the write did not finish (P3-14r M4; D12): FAILED only
+            # once the partial file is gone; else the INTENT stays open and reads IN_DOUBT.
+            try:
+                target.unlink()
+            except OSError:
+                return {"written": False, "ledger": "INTENT open (IN_DOUBT)",
+                        "reason": "a partial draft could not be removed"}
+        status = LedgerStatus.COMMITTED if ok else LedgerStatus.FAILED
+        persisted = self._ledger_event(run_id, name, run.work_item_id, rel, status, created,
+                                       external_ref=outcome.result if ok and outcome else None)
+        if not persisted:  # P3-14r L4: never claim a ledger state that is not on disk
+            return {"written": bool(ok), "ledger": "INTENT open (IN_DOUBT)",
+                    "reason": f"the {status.value} entry was not persisted"}
         if ok and outcome is not None:
             return {"path": outcome.result, "sha256": sha256_hex(text.encode("utf-8")),
                     "ledger": "COMMITTED"}
@@ -2364,7 +2440,9 @@ class Orchestrator:
 
         entry = LedgerEntry(
             run_id=run_id, action=LedgerAction.WRITE_REPLY_DRAFT, target=target,
-            idempotency_key=f"{idempotency_key(work_item_id, LedgerAction.WRITE_REPLY_DRAFT)}:{name}",
+            # Per run (P3-14r L5): a later run of the same item never overwrites this entry.
+            idempotency_key=(f"{idempotency_key(work_item_id, LedgerAction.WRITE_REPLY_DRAFT)}"
+                             f":{run_id}:{name}"),
             status=status, external_ref=external_ref, created_at=created, updated_at=utc_now())
         etype = {LedgerStatus.INTENT: EventType.LEDGER_INTENT,
                  LedgerStatus.COMMITTED: EventType.LEDGER_COMMITTED,
@@ -2405,17 +2483,32 @@ class Orchestrator:
         notes = (*end.notes, *memory.notes)
         if memory.worktree is not None:
             notes = (*notes, f"worktree kept at {memory.worktree.path} (L130)")
-        text = render_report(ReportFacts(
+        facts = ReportFacts(
             run=run, provenance=self._table.slot(run_id).provenance, rule_ids=rule_ids,
             detail=end.detail, evidence=tuple(memory.evidence),
-            flags=tuple(self._table.flags(run_id)), notes=notes, pr_ref=memory.pr_ref))
+            flags=tuple(self._table.flags(run_id)), notes=notes, pr_ref=memory.pr_ref)
+        text = render_report(facts)
+        report_check = "POL-10 passed"
+        if not isinstance(self._redactor, _Unwired):
+            try:
+                clean = report_secret_free(text, self._redactor)  # type: ignore[arg-type]
+            except Exception:
+                clean = False
+            if not clean:  # P3-14r L1: the code-facts-only run report instead
+                text = render_report(facts, code_facts_only=True)
+                report_check = "POL-10 refused the full text: code facts only"
+        else:
+            report_check = "not checked: no secret scanner wired"
         try:
             path, digest = write_report(self._config.report_dir, run_id, text)
             ok = self._write(
                 run_id, RunState.ENDED, EventType.REPORT_WRITTEN, Actor.SYSTEM,
                 f"report written ({end.outcome.value})",
                 {"path": str(path), "sha256": digest, "outcome": end.outcome.value,
-                 **({"documents": documents} if documents else {})}) and ok
+                 "report_check": report_check,
+                 "template_checks_absent": list(memory.checks_absent),
+                 **({"documents": documents} if end.outcome is not Outcome.CANCELLED
+                    else {})}) and ok
         except OSError:
             ok = False
         try:

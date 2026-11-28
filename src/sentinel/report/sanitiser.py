@@ -31,6 +31,7 @@ Steps and the findings they emit (rule ID, action):
 | 8b | free-text check (P3-02), model-derived slots only | POL-13 omitted |
 | 9 | cap, with a visible marker | POL-25 stripped |
 | residue | a forbidden pattern survived the passes | POL-25 omitted |
+| verifier | P3-12's derived-slot rules refuse the final text (L-G31; P3-14r H3) | POL-25 omitted |
 
 Limits, for SAFETY.md (what the sanitiser does not catch): a key split by `_`, `,`, `/` or `:`,
 or across two slots, can pass the secret scan (N8). The layers in front are the R2-09 redaction
@@ -584,4 +585,19 @@ def sanitise(
     cleaned, cut = cap_text(cleaned, cap)
     if cut:
         findings.append(Finding(slot, RULE_STRIP, "stripped", "9"))
+    if _verifier_refuses(cleaned, model_derived):
+        # P3-14r H3, L-G31: the verifier's own derived-slot rules (`][`, `//host`, ...) on the
+        # final slot text, so a slot this function passes always passes the verifier too.
+        return omit(RULE_STRIP, "verifier")
     return SanitiseResult(cleaned, False, tuple(findings), absent)
+
+
+def _verifier_refuses(text: str, model_derived: bool) -> bool:
+    """True when P3-12's verifier would refuse `text` as a derived slot (fail closed on error)."""
+    from sentinel.policy.outbound import SlotOrigin, derived_slot_residue
+
+    origin = SlotOrigin.MODEL if model_derived else SlotOrigin.REPORT
+    try:
+        return bool(derived_slot_residue(text, origin))
+    except Exception:
+        return True
