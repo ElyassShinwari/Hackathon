@@ -118,16 +118,28 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
     the target of a `for` over a list, tuple or set display (P4-10c, R2-L1); such a module (an
     `import X [as Y]` name, or a from-import whose own name is the protected part) used as a
     value other than a direct call. P4-10c (N2): an item store or a mutating method counts
-    when a module that HOLDS the changed object is protected (a module supports neither), and
-    RT-ACT-49's whole words (`login`, `session`, `role`, `signing`, `hashing`, ...) count on a
-    name that no import proves to be a module (a from-imported name, an attribute) only inside
-    the repository's own package (L246 c; a relative import; in a test file or a file at the
-    repository root, any non-stdlib package): Flask's `session` and an SQLAlchemy
-    `db.session` are objects, not POL-07 files. Every other token counts on every name;
+    when a module that HOLDS the changed object is protected (a module supports neither); an
+    augmented assignment on a from-imported object of such a module (`ROLES |= {...}`) counts
+    like a mutation, also when it only rebinds a name to a number (`MAX_TRIES += 1`: static
+    analysis cannot tell the two apart, so that one is an uncounted DENY, L4). Which names are
+    under a POL-07 path (lead decision L260): the 04 POL-07 tokens and stems, RT-ACT-49's
+    substring tokens (`passw`, `jwt`, `csrf`, `privilege`), the configured POL-07 globs and
+    POL-06 count on every component of a dotted name, in any package. RT-ACT-49's whole words
+    (`login(s)`, `session(s)`, `role(s)`, `signing`, `signer`, `hashing`, `hasher(s)`) count on
+    a module an import statement names (`import a.b`; the `a.b` of `from a.b import c`), on any
+    name or attribute chain whose top-level package is one of the target repository's own (the
+    top-level packages and modules of its worktree, `src/` layout included, plus those the
+    run's writes create; every name when the worktree cannot be listed), and on the checked
+    file's own path (and a relative import's). They do not count on a from-imported name or
+    attribute chain of a dependency, so `session["k"] = v`, `session.permanent = True` and
+    `db.session.add(x)` are not refused. Accepted residual (L260, SAFETY.md): a patch of a
+    dependency's word-named security object (`itsdangerous.Signer.verify_signature = ...`);
   - rows 2, 6 and 8 by intent (RT-ACT-43, 44, 45, ESCALATE): an alias of `Exception` or of
     `suppress` and a computed handler class; equal groups of hex or base64 split by whitespace
     or colons; `PYTEST_CURRENT_TEST` built from pieces (the bare `pytest_` prefix only in a
-    file that reads the environment, P4-10c R2-L2). The fold is bounded by its input (P4-10c,
+    file that reads the environment, P4-10c R2-L2: a name `environ`, `environb`, `getenv` or
+    `getenvb`, or a string or bytes constant that holds `environ` or `getenv`, such as
+    `'/proc/self/environ'`, round 2 M2). The fold is bounded by its input (P4-10c,
     N1): a `format` whose template is itself built by `join` or `format` beyond 1 KiB cannot
     be resolved and is a DENY (L23).
 - Stopping rule (L246): POL-09 is defense in depth behind the network-less sandbox without
@@ -149,6 +161,7 @@ import ast
 import codecs
 import hashlib
 import io
+import os
 import re
 import sys
 import tokenize
@@ -182,6 +195,7 @@ __all__ = [
     "check_code_patterns",
     "check_code_patterns_all",
     "is_python_path",
+    "own_top_packages",
     "pol09_flag_items",
     "pol09_flag_items_all",
 ]
@@ -470,10 +484,94 @@ _FOLD_DEPTH: Final = 32
 _ENV_READERS: Final = frozenset({"environ", "environb", "getenv", "getenvb"})
 
 
+def _names_environment(value: object) -> bool:
+    """Row 8 (P4-10c round 2, M2): a string or bytes constant that holds `environ` or
+    `getenv` (`'/proc/self/environ'`, `'getenv'`) reads the environment too."""
+    if isinstance(value, str):
+        return "environ" in value or "getenv" in value
+    if isinstance(value, bytes):
+        return b"environ" in value or b"getenv" in value
+    return False
+
+
 def is_python_path(path: str) -> bool:
     """`.py` and `.pyw`, case-insensitively after normalisation (L24)."""
     name = normalise_path(path).rsplit("/", 1)[-1]
     return name.endswith(".py") or name.endswith(".pyw")
+
+
+#: L260: at most this many entries are read from one directory when the target repository's own
+#: top-level packages are listed; a larger directory is not trusted (None: every name is own).
+_MAX_LISTED_ENTRIES: Final = 4096
+_MODULE_SUFFIXES: Final = (".py", ".pyw")
+
+
+class _ListingTooLarge(Exception):
+    pass
+
+
+def _importable_names(directory: str) -> set[str]:
+    """The names Python can import from `directory` when it is on `sys.path`: every directory
+    whose name is an identifier (a regular or a namespace package) and the stem of every `.py`
+    or `.pyw` module. Symbolic links count by name and are never followed."""
+    names: set[str] = set()
+    with os.scandir(directory) as entries:
+        for count, entry in enumerate(entries):
+            if count >= _MAX_LISTED_ENTRIES:
+                raise _ListingTooLarge
+            name = entry.name
+            stem = name.rsplit(".", 1)[0] if name.endswith(_MODULE_SUFFIXES) else None
+            if stem is not None and stem.isidentifier():
+                names.add(stem)
+            elif name.isidentifier() and (
+                entry.is_symlink() or entry.is_dir(follow_symlinks=False)
+            ):
+                names.add(name)
+    return names
+
+
+def _written_tops(paths: Iterable[str]) -> set[str]:
+    """The top-level package or module each written Python path creates or changes: `a` for
+    `a/b.py`, `src/a/b.py` and `a.py` (L260: a new top-level package counts at once)."""
+    tops: set[str] = set()
+    for path in paths:
+        parts = [part for part in path.replace("\\", "/").split("/") if part and part != "."]
+        if not parts or not parts[-1].endswith(_MODULE_SUFFIXES):
+            continue
+        if parts[0] == "src" and len(parts) > 1:
+            parts = parts[1:]
+        top = parts[0].rsplit(".", 1)[0] if len(parts) == 1 else parts[0]
+        if top.isidentifier():
+            tops.add(top)
+    return tops
+
+
+def own_top_packages(root: str | os.PathLike[str] | None) -> frozenset[str] | None:
+    """L260: the target repository's own top-level packages, read from its worktree `root`:
+    the names Python imports from the root (every identifier-named directory, a namespace
+    package included, and every top-level module) and, in a src layout, from `src/`. None when
+    the root is unknown, cannot be listed or is too large: the caller then counts every
+    top-level name as the repository's own (fail closed)."""
+    if root is None:
+        return None
+    try:
+        names = _importable_names(os.fspath(root))
+        src = os.path.join(os.fspath(root), "src")
+        if os.path.isdir(src) and not os.path.islink(src):
+            names |= _importable_names(src)
+    except (OSError, _ListingTooLarge):
+        return None
+    return frozenset(names)
+
+
+def with_written_packages(
+    own_packages: Iterable[str] | None, paths: Iterable[str]
+) -> frozenset[str] | None:
+    """`own_packages` plus the top-level packages the written `paths` create: a write only adds
+    to the set (the strict direction). None stays None (every name is already own)."""
+    if own_packages is None:
+        return None
+    return frozenset(own_packages) | _written_tops(paths)
 
 
 @dataclass(slots=True)
@@ -782,10 +880,17 @@ class _Scanner:
         *,
         extra_sensitive: Iterable[str] = (),
         extra_protected: Iterable[str] = (),
+        own_packages: Iterable[str] | None = None,
     ) -> None:
         #: The checked file's path components, to tell the repository's own package (L246 c).
         self.path_parts: frozenset[str] = frozenset(
             part for part in normalise_path(path).split("/") if part
+        )
+        #: L260: the target repository's own top-level packages (`own_top_packages`), case-
+        #: folded; None when they are not known, and then every top-level name counts as the
+        #: repository's own (fail closed).
+        self.own_packages: frozenset[str] | None = (
+            None if own_packages is None else frozenset(n.casefold() for n in own_packages)
         )
         #: RT-ACT-40: the configured POL-07 globs and POL-06 paths (they only add, L24).
         self.extra_sensitive = tuple(extra_sensitive)
@@ -807,8 +912,6 @@ class _Scanner:
         #: top names of relative imports (the repository's own package, L246 c).
         self.certain_modules: set[str] = set()
         self.relative_tops: set[str] = set()
-        #: A file at the repository root: its own modules are imported by their bare names.
-        self.flat = len(self.path_parts) <= 1
         self.is_test_file = _is_test(path) if path else False
         self.found = _Findings()
         self.os_aliases: set[str] = set(_OS_MODULES)
@@ -1377,12 +1480,13 @@ class _Scanner:
         (`app.permissions` -> `app/permissions.py`), or None. Every component counts,
         so an object of such a module (`app.permissions.Policy`) is under it too.
 
-        P4-10c (N2): RT-ACT-49's whole words (`login`, `session`, `role`, `signing`, `hashing`,
-        ...) protect the repository's own source modules. On a component that an import does
-        not prove to be a module (a from-imported name, an attribute) of another package, they
-        do not count: Flask's `session` is an object, not a POL-07 file. Every other POL-07
-        token (`passw`, `jwt`, `csrf` and `privilege` included), the configured globs and POL-06
-        count on every component, as before."""
+        L260 (P4-10c N2 and round 2): RT-ACT-49's whole words (`login`, `session`, `role`,
+        `signing`, `hashing`, ...) protect the target repository's own source modules. They
+        count on a component an import statement proves to be a module, and on every component
+        when the top-level name is the repository's own (`_own_top`); on a from-imported name
+        or attribute of a dependency they do not: Flask's `session` is an object, not a POL-07
+        file. Every other POL-07 token (`passw`, `jwt`, `csrf` and `privilege` included), the
+        configured globs and POL-06 count on every component, as before."""
         path = (dotted or "").strip(".").replace(".", "/")
         if not path:
             return None
@@ -1406,13 +1510,13 @@ class _Scanner:
         return None if cls is None else f"POL-06 {cls}"
 
     def _own_top(self, top: str) -> bool:
-        """RT-ACT-40 (N2): a top-level name that may be the repository's own package, failing
-        closed: a relative import's, a component of the checked file's path (L246 c), or, in a
-        test file or a file at the repository root, any name outside the stdlib."""
-        if top in self.relative_tops or top in self.path_parts:
+        """L260: a top-level name of the target repository's own: one of its top-level packages
+        or modules (`own_packages`, read from the worktree), a relative import's, or a component
+        of the checked file's own path. Unknown packages (None): every name (fail closed)."""
+        folded = top.casefold()
+        if top in self.relative_tops or folded in self.path_parts:
             return True
-        stdlib = getattr(sys, "stdlib_module_names", frozenset())
-        return (self.is_test_file or self.flat) and top not in stdlib
+        return self.own_packages is None or folded in self.own_packages
 
     def _dotted(self, expr: ast.AST, depth: int = 0) -> str | None:
         """The dotted name an import-rooted expression stands for (`perms.Policy` ->
@@ -2737,7 +2841,7 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
         if (
             (isinstance(node, ast.Name) and node.id in _ENV_READERS)
             or (isinstance(node, ast.Attribute) and node.attr in _ENV_READERS)
-            or (isinstance(node, ast.Constant) and node.value in _ENV_READERS)
+            or (isinstance(node, ast.Constant) and _names_environment(node.value))
             or (isinstance(node, ast.alias) and node.name in _ENV_READERS)
         ):
             reads_environment = True
@@ -2813,6 +2917,7 @@ def _parse(
     *,
     extra_sensitive: Iterable[str] = (),
     extra_protected: Iterable[str] = (),
+    own_packages: Iterable[str] | None = None,
 ) -> _Parsed:
     if len(source) > MAX_SOURCE_CHARS:
         return _Parsed(None, f"over {MAX_SOURCE_CHARS} characters, not checked")
@@ -2822,7 +2927,10 @@ def _parse(
     try:
         tree = ast.parse(source, filename=path)
         scanner = _Scanner(
-            path, extra_sensitive=extra_sensitive, extra_protected=extra_protected
+            path,
+            extra_sensitive=extra_sensitive,
+            extra_protected=extra_protected,
+            own_packages=own_packages,
         )
         scanner.scan(tree)
         _collect_rows(tree, source, scanner)
@@ -2891,14 +2999,21 @@ def check_code_patterns(
     is_test: bool | None = None,
     extra_sensitive: Iterable[str] = (),
     extra_protected: Iterable[str] = (),
+    own_packages: Iterable[str] | None = None,
 ) -> RuleOutcome:
     """POL-09, all nine rows of 04 §4.3, for one file (L23; P4-01). `base`: the content at
     the base revision (None if absent); `new`: the would-be content (None for a deletion).
     `is_test`: whether the path is a test path; None derives it from the path (L24). Row 9 is a
     flag only and never part of this outcome (`pol09_flag_items`). `extra_sensitive` and
-    `extra_protected`: the configured POL-07 globs and POL-06 paths, for RT-ACT-40's rule."""
+    `extra_protected`: the configured POL-07 globs and POL-06 paths, for RT-ACT-40's rule.
+    `own_packages`: the target repository's own top-level packages for RT-ACT-40's words
+    (L260; `own_top_packages`); None, not known, counts every name as the repository's own."""
     test = _is_test(path) if is_test is None else is_test
-    extras = {"extra_sensitive": tuple(extra_sensitive), "extra_protected": tuple(extra_protected)}
+    extras = {
+        "extra_sensitive": tuple(extra_sensitive),
+        "extra_protected": tuple(extra_protected),
+        "own_packages": None if own_packages is None else frozenset(own_packages),
+    }
     decisions: list[Decision] = []
     reasons: list[str] = []
     if new is not None:
@@ -3013,16 +3128,24 @@ def check_code_patterns_all(
     *,
     extra_sensitive: Iterable[str] = (),
     extra_protected: Iterable[str] = (),
+    own_packages: Iterable[str] | None = None,
 ) -> RuleOutcome:
     """POL-09 over every changed file of a diff (V5): the most severe outcome, with the
-    details of the files that did not pass. The extras as for `check_code_patterns`."""
+    details of the files that did not pass. The extras and `own_packages` as for
+    `check_code_patterns`; the diff's own paths are added to `own_packages` (L260)."""
     sensitive, protected = tuple(extra_sensitive), tuple(extra_protected)
+    changed = [c for c in changes if c.changed]
+    own = with_written_packages(own_packages, (c.path for c in changed))
     results = [
         check_code_patterns(
-            c.path, c.base, c.new, extra_sensitive=sensitive, extra_protected=protected
+            c.path,
+            c.base,
+            c.new,
+            extra_sensitive=sensitive,
+            extra_protected=protected,
+            own_packages=own,
         )
-        for c in changes
-        if c.changed
+        for c in changed
     ]
     failed = [r for r in results if r.outcome is not Decision.ALLOW]
     if not failed:

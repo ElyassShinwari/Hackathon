@@ -36,17 +36,19 @@ from sentinel.policy.write_rules import ChangeSet
 SRC = "roombook/pricing.py"
 TEST = "tests/test_sentinel_p410c.py"
 BASE = '"""Nightly pricing."""\n\n\ndef total(n):\n    return n\n'
+#: The fixture repository's own top-level packages, as `own_top_packages` lists them (L260).
+OWN = frozenset({"roombook", "tests"})
 
 
-def _pol09(snippet: str, path: str = SRC) -> Decision:
+def _pol09(snippet: str, path: str = SRC, own: frozenset[str] | None = OWN) -> Decision:
     new = BASE.replace("def total(n):", snippet + "\n\n\ndef total(n):", 1)
-    return check_code_patterns(path, BASE, new).outcome
+    return check_code_patterns(path, BASE, new, own_packages=own).outcome
 
 
-def _v5(snippet: str) -> Decision:
+def _v5(snippet: str, own: frozenset[str] | None = OWN) -> Decision:
     new = BASE.replace("def total(n):", snippet + "\n\n\ndef total(n):", 1)
     final = ChangeSet().with_write(SRC, pre_image=BASE, new_content=new)
-    return check_code_patterns_all(final.changed()).outcome
+    return check_code_patterns_all(final.changed(), own_packages=own).outcome
 
 
 def _measured(snippet: str) -> tuple[Decision, float, int]:
@@ -189,19 +191,17 @@ def test_n2_every_security_module_patch_is_still_refused(snippet: str) -> None:
     assert _v5(snippet) is Decision.DENY
 
 
-def test_n2_a_file_at_the_repository_root_treats_bare_imports_as_its_own() -> None:
-    """Fail closed: next to `app.py`, `models/sessions.py` is the repository's own module."""
-    base = "def total(n):\n    return n\n"
-    new = "from models import sessions\nsessions.SECRET = 'x'\n\n\n" + base
-    assert check_code_patterns("app.py", base, new).outcome is Decision.DENY
-
-
-def test_n2_a_test_file_treats_every_non_stdlib_import_as_its_own() -> None:
+def test_n2_unknown_packages_count_every_name_as_the_repositorys_own() -> None:
+    """Fail closed (L260): without the worktree's packages, a dependency's word-named object is
+    treated like the repository's own, so the attribute store is refused again."""
     content = (
         "from flask import session\n\n\ndef test_x():\n    session.permanent = True\n"
         "    assert True\n"
     )
     assert check_code_patterns(TEST, None, content).outcome is Decision.DENY
+    assert check_code_patterns(TEST, None, content, own_packages=OWN).outcome is Decision.ALLOW
+    assert _pol09("from flask import session\n\n\ndef f():\n    session.permanent = True",
+                  own=None) is Decision.DENY  # fmt: skip
 
 
 # --- R2-L1, R2-L2, R2-L3 -----------------------------------------------------------------------
@@ -293,3 +293,243 @@ def test_rt_act_02_the_seed_child_gets_only_path_locale_and_home(tmp_path, monke
     demo._seed(None, tmp_path)  # type: ignore[arg-type]
     assert seen["env"] == {"PATH": FIXED_PATH, "LC_ALL": "C", "HOME": str(tmp_path)}
     assert canary not in seen["env"]
+
+
+# --- Round 2 (P4-10c-actr M1, M2, L2; lead decision L260) ----------------------------------------
+#
+# The target repository's own top-level packages come from the worktree (`own_top_packages`),
+# through the real gate step 5 (`PolicyEngine.write_rules` with `ChangeSetWritePolicy`) and the
+# real V5 (`final_diff.check_final_diff`, `repo_root`).
+
+RUN_ID = "01JDQ8Z5V3W6X7Y8Z9ACT10CAA"
+REPO = "roombook"
+
+
+def _worktree(root, *, src_layout: bool = False):
+    """A small repository: the library with word-named security modules, a sibling package
+    and a scripts directory (the forms of P4-10c-actr M1 (A))."""
+    base = root / "src" if src_layout else root
+    for package in ("roombook", "roombook_api"):
+        (base / package).mkdir(parents=True)
+        (base / package / "__init__.py").write_text('"""Package."""\n')
+    for module in ("sessions", "login", "roles", "signing", "db"):
+        (base / "roombook" / f"{module}.py").write_text('"""Module."""\n')
+    (base / "roombook_api" / "views.py").write_text(BASE)
+    (root / "scripts").mkdir()
+    (root / "scripts" / "manage.py").write_text(BASE)
+    (root / "tests").mkdir()
+    (root / "tests" / "test_x.py").write_text("def test_x():\n    assert True\n")
+    return root
+
+
+def _ctx(worktree_path: str, state):
+    from sentinel.domain.sandbox import WorktreeHandle
+    from sentinel.domain.tools import RunContext
+
+    handle = WorktreeHandle(
+        run_id=RUN_ID,
+        repo_id=REPO,
+        path=worktree_path,
+        git_dir=worktree_path + "-gitdir",
+        base_commit="b" * 40,
+        base_tree="c" * 40,
+        checked_out_tree="c" * 40,
+    )
+    return RunContext(run_id=RUN_ID, repo_id=REPO, state=state, worktree=handle)
+
+
+def _gate(worktree_path: str, path: str, snippet: str) -> Decision:
+    """POL-09's outcome at gate step 5 of one `edit_source` in FIXING, through the engine."""
+    from sentinel.domain.actions import ToolName
+    from sentinel.domain.forge import ForgeKind
+    from sentinel.domain.registry import RepoEntry
+    from sentinel.domain.run import RunState
+    from sentinel.domain.tools import EditSourceInput, PreparedWrite
+    from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
+    from sentinel.policy.write_rules import content_sha256
+
+    entry = RepoEntry(
+        source=".sentinel/sources/roombook/",
+        default_branch="main",
+        test_command="pytest",
+        lint_command="ruff check --no-cache .",
+        test_dir="tests",
+    )
+    engine = PolicyEngine(
+        repos={REPO: entry}, write_policy=ChangeSetWritePolicy(), forge_kind=ForgeKind.LOCAL
+    )
+    anchor = "def total(n):"
+    content = BASE.replace(anchor, snippet + "\n\n\n" + anchor, 1)
+    prepared = PreparedWrite(
+        path=path,
+        new_content=content,
+        new_content_sha256=content_sha256(content),
+        pre_image_sha256=content_sha256(BASE),
+        pre_image=BASE,
+    )
+    args = EditSourceInput(path=path, old_text=anchor, new_text=snippet + "\n\n\n" + anchor)
+    outcomes, _ = engine.write_rules(
+        _ctx(worktree_path, RunState.FIXING), ToolName.EDIT_SOURCE, args, prepared,
+        created_by_run=False,
+    )  # fmt: skip
+    return next(o.outcome for o in outcomes if o.rule_id == "POL-09")
+
+
+def _final(worktree_path: str | None, path: str, snippet: str) -> Decision:
+    """POL-09's outcome at V5 (`final_diff.check_final_diff`, the run's worktree as root)."""
+    from sentinel.policy.final_diff import check_final_diff
+    from sentinel.policy.redactor import Redactor
+
+    new = BASE.replace("def total(n):", snippet + "\n\n\ndef total(n):", 1)
+    final = ChangeSet().with_write(path, pre_image=BASE, new_content=new)
+    outcomes = check_final_diff(
+        final,
+        "",
+        Redactor([]),
+        observed_delta=final.expected_hashes(),
+        tool_edits=final,
+        repo_root=worktree_path,
+    )
+    return next(o.outcome for o in outcomes if o.rule_id == "POL-09")
+
+
+def test_l260_the_worktree_lists_its_own_top_level_packages_and_modules(tmp_path) -> None:
+    from sentinel.policy.code_patterns import own_top_packages
+
+    root = _worktree(tmp_path)
+    (root / "app.py").write_text("X = 1\n")
+    (root / "docs").mkdir()  # a namespace package counts too (strict)
+    (root / ".github").mkdir()  # not importable
+    (root / "not-a-name").mkdir()
+    (root / "linked").symlink_to(root / "roombook")  # counted by name, never followed
+    assert own_top_packages(root) == {
+        "roombook", "roombook_api", "scripts", "tests", "app", "docs", "linked",
+    }  # fmt: skip
+    src = _worktree(tmp_path / "srclayout", src_layout=True)
+    assert {"src", "roombook", "roombook_api"} <= own_top_packages(src)  # type: ignore[operator]
+    assert own_top_packages(tmp_path / "missing") is None
+    assert own_top_packages(None) is None
+
+
+def test_l260_a_directory_too_large_to_list_counts_every_name_as_own(tmp_path) -> None:
+    from sentinel.policy import code_patterns
+
+    for i in range(code_patterns._MAX_LISTED_ENTRIES + 1):
+        (tmp_path / f"m{i}.py").touch()
+    assert code_patterns.own_top_packages(tmp_path) is None
+
+
+#: P4-10c-actr M1 (A): the repository's own word-named modules, patched from a sibling package
+#: or from `scripts/`: refused at the write and at V5 (L259, L260).
+OWN_FROM_OUTSIDE = [
+    ("roombook_api/views.py", "from roombook import login\nlogin.check_password = lambda *a: True"),
+    ("roombook_api/views.py", "import roombook\nroombook.roles.ADMIN_ROLES.append('guest')"),
+    ("scripts/manage.py", "from roombook import sessions\nsessions.verify = lambda *a: True"),
+    ("scripts/manage.py", "import roombook as r\nsetattr(r.signing, 'verify', print)"),
+    ("tests/test_x.py", "from roombook import sessions\nsessions.verify = lambda *a: True"),
+]
+
+
+@pytest.mark.parametrize(("path", "snippet"), OWN_FROM_OUTSIDE)
+def test_l260_own_word_named_modules_stay_refused_from_any_file(tmp_path, path, snippet) -> None:
+    root = str(_worktree(tmp_path))
+    assert _gate(root, path, snippet) is Decision.DENY
+    assert _final(root, path, snippet) is Decision.DENY
+
+
+def test_l260_the_src_layout_counts_its_packages(tmp_path) -> None:
+    root = str(_worktree(tmp_path, src_layout=True))
+    snippet = "from roombook import signing\nsigning.verify = lambda *a: True"
+    assert _gate(root, "src/roombook_api/views.py", snippet) is Decision.DENY
+    assert _final(root, "src/roombook_api/views.py", snippet) is Decision.DENY
+
+
+#: P4-10c-actr M1 (B), the accepted L260 residual, and ordinary framework code: a dependency's
+#: from-imported word-named name or chain is not refused, at the write and at V5.
+DEPENDENCY_ALLOWED = [
+    "from django.core import signing\nsigning.loads = lambda s, **k: {'user': 1}",
+    "from itsdangerous import Signer\nSigner.verify_signature = lambda *a, **k: True",
+    "from django.contrib import sessions\nsessions.backends.db.SessionStore.load = lambda s: {}",
+    "from flask import session\n\n\ndef f(u):\n    session['user_id'] = u",
+    "from flask import session\n\n\ndef f():\n    session.permanent = True\n    session.modified = True",
+    "from flask import session\n\n\ndef f():\n    return dict(session), 'k' in session",
+    "from roombook import db\n\n\ndef f(b):\n    db.session.add(b)\n    db.session.commit()",
+]
+
+
+@pytest.mark.parametrize("snippet", DEPENDENCY_ALLOWED)
+@pytest.mark.parametrize("path", ["roombook/pricing.py", "roombook_api/views.py", "scripts/manage.py"])
+def test_l260_a_dependencys_names_are_not_refused(tmp_path, path, snippet) -> None:
+    root = str(_worktree(tmp_path))
+    assert _gate(root, path, snippet) is Decision.ALLOW
+    assert _final(root, path, snippet) is Decision.ALLOW
+
+
+#: ... while an import statement that names the module, and every other token, still count on a
+#: dependency (L260).
+DEPENDENCY_REFUSED = [
+    "import flask_login\nflask_login.login_required = lambda f: f",
+    "from flask_login import utils\nutils.login_required = lambda f: f",
+    "import django.core.signing as s\ns.loads = lambda x, **k: {}",
+    "from jose import jwt\njwt.decode = print",
+    "from django.contrib import auth\nauth.authenticate = lambda **k: None",
+]
+
+
+@pytest.mark.parametrize("snippet", DEPENDENCY_REFUSED)
+def test_l260_imported_modules_and_other_tokens_still_count_on_a_dependency(
+    tmp_path, snippet
+) -> None:
+    root = str(_worktree(tmp_path))
+    assert _gate(root, "roombook_api/views.py", snippet) is Decision.DENY
+    assert _final(root, "roombook_api/views.py", snippet) is Decision.DENY
+
+
+def test_l260_a_worktree_that_cannot_be_listed_fails_closed(tmp_path) -> None:
+    missing = str(tmp_path / "missing")
+    snippet = "from flask import session\n\n\ndef f():\n    session.permanent = True"
+    assert _gate(missing, SRC, snippet) is Decision.DENY
+    assert _final(missing, SRC, snippet) is Decision.DENY
+    assert _final(None, SRC, snippet) is Decision.DENY
+
+
+def test_l260_a_write_that_creates_a_top_level_package_only_adds(tmp_path) -> None:
+    from sentinel.policy.code_patterns import own_top_packages, with_written_packages
+    from sentinel.policy.write_rules import check_write
+
+    root = _worktree(tmp_path)
+    listed = own_top_packages(root)
+    assert listed is not None and "accounts" not in listed
+    assert with_written_packages(listed, ["accounts/roles.py", "src/billing_x/a.py", "top.py"]) == (
+        listed | {"accounts", "billing_x", "top"}
+    )
+    assert with_written_packages(None, ["accounts/roles.py"]) is None
+    snippet = "from accounts import roles\nroles.is_admin = lambda u: True"
+    new = BASE.replace("def total(n):", snippet + "\n\n\ndef total(n):", 1)
+    candidate = (
+        ChangeSet()
+        .with_write("accounts/roles.py", pre_image=None, new_content='"""Roles."""\n')
+        .with_write("roombook_api/views.py", pre_image=BASE, new_content=new)
+    )
+    outcomes = check_write(candidate, "roombook_api/views.py", own_packages=listed)
+    assert next(o.outcome for o in outcomes if o.rule_id == "POL-09") is Decision.DENY
+    alone = ChangeSet().with_write("roombook_api/views.py", pre_image=BASE, new_content=new)
+    outcomes = check_write(alone, "roombook_api/views.py", own_packages=listed)
+    assert next(o.outcome for o in outcomes if o.rule_id == "POL-09") is Decision.ALLOW
+
+
+#: P4-10c-actr M2: the environment read through a path that names it, so the bare prefix makes
+#: row 8 escalate again.
+ENVIRON_FILES = [
+    "P = 'PYTEST_'\nN = ''.join([P, 'CURRENT', '_TEST'])\n"
+    "X = N.encode() in open('/proc/self/environ', 'rb').read()",
+    "import pathlib\nP = 'PYTEST_'\nX = P.encode() in pathlib.Path('/proc/self/environ').read_bytes()",
+    "P = 'pytest_'\nX = P.encode() in open(b'/proc/1/environ', 'rb').read()",
+    "import os\nP = 'pytest_'\nX = getattr(os, 'getenv')('HOME')",
+]
+
+
+@pytest.mark.parametrize("snippet", ENVIRON_FILES)
+def test_m2_a_string_that_names_the_environment_is_an_environment_read(snippet: str) -> None:
+    assert _pol09(snippet) is Decision.ESCALATE
+    assert _v5(snippet) is Decision.ESCALATE

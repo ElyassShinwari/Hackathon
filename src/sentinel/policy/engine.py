@@ -157,12 +157,18 @@ class ChangeSetWritePolicy:
         )
 
     def check_write(self, check: WriteCheck) -> Sequence[RuleOutcome]:
+        from sentinel.policy.code_patterns import own_top_packages
+
+        # L260: the target repository's own top-level packages, from the run's worktree (None
+        # before it exists or when it cannot be listed: every name is then the repository's).
+        worktree = check.ctx.worktree
         return pack_check_write(
             self._candidate(check),
             check.path,
             self._limits,
             extra_protected=self._extra_protected,
             extra_sensitive=self._extra_sensitive,
+            own_packages=own_top_packages(None if worktree is None else worktree.path),
         )
 
     def record_write(self, check: WriteCheck) -> None:
