@@ -285,7 +285,10 @@ def test_k14_audit_write_failure_with_real_containers(
         worker.join(timeout=60)
         assert outcome is not None
         assert rig.flag.is_engaged() and rig.cancel.is_cancelled()
-        assert outcome.steps["record_persisted"].ok  # the small-file record (K10 fix)
+        # The small-file record is durable (K10 fix): step 2 keeps its time. The failed
+        # kill.requested/kill.acknowledged fail the step and the outcome (P4-02r K1, P4-10a).
+        step = outcome.steps["record_persisted"]
+        assert step.mono_ns is not None and not step.ok and not outcome.ok
         assert outcome.steps["containers_killed"].ok and rig.session_containers() == []
         deadline = time.monotonic() + 5
         while _alive(pids) and time.monotonic() < deadline:
