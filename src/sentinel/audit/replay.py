@@ -48,6 +48,7 @@ SCRIPTED_TEXT: Final = "SCRIPTED (offline test model): not a live result"
 UNKNOWN_TEXT: Final = "PROVENANCE UNKNOWN: not marked live or scripted"
 LIVE_TEXT: Final = "LIVE (recorded from a live run)"
 NOT_CHECKED: Final = "CHAIN NOT CHECKED"
+OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
 
 #: Output limits. Config keys `replay.max_events` and `replay.max_event_lines` are requested.
 MAX_EVENTS: Final = 2000
@@ -171,31 +172,63 @@ def _provenance(first: Event) -> str:
     return UNKNOWN_TEXT
 
 
-def _chain_status(settings: Settings, trace: _Trace) -> str:
-    try:
-        chain = Chain(settings.audit_key)
-    except ChainKeyError:
-        return NOT_CHECKED
+def _links_ok(trace: _Trace) -> str | None:
+    """The structure check that needs no key: seq follows, each prev_hash is the hash before it.
+    Returns the first problem, or None."""
+    prev: str | None = None
+    for index, event in enumerate(trace.events):
+        if event.seq != trace.events[0].seq + index:
+            return f"seq does not follow at seq {event.seq}"
+        if prev is not None and event.prev_hash != prev:
+            return f"prev_hash does not follow at seq {event.seq}"
+        prev = event.hash
+    return None
+
+
+def _chain_status(settings: Settings, trace: _Trace, *, no_key: bool = False) -> str:
+    """VERIFIED / FAILED only when the key is this trace's key. A trace recorded under another
+    key is never called FAILED for that reason (P3-11 F2): its structure is checked, its HMAC is
+    reported as not checkable here (14 L185)."""
+    problem = _links_ok(trace)
+    chain: Chain | None = None
+    if not no_key:
+        try:
+            chain = Chain(settings.audit_key)
+        except ChainKeyError:
+            chain = None
+    if problem is not None:
+        return f"FAILED ({problem})"
+    if chain is None:
+        reason = "--no-key" if no_key else "no audit key configured"
+        return f"{NOT_CHECKED}: structure intact, HMAC not checked ({reason})"
     first = trace.events[0]
     trace_id = "system" if first.scope is EventScope.SYSTEM else str(first.run_id)
-    prev = chain.genesis(trace_id)
-    for event, raw in zip(trace.events, trace.raws, strict=True):
-        if event.prev_hash != prev:
-            return f"FAILED (prev_hash does not follow at seq {event.seq})"
-        try:
-            ok = chain.verify_fields(raw)
-        except (ValueError, TypeError):
-            raise _Rejected(f"line {event.seq}: a value has no canonical JSON form") from None
+    try:
+        hmac_ok = [chain.verify_fields(raw) for raw in trace.raws]
+    except (ValueError, TypeError):
+        raise _Rejected("a value has no canonical JSON form") from None
+    claimed = next(
+        (e.data.get("key_fingerprint") for e in trace.events if e.type is EventType.RUN_CREATED),
+        None,
+    )
+    ours = (
+        any(hmac_ok) or first.prev_hash == chain.genesis(trace_id) or claimed == chain.fingerprint()
+    )
+    if not ours:
+        return (
+            f"{NOT_CHECKED}: structure intact; {OTHER_KEY_TEXT} "
+            "(recorded under another audit key; use --no-key to skip the HMAC check)"
+        )
+    for event, ok in zip(trace.events, hmac_ok, strict=True):
         if not ok:
             return f"FAILED (HMAC does not recompute at seq {event.seq})"
-        prev = event.hash
     return f"VERIFIED ({len(trace.events)} events)"
 
 
 # --- entry --------------------------------------------------------------------------------------
 
 
-def replay_trace(path: Path, settings: Settings) -> int:
+def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int:
     """Validate, then render one recorded trace; return the exit code (module docstring)."""
     path = Path(path)
     name = path.name
@@ -208,7 +241,7 @@ def replay_trace(path: Path, settings: Settings) -> int:
 
     provenance = _provenance(trace.events[0])
     try:
-        chain = _chain_status(settings, trace)
+        chain = _chain_status(settings, trace, no_key=no_key)
     except _Rejected as exc:
         return _reject(name, str(exc))
     failed = chain.startswith("FAILED")

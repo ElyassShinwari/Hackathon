@@ -12,7 +12,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import re
 import secrets
+import stat
 from pathlib import Path
 
 from sentinel.storage.layout import StorageLayout
@@ -49,11 +51,36 @@ def write_blob(layout: StorageLayout, redacted: bytes) -> str:
     return sha
 
 
-def read_blob(layout: StorageLayout, sha256: str) -> bytes:
-    """Read a blob back and check its hash (a mismatch means the file was altered)."""
-    data = layout.blob_path(sha256).read_bytes()
+BLOB_REF_RE = re.compile(r"[0-9a-f]{64}")
+
+
+class BlobRefused(ValueError):
+    """A blob reference or file that is not acceptable (14 L186); the message is safe to print."""
+
+
+def read_blob(layout: StorageLayout, sha256: str, *, max_bytes: int = 256 * 1024 * 1024) -> bytes:
+    """Read a blob back and check its hash. The reference must fully match 64 lowercase hex
+    characters; the file is opened inside the blob store with O_NOFOLLOW (no symlink, regular
+    file only), and a mismatch of hash means the file was altered (14 L186; AUD-04)."""
+    if not isinstance(sha256, str) or BLOB_REF_RE.fullmatch(sha256) is None:
+        raise BlobRefused("a blob reference is not 64 lowercase hex characters")
+    path = layout.blob_path(sha256)
+    if path.parent.parent != layout.blobs_dir or path.parent.is_symlink():
+        raise BlobRefused("the blob path leaves the blob store")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError as exc:
+        raise BlobRefused("the blob is missing, or is a symlink") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            raise BlobRefused("the blob is not a regular file, or is over the size cap")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(max_bytes + 1)
+    finally:
+        os.close(fd)
     if hashlib.sha256(data).hexdigest() != sha256:
-        raise ValueError("blob content does not match its hash")
+        raise BlobRefused("blob content does not match its hash")
     return data
 
 
