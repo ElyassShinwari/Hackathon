@@ -36,7 +36,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -45,6 +44,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from sentinel.domain.common import Actor
+from sentinel.domain.events import (
+    EventDraft,
+    EventScope,
+    EventSink,
+    EventType,
+    IntakeRefusedData,
+)
+from sentinel.domain.grammars import GITHUB_LOGIN_RE, matches
 from sentinel.domain.workitem import Channel, GithubItemMeta, WorkItem
 
 __all__ = [
@@ -54,6 +62,7 @@ __all__ = [
     "PollResult",
     "Refusal",
     "Requester",
+    "system_event_sink",
 ]
 
 ALLOWED_ASSOCIATIONS: frozenset[str] = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -121,6 +130,35 @@ class Refusal:
 
 
 RefusalSink = Callable[[Refusal], None]
+
+
+def system_event_sink(events: EventSink) -> RefusalSink:
+    """The refusal sink that writes one `intake.refused` SYSTEM event through the typed payload
+    (15 L-H20). The payload fields are grammars, numbers and times: no issue text. A failed
+    write is not an ingest: the refusal stands whether or not it was logged."""
+
+    def write(refusal: Refusal) -> None:
+        data = IntakeRefusedData(
+            rule_id=refusal.rule_id,
+            reason=refusal.reason,
+            repository=refusal.repository,
+            issue_number=refusal.issue_number,
+            updated_at=_parse_ts(refusal.updated_at),
+            sender=refusal.sender,
+        )
+        events.write(
+            EventDraft(
+                scope=EventScope.SYSTEM,
+                type=EventType.INTAKE_REFUSED,
+                actor=Actor.SYSTEM,
+                summary=f"intake refused {refusal.rule_id}",
+                data=data.model_dump(mode="json"),
+            )
+        )
+
+    return write
+
+
 Normaliser = Callable[..., WorkItem]
 
 
@@ -141,12 +179,9 @@ def _parse_ts(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
-_LOGIN_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38})")
-
-
 def _valid_login(value: object) -> str | None:
     """A GitHub login in its lower-cased form, or None when it does not fit the grammar."""
-    if isinstance(value, str) and _LOGIN_RE.fullmatch(value.lower()):
+    if isinstance(value, str) and matches(GITHUB_LOGIN_RE, value):
         return value.lower()
     return None
 

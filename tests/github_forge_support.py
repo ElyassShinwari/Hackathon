@@ -133,7 +133,6 @@ def build_github_harness(
     *,
     token: SecretStr | None = None,
     pusher: Any = None,
-    pr_text: Any = None,
     max_prs_per_hour: int = 5,
 ) -> Harness:
     """A `Harness` whose forge is the GitHub forge over the fake API and the stand-in pusher."""
@@ -151,8 +150,6 @@ def build_github_harness(
     events = EventSinkDouble()
     kill = KillFlag()
     extra_kwargs: dict[str, Any] = {"max_prs_per_hour": max_prs_per_hour}
-    if pr_text is not None:
-        extra_kwargs["pr_text"] = pr_text
     forge = GithubForge(
         git=base.runner,
         pusher=pusher or stand_in,
@@ -179,6 +176,7 @@ def build_github_harness(
             "v6_label": None,
             "compensation": False,
             "push_deferred": True,
+            "needs_text": True,
             "parts": GithubParts(fake=fake, pusher=stand_in, api=api),
             "data": data,
         }

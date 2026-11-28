@@ -55,17 +55,16 @@ def test_a_second_descendant_commit_cannot_move_the_pushed_branch(h: Harness) ->
 # --- M4: every precondition runs before the push ----------------------------------------------
 
 
-@pytest.mark.parametrize("case", ["v6_not_built", "base", "text", "tree", "repo_rate"])
+@pytest.mark.parametrize("case", ["v6_not_built", "base", "no_text", "tree", "repo_rate"])
 def test_a_refused_pr_leaves_no_pushed_ref(tmp_path, case: str) -> None:  # type: ignore[no-untyped-def]
-    pr_text = (lambda _r, _p: ("t" * 300, "b")) if case == "text" else None
-    h = build_github_harness(
-        tmp_path, pr_text=pr_text, max_prs_per_hour=0 if case == "repo_rate" else 5
-    )
+    h = build_github_harness(tmp_path, max_prs_per_hour=0 if case == "repo_rate" else 5)
     res = staged(h)  # a real stage; the push is still ahead
     over: dict = {}
     tree = res.tree_id
     if case == "v6_not_built":
         over["evidence"] = evidence_set(h.run_id, tree, v6="not_built")
+    elif case == "no_text":
+        over["title"] = None
     elif case == "base":
         over["base_branch"] = "release"
     elif case == "tree":

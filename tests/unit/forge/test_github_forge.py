@@ -17,6 +17,7 @@ from sentinel.domain.actions import CodeAction
 from sentinel.domain.common import public_surface
 from sentinel.domain.events import EventType
 from sentinel.domain.forge import ForgeKind, OpenPrRequest
+from sentinel.domain.policy import PermitRefused
 from sentinel.forge import (
     ForgeFailed,
     ForgeInDoubt,
@@ -144,37 +145,69 @@ def test_the_forge_never_sends_a_request_for_another_owner_repo(h: Harness) -> N
 
 
 @pytest.mark.parametrize(
-    "title_body",
-    [("t" * (MAX_TITLE_CHARS + 1), "b"), ("t", "b" * (MAX_BODY_CHARS + 1)), ("", "b"), ("  ", "b")],
+    "text",
+    [{"title": None, "body": "b"}, {"title": "t", "body": None}, {"title": None, "body": None}],
 )
-def test_a_title_or_body_over_the_limit_is_refused_before_anything_is_written(
-    tmp_path, title_body: tuple[str, str]
+def test_absent_title_or_body_is_refused_on_github_before_anything_is_written(
+    h: Harness, text: dict[str, str | None]
 ) -> None:
-    hh = build_github_harness(tmp_path, pr_text=lambda _req, _rec: title_body)
-    commit, tree = pushed(hh)
-    events_before = len(hh.events.drafts)
+    """P3-04r M5: the forge sends exactly the request's text; with none it refuses."""
+    commit, tree = pushed(h)
+    events_before = len(h.events.drafts)
+    consumed = len(h.permits.consumed)
     with pytest.raises(ForgeRefused):
-        hh.do_pr(commit, tree)
-    assert len(hh.events.drafts) == events_before
-    assert parts(hh).fake.requests == []
-    assert not hh.permits.consumed[2:]
+        h.do_pr(commit, tree, **text)
+    assert len(h.events.drafts) == events_before
+    assert len(h.permits.consumed) == consumed
+    assert parts(h).fake.requests == []
+    assert h.remote_branches() == []
 
 
-def test_a_text_at_the_limit_is_sent_unchanged(tmp_path) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize(
+    "text",
+    [{"title": "t" * (MAX_TITLE_CHARS + 1)}, {"body": "b" * (MAX_BODY_CHARS + 1)}, {"title": ""}],
+)
+def test_over_the_limit_text_cannot_even_be_requested(h: Harness, text: dict[str, str]) -> None:
+    commit, tree = pushed(h)
+    with pytest.raises(ValidationError):
+        h.do_pr(commit, tree, **text)
+    assert parts(h).fake.requests == []
+
+
+def test_a_whitespace_title_is_refused_by_the_forge(h: Harness) -> None:
+    commit, tree = pushed(h)
+    try:
+        h.do_pr(commit, tree, title="   ")
+    except ValidationError:
+        return  # the contract refuses it first
+    except ForgeRefused:
+        pass
+    assert parts(h).fake.requests == []
+
+
+def test_a_text_at_the_limit_is_sent_unchanged(h: Harness) -> None:
     title, body = "t" * MAX_TITLE_CHARS, "b" * MAX_BODY_CHARS
-    hh = build_github_harness(tmp_path, pr_text=lambda _req, _rec: (title, body))
-    commit, tree = pushed(hh)
-    hh.do_pr(commit, tree)
-    sent = parts(hh).fake.prs[hh.branch]
+    commit, tree = pushed(h)
+    h.do_pr(commit, tree, title=title, body=body)
+    sent = parts(h).fake.prs[h.branch]
     assert (sent["title"], sent["body"]) == (title, body)
 
 
-def test_the_default_body_carries_the_chain_head_and_no_model_text(h: Harness) -> None:
+def test_exactly_the_requests_text_is_sent_and_the_forge_adds_nothing(h: Harness) -> None:
     commit, tree = pushed(h)
-    record = h.do_pr(commit, tree)
-    body = parts(h).fake.prs[h.branch]["body"]
-    assert f"seq {record.chain_head.seq}" in body
-    assert "V6 not run" not in body
+    req = h.open_request(commit, tree, title="Fix overlap", body="Facts only.")
+    h.forge.open_pr(req, permit=h.permit(CodeAction.OPEN_PR, req), cancel=h.cancel)
+    sent = parts(h).fake.prs[h.branch]
+    assert (sent["title"], sent["body"]) == ("Fix overlap", "Facts only.")
+
+
+def test_the_text_is_bound_to_the_permit(h: Harness) -> None:
+    commit, tree = pushed(h)
+    permitted = h.open_request(commit, tree, title="Fix overlap", body="Facts only.")
+    swapped = h.open_request(commit, tree, title="Fix overlap", body="Facts only. And more.")
+    with pytest.raises(PermitRefused):
+        h.forge.open_pr(swapped, permit=h.permit(CodeAction.OPEN_PR, permitted), cancel=h.cancel)
+    assert parts(h).fake.requests == []
 
 
 # --- ledger and IN_DOUBT (D12; 03 §10) --------------------------------------------------------

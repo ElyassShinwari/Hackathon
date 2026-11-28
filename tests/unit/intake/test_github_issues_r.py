@@ -170,7 +170,7 @@ def test_an_event_without_an_id_fails_closed(tmp_path: Path) -> None:
     assert not rig(tmp_path, events=[bad]).poll().items
 
 
-@pytest.mark.parametrize("bad", ["", "-bad", "has space", "a" * 40, "x/y", "ünï"])
+@pytest.mark.parametrize("bad", ["", "-bad", "has space", "a" * 101, "x/y", "ünï"])
 def test_invalid_logins_are_refused_in_config_and_in_data(tmp_path: Path, bad: str) -> None:
     with pytest.raises(ValueError):
         IntakePolicy(maintainers=frozenset({bad}), authors=frozenset({"alice"}), label="s")
@@ -221,3 +221,33 @@ def test_caps_are_rechecked_inside_the_short_transaction(tmp_path: Path) -> None
 
 def test_fake_requester_still_works_as_a_reader() -> None:
     assert FakeRequester().owner_repo == REPO
+
+
+# --- the typed system event ---------------------------------------------------------------------
+
+
+def test_a_refusal_is_one_typed_intake_refused_system_event(tmp_path: Path) -> None:
+    from sentinel.domain.events import EventScope, EventType, IntakeRefusedData
+    from sentinel.intake.github_issues import system_event_sink
+
+    class Sink:
+        def __init__(self) -> None:
+            self.drafts: list[Any] = []
+
+        def write(self, draft: Any) -> Any:
+            self.drafts.append(draft)
+
+    sink = Sink()
+    r = rig(tmp_path, events=[label_event(actor="alice-example")])
+    r.intake._sink = system_event_sink(sink)  # type: ignore[arg-type]
+    r.poll()
+    r.poll()
+    (draft,) = sink.drafts  # one per issue state and reason
+    assert draft.scope is EventScope.SYSTEM and draft.type is EventType.INTAKE_REFUSED
+    assert draft.run_id is None and draft.state is None
+    data = IntakeRefusedData.model_validate(draft.data)
+    assert (data.rule_id, data.issue_number, data.sender) == ("POL-26:label", 7, "alice-example")
+    assert data.repository == REPO
+    assert ISSUE["body"] not in json.dumps(draft.data) and ISSUE["title"] not in json.dumps(
+        draft.data
+    )

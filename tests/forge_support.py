@@ -268,6 +268,9 @@ class Harness:
             "tree_id": tree_id,
             "evidence": evidence_set(self.run_id, tree_id, v6=self.extra.get("v6", "not_built")),
         }
+        if self.extra.get("needs_text"):  # the GitHub forge sends exactly this text (P3-04r M5)
+            data["title"] = f"SENTINEL proposed fix for work item {self.item_id}"
+            data["body"] = f"Code-written facts only. Tree {tree_id}. Run {self.run_id}."
         data.update(over)
         return OpenPrRequest(**data)
 

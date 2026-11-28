@@ -98,15 +98,6 @@ class HttpsPusher(Protocol):
     def push_https(self, git_dir: Path, remote_url: str, oid: str, dst_ref: str) -> None: ...
 
 
-PrText = Callable[[OpenPrRequest, PrRecord], tuple[str, str]]
-
-
-def default_pr_text(request: OpenPrRequest, provisional: PrRecord) -> tuple[str, str]:
-    """Code-written text from facts only (14 L85). P3-06b's templates replace it by injection."""
-    title = f"SENTINEL proposed fix for work item {request.work_item_id}"
-    return title, render_markdown(provisional, request.flags)
-
-
 def _require_full_evidence(evidence: tuple[Evidence, ...]) -> None:
     """V1-V6 all passed for this diff; `not_built` V6 never passes on GitHub (L-E11; POL-12)."""
     by_kind = {e.kind: e for e in evidence}
@@ -146,7 +137,6 @@ class GithubForge:
         records_dir: Path,
         source_for: Callable[[str], Path],
         default_branch_for: Callable[[str], str],
-        pr_text: PrText = default_pr_text,
         max_prs_per_hour: int = 5,
     ) -> None:
         self._git = git
@@ -160,7 +150,6 @@ class GithubForge:
         self._records_dir = records_dir
         self._source_for = source_for
         self._default_branch_for = default_branch_for
-        self._pr_text = pr_text
         self._max_prs_per_hour = max_prs_per_hour
         self._writer = PullRequestWriter(api)  # the only write object; built here only
         self._ledger = LedgerWriter(events)
@@ -423,10 +412,9 @@ class GithubForge:
             raise ForgeRefused("the base is not the configured default branch (POL-12)")
         _require_full_evidence(request.evidence)
         self._check_staged(request)
-        # Refuse over-limit text before anything is written (15 L-H19).
-        self._text(
-            request, self._provisional(request, self._events.head(EventScope.RUN, request.run_id))
-        )
+        # M5: send exactly the request's text, which the permit hash covers; refuse when absent
+        # or over a limit before anything is written (15 L-H19). The forge adds nothing.
+        title, body = self._text(request)
         json_path, md_path, lock_path = self._record_paths(request.work_item_id)
         consumed = False
 
@@ -463,11 +451,6 @@ class GithubForge:
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
             head = self._events.head(EventScope.RUN, request.run_id)
-            try:
-                title, body = self._text(request, self._provisional(request, head))
-            except ForgeRefused:
-                self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
-                raise
             pr = self._create(request, args, title, body)
             record = self._record(request, head, self._pr_url(pr), datetime.now(UTC))
             self._store(record, request, json_path, md_path)
@@ -603,12 +586,19 @@ class GithubForge:
 
     # ------------------------------------------------------------------ records
 
-    def _provisional(self, request: OpenPrRequest, head: TraceHead) -> PrRecord:
-        return self._record(request, head, "https://github.com/pending", datetime.now(UTC))
-
-    def _text(self, request: OpenPrRequest, provisional: PrRecord) -> tuple[str, str]:
-        title, body = self._pr_text(request, provisional)
-        if not title.strip() or len(title) > MAX_TITLE_CHARS or len(body) > MAX_BODY_CHARS:
+    @staticmethod
+    def _text(request: OpenPrRequest) -> tuple[str, str]:
+        """The request's own title and body: the permit binds them (P3-04r M5). Absent text is
+        refused on the GitHub forge; GitHub's limits refuse, never truncate (15 L-H19)."""
+        title, body = request.title, request.body
+        if title is None or body is None:
+            raise ForgeRefused("the pull-request title and body are required on GitHub (POL-10)")
+        if (
+            not title.strip()
+            or len(title) > MAX_TITLE_CHARS
+            or len(body) > MAX_BODY_CHARS
+            or "\x00" in title + body
+        ):
             raise ForgeRefused("the pull-request title or body is empty or over GitHub's limit")
         return title, body
 
@@ -729,4 +719,4 @@ class GithubForge:
         raise ForgeUnsupported("closing a pull request on GitHub is a human action")
 
 
-__all__ = ["GithubForge", "HttpsPusher", "default_pr_text"]
+__all__ = ["GithubForge", "HttpsPusher"]
