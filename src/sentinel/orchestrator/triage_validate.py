@@ -58,9 +58,11 @@ __all__ = [
 ]
 
 #: --- P3-02 wiring lines (15 L-F7, L-F30): P3-02's agent replaces `None` with its free-text
-#: check, entry point (ii) of brief E item 4: a callable on one short text that "returns hits
-#: only"; any non-empty (truthy) result is a hit. Nobody else edits these lines. While it is
-#: None, every triage free-text field is null. ---
+#: check, entry point (ii) of brief E item 4, wrapped to return exactly `False` when the text
+#: has no hit, for example `lambda text: bool(check(text))`. Fail closed (P3-05r RC2): any
+#: other result (True, None, a list, any non-bool) and any exception count as a hit, so the
+#: field is nulled. Nobody else edits these lines. While it is None, every triage free-text
+#: field is null. ---
 FREE_TEXT_DETECTOR: Callable[[str], Any] | None = None
 #: --- end of the P3-02 wiring lines ---
 
@@ -213,8 +215,13 @@ def screen_text(value: str, flagged_texts: Sequence[str],
         return "code_fence"
     if flagged_text_hit(value, flagged_texts):
         return "flagged_text"
-    if detector is not None and bool(detector(value)):
-        return "detector"
+    if detector is not None:
+        try:
+            verdict = detector(value)
+        except Exception:
+            return "detector"  # a failing check is a hit: the field is nulled (RC2)
+        if verdict is not False:
+            return "detector"
     return None
 
 
