@@ -74,6 +74,12 @@ def test_v3_output_reaches_the_fixer_masked_and_the_run_gets_one_flag(tmp_path):
     assert len(_run_flags(h, run_id)) == 1  # one run-level flag, not one per attempt
     flag = _run_flags(h, run_id)[0]
     assert flag["location"]["ref"] == "POL-10"
+    # P4-10ar M1: the flag is on the run too (table and saved record), not only in the trace.
+    on_run = [f for f in h.table.flags(run_id) if f.category.value == "entropy_secret"
+              and f.location.kind.value == "run"]
+    assert [f.id for f in on_run] == [flag["id"]]
+    record = h.writer.index.read_run(run_id)
+    assert flag["id"] in {f.id for f in record.flags}
 
 
 def test_the_v4_lint_before_freeze_reaches_the_reproducer_masked(tmp_path):  # type: ignore[no-untyped-def]
@@ -100,10 +106,14 @@ def test_redact_for_model_fails_closed_when_the_flag_cannot_be_written(tmp_path)
     h = _entropy_harness(tmp_path)
     handle = h.orch.create_run(h.work_item(), "judge", model_adapter=None)
     token = _token()
-    masked = h.gate.redact_for_model(handle.run_id, RunState.VERIFYING, f"x {token}", "v3_suite")
-    assert masked is not None and token not in masked
-    # A second hit: no second flag (once per run).
-    assert h.gate.redact_for_model(handle.run_id, RunState.VERIFYING, token, "v2") is not None
+    result = h.gate.redact_for_model(handle.run_id, RunState.VERIFYING, f"x {token}", "v3_suite")
+    assert result is not None
+    masked, flags = result
+    assert token not in masked
+    assert [(f.category.value, f.location.kind.value) for f in flags] == [("entropy_secret", "run")]
+    # A second hit: no second flag (once per run), and nothing to add.
+    again = h.gate.redact_for_model(handle.run_id, RunState.VERIFYING, token, "v2")
+    assert again is not None and again[1] == ()
     assert len(_run_flags(h, handle.run_id)) == 1
     # A gate whose flag write fails returns None: the orchestrator then ends the run ERROR.
     (tmp_path / "second").mkdir()
@@ -112,4 +122,5 @@ def test_redact_for_model_fails_closed_when_the_flag_cannot_be_written(tmp_path)
     h2.gate._write = lambda *a, **k: False  # noqa: SLF001
     assert h2.gate.redact_for_model(handle2.run_id, RunState.VERIFYING, token, "v3") is None
     # No entropy hit: nothing to flag, the text passes (exact values are still masked).
-    assert h2.gate.redact_for_model(handle2.run_id, RunState.VERIFYING, "plain", "v3") == "plain"
+    assert h2.gate.redact_for_model(handle2.run_id, RunState.VERIFYING, "plain", "v3") == (
+        "plain", ())

@@ -440,6 +440,17 @@ def _section_is_secret(line: str) -> bool:
     return any(rules.is_secret_path(p) for p in paths if p != "/dev/null")
 
 
+def _lf_lines(text: str) -> list[str]:
+    """Lines as git writes them: split on "\n" only, each keeping its "\n" (RT-ACT-60).
+    `str.splitlines` also splits on "\r", U+2028, U+2029, U+0085 and other separators, so a
+    separator inside repository text could forge a header line and a false taint (D14 (c))."""
+    parts = text.split("\n")
+    lines = [part + "\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
 def filter_git_history(text: str) -> tuple[str, int]:
     """The gate's copy of the POL-03 filter on `git_history` output (13 §2 L20; T-20): every
     diff section that names a POL-03 path on either side is replaced by a marker. Returns the
@@ -452,7 +463,7 @@ def filter_git_history(text: str) -> tuple[str, int]:
     withheld = 0
     secret_section = False
     in_header = False
-    for line in text.splitlines(keepends=True):
+    for line in _lf_lines(text):
         if line.startswith(_HEADER_PREFIXES):
             secret_section = _section_is_secret(line)
             in_header = True
@@ -1605,24 +1616,28 @@ class ToolGate:
             return self._redactor.redact(text, untrusted=False)  # type: ignore[call-arg]
         return self._redactor.redact(text)
 
-    def redact_for_model(self, run_id: str, state: Any, text: str, source: str) -> str | None:
+    def redact_for_model(
+        self, run_id: str, state: Any, text: str, source: str
+    ) -> tuple[str, tuple[Flag, ...]] | None:
         """P4-INTr M1 (P4-10a item 3): output of a code-started sandbox run that the
         orchestrator hands to a model as data (the V2-V4 failure feedback to the fixer, the V4
         lint before freeze to the reproducer) gets exactly the redaction a model tool result
         gets at step (a): the gate's redactor in its default, untrusted form (registered
         values, provider patterns and the entropy detector), and the one run-level entropy flag
         (L-I31) through the same once-per-run path. Only this copy is masked; the streams the
-        checks read stay as they are (V1 and V5 hashes; L-I6). Returns None when the redaction
-        failed or the flag could not be written: the caller ends the run (fail closed)."""
+        checks read stay as they are (V1 and V5 hashes; L-I6). Returns the masked text and the
+        flags raised (the run-level flag, the first time only), which the caller adds to the
+        run's flags (P4-10ar M1); None when the redaction failed or the flag could not be
+        written: the caller ends the run (fail closed)."""
         try:
             redaction = self._redactor.redact(text)
             masked = redaction.text
         except Exception:
             return None
-        flagged, _flags = self._entropy_flag(run_id, state, redaction, source)
+        flagged, flags = self._entropy_flag(run_id, state, redaction, source)
         if not flagged or not isinstance(masked, str):
             return None
-        return masked
+        return masked, flags
 
     # --- model calls (ModelCallGate; 13 §2 L28, L36) ------------------------------------------
 

@@ -2603,11 +2603,17 @@ class Orchestrator:
         """Sandbox output that goes to a model as data, redacted as untrusted text by the gate
         (P4-INTr M1; P4-10a item 3), off the loop. If it cannot be redacted, or its entropy
         flag cannot be recorded, the run ends ERROR (fail closed)."""
-        masked = await asyncio.to_thread(self._gate.redact_for_model, run_id, state, text, source)
-        if masked is None:
+        result = await asyncio.to_thread(self._gate.redact_for_model, run_id, state, text, source)
+        if result is None:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-18",),
                                  "sandbox output for the model was not redacted or its entropy "
                                  "flag was not recorded: fail closed"))
+        masked, flags = result
+        if flags:
+            # P4-10ar M1: the run-level flag joins the run's flags and record, as a model tool
+            # result's does; its ID is never a counted-DENY flag ID (as V5's flags, P4-INT).
+            self._table.discard_issued_flag_ids(run_id, {f.id for f in flags})
+            await self._update_after_actions(run_id, list(flags), False)
         return masked
 
     async def _must_blob(self, run_id: str, text: str) -> str:
