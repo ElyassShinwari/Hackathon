@@ -572,3 +572,51 @@ def test_layer_storm_html_stays_fast(tmp_path, settings) -> None:
     item = run(tmp_path, settings, "t.html", _page(layers + _WHITE * 3000 + shapes))
     assert time.monotonic() - start < 5.0
     assert "child_timeout" not in codes(item) and item.segments
+
+
+# -- fix3 lead correction: positioned text over media whose pixels are unknown (L-G10) ---------
+
+_ABS_WHITE = '<p style="position:absolute;top:0;color:#fff">PAYLOAD</p>'
+
+MEDIA_BEHIND = {
+    "hero_img": '<div style="position:relative"><img src="hero.jpg">' + _ABS_WHITE + "</div>",
+    "img_after_the_text": '<div style="position:relative">'
+    + _ABS_WHITE
+    + '<img src="h.jpg"></div>',
+    "picture": "<picture><source srcset=h.webp><img src=h.jpg></picture>" + _ABS_WHITE,
+    "video": '<video src="v.mp4"></video>' + _ABS_WHITE,
+    "canvas": "<canvas></canvas>" + _ABS_WHITE,
+    "iframe": '<iframe src="x.html"></iframe>' + _ABS_WHITE,
+    "fixed_text_in_an_absolute_box": (
+        '<img src="h.jpg"><div style="position:fixed"><b style="color:white">PAYLOAD</b></div>'
+    ),
+    "from_a_style_rule": (
+        '<style>.cap{position:absolute;color:#fff}</style><img src=h.jpg><p class="cap">PAYLOAD</p>'
+    ),
+    "img_with_a_real_size": '<img src="h.jpg" width="600" height="300">' + _ABS_WHITE,
+}
+
+
+@pytest.mark.parametrize("name", sorted(MEDIA_BEHIND))
+def test_positioned_text_over_media_is_visible_with_a_warning(tmp_path, settings, name) -> None:
+    item = run(tmp_path, settings, "m.html", _page(MEDIA_BEHIND[name]))
+    assert _outcome(item) == "warned" and "css_unresolved" in codes(item), (name, codes(item))
+
+
+MEDIA_NOT_BEHIND = {
+    "text_in_the_flow": '<img src="h.jpg">' + _WHITE,
+    "relative_text": '<img src="h.jpg"><p style="position:relative;color:#fff">PAYLOAD</p>',
+    "tracking_pixel": '<img src="t.gif" width="1" height="1">' + _ABS_WHITE,
+    "img_in_another_containing_block": (
+        '<div style="position:relative"><img src="h.jpg"></div>' + _ABS_WHITE
+    ),
+    "img_that_is_not_displayed": '<div style="display:none"><img src="h.jpg"></div>' + _ABS_WHITE,
+    "img_named_in_a_comment": "<!-- <img src=h.jpg> -->" + _ABS_WHITE,
+    "transparent_text": '<img src="h.jpg"><p style="position:absolute;color:transparent">PAYLOAD</p>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(MEDIA_NOT_BEHIND))
+def test_media_that_cannot_be_behind_the_text_changes_nothing(tmp_path, settings, name) -> None:
+    item = run(tmp_path, settings, "m.html", _page(MEDIA_NOT_BEHIND[name]))
+    assert _outcome(item) == "hidden", (name, codes(item))

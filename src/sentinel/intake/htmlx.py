@@ -59,7 +59,11 @@ What counts as hidden (stated in the PR; L-G25), element by element:
   on an ancestor; a displayed positioned element with a parsed integer `z-index` and a
   background, in one of the text's containing blocks, whose colour gives another answer (a
   negative `z-index` for any text there, another one only for positioned text); a filled SVG
-  shape drawn earlier in the text's `<svg>` whose box may cover the text's line. A mention of
+  shape drawn earlier in the text's `<svg>` whose box may cover the text's line; for text
+  that is absolutely or fixed positioned, an image, picture, video, canvas, iframe, object,
+  embed or svg in its containing block (its pixels are unknown; one with both sizes given and
+  one below 8 px is ignored). The layers are found by a first pass, which runs only when the
+  document can hold one, so such a document is parsed twice (a recorded limit). A mention of
   `z-index` in text or a comment, `position` alone, or a shape that clearly covers nothing
   changes nothing. Also: external or `@media` or `media=` sheets, selectors with
   combinators, `calc()`, `var()`, unknown colour names, an element whose attribute, class or
@@ -143,6 +147,12 @@ _SVG_SHAPES = frozenset(
 _MAX_LAYERS = 16
 _INTEGER = re.compile(r"[+-]?[0-9]{1,9}")
 _NON_STATIC = ("relative", "absolute", "fixed", "sticky")
+#: Elements whose pixels are not seen here; absolutely positioned text may lie over them.
+_MEDIA = frozenset("img picture video canvas iframe object embed svg".split())
+#: The z-index recorded for a media layer: it counts only for absolutely positioned text.
+_MEDIA_Z = 1_000_000_000
+#: A media element with both sizes given and one below this many pixels covers no text.
+_MEDIA_MIN_PX = 8.0
 _MAX_AFE = 64
 _MAX_TREE_WORK = 300_000
 _BENIGN_META = frozenset(
@@ -300,6 +310,7 @@ class _Frame:
         "shapes",
         "tpos",
         "xf",
+        "absolute",
     )
 
     def __init__(self, tag: str, attr: dict[str, str]) -> None:
@@ -342,6 +353,8 @@ class _Frame:
         self.tpos: tuple[float, float] | None = None
         #: SVG: a transform applies between the nearest <svg> and this element.
         self.xf = False
+        #: Absolutely or fixed positioned, or under such an element: taken out of the flow.
+        self.absolute = False
         #: (code, detail) when the hiding of text in this frame cannot be evaluated (L-G10).
         self.unsure: tuple[str, str] | None = None
         self.open = True
@@ -673,6 +686,7 @@ class _Extractor(HTMLParser):
         position = decls.get("position", "static")
         own_pos = position in _NON_STATIC
         positioned = parent.positioned or own_pos
+        absolute = parent.absolute or position in ("absolute", "fixed")
         cb = frame.ordinal if own_pos else parent.cb
         painters = parent.painters
         if own_pos and frame.ordinal in self.painters:
@@ -796,7 +810,7 @@ class _Extractor(HTMLParser):
                         bg,
                         alpha,
                         unknown=bg_unknown,
-                        layers=shapes + self._html_layers(painters, positioned),
+                        layers=shapes + self._html_layers(painters, positioned, absolute),
                         code="svg_unresolved" if shapes else "css_unresolved",
                     )
                     soft = soft or near
@@ -807,7 +821,7 @@ class _Extractor(HTMLParser):
                 bg,
                 alpha,
                 unknown=bg_unknown,
-                layers=self._html_layers(painters, positioned),
+                layers=self._html_layers(painters, positioned, absolute),
                 code="css_unresolved",
             )
             soft = soft or near
@@ -817,7 +831,7 @@ class _Extractor(HTMLParser):
             # colours), but a layer of that colour behind it is not evaluated: warn (L-G10).
             black = (0, 0, 0, 1.0)
             near = self._near_background(black, bg, alpha)
-            for rgb in self._html_layers(painters, positioned):
+            for rgb in self._html_layers(painters, positioned, absolute):
                 if rgb is not None and self._near_background(black, rgb, alpha) != near:
                     unsure = ("css_unresolved", "another layer may be painted behind the text")
                     break
@@ -833,7 +847,7 @@ class _Extractor(HTMLParser):
         frame.lh_zero, frame.lh_clip, frame.fill, frame.stroke = lh_zero, lh_clip, fill, stroke
         frame.canvas, frame.unsure = canvas, unsure
         frame.bg_unknown, frame.positioned = bg_unknown, positioned
-        frame.cb, frame.painters, frame.xf = cb, painters, xf
+        frame.cb, frame.painters, frame.xf, frame.absolute = cb, painters, xf, absolute
 
     def _colour_test(
         self,
@@ -864,11 +878,30 @@ class _Extractor(HTMLParser):
     def _html_layers(
         painters: tuple[tuple[int, int, tuple[float, float, float] | None], ...],
         positioned: bool,
+        absolute: bool,
     ) -> list[tuple[float, float, float] | None]:
-        """Backgrounds of the positioned layers that may lie behind this element's text: a
-        negative `z-index` paints behind its stacking context's content; any other layer can
-        be behind only text that is itself positioned."""
-        return [rgb for _, z, rgb in painters if z < 0 or positioned]
+        """Backgrounds of the layers that may lie behind this element's text: a negative
+        `z-index` paints behind its stacking context's content; any other positioned layer can
+        be behind only text that is itself positioned; an image, video, canvas or frame
+        (colour unknown) only behind text taken out of the flow (absolute or fixed)."""
+        return [
+            rgb for _, z, rgb in painters if z < 0 or (absolute if z == _MEDIA_Z else positioned)
+        ]
+
+    def _record_media(self, tag: str, attr: dict[str, str]) -> None:
+        """An element whose pixels are unknown, as a layer of its containing block."""
+        parent = self.stack[-1]
+        if parent.hard or "hidden" in attr:
+            return
+        sizes = [cssx.number(attr[n].strip()) if n in attr else None for n in ("width", "height")]
+        if None not in sizes and min(sizes) < _MEDIA_MIN_PX:  # type: ignore[type-var]
+            return  # a tracking pixel or a rule: it covers no line of text
+        found = self.found.setdefault(parent.cb, [])
+        layer = (-2, _MEDIA_Z, None)
+        if len(found) >= _MAX_LAYERS:
+            found[-1] = (-1, -1, None)
+        elif layer not in found:
+            found.append(layer)
 
     def _svg_layers(
         self, tpos: tuple[float, float] | None, font_px: float
@@ -1325,6 +1358,8 @@ class _Extractor(HTMLParser):
             self.visible.append("\n")
         elif tag in _CELL:
             self.visible.append(" ")
+        if tag in _MEDIA and not foreign:
+            self._record_media(tag, attr)
         if tag in _VOID and not foreign:
             return
         frame = self._push(tag, attr)
@@ -1467,6 +1502,18 @@ class _Extractor(HTMLParser):
         return HtmlResult(text, self.hidden)
 
 
+def _needs_first_pass(lowered: str) -> bool:
+    """A prefilter only (never a decision): can the document hold a positioned layer, media
+    under positioned text, or SVG `defs` content that a `<use>` draws?"""
+    if "z-index" in lowered:
+        return True
+    if "<use" in lowered and ("<defs" in lowered or "<symbol" in lowered):
+        return True
+    if "absolute" in lowered or "fixed" in lowered:
+        return any("<" + tag in lowered for tag in _MEDIA)
+    return False
+
+
 def _no_warn(code: str, location: str, detail: str = "", **_kwargs: object) -> None:
     return None
 
@@ -1498,7 +1545,7 @@ def extract_html(
     # test below only decides whether that pass is needed at all.
     has_use = False
     painters: dict[int, tuple[tuple[int, int, tuple[float, float, float] | None], ...]] = {}
-    if not lowered or "<use" in lowered or "z-index" in lowered:
+    if not lowered or _needs_first_pass(lowered):
         first = _Extractor(limits, _no_warn, location, cssx.RuleIndex(rules), md_mode)
         try:
             first.feed(text)
