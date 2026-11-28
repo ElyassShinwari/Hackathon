@@ -17,6 +17,7 @@ from test_check import run_check
 from test_verify import Env, settings_for
 
 from sentinel.audit.check import Finding
+from sentinel.audit.replay import replay_trace
 from sentinel.domain.events import WriteStatus
 from sentinel.storage.layout import StorageLayout
 from sink_support import (
