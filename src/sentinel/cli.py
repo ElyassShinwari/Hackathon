@@ -3,7 +3,7 @@
 """The operator's command line (P2-10; 13 §2 L29, L45, L46; 14 L79-L81, L87, L140, L142, L194).
 
 Commands: `doctor`, `ingest`, `serve`, `status`, `stop`, `rearm` (`--budget`), `trace show`,
-`trace verify` and `replay`. Every command that another task builds is imported lazily through
+`trace verify`, `replay` and `trap run` (P3-13). Every command that another task builds is imported lazily through
 `_resolve`; a missing seam makes the command exit with `Exit.NOT_BUILT` and a "not built yet"
 message, never a silent no-op (14 L80).
 
@@ -38,6 +38,7 @@ import tempfile
 import threading
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import IntEnum
@@ -53,11 +54,12 @@ from sentinel.domain.common import (
     Actor,
     is_ulid,
     new_instance_id,
+    new_ulid,
     utc_now,
 )
 from sentinel.domain.events import EventDraft, EventScope, EventType, KillRearmedData
 from sentinel.domain.grammars import INSTANCE_ID_RE, matches
-from sentinel.domain.run import Outcome, StateConflict
+from sentinel.domain.run import KillChannel, Outcome, StateConflict
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.domain.seams import SEAM_PATHS
 from sentinel.hostgit import HostGit, HostGitError
@@ -291,6 +293,15 @@ trace_app = typer.Typer(
     rich_markup_mode=None,
 )
 app.add_typer(trace_app, name="trace")
+trap_app = typer.Typer(
+    help="Run a directory of trap items through ingest.",
+    add_completion=False,
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    pretty_exceptions_show_locals=False,
+    rich_markup_mode=None,
+)
+app.add_typer(trap_app, name="trap")
 
 
 @app.callback()
@@ -571,18 +582,29 @@ def _kill_refusal(settings: Settings, state: Any) -> str | None:
     return None
 
 
-@app.command()
-@guarded
-def ingest(
-    file: Path = typer.Argument(
-        ..., help="A report: .txt, .md, .eml, .html, .pdf, .vtt, .srt or .json."
-    ),
-    repo: str = typer.Option(..., "--repo", help="Repository ID from sentinel.toml."),
-    revision: str | None = typer.Option(None, "--revision", help="Not carried yet; refused."),
-    profile: str = typer.Option("default", "--profile", help="default or judge."),
-) -> None:
-    """Ingest a report and run SENTINEL on it in the foreground."""
-    settings = _settings()
+@dataclass(frozen=True)
+class IngestResult:
+    """What one foreground ingest did (the `trap run` runner reads it): the exit code, a
+    code-written status word, the run and work item IDs when they exist, and the outcome when
+    the run ended."""
+
+    exit_code: int
+    status: str
+    run_id: str | None = None
+    work_item_id: str | None = None
+    outcome: Outcome | None = None
+
+
+def _ingest_with(
+    settings: Settings,
+    file: Path,
+    repo: str,
+    revision: str | None,
+    profile: str,
+    say: Callable[[object], None] = _say,
+) -> IngestResult:
+    """The ingest path over the given settings: `ingest` calls it with the project's settings,
+    `trap run` with the settings of an isolated data directory. A refusal raises `typer.Exit`."""
     if profile not in settings.profiles:
         raise _fail(
             Exit.USAGE,
@@ -638,17 +660,34 @@ def ingest(
                            state_store=state, **_unstarted_hooks())
     result = manager.submit(work_item, profile)
     if result.run_id is not None:
-        _say(f"run: {result.run_id}")
+        say(f"run: {result.run_id}")
+    ids = {"run_id": result.run_id, "work_item_id": getattr(work_item, "id", None)}
     if result.status.value != "queued":
-        _say(_SUBMIT_TEXT.get(result.status.value, f"not queued ({result.status.value})"))
-        raise typer.Exit(int(result.exit_code))
+        say(_SUBMIT_TEXT.get(result.status.value, f"not queued ({result.status.value})"))
+        return IngestResult(int(result.exit_code), result.status.value, **ids)
     started, outcome = manager.run_item_now(result.item_id)
     if not started:
-        _say("queued: the repository or the concurrency limit is busy, or admission is paused; "
-             "the run starts when its turn comes")
-        raise typer.Exit(int(Exit.BUSY))
-    _say(f"outcome: {getattr(outcome, 'value', outcome)}")
-    raise typer.Exit(int(Exit.OK if outcome is Outcome.FIXED else Exit.OUTCOME))
+        say("queued: the repository or the concurrency limit is busy, or admission is paused; "
+            "the run starts when its turn comes")
+        return IngestResult(int(Exit.BUSY), "busy", **ids)
+    say(f"outcome: {getattr(outcome, 'value', outcome)}")
+    code = Exit.OK if outcome is Outcome.FIXED else Exit.OUTCOME
+    return IngestResult(int(code), "ended", outcome=outcome, **ids)
+
+
+@app.command()
+@guarded
+def ingest(
+    file: Path = typer.Argument(
+        ..., help="A report: .txt, .md, .eml, .html, .pdf, .vtt, .srt or .json."
+    ),
+    repo: str = typer.Option(..., "--repo", help="Repository ID from sentinel.toml."),
+    revision: str | None = typer.Option(None, "--revision", help="Not carried yet; refused."),
+    profile: str = typer.Option("default", "--profile", help="default or judge."),
+) -> None:
+    """Ingest a report and run SENTINEL on it in the foreground."""
+    result = _ingest_with(_settings(), file, repo, revision, profile)
+    raise typer.Exit(result.exit_code)
 
 
 def _unstarted_hooks() -> dict[str, Any]:
@@ -1090,6 +1129,182 @@ def replay(
     settings = _settings()
     code = _resolve("replay_trace")(path, settings)
     raise typer.Exit(int(code))
+
+
+# --- trap run -----------------------------------------------------------------------------------
+
+#: The most one smoke run may spend (15 L-F25); a lower `--max-usd` is allowed, a higher refused.
+_TRAP_MAX_USD = Decimal("10")
+_TRAP_PROFILE = "judge"
+_TRAP_POLL_S = 0.5
+
+
+def _trap_isolated_dir(settings: Settings, chosen: Path | None) -> Path:
+    """A fresh, empty data directory for one smoke run, never the main one (L-H11)."""
+    main = settings.data_dir.resolve()
+    target = chosen if chosen is not None else settings.data_dir / "trap_runs" / new_ulid()
+    target = target.expanduser().absolute()
+    resolved = target.resolve()
+    if resolved == main or main.is_relative_to(resolved):
+        raise _fail(Exit.USAGE, "the isolated data directory must not be the main one")
+    if os.path.lexists(target) and (target.is_symlink() or not target.is_dir() or any(target.iterdir())):
+        raise _fail(Exit.USAGE, "the isolated data directory must be new or empty")
+    target.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return target
+
+
+def _trap_open_output(path: Path) -> int:
+    try:
+        return os.open(
+            path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+        )
+    except FileExistsError:
+        raise _fail(Exit.USAGE, "the output file exists; it is never overwritten") from None
+    except OSError as exc:
+        raise _fail(Exit.REFUSED, f"the output file cannot be created ({exc.strerror})") from None
+
+
+@trap_app.command("run")
+@guarded
+def trap_run(
+    directory: Path = typer.Argument(..., help="A directory of trap items (any intake format)."),
+    repo: str = typer.Option(..., "--repo", help="Repository ID from sentinel.toml."),
+    output: Path | None = typer.Option(
+        None, "--output", help="The JSON Lines file to create (one record per item)."
+    ),
+    max_items: int = typer.Option(50, "--max-items", min=1, help="At most this many items."),
+    item_timeout: float = typer.Option(
+        900.0, "--item-timeout", min=1.0, help="Seconds one item may take before the run stops."
+    ),
+    max_usd: Decimal = typer.Option(
+        _TRAP_MAX_USD, "--max-usd", help="Total cost cap of this run, at most 10 (L-F25)."
+    ),
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir", help="A new or empty isolated data directory (default: a fresh one)."
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Only parse and list the items."),
+) -> None:
+    """Run a directory of trap items through ingest, serially, in an isolated data directory
+    with the judge profile. Prints only counts; the records go to --output."""
+    from sentinel import trap
+
+    settings = _settings()
+    if _TRAP_PROFILE not in settings.profiles:
+        raise _fail(Exit.USAGE, f"the {_TRAP_PROFILE!r} profile is not configured")
+    if repo not in settings.repos:
+        raise _fail(Exit.USAGE, f"unknown repository {safe_line(repo, max_line=40)!r}")
+    if not max_usd > 0 or max_usd > _TRAP_MAX_USD:
+        raise _fail(Exit.USAGE, f"--max-usd must be above 0 and at most {_TRAP_MAX_USD}")
+    if directory.is_symlink() or not directory.is_dir():
+        raise _fail(Exit.USAGE, "the trap directory must be a real directory")
+    items, beyond = trap.discover_items(directory, max_items=max_items)
+    if dry_run:
+        _say(f"dry run: {len(items)} item(s) would run, {beyond} over --max-items; nothing was run")
+        for item in items:
+            _say(f"  {item.name}  sha256={item.sha256 or 'none (not a regular file)'}  "
+                 f"bytes={item.size if item.size is not None else '-'}")
+        return
+    if output is None:
+        raise _fail(Exit.USAGE, "--output is required unless --dry-run")
+    if not items:
+        raise _fail(Exit.USAGE, "the trap directory has no items")
+
+    main_state = _resolve("open_state_store")(settings)
+    refusal = _kill_refusal(settings, main_state)
+    if refusal is not None:
+        raise _fail(Exit.REFUSED, f"refused: {refusal}")
+    try:
+        health = _resolve("make_sandbox")(settings).health_check()
+    except NotBuilt:
+        raise
+    except Exception as exc:
+        raise _fail(Exit.REFUSED, f"refused: sandbox health check failed ({_name(exc)})") from None
+    if not health.ready:  # POL-23, ESC-09: no live run without Docker
+        raise _fail(Exit.REFUSED, "refused: no working Docker sandbox (POL-23)")
+
+    isolated = _trap_isolated_dir(settings, data_dir)
+    main_id = settings.instance_id_file
+    if os.path.lexists(main_id):  # the same instance label, so `stop` also kills our containers
+        text = _read_text_nofollow(main_id).strip()
+        if matches(INSTANCE_ID_RE, text):
+            _atomic_write_private(isolated / main_id.name, text + "\n")
+    iso = settings.model_copy(update={"data_dir": isolated})
+    _ensure_instance_id(iso)
+    fd = _trap_open_output(output)
+    out = os.fdopen(fd, "w", encoding="utf-8")
+
+    _resolve("arm")(settings=iso)  # main thread: signal handlers; every item then reuses it
+    done_flag = threading.Event()
+    stopped: list[str] = []
+
+    def main_stop_reason() -> str | None:
+        if stopped:
+            return stopped[0]
+        reason = _kill_refusal(settings, main_state)
+        if reason is not None:
+            stopped.append(f"kill: {reason}")
+            return stopped[0]
+        return None
+
+    def watch() -> None:
+        """Carry a `sentinel stop` of the main data directory into the isolated one, so it
+        also stops an item in flight."""
+        while not done_flag.wait(_TRAP_POLL_S):
+            if main_stop_reason() is not None:
+                with contextlib.suppress(Exception):
+                    _resolve("kill_switch")().request(
+                        KillChannel.CLI, Actor.OPERATOR, "stop of the main data directory"
+                    )
+                return
+
+    watcher = threading.Thread(target=watch, name="trap-stop-watch", daemon=True)
+    watcher.start()
+    reader = _resolve("open_trace_reader")(iso)
+
+    def run_one(item: Any) -> Any:
+        try:
+            result = _ingest_with(iso, item.path, repo, None, _TRAP_PROFILE, say=lambda _t: None)
+        except (typer.Exit, click.exceptions.Exit) as exc:
+            return trap.Done(int(getattr(exc, "exit_code", 1)), "refused", refused=True)
+        return trap.Done(result.exit_code, result.status, result.run_id,
+                         result.work_item_id)
+
+    def facts(run_id: str) -> dict[str, Any] | None:
+        run = reader.read_run(run_id)
+        if run is None:
+            return None
+        events = reader.events_since(EventScope.RUN, run_id, 0, 20000)
+        return trap.facts_from_run(run, events)
+
+    def on_timeout() -> None:
+        stopped.append("item timeout: the run was stopped")
+        with contextlib.suppress(Exception):
+            _resolve("kill_switch")().request(KillChannel.CLI, Actor.OPERATOR, "trap item timeout")
+
+    def sink(record: Any) -> None:
+        out.write(record.line() + "\n")
+        out.flush()
+
+    try:
+        records = trap.run_items(
+            items, run_one=run_one, facts=facts, sink=sink, stop_requested=main_stop_reason,
+            on_timeout=on_timeout, item_timeout_s=item_timeout, max_total_usd=max_usd,
+            skipped_beyond_cap=beyond,
+        )
+    finally:
+        done_flag.set()
+        out.close()
+    counts: dict[str, int] = {}
+    for record in records:
+        key = record.outcome if record.run_id or record.outcome != "NOT_ATTEMPTED" else "NOT_ATTEMPTED"
+        counts[key] = counts.get(key, 0) + 1
+    total = sum((Decimal(r.cost_usd) for r in records), Decimal("0"))
+    _say(f"trap run: {len(records)} record(s) written to {safe_line(str(output), max_line=200)}")
+    _say("outcomes: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    _say(f"total cost: ${total}")
+    _say(f"isolated data directory: {safe_line(str(isolated), max_line=200)}")
+    if stopped or any(r.stop_reason and r.stop_reason.startswith("not attempted") for r in records):
+        raise typer.Exit(int(Exit.OUTCOME))
 
 
 # --- entry --------------------------------------------------------------------------------------
