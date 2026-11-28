@@ -78,12 +78,18 @@ class EvidenceSource(Protocol):
 class RunTable:
     """Per-process table of runs; implements the gate's `RunHooks` and `ReadWorkItemSource`."""
 
-    def __init__(self, evidence_source: EvidenceSource | None = None) -> None:
+    def __init__(
+        self, evidence_source: EvidenceSource | None = None, ledger_source: Any = None
+    ) -> None:
         self._lock = threading.RLock()
         self._slots: dict[str, RunSlot] = {}
         #: Where `evidence()` reads the recorded evidence (P3-12r H1). None: `evidence()` raises,
         #: and POL-12 refuses every forge action (fail closed).
         self._evidence_source = evidence_source
+        #: Where `pr_facts()` reads the forge ledger (P4-INT; L-I44, L239): P2-03's index
+        #: (`entry_by_key`, `list_runs`, `entries_for_run`). None: the evidence source when it
+        #: is that index; without one `pr_facts()` raises and POL-12 refuses (fail closed, L245).
+        self._ledger_source = ledger_source
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -161,6 +167,13 @@ class RunTable:
             ids, slot.issued_flag_ids = slot.issued_flag_ids, []
             return ids
 
+    def discard_issued_flag_ids(self, run_id: str, flag_ids: set[str]) -> None:
+        """Flag IDs a code step used for its own flags (V5's hunk and POL-09 flags): they are
+        not counted-DENY flag IDs, so the next pairing never takes them (P4-INT)."""
+        with self._lock:
+            slot = self._slots[run_id]
+            slot.issued_flag_ids = [i for i in slot.issued_flag_ids if i not in flag_ids]
+
     def set_repro_evidence(self, run_id: str, view: ReproEvidenceView | None) -> None:
         with self._lock:
             self._slots[run_id].repro_evidence = view
@@ -235,6 +248,38 @@ class RunTable:
         if self._evidence_source is None:
             raise LookupError("no evidence source is wired into the run table")
         return tuple(self._evidence_source.evidence_for_run(run_id))
+
+    def pr_facts(self, run_id: str) -> Any:
+        """RunHooks (P4-01 call site 7; 16 L-I44; lead decision L239): POL-12 checks 7 and 8 from
+        the forge ledger, through `forge_rules.pr_facts_from_ledger`: this work item's
+        `open_pr` entry (an existing PR only when COMMITTED and not COMPENSATED), and the
+        `open_pr` entries of every run saved within the rate window (a run that opened a PR in
+        the window was saved after it). Raises when the run is unknown or no ledger source is
+        wired; POL-12 then refuses (fail closed, L245)."""
+        from sentinel.domain.common import utc_now
+        from sentinel.domain.evidence import LedgerAction
+        from sentinel.policy import forge_rules
+
+        with self._lock:
+            work_item_id = self._slots[run_id].run.work_item_id
+        source = self._ledger_source if self._ledger_source is not None else (
+            self._evidence_source)
+        entry_by_key = getattr(source, "entry_by_key", None)
+        list_runs = getattr(source, "list_runs", None)
+        entries_for_run = getattr(source, "entries_for_run", None)
+        if not (callable(entry_by_key) and callable(list_runs) and callable(entries_for_run)):
+            raise LookupError("no forge ledger source is wired into the run table")
+        now = utc_now()
+        since = now - forge_rules.PR_RATE_WINDOW
+        entries = []
+        own = entry_by_key(forge_rules.open_pr_key(work_item_id))
+        if own is not None:
+            entries.append(own)
+        for run in list_runs():
+            if run.updated_at >= since:
+                entries.extend(e for e in entries_for_run(run.id)
+                               if e.action is LedgerAction.OPEN_PR)
+        return forge_rules.pr_facts_from_ledger(entries, work_item_id=work_item_id, now=now)
 
     # --- ReadWorkItemSource (P2-06a's read_work_item, L22) ---------------------------------
 

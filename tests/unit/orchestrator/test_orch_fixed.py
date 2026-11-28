@@ -50,7 +50,9 @@ def test_scripted_run_ends_fixed_with_v1_to_v5_evidence_and_v6_not_built(tmp_pat
     # V5 lists every rule it checked (L57), and only those (review R1-03): the rule IDs of
     # the outcomes it recorded in its detail blob.
     v5 = by_check["policy_passed"]
-    assert v5["rules_checked"] == ["POL-06", "POL-07", "POL-08", "POL-09", "POL-10", "POL-21"]
+    # P4-INT (P4-01 call site 5): V5 is `final_diff.check_final_diff`, POL-05 at diff level first.
+    assert v5["rules_checked"] == ["POL-05", "POL-06", "POL-07", "POL-08", "POL-09", "POL-10",
+                                   "POL-21"]
     detail = h.writer.layout.blob_path(v5["output_ref"]).read_text()
     assert [line.split(" ", 1)[0] for line in detail.splitlines()] == v5["rules_checked"]
     # The committed tree is the verified tree (L66): the evidence paths are the test + the fix.

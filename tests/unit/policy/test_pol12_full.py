@@ -231,9 +231,8 @@ def test_third_counted_deny_being_pol12_is_pol24_escalate_with_both_rules_logged
     assert hooks.deny_count == 3
 
 
-@pytest.mark.xfail(strict=True, reason="L-I44: the lead adds RunTable.pr_facts at merge (call "
-                   "site of P4-01's report); remove this marker then")  # fmt: skip
 def test_production_run_table_provides_pr_facts():
+    """Call site 7, applied at P4-INT (L-I44, L239)."""
     from sentinel.orchestrator.table import RunTable
 
     assert callable(getattr(RunTable, "pr_facts", None))

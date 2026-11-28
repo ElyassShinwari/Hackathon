@@ -88,8 +88,11 @@ def _process() -> _Process:
 
 
 def config_from_settings(settings: Any) -> OrchestratorConfig:
+    from sentinel.killswitch.stop_request import host_stop_file
+    from sentinel.orchestrator.retry import ForgeRetryPolicy
     from sentinel.policy.write_rules import DiffLimits
 
+    forge = settings.forge
     return OrchestratorConfig(
         repos=settings.repos,
         profiles=settings.profiles,
@@ -97,8 +100,19 @@ def config_from_settings(settings: Any) -> OrchestratorConfig:
         diff_limits=DiffLimits.from_settings(settings),
         stop_file=settings.stop_file,
         report_dir=settings.data_dir / "reports",
-        forge_is_local=settings.forge.kind == "local",
+        forge_is_local=forge.kind == "local",
         triage_user_turn_max_chars=settings.triage.user_turn_max_chars,
+        # P4-05's retry values, planning defaults from `[forge]` (L-I22; P4-INT F).
+        forge_retry=ForgeRetryPolicy(
+            max_retries=forge.retry_max_retries,
+            backoff_initial_s=forge.retry_backoff_initial_s,
+            backoff_max_s=forge.retry_backoff_max_s,
+        ),
+        # P4-02 call site 3 (L-I28): `start_run` also refuses under the host-level STOP file.
+        host_stop_file=host_stop_file(settings.host_cache_dir),
+        # P4-01 call site 5 and 6: V5 and POL-21 full read the configured add-only extras.
+        protected_paths_extra=tuple(settings.policy.protected_paths_extra),
+        sensitive_globs_extra=tuple(settings.policy.sensitive_globs_extra),
     )
 
 
@@ -333,7 +347,9 @@ def build_orchestrator(
     tools (L120). The write policy is shared by the gate's engine and V5 (P2-06c). The ledger
     is the one the gate's budget step reserves on (P2-04 note)."""
     from sentinel.hostgit import HostGit
+    from sentinel.killswitch.stop_request import host_stop_file
     from sentinel.llm import build_model_client
+    from sentinel.policy.approval import ApprovalConfig
     from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
     from sentinel.policy.redactor import Redactor
     from sentinel.sandbox.docker_sandbox import DockerSandbox
@@ -342,13 +358,36 @@ def build_orchestrator(
     from sentinel.tools.read_work_item import ReadWorkItemTool
 
     issuer = PermitIssuer()
+    # P4-01 call site 8: POL-06 and POL-07 add the configured extras (add-only, L24).
     write_policy = ChangeSetWritePolicy.from_settings(settings)
     from sentinel.domain.forge import ForgeKind
 
     # P3-12r M2: the configured forge, required; POL-12 refuses a not_built V6 on GitHub.
+    # P4-01 call site 8: POL-12 checks 8 and 9 and POL-20 from the configuration (add-only or
+    # lower-only, L24; POL-20 off unless `policy.approval_kinds` names a kind, L-I8).
+    kinds = frozenset(settings.policy.approval_kinds)
     engine = PolicyEngine(repos=settings.repos, write_policy=write_policy,
-                          forge_kind=ForgeKind(settings.forge.kind))
+                          forge_kind=ForgeKind(settings.forge.kind),
+                          protected_branches=tuple(settings.forge.protected_branches),
+                          pr_rate_limit=settings.forge.pr_rate_limit_per_hour,
+                          approval=ApprovalConfig(kinds) if kinds else None)
+    # The orchestrator's own redactor (V5's POL-10 scan, the stop documents) keeps exact values
+    # and provider patterns; the gate's redactor of untrusted tool results also runs the entropy
+    # detector (P4-01 call site 4; 04 §6; L-I48: the EventSink keeps its own default).
     redactor = Redactor.from_settings(settings)
+    gate_redactor = Redactor.from_settings(settings, entropy=True)
+    # P4-02 call sites 1 and 7 (L-I14, L-I28, L-I35): the gate reads the host-level STOP file,
+    # denies everything while the kill thread is not alive, and registers each execution with
+    # the kill switch's in-flight registry, so a kill report gives every pending call a fate.
+    kill_thread_alive = None
+    inflight = None
+    if kill_switch is not None:
+        kill_thread_alive = getattr(kill_switch, "is_alive", None)
+        inflight = getattr(kill_switch, "inflight", None)
+        if not callable(kill_thread_alive):
+            from sentinel.wiring import NotBuiltError
+
+            raise NotBuiltError("the kill switch has no liveness check (L-I14): not wired")
     if ledger is None:
         ledger = process_ledger(settings, state_store=state_store, events=events)
     sandbox = DockerSandbox(settings, permits=issuer.registry, kill_flag=kill_flag)
@@ -377,8 +416,11 @@ def build_orchestrator(
         sandbox=sandbox,
         tools=tools,
         engine=engine,
-        redactor=redactor,
+        redactor=gate_redactor,
         result_max_chars=result_max_chars,
+        host_stop_file=host_stop_file(settings.host_cache_dir),
+        kill_thread_alive=kill_thread_alive,
+        inflight=inflight,
     )
 
     def llm_factory(profile: str, adapter: ModelAdapter | None) -> Any:

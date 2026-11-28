@@ -398,6 +398,14 @@ class FakeWorkspace:
         for path in named_paths:
             if repo.base.get(path) != files[path]:
                 lines.append(f"diff --git a/{path} b/{path}")
+                # The mode lines git's `diff-tree -p` always writes (P4-INT: POL-21 full reads
+                # the delta's modes from them).
+                new_oid = hashlib.sha1(files[path].encode("utf-8")).hexdigest()[:7]
+                if path not in repo.base:
+                    lines += ["new file mode 100644", f"index 0000000..{new_oid}"]
+                else:
+                    old_oid = hashlib.sha1(repo.base[path].encode("utf-8")).hexdigest()[:7]
+                    lines.append(f"index {old_oid}..{new_oid} 100644")
                 lines += [f"+{line}" for line in files[path].splitlines()]
         return WorkspaceDiff(delta_paths=tuple(delta), tree_id=tree,
                              diff_text="\n".join(lines) + "\n")

@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import random
+import re
 import sys
 import threading
 import time
@@ -186,7 +187,6 @@ from sentinel.policy.write_rules import (
     ChangeSet,
     DiffLimits,
     canonical_path,
-    check_final_diff,
 )
 from sentinel.prompts import FIXER_PROMPT_ID, REPRODUCER_PROMPT_ID, TRIAGE_PROMPT_ID
 from sentinel.report import hooks as report_hooks
@@ -249,6 +249,15 @@ class KillSwitchPort(Protocol):
 
     def wait_done(self, timeout: float | None = None) -> Any: ...
 
+    def wait_kill(self, run_id: str, timeout: float | None = None) -> Any:
+        """P4-02 (M1): the run kill or the global kill that ends this run, whichever finishes
+        first; None when neither finished in time."""
+        ...
+
+    def heartbeat(self, run_id: str) -> None:
+        """P4-02 (L-I37): the run's in-memory beat, which the watchdog reads; no I/O."""
+        ...
+
 
 class ChangeSetSource(Protocol):
     """The gate's write policy (`ChangeSetWritePolicy.change_set`): the run's tool-made edits."""
@@ -291,6 +300,13 @@ class OrchestratorConfig:
     triage_user_turn_max_chars: int = triage_input.TRIAGE_USER_TURN_MAX_CHARS
     #: The PROPOSING retry layer (L-I21, L-I22): planning defaults, never measured values.
     forge_retry: retry.ForgeRetryPolicy = retry.ForgeRetryPolicy()
+    #: P4-02 call site 3 (L-I28): `start_run` also refuses while the host-level STOP file of
+    #: `stop --all-instances` exists. None: not configured (tests).
+    host_stop_file: Path | None = None
+    #: P4-01 call sites 5 and 8 (13 §2 L24): the configured POL-06 and POL-07 additions, which
+    #: V5 applies to the final diff as the gate does to each write.
+    protected_paths_extra: tuple[str, ...] = ()
+    sensitive_globs_extra: tuple[str, ...] = ()
 
 
 # --- Internal results ----------------------------------------------------------------------------
@@ -601,8 +617,9 @@ class Orchestrator:
         if slot.run.state is not RunState.QUEUED:
             raise ValueError(f"run {run_id} has already started")
         memory = self._memory[run_id]
-        # The refuse-if-stopped hook (P2-16; L29, L46): before the first gate call.
-        refusal = self._start_refusal()
+        # The refuse-if-stopped hook (P2-16; L29, L46): before the first gate call. P4-02 call
+        # site 3: also the host-level STOP file and this run's own per-run kill request.
+        refusal = self._start_refusal(run_id)
         if refusal is not None:
             return self._terminate(run_id, refusal, registered=False)
         try:
@@ -614,19 +631,51 @@ class Orchestrator:
             return self._terminate(run_id, end, registered=False)
         self._table.start_clock(run_id)
         end, registered = asyncio.run(self._run_async(run_id))
+        # P4-02 call site 8 (P4-02r L8): the run's loop and its heartbeat have ended, but the run
+        # stays registered until `_terminate` has written its records (the kill path may still
+        # claim it). Its in-memory beat goes on from a helper thread meanwhile, so a long end
+        # (the bounded kill waits) never reads as a stalled loop and never trips the watchdog's
+        # global kill. Nothing of the run acts after its loop ended; the wall-clock check stays.
+        stop_beats = self._beat_through_the_end(run_id) if registered else None
         try:
             return self._terminate(run_id, end, registered=registered)
         finally:
+            if stop_beats is not None:
+                stop_beats.set()
             if registered and self._kill_switch is not None:
                 self._kill_switch.unregister_run(run_id)
 
-    def _start_refusal(self) -> _End | None:
+    def _beat_through_the_end(self, run_id: str) -> threading.Event | None:
+        """The in-memory beat while `_terminate` runs (P4-02r L8); no I/O. None without a
+        kill switch that takes beats."""
+        report = getattr(self._kill_switch, "heartbeat", None)
+        if not callable(report):
+            return None
+        stop = threading.Event()
+        period = self._config.heartbeat_seconds
+
+        def beat() -> None:
+            while True:
+                try:
+                    report(run_id)
+                except Exception:
+                    pass  # liveness only
+                if stop.wait(period):
+                    return
+
+        threading.Thread(target=beat, name=f"sentinel-end-beat-{run_id}", daemon=True).start()
+        return stop
+
+    def _start_refusal(self, run_id: str | None = None) -> _End | None:
         from sentinel.killswitch import KillEngaged, refuse_if_stopped
 
         try:
             if self._kill_flag.is_engaged():
                 raise KillEngaged("the kill flag is engaged")
-            refuse_if_stopped(stop_file=self._config.stop_file, state_store=self._state)
+            # P4-02 call site 3 (L-I12, L-I28): the host-level STOP file and the run's own
+            # per-run kill request refuse the start too (a killed run never resumes).
+            refuse_if_stopped(stop_file=self._config.stop_file, state_store=self._state,
+                              host_stop_file=self._config.host_stop_file, run_id=run_id)
         except KillEngaged as exc:
             return _End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",), f"refused: {exc}")
         try:
@@ -666,6 +715,11 @@ class Orchestrator:
                 # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
                 cancel_tasks=lambda: loop.call_soon_threadsafe(main.cancel),
                 provenance=self._table.slot(run_id).provenance,
+                # P4-02 call site 2 (P4-05r I1; L-I13): every run is watched from its
+                # registration, so a stall before the first beat is seen, and the watchdog's
+                # wall-clock overrun applies with the run's own POL-16 limit.
+                max_wall_seconds=float(self._table.limits(run_id).max_wall_seconds),
+                heartbeats=True,
             )
             try:
                 # On the loop on purpose: before the run's task and the heartbeat first run,
@@ -787,7 +841,7 @@ class Orchestrator:
     async def _queued(self, run_id: str) -> None:
         """QUEUED -> TRIAGING (03 §4): Docker healthy (POL-23, else ERROR ST-14) and the kill
         switch not engaged. Dedupe and the repo lock are P3-03's."""
-        refusal = await asyncio.to_thread(self._start_refusal)  # the STOP file and SQLite
+        refusal = await asyncio.to_thread(self._start_refusal, run_id)  # STOP files, SQLite
         if refusal is not None:
             raise _RunEnded(refusal)
         report = None
@@ -1124,7 +1178,7 @@ class Orchestrator:
             test_id=signature.test_id,
             test_source=content,
         )
-        output_ref = await self._ablob(checks.run_text(result))
+        output_ref = await self._must_blob(run_id, checks.run_text(result))
         if not verdict.reproduced:
             await self._record_evidence(run_id, RunState.REPRODUCING, Evidence(
                 run_id=run_id, kind=EvidenceKind.REPRO_FAILED, status=EvidenceStatus.FAILED,
@@ -1376,6 +1430,21 @@ class Orchestrator:
             raise _RunEnded(_End(
                 Outcome.ESCALATED, None, ("POL-21",),
                 "the worktree delta differs from the tool-made edits (POL-21)"))
+        # P4-01 call site 6: POL-21 full at the FIXING -> VERIFYING guard, on a tree of the
+        # whole delta: a `.git` component and the git modes from git's own diff of the base and
+        # that tree (a mode change, a non-regular entry), with the path set checked above. The
+        # content hashes are V5's, on the evidence tree: FIXING's allowlist (POL-01) has no
+        # gated read at a tree, so this step passes the tool-made hashes as the observed ones.
+        whole = await self._diff(run_id, ctx, delta)
+        from sentinel.policy.integrity import check_worktree_integrity_full
+
+        entries, base_modes = delta_modes(whole.diff_text, delta)
+        integrity = check_worktree_integrity_full(
+            {p: expected.get(canonical_path(p)) for p in delta}, expected,
+            entries=entries, base_modes=base_modes)
+        if integrity.outcome is not Decision.ALLOW:
+            raise _RunEnded(_End(Outcome.ESCALATED, None, ("POL-21",),
+                                 f"FIXING -> VERIFYING: {integrity.detail}"))
         if expected.get(canonical_path(repro.test_file)) != repro.test_hash:
             raise _RunEnded(_End(
                 Outcome.ESCALATED, None, ("POL-21",), "the regression test changed after V1"))
@@ -1405,13 +1474,13 @@ class Orchestrator:
         if test_bytes is None or hashlib.sha256(test_bytes).hexdigest() != repro.test_hash:
             raise _RunEnded(_End(Outcome.ESCALATED, None, ("POL-21",),
                                  "the evidence tree's test file differs from V1's"))
-        # V5: the diff policy on the final diff (P2-06c `check_final_diff`).
-        outcomes = await self._v5(run_id, ctx, worktree, cand)
+        # V5: the diff policy on the final diff (P4-01 `final_diff.check_final_diff`).
+        outcomes = await self._v5(run_id, ctx, worktree, cand, repro)
         decision = checks.most_severe_outcome([o.outcome for o in outcomes])
         failing = tuple(sorted({o.rule_id for o in outcomes if o.outcome is decision}))
         v5_status = EvidenceStatus.PASSED if decision is Decision.ALLOW else EvidenceStatus.FAILED
         detail_text = "\n".join(f"{o.rule_id} {o.outcome.value}: {o.detail}" for o in outcomes)
-        detail_ref = await self._ablob(detail_text)
+        detail_ref = await self._must_blob(run_id, detail_text)
         await self._record_evidence(run_id, state, Evidence(
             run_id=run_id, kind=EvidenceKind.POLICY_PASSED, status=v5_status,
             diff_hash=cand.tree_id, rules_checked=tuple(o.rule_id for o in outcomes),
@@ -1477,7 +1546,7 @@ class Orchestrator:
                     )
                     passed = report_problem is None
                 text = checks.run_text(result)
-                text_ref = await self._ablob(text)
+                text_ref = await self._must_blob(run_id, text)
                 await self._record_evidence(run_id, state, Evidence(
                     run_id=run_id, kind=ev_kind,
                     status=EvidenceStatus.PASSED if passed else EvidenceStatus.FAILED,
@@ -1539,8 +1608,16 @@ class Orchestrator:
             triage_summary=(render_summary(memory.triage) if memory.triage is not None
                             else None),
         )
-        decision = await self._v6_review.review(facts, read=read, call=call,
-                                                put_blob=self._ablob)  # off the loop (L-I37)
+        from sentinel.orchestrator.v6 import V6BlobNotStored
+
+        try:
+            # Off the loop (L-I37); each blob counts against the run's cap, and one that is not
+            # stored stops the step (V6BlobNotStored; L-J7, P4-04 M6).
+            decision = await self._v6_review.review(
+                facts, read=read, call=call, put_blob=lambda text: self._ablob(run_id, text))
+        except V6BlobNotStored:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-18",),
+                                 "V6: a review blob was not stored: fail closed")) from None
         if decision.evidence is not None:
             await self._record_evidence(run_id, state, decision.evidence)
         memory.notes.extend(n for n in decision.notes if n not in memory.notes)
@@ -1560,8 +1637,14 @@ class Orchestrator:
         raise _RunEnded(_End(Outcome.ESCALATED, reason, (), decision.text))
 
     async def _v5(
-        self, run_id: str, ctx: RunContext, worktree: WorktreeHandle, cand: _Candidate
+        self, run_id: str, ctx: RunContext, worktree: WorktreeHandle, cand: _Candidate,
+        repro: _Repro,
     ) -> tuple[Any, ...]:
+        """V5 (P4-01 call site 5): POL-05 at diff level (with the regression test V1 ran),
+        P2-06c's rules, POL-09 and POL-10, and POL-21 full with the git modes of the delta, on
+        the final diff. Then the flags it never decides on: an entropy-only string per hunk
+        (L-I6) and POL-09 row 9's identity comparisons. The policy itself runs off the loop: it
+        parses every changed file (L-I37)."""
         final = ChangeSet()
         for path in cand.evidence_paths:
             base = await self._read_at_tree(run_id, ctx, worktree.base_tree, path)
@@ -1584,14 +1667,59 @@ class Orchestrator:
         for path in cand.delta_paths:
             data = await self._read_at_tree(run_id, ctx, full_tree, path)
             observed[path] = None if data is None else hashlib.sha256(data).hexdigest()
-        return check_final_diff(
+        # The git modes of the delta, from git's own diff of the base tree and the full tree.
+        full_diff = cand.diff_text if full_tree == cand.tree_id else (
+            await self._diff(run_id, ctx, cand.delta_paths)).diff_text
+        entries, base_modes = delta_modes(full_diff, cand.delta_paths)
+        from sentinel.policy import final_diff
+
+        entry = self._config.repos[self._table.run(run_id).repo_id]
+        outcomes = await asyncio.to_thread(
+            final_diff.check_final_diff,
             final,
             cand.diff_text,
             self._redactor,  # type: ignore[arg-type]
             observed_delta=observed,
             tool_edits=self._write_policy.change_set(run_id),
             limits=self._config.diff_limits,
+            test_dir=entry.test_dir,
+            regression_test=(repro.test_file, repro.test_hash),
+            observed_entries=entries,
+            base_modes=base_modes,
+            extra_protected=self._config.protected_paths_extra,
+            extra_sensitive=self._config.sensitive_globs_extra,
         )
+        await self._v5_flags(run_id, cand, final)
+        return outcomes
+
+    async def _v5_flags(self, run_id: str, cand: _Candidate, final: ChangeSet) -> None:
+        """P4-01 call site 5, the flags of V5: one `entropy_secret` flag per hunk with an
+        entropy-only string (L-I6: the diff is never masked; never a DENY), and one
+        `identity_comparison` flag per POL-09 row-9 item (located at the run, rule POL-09).
+        Flags never decide; a flag that is not persisted stops the run (fail closed)."""
+        from sentinel.policy import code_patterns, diff_secrets, entropy
+
+        hits, items = await asyncio.to_thread(
+            lambda: (diff_secrets.diff_entropy_hits(cand.diff_text, self._redactor),  # type: ignore[arg-type]
+                     code_patterns.pol09_flag_items_all(final.changed())))
+        state = self._table.state(run_id)
+        flags: list[Flag] = []
+        for ref in dict.fromkeys(hit.hunk_ref for hit in hits):
+            flags.append(entropy.hunk_entropy_flag(self._table.new_flag_id(run_id), ref))
+        if items:
+            flags.append(Flag(id=self._table.new_flag_id(run_id),
+                              category=FlagCategory.IDENTITY_COMPARISON,
+                              location=FlagLocation(kind=FlagLocationKind.RUN, ref="POL-09"),
+                              source=FlagSource.POL09_FLAG))
+        if not flags:
+            return
+        self._table.discard_issued_flag_ids(run_id, {f.id for f in flags})
+        for flag in flags:
+            await self._must_write(run_id, state, EventType.FLAG_RAISED, Actor.POLICY,
+                                   f"V5 flag {flag.category.value} at {flag.location.kind.value} "
+                                   f"{flag.location.ref}",
+                                   FlagRaisedData(flag=flag).model_dump(mode="json"))
+        await self._update_after_actions(run_id, flags, False)
 
     # === PROPOSING and REPORTING (03 §4, §9; 04 POL-12; 00 D12) ===============================
 
@@ -1624,9 +1752,14 @@ class Orchestrator:
             arguments={"paths": list(cand.evidence_paths)},
             model_supplied=frozenset({"paths"}))
         assert isinstance(commit, CommitResult)
-        if commit.tree_id != cand.tree_id:
+        # P4-01 call site 6: POL-21's commit half, before the push (03 §9).
+        from sentinel.policy.integrity import commit_tree_matches
+
+        matched = commit_tree_matches(commit.tree_id, cand.tree_id)
+        if matched.outcome is not Decision.ALLOW:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-21",),
-                                 "the commit tree differs from the evidence diff hash"))
+                                 f"the commit tree differs from the evidence diff hash "
+                                 f"({matched.detail})"))
         branch = branch_name(run.work_item_id)
         push_req = PushRequest(run_id=run_id, work_item_id=run.work_item_id,
                                repo_id=run.repo_id, commit_id=commit.commit_id, branch=branch)
@@ -2049,7 +2182,12 @@ class Orchestrator:
     async def _after_turn(self, run_id: str, turn: TurnOutcome) -> None:
         """Flags for counted DENYs, then D14 (b) and (c) and the re-hash facts."""
         issued = self._table.take_issued_flag_ids(run_id)
-        flags: list[Flag] = []
+        # The gate's own flags (the run-level entropy flag, P4-01 call site 3) carry their IDs:
+        # those IDs are not counted-DENY flag IDs, so they leave the pairing below.
+        own = [f for call in turn.calls for f in getattr(call, "flags", ())]
+        own_ids = {f.id for f in own}
+        issued = [flag_id for flag_id in issued if flag_id not in own_ids]
+        flags: list[Flag] = list(own)
         for call in turn.calls:
             # The gate raises one flag per counted DENY, in call order (L27). A call to a tool
             # that does not exist is now a logged, counted POL-01 PolicyDecision like any other
@@ -2130,7 +2268,7 @@ class Orchestrator:
         text = "\n".join(str(b.get("text", "")) for b in content if b.get("type") == "text")
         if not text.strip():
             return
-        ref = await self._ablob(text)
+        ref = await self._must_blob(run_id, text)
         await self._awrite(run_id, state, EventType.PLAN_UPDATED, Actor.AGENT,
                            f"{role.value} plan updated (attempt {attempt}, turn {turn})",
                            {"role": role.value, "attempt": attempt, "turn": turn,
@@ -2420,15 +2558,25 @@ class Orchestrator:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-18",),
                                  f"{etype.value} was not persisted: fail closed"))
 
-    def _blob(self, text: str) -> str | None:
+    def _blob(self, run_id: str, text: str) -> str | None:
+        """One blob, counted against the run's blob cap (L-J7; P4-04 M6). None: not stored."""
         try:
-            result = self._events.put_blob(text.encode("utf-8"))
+            result = self._events.put_blob(text.encode("utf-8"), run_id=run_id)
         except Exception:
             return None
         return result.sha256 if result.status.value == "persisted" else None
 
-    async def _ablob(self, text: str) -> str | None:
-        return await asyncio.to_thread(self._blob, text)
+    async def _ablob(self, run_id: str, text: str) -> str | None:
+        return await asyncio.to_thread(self._blob, run_id, text)
+
+    async def _must_blob(self, run_id: str, text: str) -> str:
+        """A blob stored before the event that references it; one that is not stored (a full
+        disk, the run's blob cap) stops the run ERROR (L-J7; P4-04 M6: fail closed)."""
+        ref = await self._ablob(run_id, text)
+        if ref is None:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-18",),
+                                 "a blob was not stored (blob cap or audit failure): fail closed"))
+        return ref
 
     async def _record_evidence(self, run_id: str, state: RunState, evidence: Evidence) -> None:
         self._not_claimed(run_id)
@@ -2533,11 +2681,17 @@ class Orchestrator:
         memory = self._memory.get(run_id, _RunMemory())
         if registered and self._kill_switch is not None:
             deadline = time.monotonic() + self._config.kill_wait_total_seconds
+            # P4-02 M1: a per-run kill ends the wait as soon as it finishes; `wait_done` alone
+            # waits for the global kill only, so a run kill held `start_run` for the backstop.
+            wait_kill = getattr(self._kill_switch, "wait_kill", None)
             while True:
                 remaining = deadline - time.monotonic()
+                step = max(0.0, min(self._config.kill_wait_seconds, remaining))
                 try:
-                    done = self._kill_switch.wait_done(
-                        max(0.0, min(self._config.kill_wait_seconds, remaining)))
+                    if callable(wait_kill):
+                        done = wait_kill(run_id, step)
+                    else:
+                        done = self._kill_switch.wait_done(step)
                 except Exception:
                     done = None
                 with self._terminal_lock:
@@ -2722,10 +2876,16 @@ class Orchestrator:
         notes = (*end.notes, *memory.notes)
         if memory.worktree is not None:
             notes = (*notes, f"worktree kept at {memory.worktree.path} (L130)")
+        try:
+            # P4-04 (AUD-07): the head after `run.outcome`, so `trace verify` can anchor it.
+            head = self._events.head(EventScope.RUN, run_id)
+        except Exception:
+            head = None
         facts = ReportFacts(
             run=run, provenance=self._table.slot(run_id).provenance, rule_ids=rule_ids,
             detail=end.detail, evidence=tuple(memory.evidence),
-            flags=tuple(self._table.flags(run_id)), notes=notes, pr_ref=memory.pr_ref)
+            flags=tuple(self._table.flags(run_id)), notes=notes, pr_ref=memory.pr_ref,
+            chain_head=head)
         text = render_report(facts)
         report_check = "POL-10 passed"
         if not isinstance(self._redactor, _Unwired):
@@ -2819,6 +2979,51 @@ def _llm_error_end(error: ErrorClass) -> _End:
         return _End(Outcome.BUDGET_EXHAUSTED, ReasonCode.ST_11, ("POL-16",),
                     "the model call's reservation was refused or the budget stop is engaged")
     return _End(Outcome.ERROR, ReasonCode.ST_13, (), f"model call failed ({error.value})")
+
+
+def delta_modes(
+    diff_text: str, paths: Sequence[str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The git modes of `paths` from git's own `diff-tree -p` of the base tree and a tree of
+    those paths (code-produced, never model text): (entries, base_modes) as POL-21 full takes
+    them (P4-01 call site 5; `integrity.check_worktree_integrity_full`). A new file has an
+    entry and no base mode; a deletion has the base mode and `DELETED_MODE`; an unchanged mode
+    comes from the `index` line. A path with no header of its own in the diff gets neither, so
+    POL-21 escalates it (an entry and the delta disagree: fail closed)."""
+    from sentinel.orchestrator.v6 import _diff_header
+    from sentinel.policy.integrity import DELETED_MODE
+
+    headers = {header: path for path in paths for header in _diff_header(path)}
+    entries: dict[str, str] = {}
+    base: dict[str, str] = {}
+    current: str | None = None
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            current = headers.get(line)
+            continue
+        if current is None:
+            continue
+        found = _MODE_LINE_RE.fullmatch(line)
+        if found is not None:
+            kind, mode = found.groups()
+            if kind == "old mode":
+                base[current] = mode
+            elif kind == "new mode" or kind == "new file mode":
+                entries[current] = mode
+            elif kind == "deleted file mode":
+                base[current], entries[current] = mode, DELETED_MODE
+            continue
+        index = _INDEX_LINE_RE.fullmatch(line)
+        if index is not None and index.group(1) is not None:
+            entries.setdefault(current, index.group(1))
+            base.setdefault(current, index.group(1))
+    return entries, base
+
+
+#: git's mode header lines and the `index` line (whose mode is there when it did not change).
+_MODE_LINE_RE: Final = re.compile(
+    r"(old mode|new mode|new file mode|deleted file mode) ([0-7]{6})")
+_INDEX_LINE_RE: Final = re.compile(r"index [0-9a-f]{7,64}\.\.[0-9a-f]{7,64}(?: ([0-7]{6}))?")
 
 
 def _json_bytes(messages: Sequence[Mapping[str, Any]]) -> int:
