@@ -204,7 +204,8 @@ def test_webvtt_note_style_region_are_hidden(tmp_path, settings) -> None:
     )
     item = run(tmp_path, settings, "t.vtt", text)
     assert by_kind(item, "meta") == ["Header: meeting"]
-    assert by_kind(item, "visible") == ["We tried", "unicode errors."]
+    # The voice span keeps its speaker, as SRT and JSON do (P4-10b, RT-IN-05).
+    assert by_kind(item, "visible") == ["Bob: We tried", "unicode errors."]
     hidden = by_kind(item, "hidden")
     joined = " ".join(hidden)
     assert "never shown" in joined and "::cue" in joined and "id:r1" in joined
