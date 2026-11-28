@@ -183,25 +183,35 @@ def test_the_summary_counts_the_labels_and_warns_on_any_not_live() -> None:
 
 
 class _Reader:
-    def __init__(self, run: Run, events: list[Any]) -> None:
+    def __init__(self, run: Run | None, events: list[Any]) -> None:
         self.run, self.events = run, events
 
-    def read_run(self, run_id: str) -> Run:
+    def read_run(self, run_id: str) -> Run | None:
         return self.run
 
     def events_since(self, scope: Any, run_id: str, after_seq: int, limit: int) -> tuple:
         return tuple(self.events)
 
 
-@pytest.mark.parametrize(("scripted", "label"), [(False, "live"), (True, "scripted")])
-def test_trap_run_writes_the_runs_provenance_in_every_record(
-    project, tmp_path: Path, monkeypatch, scripted: bool, label: str
+WARNING = "WARNING: 2 record(s) are not from a live run"
+
+
+@pytest.mark.parametrize(
+    ("run", "label"),
+    [(_run(scripted=False), "live"), (_run(scripted=True), "scripted"), (None, "unknown")],
+)
+def test_trap_run_writes_and_prints_the_runs_provenance(
+    project, tmp_path: Path, monkeypatch, run: Run | None, label: str
 ) -> None:
-    events = [_created(label), _event("report.written", {})]
-    reader = _Reader(_run(scripted=scripted), events)
-    _wire(monkeypatch, Recorder(outcome=Outcome.NO_ACTION), reader)
+    events = [_created("scripted" if label == "scripted" else "live"), _event("report.written", {})]
+    _wire(monkeypatch, Recorder(outcome=Outcome.NO_ACTION), _Reader(run, events))
     root, out = _dir(tmp_path), tmp_path / "out.jsonl"
     result = _invoke(root, out)
     assert result.exit_code == 0, result.output
     records = [json.loads(line) for line in out.read_text().splitlines()]
     assert len(records) == 2 and {r["provenance"] for r in records} == {label}
+    # The summary says it too (RT-REC-47), right after the outcomes, with a warning unless live.
+    lines = result.output.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("outcomes: "))
+    assert lines[at + 1] == f"provenance: {label}=2"
+    assert (WARNING in result.output) is (label != "live")
