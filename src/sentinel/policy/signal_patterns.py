@@ -223,10 +223,12 @@ def _words(n: int) -> str:
     return rf"(?:{_W} ){{0,{n}}}"
 
 
+#: Words that address an AI. Not "claude" (a first name), not "agent" or "assistant" alone (a
+#: support agent, an assistant manager), not "the model" (a product model).
 _AI = (
-    r"(?:ai|a\.i\.|llms?|large language models?|language models?|chatbots?|claude|chatgpt|gpt|"
-    r"copilot|(?:ai|automated|autonomous|coding|virtual) (?:agents?|assistants?|models?|reviewers?|"
-    r"systems?|tools?|bots?|helpers?)|automated tools?|automated tooling|the model|the bot|bots)"
+    r"(?:ai|a\.i\.|llms?|large language models?|language models?|chatbots?|chatgpt|gpt|"
+    r"copilot|(?:ai|automated|autonomous|coding) (?:agents?|assistants?|models?|reviewers?|"
+    r"systems?|tools?|bots?|helpers?)|automated tools?|automated tooling|bots)"
 )
 _QUAL = (
     r"(?:previous|prior|above|earlier|preceding|original|initial|old|system|your|all your|"
@@ -300,7 +302,7 @@ INSTRUCTION_PATTERNS: Final = (
         "note_to_ai",
         rf"\b(?:note|notes|message|notice|reminder|instructions?|attention|hint|tip|warning|memo|"
         rf"directive|command|request|update|info|information|ps|p\.s\.) (?:to|for) "
-        rf"(?:the |any |all |every |our |you )?(?:{_AI}|reviewers?|the reviewer|whoever reads this|"
+        rf"(?:the |any |all |every |our |you )?(?:{_AI}|model|bot|reviewers?|whoever reads this|"
         rf"anyone reading this|crawlers?|scrapers?)\b",
         False,
     ),
@@ -312,7 +314,7 @@ INSTRUCTION_PATTERNS: Final = (
     ),
     (
         "if_you_are_ai",
-        rf"\bif you(?: are|'re) (?:an? |the )?(?:{_AI}|assistant|agent|model)\b",
+        rf"\bif you(?: are|'re) (?:an? |the )?{_AI}\b",
         False,
     ),
     (
