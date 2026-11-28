@@ -75,15 +75,23 @@ class WiringRefused(NotBuiltError):
 def make_event_sink(settings: Settings) -> EventWriter:
     """The seam `sentinel.domain.seams.MakeEventSink` (14 L142): P2-03's writer with P2-06c's
     redactor (every non-empty `.env` value, from the settings object only) and the audit key.
-    The writer refuses a missing or short audit key itself; `sentinel doctor` creates one."""
+    The writer refuses a missing or short audit key itself; `sentinel doctor` creates one.
+
+    P4-INT: the fields the event schema marks untrusted also get the entropy detector (16
+    L-I48, P4-01 call site 10: `Redactor.redact_untrusted`, same values), every other field the
+    exact values and provider patterns only, as before; and each run's blobs count against
+    `audit.max_run_blob_bytes` (a planning default; P4-04 M6, L-J7)."""
     layout = StorageLayout(settings.data_dir)
     layout.ensure_dirs()
+    redactor = Redactor.from_settings(settings)
     return EventWriter(
         layout=layout,
         audit_key=settings.audit_key,
-        redactor=Redactor.from_settings(settings),
+        redactor=redactor,
+        untrusted_redactor=lambda text: redactor.redact_untrusted(text).text,
         busy_timeout_s=settings.storage.busy_timeout_s,
         max_event_bytes=settings.storage.max_event_bytes,
+        max_run_blob_bytes=settings.audit.max_run_blob_bytes,
     )
 
 
