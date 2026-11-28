@@ -11,6 +11,7 @@ a test double.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from sentinel.audit.chain import SYSTEM_TRACE_ID
@@ -19,6 +20,7 @@ from sentinel.config import Settings
 from sentinel.domain.policy import RefuseAllPermitRegistry
 from sentinel.domain.run import KillFlag
 from sentinel.policy.redactor import Redactor
+from sentinel.report import hooks as report_hooks
 from sentinel.sandbox.docker_sandbox import DockerSandbox
 from sentinel.storage.db import Database
 from sentinel.storage.index import SqliteIndex
@@ -30,6 +32,7 @@ __all__ = [
     "make_event_sink",
     "make_label_killer",
     "open_state_store",
+    "install_report_hooks",
     "open_trace_reader",
     "trace_path",
 ]
@@ -90,3 +93,14 @@ def make_label_killer(settings: Settings, *, kill_flag: KillFlag) -> DockerSandb
     call only the permit-exempt `kill_by_label` (and the health check); every action method
     refuses (L18, L157). `kill_flag` is the kill switch's own process flag."""
     return DockerSandbox(settings, permits=RefuseAllPermitRegistry(), kill_flag=kill_flag)
+
+
+# --- The report hooks (P3-14; 15 L-G14, L-G31) -------------------------------------------------
+
+
+def install_report_hooks(settings: Settings) -> report_hooks.Checks:
+    """Install the secret scan of the sanitiser's step 7 from the run's own redactor (every
+    non-empty `.env` value registered, plus the provider token shapes). P3-02's flagged-span
+    and free-text checks are left exactly as installed. Returns the previous checks."""
+    scan = report_hooks.secret_scan_from_redactor(Redactor.from_settings(settings))
+    return report_hooks.install(replace(report_hooks.current(), secret_scan=scan))

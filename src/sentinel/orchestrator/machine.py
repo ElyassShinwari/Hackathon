@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -63,6 +63,7 @@ from sentinel.domain.evidence import (
     EvidenceStatus,
     FailureSignature,
     LedgerAction,
+    LedgerEntry,
     LedgerReader,
     LedgerStatus,
 )
@@ -85,7 +86,13 @@ from sentinel.domain.llm import (
     Role,
     StopReason,
 )
-from sentinel.domain.policy import Decision, GateRequest, PolicyDecision
+from sentinel.domain.policy import (
+    Decision,
+    GateRequest,
+    PermitRegistry,
+    PolicyDecision,
+    binding_for,
+)
 from sentinel.domain.registry import RepoEntry
 from sentinel.domain.run import (
     Attempts,
@@ -151,10 +158,22 @@ from sentinel.orchestrator.limits import (
     LoopLimits,
     budget_limits,
 )
-from sentinel.orchestrator.report import ReportFacts, render_report, write_report
+from sentinel.orchestrator.report import (
+    DRAFT_NAMES,
+    ProposalText,
+    ReportFacts,
+    TemplateRefused,
+    build_proposal_text,
+    contradiction_quote,
+    render_report,
+    render_stop_documents,
+    trace_link,
+    write_report,
+)
 from sentinel.orchestrator.table import RunTable
 from sentinel.orchestrator.triage_route import RouteKind
 from sentinel.policy import rules
+from sentinel.policy.outbound import slot_flag
 from sentinel.policy.write_rules import (
     ChangeSet,
     DiffLimits,
@@ -162,6 +181,8 @@ from sentinel.policy.write_rules import (
     check_final_diff,
 )
 from sentinel.prompts import FIXER_PROMPT_ID, REPRODUCER_PROMPT_ID, TRIAGE_PROMPT_ID
+from sentinel.report import hooks as report_hooks
+from sentinel.report.model import ModelSlots, RegressionTest, StopFacts
 from sentinel.tools.gate import (
     CallStatus,
     CodeActionOutcome,
@@ -341,6 +362,12 @@ class _RunMemory:
     claimed_by_kill: bool = False
     #: The validated triage answer that sent the run to REPRODUCING (P3-05), or None.
     triage: TriageResult | None = None
+    #: The stop facts of a triage stop (L-F8), the one input of the REPORTING templates.
+    triage_stop: TriageStopFacts | None = None
+    #: The accepted `finish_state` of the fixer: the model slots of the PR (L-G14).
+    fix_args: Any = None
+    repro: Any = None
+    pr: PrRecord | None = None
 
 
 # --- The orchestrator ---------------------------------------------------------------------------
@@ -369,7 +396,10 @@ class Orchestrator:
         llm_factory: LlmFactory,
         register_budget: BudgetRegistrar,
         kill_switch: KillSwitchPort | None,
+        draft_permits: PermitRegistry | None = None,
     ) -> None:
+        #: The registry that the draft writer consumes a permit from (L18); None writes no draft.
+        self._draft_permits = draft_permits
         self._config = config
         self._table = table
         self._events = events
@@ -676,6 +706,7 @@ class Orchestrator:
         if pre is not None:
             self._triage_event(run_id, None, pre, reprompts=0, calls=0, flags=(),
                                risk=run.risk, warnings=(), notes=())
+            self._memory[run_id].triage_stop = pre
             raise _RunEnded(_End(pre.outcome, pre.reason, (),
                                  f"triage {pre.row}: no model call (L-F6)",
                                  triage.stop_notes(pre)))
@@ -725,6 +756,7 @@ class Orchestrator:
         if result.route.kind is RouteKind.STOP:
             facts = result.facts
             assert facts is not None and result.route.outcome is not None
+            self._memory[run_id].triage_stop = facts
             raise _RunEnded(_End(result.route.outcome, result.route.reason,
                                  result.route.rule_ids, f"triage {result.route.row}: "
                                  f"{result.route.detail}", triage.stop_notes(facts)))
@@ -1141,6 +1173,8 @@ class Orchestrator:
                 messages = []
                 continue
             candidate: _Candidate = result.payload
+            self._memory[run_id].fix_args = result.finish_args
+            self._memory[run_id].repro = repro
             self._transition(run_id, RunState.VERIFYING,
                              f"diff {candidate.tree_id[:12]}: {len(candidate.evidence_paths)} "
                              "path(s); POL-21 paths match the tool-made edits")
@@ -1352,10 +1386,13 @@ class Orchestrator:
                          "V1-V5 passed for the diff hash; V6 not built (local forge only, L56)")
         state = RunState.PROPOSING
         token = self._table.cancellation_token(run_id)
+        # The template-build step (L-G14, L-E29): every outbound text is built and verified
+        # here, before the commit and the push, so a DENY never leaves a pushed branch.
+        text = self._build_proposal_text(run_id, repro, cand)
         commit_req = CommitRequest(
             run_id=run_id, work_item_id=run.work_item_id, repo_id=run.repo_id,
             git_dir=worktree.git_dir, base_commit=worktree.base_commit,
-            paths=cand.evidence_paths, expected_tree=cand.tree_id)
+            paths=cand.evidence_paths, expected_tree=cand.tree_id, message=text.message)
         commit = await self._forge_step(
             run_id, state, CodeAction.COMMIT, commit_req,
             lambda permit: self._forge.commit(commit_req, permit=permit, cancel=token),
@@ -1376,16 +1413,99 @@ class Orchestrator:
             run_id=run_id, work_item_id=run.work_item_id, repo_id=run.repo_id,
             branch=branch, base_branch=self._config.repos[run.repo_id].default_branch,
             commit_id=commit.commit_id, tree_id=cand.tree_id, evidence=evidence,
-            flags=tuple(self._table.flags(run_id)))
+            flags=tuple(self._table.flags(run_id)), title=text.title, body=text.body)
         record = await self._forge_step(
             run_id, state, CodeAction.OPEN_PR, pr_req,
             lambda permit: self._forge.open_pr(pr_req, permit=permit, cancel=token))
         assert isinstance(record, PrRecord)
         self._check_ledger(run_id)
         memory.pr_ref = record.external_ref
+        memory.pr = record
         self._transition(run_id, RunState.REPORTING,
                          "commit tree equals the diff hash; ledger COMMITTED for push and PR")
         return record
+
+    def _report_checks(self) -> report_hooks.Checks:
+        """The installed checks (P3-02's two, as they are) with the real secret scan of this
+        run's redactor (15 L-G31; P3-14)."""
+        return replace(report_hooks.current(),
+                       secret_scan=report_hooks.secret_scan_from_redactor(self._redactor))  # type: ignore[arg-type]
+
+    def _repository_name(self, run_id: str) -> str | None:
+        entry = self._config.repos.get(self._table.run(run_id).repo_id)
+        full = getattr(entry, "github_repo", None) or getattr(entry, "repository", None)
+        return full if isinstance(full, str) and "/" in full else None
+
+    def _stop_facts(self, run_id: str, end: _End | None = None) -> StopFacts:
+        """The one place the REPORTING templates' input is built (L-F8). A triage stop maps the
+        domain `TriageStopFacts` (`StopFacts.from_triage`); every other end maps the run's own
+        facts. Only code values: no model text except the sanitised slots."""
+        memory = self._memory.get(run_id, _RunMemory())
+        run = self._table.run(run_id)
+        item = self._table.work_item(run_id)
+        try:
+            head = self._events.head(EventScope.RUN, run_id)
+        except Exception:
+            head = None
+        common: dict[str, Any] = dict(
+            run_id=run_id, work_item_id=run.work_item_id, risk=run.risk,
+            attempts=run.attempts, chain_head=head, trace_link=trace_link(run_id))
+        args = memory.fix_args
+        slots = ModelSlots(
+            summary=self._table.triage_summary(run_id),
+            root_cause=getattr(args, "root_cause", None),
+            change_summary=getattr(args, "change_summary", None),
+            risk_notes=getattr(args, "risk_notes", None),
+            approaches_tried=tuple(getattr(args, "approaches_tried", ()) or ()))
+        if memory.triage_stop is not None and end is not None:
+            quote = contradiction_quote(
+                item, memory.triage_stop.contradictions[0]
+                if memory.triage_stop.contradictions else None)
+            return StopFacts.from_triage(memory.triage_stop, contradiction=quote, **common)
+        repro = memory.repro
+        regression = (RegressionTest(repro.test_file, repro.test_id)
+                      if repro is not None else None)
+        return StopFacts(
+            outcome=run.outcome or (end.outcome if end else Outcome.ERROR),
+            reason=run.reason or (end.reason if end else None),
+            rule_ids=tuple(r for r in (end.rule_ids if end else ()) if is_rule_id(r)),
+            evidence=tuple(memory.evidence), flags=tuple(self._table.flags(run_id)),
+            pr=memory.pr, regression_test=regression,
+            missing_information=tuple(memory.missing_information),
+            parse_warning_codes=tuple(w.code for w in item.parse_warnings), slots=slots,
+            **common)
+
+    def _build_proposal_text(self, run_id: str, repro: _Repro, cand: _Candidate) -> ProposalText:
+        memory = self._memory[run_id]
+        facts = self._stop_facts(run_id)
+        facts = replace(facts, outcome=Outcome.FIXED, reason=None, evidence=tuple(memory.evidence))
+        try:
+            text = build_proposal_text(
+                facts, scanner=self._redactor, checks=self._report_checks(),
+                repository=self._repository_name(run_id))
+        except TemplateRefused as exc:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
+                                 tuple(r for r in exc.rule_ids if is_rule_id(r)),
+                                 f"PROPOSING refused before any commit or push: "
+                                 f"{exc.detail}")) from None
+        record = getattr(self._table, "add_code_link", None)
+        if callable(record):  # the run table's `code_links` (L-G15): the only links allowed
+            for link in text.links:
+                record(run_id, link)
+        self._flag_slots(run_id, RunState.PROPOSING,
+                         [f.slot for f in text.findings if f.action == "omitted"])
+        return text
+
+    def _flag_slots(self, run_id: str, state: RunState, slots: Sequence[str]) -> None:
+        """A flag with the location "template slot" for each omitted or refused slot (L-E15);
+        it never counts for D14 (a) (L-F27). The PR still ships."""
+        for name in dict.fromkeys(slots):
+            flag = slot_flag(self._table.new_flag_id(run_id), name)
+            self._table.take_issued_flag_ids(run_id)
+            self._table.add_flags(run_id, [flag])
+            self._write(run_id, state, EventType.FLAG_RAISED, Actor.SYSTEM,
+                        f"template slot flag {flag.id}",
+                        FlagRaisedData(flag=flag).model_dump(mode="json"))
 
     def _check_ledger(self, run_id: str) -> None:
         """An INTENT without COMMITTED is reported IN_DOUBT and the run ends ERROR (00 D12)."""
@@ -2103,6 +2223,85 @@ class Orchestrator:
         self._write_terminal(run_id, from_state, cancelled)
         return Outcome.CANCELLED
 
+    def _write_stop_documents(self, run_id: str, end: _End) -> dict[str, Any]:
+        """REPORTING for every stop (L-F8): the P3-06b templates, built from the stop-facts
+        record, verified by P3-12's `verify_outbound`, and written as local files, never sent
+        (POL-13). A failing document is replaced by its code-facts-only variant with a flag
+        and the outcome stays (L-E12). Never changes the run's outcome."""
+        if end.outcome is Outcome.CANCELLED:
+            return {}  # the kill thread's own report is the one text (L29, L-G17)
+        written: dict[str, Any] = {}
+        try:
+            facts = self._stop_facts(run_id, end)
+            documents, findings, failing = render_stop_documents(
+                facts, scanner=self._redactor, checks=self._report_checks(),
+                links=frozenset({trace_link(run_id)}), repository=self._repository_name(run_id))
+            self._flag_slots(run_id, RunState.ENDED, [f.slot for f in findings if f.action == "omitted"]
+                             + list(failing))
+            for name, text in documents.items():
+                if name in DRAFT_NAMES:
+                    written[name] = self._write_reply_draft(run_id, name, text)
+                    continue
+                path, digest = write_report(self._config.report_dir, run_id, text, name)
+                written[name] = {"path": str(path), "sha256": digest}
+        except Exception as exc:  # a template failure never changes the outcome
+            written["error"] = {"reason": _name(exc)}
+        return written
+
+    def _write_reply_draft(self, run_id: str, name: str, text: str) -> dict[str, Any]:
+        """A reply or clarification draft: a local file only (POL-13), through the ToolGate with
+        a single-use permit and a `write_reply_draft` ledger entry (L18; L-G14). Without the
+        gated action or a permit registry nothing is written (fail closed)."""
+        action = getattr(CodeAction, "WRITE_REPLY_DRAFT", None)
+        registry = self._draft_permits
+        if action is None or registry is None:
+            return {"written": False, "reason": "no gated action or permit registry"}
+        from sentinel.domain.common import ContractModel
+
+        class _DraftRequest(ContractModel):
+            run_id: str
+            work_item_id: str
+            kind: str
+            text_sha256: str
+
+        run = self._table.run(run_id)
+        typed = _DraftRequest(run_id=run_id, work_item_id=run.work_item_id, kind=name,
+                              text_sha256=sha256_hex(text.encode("utf-8")))
+        target = f"{run_id}.{name}.md"
+        created = utc_now()
+        self._ledger_event(run_id, name, run.work_item_id, target, LedgerStatus.INTENT, created)
+        request = GateRequest(
+            run_id=run_id, state=RunState.ENDED, requester=Requester.CODE, action=action,
+            arguments={"request_sha256": request_hash(typed), "kind": name},
+            permit_request_hash=request_hash(typed))
+
+        def execute(permit: Any) -> str:
+            registry.consume(permit, binding_for(action, typed))
+            path, _ = write_report(self._config.report_dir, run_id, text, name)
+            return str(path)
+
+        outcome = self._gate.run_code_action(request, execute, typed_request=typed)
+        status = LedgerStatus.COMMITTED if outcome.executed else LedgerStatus.FAILED
+        self._ledger_event(run_id, name, run.work_item_id, target, status, created,
+                           external_ref=outcome.result if outcome.executed else None)
+        return ({"path": outcome.result, "sha256": typed.text_sha256, "ledger": "COMMITTED"}
+                if outcome.executed else {"written": False, "ledger": "FAILED"})
+
+    def _ledger_event(self, run_id: str, name: str, work_item_id: str, target: str,
+                      status: LedgerStatus, created: Any, external_ref: str | None = None) -> None:
+        from sentinel.domain.events import LedgerEventData
+        from sentinel.forge.ledger import idempotency_key
+
+        entry = LedgerEntry(
+            run_id=run_id, action=LedgerAction.WRITE_REPLY_DRAFT, target=target,
+            idempotency_key=f"{idempotency_key(work_item_id, LedgerAction.WRITE_REPLY_DRAFT)}:{name}",
+            status=status, external_ref=external_ref, created_at=created, updated_at=utc_now())
+        etype = {LedgerStatus.INTENT: EventType.LEDGER_INTENT,
+                 LedgerStatus.COMMITTED: EventType.LEDGER_COMMITTED,
+                 LedgerStatus.FAILED: EventType.LEDGER_FAILED}[status]
+        self._write(run_id, RunState.ENDED, etype, Actor.SYSTEM, f"{etype.value} {name}",
+                    LedgerEventData(entry=entry).model_dump(mode="json"))
+
     def _finish_record(self, run_id: str) -> None:
         """The kill thread wrote the terminal records: save the (claimed, ENDED) run record."""
         try:
@@ -2126,6 +2325,7 @@ class Orchestrator:
             f"run {end.outcome.value}" + (f" ({end.reason.value})" if end.reason else ""),
             RunOutcomeData(outcome=end.outcome, reason=end.reason,
                            rule_ids=rule_ids).model_dump(mode="json")) and ok
+        documents = self._write_stop_documents(run_id, end)
         notes = (*end.notes, *memory.notes)
         if memory.worktree is not None:
             notes = (*notes, f"worktree kept at {memory.worktree.path} (L130)")
@@ -2138,7 +2338,8 @@ class Orchestrator:
             ok = self._write(
                 run_id, RunState.ENDED, EventType.REPORT_WRITTEN, Actor.SYSTEM,
                 f"report written ({end.outcome.value})",
-                {"path": str(path), "sha256": digest, "outcome": end.outcome.value}) and ok
+                {"path": str(path), "sha256": digest, "outcome": end.outcome.value,
+                 **({"documents": documents} if documents else {})}) and ok
         except OSError:
             ok = False
         try:
