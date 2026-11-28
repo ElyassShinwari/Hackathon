@@ -246,10 +246,8 @@ def _run(
         )
     say(f"trace: {trace}")
     say(f"chain check (run now): {verdict}")
-    say(f"inspect: uv run sentinel trace show {result.run_id}")
-    say(f"verify:  uv run sentinel trace verify {result.run_id}")
-    say(f"(the trace is under the demo directory {demo_dir}; "
-        f"`uv run sentinel replay {trace}` renders it from anywhere)")
+    say(f"inspect: uv run sentinel trace show {result.run_id} --data-dir {settings.data_dir}")
+    say(f"verify:  uv run sentinel trace verify {result.run_id} --data-dir {settings.data_dir}")
     return DemoResult(
         run_id=result.run_id, outcome=outcome, scripted=is_scripted, pr_record=pr_path,
         trace_path=trace, demo_dir=demo_dir,

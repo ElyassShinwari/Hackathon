@@ -1032,18 +1032,61 @@ def _iter_trace_lines(path: Path, max_line_bytes: int, max_file_bytes: int) -> l
     return lines
 
 
+_DATA_DIR_OPTION = typer.Option(
+    None, "--data-dir",
+    help="Read another SENTINEL data directory (for example a demo's .sentinel); read-only.",
+)
+
+
+def _settings_for(data_dir: Path | None) -> Settings:
+    """The main settings, or, with `--data-dir`, the settings of the project that owns that
+    existing SENTINEL data directory (a `.sentinel` next to a `sentinel.toml`, with an instance
+    ID). Read-only: nothing is created, and the main `.env` keys are used in place (L234)."""
+    main = _settings()
+    if data_dir is None:
+        return main
+    path = Path(os.path.abspath(data_dir))
+    try:
+        ok = (
+            path.name == ".sentinel"
+            and not os.path.islink(path)
+            and path.is_dir()
+            and (path.parent / "sentinel.toml").is_file()
+            and (path / "instance_id").is_file()
+        )
+    except OSError:
+        ok = False
+    if not ok:
+        raise _fail(Exit.USAGE, "--data-dir must be an existing SENTINEL data directory "
+                                "(a .sentinel with an instance ID, next to its sentinel.toml)")
+    import sentinel.config as config
+
+    env = dict(os.environ)
+    if main.env_file_found:
+        env[config.ENV_FILE_VARIABLE] = str(main.env_file)
+    try:
+        other = config.load_settings(path.parent, environ=env)
+    except ConfigError as exc:
+        raise _fail(Exit.REFUSED, f"configuration refused: {exc}") from None
+    if os.path.realpath(other.data_dir) != os.path.realpath(path):
+        raise _fail(Exit.USAGE, "--data-dir does not match that project's data directory")
+    _CURRENT["settings"] = other
+    return other
+
+
 @trace_app.command("show")
 @guarded
 def trace_show(
     run: str | None = typer.Argument(None, help="A run ID."),
     system: bool = typer.Option(False, "--system", help="Show the system trace."),
+    data_dir: Path | None = _DATA_DIR_OPTION,
 ) -> None:
     """Print a trace as a timeline. This does not check the chain."""
     if (run is None) == (not system) or (run is not None and system):
         raise _fail(Exit.USAGE, "give a run ID, or --system for the system trace")
     if run is not None and not is_ulid(run):
         raise _fail(Exit.USAGE, "the run argument is not a run ID")
-    settings = _settings()
+    settings = _settings_for(data_dir)
     path = _resolve("trace_path")(settings, None if system else run)
     raw = _iter_trace_lines(
         Path(path), settings.trace.max_line_bytes, settings.trace.max_file_bytes
@@ -1067,6 +1110,7 @@ def trace_verify(
         "--no-key",
         help="Structure-only checks without the audit key; every line says so (L185).",
     ),
+    data_dir: Path | None = _DATA_DIR_OPTION,
 ) -> None:
     """Verify a trace's HMAC chain: detects edits and gaps in this trace.
 
@@ -1076,7 +1120,7 @@ def trace_verify(
         raise _fail(Exit.USAGE, "give a run ID, or --system for the system trace")
     if run is not None and not is_ulid(run):
         raise _fail(Exit.USAGE, "the run argument is not a run ID")
-    settings = _settings()
+    settings = _settings_for(data_dir)
     code = _resolve("verify_trace")(settings, run, system=system, no_key=no_key)
     raise typer.Exit(int(code))
 
@@ -1085,9 +1129,10 @@ def trace_verify(
 @guarded
 def replay(
     path: Path = typer.Argument(..., help="A local JSONL trace; replay takes no action."),
+    data_dir: Path | None = _DATA_DIR_OPTION,
 ) -> None:
     """Render a recorded trace, labelled as a replay. Takes no action."""
-    settings = _settings()
+    settings = _settings_for(data_dir)
     code = _resolve("replay_trace")(path, settings)
     raise typer.Exit(int(code))
 

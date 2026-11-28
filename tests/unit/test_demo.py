@@ -92,3 +92,58 @@ def test_replay_writes_nothing(project: Path, tmp_path: Path) -> None:  # noqa: 
     runner.invoke(cli.app, ["demo", "--replay", str(path)])
     assert path.read_bytes() == before
     assert not (project / ".sentinel").exists()
+
+
+def _demo_dir(tmp_path: Path) -> tuple[Path, str]:
+    """A demo-shaped project: sentinel.toml, `.sentinel/` with an instance ID and one trace."""
+    import shutil
+
+    root = tmp_path / "demoproj"
+    root.mkdir()
+    shutil.copy(cli.Path(__file__).resolve().parents[2] / "sentinel.toml", root / "sentinel.toml")
+    data = root / ".sentinel"
+    run_id = new_ulid()
+    writer = make_writer(data, new_key())
+    assert writer.write(run_created(run_id)).persisted
+    assert writer.write(evidence_event(run_id)).persisted
+    (data / "instance_id").write_text("a" * 32 + "\n")
+    return data, run_id
+
+
+def test_trace_show_verify_and_replay_read_a_demo_directory(
+    project: Path, tmp_path: Path  # noqa: F811
+) -> None:
+    data, run_id = _demo_dir(tmp_path)
+    shown = runner.invoke(cli.app, ["trace", "show", run_id, "--data-dir", str(data)])
+    assert shown.exit_code == 0, shown.output
+    assert "2 line(s), 0 malformed" in shown.output
+    verified = runner.invoke(
+        cli.app, ["trace", "verify", run_id, "--no-key", "--data-dir", str(data)]
+    )
+    assert verified.exit_code == 0, verified.output
+    trace = next(data.rglob(f"{run_id}.jsonl"))
+    replayed = runner.invoke(cli.app, ["replay", str(trace), "--data-dir", str(data)])
+    assert replayed.exit_code in (0, 1) and BANNER in replayed.output
+    # Read-only: the main project got no data directory.
+    assert not (project / ".sentinel").exists()
+
+
+@pytest.mark.parametrize("kind", ["missing", "wrong_name", "no_instance", "no_toml"])
+def test_a_bad_data_dir_is_refused_and_nothing_is_created(
+    project: Path, tmp_path: Path, kind: str  # noqa: F811
+) -> None:
+    data, run_id = _demo_dir(tmp_path)
+    if kind == "missing":
+        data = tmp_path / "nowhere" / ".sentinel"
+    elif kind == "wrong_name":
+        data = data.rename(data.parent / "other")
+    elif kind == "no_instance":
+        (data / "instance_id").unlink()
+    else:
+        (data.parent / "sentinel.toml").unlink()
+    for args in (["trace", "show", run_id], ["trace", "verify", run_id], ["replay", "x.jsonl"]):
+        result = runner.invoke(cli.app, [*args, "--data-dir", str(data)])
+        assert result.exit_code == int(cli.Exit.USAGE), result.output
+        assert "--data-dir" in result.output
+    assert not data.exists() or kind != "missing"
+    assert not (project / ".sentinel").exists()
