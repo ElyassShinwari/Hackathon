@@ -86,8 +86,10 @@ def test_github_a_retry_while_the_list_still_lags_is_in_doubt_and_never_a_second
     assert set(kinds) == {"ledger.intent"}  # no FAILED either: the entry stays open for a human
 
 
-@pytest.mark.xfail(strict=True, reason="forge INTENT idempotency, lead follow-up (review M3)")
-def test_github_one_intent_per_key_when_the_retry_also_sees_no_pr(tmp_path):
+def test_github_each_in_doubt_attempt_records_its_own_intent_and_never_a_second_pr(tmp_path):
+    """The reviewed P3-04r R4 design, kept by the lead (L239 as amended): an attempt whose
+    outcome stays unknown leaves its own open INTENT naming what it may push (R4-2), so the
+    reconciler sees every attempt; nothing is closed and no second PR is created."""
     h = build_github_harness(tmp_path)
     fake = h.extra["parts"].fake
     fake.prs = LaggyPrs(hidden=0, always=True)
@@ -97,7 +99,8 @@ def test_github_one_intent_per_key_when_the_retry_also_sees_no_pr(tmp_path):
     for _ in range(2):
         with pytest.raises(ForgeInDoubt):
             h.do_pr(res.commit_id, res.tree_id)
-    assert len(intents(h, "open_pr")) == 1  # the real forge writes a second INTENT today
+    assert intents(h, "open_pr") == ["ledger.intent", "ledger.intent"]  # one per attempt
+    assert not list(h.records_dir.rglob("*.json"))  # no PR record, no COMMITTED
 
 
 def test_local_forge_a_repeated_open_pr_returns_the_recorded_pr_with_one_intent(tmp_path):
