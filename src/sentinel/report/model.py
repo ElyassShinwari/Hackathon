@@ -2,10 +2,13 @@
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 """What the renderers take: code facts and slot values (09 §8; 15 L-F8).
 
-The lead's stop-facts record and `triage.summary` renderer (15 L-F8) are not in `domain/` yet
-(checked at dispatch). `StopFacts` below is this module's own input record, shaped so that the
-lead's record can be mapped onto it in P3-14 without a change to the renderers; it is not a
-domain contract and no other module imports it.
+`StopFacts` is the renderers' input record. Since P3-14 a triage stop is built from the lead's
+domain record `sentinel.domain.triage.TriageStopFacts` (L-F8) by `StopFacts.from_triage`, which is
+the one mapping; no stop builds it by hand. `TriageStopFacts` carries only the stop's own facts,
+so the run facts (IDs, risk, attempts, chain head, trace link, evidence, the PR) are added at the
+call. The domain record's `row`, `category` and the ST-06 weakening kind and segments have no
+template field (the templates print the stop reason and rule IDs instead); they are dropped on
+purpose, and a second contradiction is not quoted (S11 quotes the first).
 
 Fields are split in two groups, and the split is the safety property of the module:
 
@@ -24,7 +27,7 @@ from sentinel.domain.events import TraceHead
 from sentinel.domain.evidence import Evidence, V6Category
 from sentinel.domain.forge import PrRecord
 from sentinel.domain.run import Attempts, Outcome, ReasonCode, Risk
-from sentinel.domain.triage import MissingInformation
+from sentinel.domain.triage import MissingInformation, TriageStopFacts
 from sentinel.domain.workitem import Flag
 
 
@@ -46,6 +49,8 @@ class ModelSlots:
     """Model-derived free text. All null until P3-02's detectors are wired (15 L-F7)."""
 
     summary: str | None = None  # triage.summary through the one L-F8 renderer
+    #: Triage's validated one-line `summary` field, the PR title's only model slot (L232).
+    title_summary: str | None = None
     root_cause: str | None = None
     change_summary: str | None = None
     risk_notes: str | None = None
@@ -88,3 +93,45 @@ class StopFacts:
     test_output_after: str | None = None
     #: The first work item of a duplicate (ST-02); a ULID, rendered as a code fact (L-G2).
     duplicate_of: str | None = None
+    #: Code facts of the PR title (L232): triage's validated category and the run's repository.
+    category: str | None = None
+    repository: str | None = None
+
+    @classmethod
+    def from_triage(
+        cls,
+        facts: TriageStopFacts,
+        *,
+        run_id: str,
+        work_item_id: str,
+        risk: Risk,
+        attempts: Attempts | None = None,
+        chain_head: TraceHead | None = None,
+        trace_link: str | None = None,
+        summary: str | None = None,
+        contradiction: ContradictionQuote | None = None,
+        category: str | None = None,
+        repository: str | None = None,
+    ) -> StopFacts:
+        """The L-F8 mapping (P3-LC): outcome, reason, flags and parse-warning codes directly;
+        `missing_information` as the enum; `rule_ids` is POL-14 for row R4, else none; the
+        summary slot is `render_summary(result)` (passed in), the contradiction quote resolved by
+        the caller from unflagged, non-hidden segments (None for a flagged side)."""
+        return cls(
+            run_id=run_id,
+            work_item_id=work_item_id,
+            outcome=facts.outcome,
+            reason=facts.reason,
+            rule_ids=("POL-14",) if facts.row == "R4" else (),
+            flags=tuple(facts.flags),
+            risk=risk,
+            attempts=attempts,
+            chain_head=chain_head,
+            trace_link=trace_link,
+            missing_information=tuple(MissingInformation(v) for v in facts.missing_information),
+            parse_warning_codes=tuple(facts.parse_warning_codes),
+            slots=ModelSlots(summary=summary),
+            contradiction=contradiction,
+            category=category if category is not None else facts.category,
+            repository=repository,
+        )

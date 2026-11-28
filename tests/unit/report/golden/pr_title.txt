@@ -1,1 +1,1 @@
-SENTINEL fix proposal for work item 01JD0000000000000000000001: The booking total ignores the discount.
+SENTINEL 01JD0000000000000000000001: bug in roombook – The booking total ignores the discount.

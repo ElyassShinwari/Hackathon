@@ -1588,6 +1588,10 @@ class ToolGate:
                         "POL-10", Decision.DENY,
                         f"{len(cut)} file(s) of this commit were read past the scan cap",
                     ))  # fmt: skip
+        if request.action is CodeAction.WRITE_REPLY_DRAFT:
+            # P3-14r M1: POL-10 and POL-25 on the draft text the permit binds (ReplyDraftRequest;
+            # brief E item 6, REPORTING artefact writes). A DENY means the file is not written.
+            outcomes.extend(self._outbound_carried(request, typed_request))
         if request.action is CodeAction.READ_FILE_AT_TREE:
             # POL-03 on the path of a gated read at a tree (P3-12r H3): counted per L28 when the
             # path is model-supplied, as for every file tool.
@@ -1776,6 +1780,19 @@ class ToolGate:
             for name in CARRIED_TEXT_FIELDS
             if isinstance(value := getattr(typed, name, None), str)
         ]
+        if request.action is CodeAction.WRITE_REPLY_DRAFT:
+            from sentinel.domain.evidence import ReplyDraftRequest
+
+            if not isinstance(typed, ReplyDraftRequest):
+                why = "a reply draft without its typed request: fail closed"
+                return [
+                    rules.rule_outcome("POL-10", Decision.DENY, why),
+                    rules.rule_outcome("POL-25", Decision.DENY, why),
+                ]
+            # The drafts are fixed template text (P3-06b), so the whole text is one code slot.
+            kind = (ArtefactKind.CLARIFICATION_DRAFT if "clarification" in typed.path
+                    else ArtefactKind.REPLY_DRAFT)  # fmt: skip
+            artefacts = [Artefact(kind, (Slot("text", typed.text, SlotOrigin.CODE),))]
         if not artefacts:
             return [
                 rules.allow("POL-10", "no carried text"),
@@ -1784,8 +1801,10 @@ class ToolGate:
         try:
             from sentinel.report.renderers import render_commit_message
 
-            run = self._hooks.run(request.run_id)
-            expected = render_commit_message(run.work_item_id, run.id)
+            expected = None
+            if request.action is not CodeAction.WRITE_REPLY_DRAFT:  # a draft has no commit
+                run = self._hooks.run(request.run_id)
+                expected = render_commit_message(run.work_item_id, run.id)
             source = getattr(self._hooks, "code_links", None)
             links = frozenset(source(request.run_id)) if callable(source) else frozenset()
             # P3-02 step 2 (L-G31): P3-02's one flagged-span check, bound to this run's work item

@@ -18,7 +18,10 @@ from sentinel.domain.workitem import FlagCategory, FlagLocationKind
 
 #: The one constant for the Phase 2 label (L56); G3 removes the path that uses it.
 
-PR_TITLE_PREFIX: Final = "SENTINEL fix proposal for work item"
+#: The code-built PR title starts "SENTINEL <work item ULID>" (lead decision L232).
+PR_TITLE_PREFIX: Final = "SENTINEL"
+#: Between the code-built title and the validated one-line triage summary (L232).
+PR_TITLE_SUMMARY_SEPARATOR: Final = " \u2013 "
 NO_SUMMARY: Final = "No summary available."
 NOT_VERIFIED: Final = "model-written, not verified"
 REPORT_TEXT_LABEL: Final = "report text"
