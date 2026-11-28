@@ -21,6 +21,16 @@ runner = CliRunner()
 EML = "From: a@example.invalid\nSubject: booking\n\nRoom 12 is booked twice for Saturday.\n"
 
 
+class _QuietSwitch:
+    """A kill switch that never fires: `wait_done` times out, no crash."""
+
+    crash = None
+
+    def wait_done(self, timeout: float | None = None) -> None:
+        time.sleep(min(timeout or 0.0, 0.05))
+        return None
+
+
 def test_serve_inbox_runs_a_dropped_report_and_stops_cleanly(project, tmp_path, monkeypatch):
     rec = Recorder()
     calls: list[str] = []
@@ -31,23 +41,27 @@ def test_serve_inbox_runs_a_dropped_report_and_stops_cleanly(project, tmp_path, 
     fake(monkeypatch, "arm", lambda: calls.append("arm"))
     fake(monkeypatch, "open_state_store", lambda settings: FakeState())
     fake(monkeypatch, "make_run_manager", manager_factory())
-    fake(monkeypatch, "kill_switch", lambda: "the-switch")
+    switch = _QuietSwitch()
+    fake(monkeypatch, "kill_switch", lambda: switch)
     fake(monkeypatch, "start_kill_handoff",
          lambda manager, switch: seen.update(manager=manager, switch=switch))
 
-    def monitor(settings) -> None:
-        calls.append("monitor")
-        (inbox / "report.eml").write_text(EML)
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and "start_run" not in rec.calls:
-            time.sleep(0.05)
+    class _Server:  # the event page: drops a report, then stops on its own
+        should_exit = force_exit = False
 
-    fake(monkeypatch, "serve", monitor)
+        def run(self) -> None:
+            calls.append("monitor")
+            (inbox / "report.eml").write_text(EML)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and "start_run" not in rec.calls:
+                time.sleep(0.05)
+
+    fake(monkeypatch, "build_monitor_server", lambda settings: _Server())
     result = runner.invoke(cli.app, ["serve", "--inbox", str(inbox), "--repo", "roombook-s01",
                                      "--profile", "judge"])
     assert result.exit_code == 0, result.output
     assert calls == ["arm", "monitor"]  # armed before the watcher reads anything
-    assert seen["switch"] == "the-switch" and seen["manager"] is not None
+    assert seen["switch"] is switch and seen["manager"] is not None
     assert rec.calls == ["create_run", "start_run"]
     item = rec.items[0]
     assert item.repo_id == "roombook-s01" and item.channel.value == "eml"

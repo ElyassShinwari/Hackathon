@@ -143,6 +143,7 @@ def test_github_forge_with_token_gets_its_rate_limit_and_its_own_api(tmp_path):
     assert forge._repo_id == "roombook-s01"
     reader = wiring.make_github_reader(s)
     assert reader is not forge._api  # the intake never holds the forge's request object
+    assert not hasattr(reader, "_request")  # GET only, no path to the allowlisted POST (L3)
     with pytest.raises(GithubRequestRefused, match="read-only"):
         reader.request("POST", "/repos/example-org/roombook-sandbox/pulls",
                        json_body={"title": "t", "body": "b", "head": "h", "base": "main"})

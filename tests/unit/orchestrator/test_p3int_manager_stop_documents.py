@@ -43,6 +43,7 @@ def _rig(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, armed: bool = True) 
     monkeypatch.setattr(entry, "_ORCHESTRATOR", creator)
     monkeypatch.setattr(entry, "_PROCESS", proc)
     monkeypatch.setattr(entry, "build_orchestrator", lambda *a, **k: h.orch)
+    monkeypatch.setattr(entry, "_CLOSER", None)
     monkeypatch.setattr(thread, "_ARMED", _Switch() if armed else None)
 
     def create_run(item: Any, profile: str, trigger: Any = DEFAULT_TRIGGER, **_kw: Any) -> Any:
