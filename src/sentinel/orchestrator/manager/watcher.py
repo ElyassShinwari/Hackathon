@@ -30,6 +30,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sentinel.domain.common import new_ulid
+from sentinel.domain.events import (
+    EventType,
+    ManagerBackpressureData,
+    ManagerRejectedData,
+    ManagerSkippedData,
+)
 from sentinel.domain.seams import Trigger
 from sentinel.domain.workitem import WorkItem
 from sentinel.orchestrator.manager.core import RunManager, SubmitStatus
@@ -83,6 +89,7 @@ class Watcher:
         self._prev: dict[str, Key] = {}
         self._fails: dict[Key, int] = {}
         self._capped: dict[Key, str] = {}  # file -> its claimed sender, refused at its cap (N3)
+        self._rejected: dict[str, int] = {}  # code -> rejections this pass: one event per code
         self._backpressure = False
         self.held: list[str] = []  # files older than the last rearm (L-G35)
         self.reads = 0  # files whose content was opened (tests: zero under a kill)
@@ -175,7 +182,7 @@ class Watcher:
                 continue  # not stable across two polls (half-written files wait)
             verdict = self._classify(st)
             if verdict is not None:
-                mgr.store.add_rejection(verdict, key)
+                self._reject(verdict, key)
                 continue
             outcome = self._submit_file(name, key)
             if outcome == "full":
@@ -188,6 +195,7 @@ class Watcher:
                 done += 1
                 self._backpressure = False
         self._prev = current
+        self._flush_rejections()
         if complete or len(self._fails) + len(self._capped) > MAX_SCAN_ENTRIES:
             # Forget files that are gone or changed (a full pass saw every file): bounded.
             live = set(current.values()) if complete else set()
@@ -197,7 +205,22 @@ class Watcher:
             self.held = held
             if held:
                 mgr.store.add_note("held_after_rearm", f"{len(held)} file(s) older than the rearm")
+                mgr.system_event(EventType.MANAGER_REJECTED,
+                                 f"manager: {len(held)} inbox file(s) held after the rearm",
+                                 ManagerRejectedData, code="held_after_rearm", count=len(held))
         return done
+
+    def _reject(self, code: str, key: Key) -> None:
+        self.manager.store.add_rejection(code, key)
+        self._rejected[code] = self._rejected.get(code, 0) + 1
+
+    def _flush_rejections(self) -> None:
+        """One `manager.rejected` system event per code and pass, with the count (M9)."""
+        counts, self._rejected = self._rejected, {}
+        for code, count in sorted(counts.items()):
+            self.manager.system_event(EventType.MANAGER_REJECTED,
+                                      f"manager: {count} inbox file(s) rejected ({code})",
+                                      ManagerRejectedData, code=code, count=count)
 
     def _scan(self) -> list[str]:
         names: list[str] = []
@@ -232,7 +255,13 @@ class Watcher:
     def _enter_backpressure(self) -> None:
         if not self._backpressure:
             self._backpressure = True
-            self.manager.store.add_note("backpressure", "inbox reads paused: queue full")
+            mgr = self.manager
+            mgr.store.add_note("backpressure", "inbox reads paused: queue full")
+            mgr.system_event(EventType.MANAGER_BACKPRESSURE,
+                             "manager: inbox reads paused, the queue is full",
+                             ManagerBackpressureData,
+                             queue_depth=mgr.store.count("PENDING", "QUEUED"),
+                             max_queue=min(mgr.config.max_queue, mgr.config.max_queue_per_channel))
 
     def _submit_file(self, name: str, key: Key) -> str:
         """"ok" | "full" | "sender_full" | "skip". The file is opened once; `ingest` gets the
@@ -245,7 +274,7 @@ class Watcher:
             result = mgr.submit(item, self.profile, self.trigger, seen_key=key)
         except _Permanent as exc:
             self._fails.pop(key, None)
-            mgr.store.add_rejection(exc.code, key)
+            self._reject(exc.code, key)
             return "skip"
         except Exception:  # transient, or a poison file: bounded retries, then a rejection
             return self._failed(key, "ingest_failed")
@@ -269,7 +298,7 @@ class Watcher:
         count = self._fails.get(key, 0) + 1
         if count >= MAX_TRANSIENT_RETRIES:
             self._fails.pop(key, None)
-            self.manager.store.add_rejection(code, key)
+            self._reject(code, key)
         else:
             self._fails[key] = count
         return "skip"
@@ -371,4 +400,7 @@ class Dispatcher:
                     self.manager.store.add_note("loop_error", type(exc).__name__)
                 except Exception:
                     pass
+                self.manager.system_event(EventType.MANAGER_SKIPPED,
+                                          "manager: one dispatcher pass failed",
+                                          ManagerSkippedData, reason="loop_error")
             self._stop.wait(self.poll_s)

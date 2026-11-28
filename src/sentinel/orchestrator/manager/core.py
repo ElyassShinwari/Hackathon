@@ -47,7 +47,17 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel
+
 from sentinel.domain.common import Actor, utc_now
+from sentinel.domain.events import (
+    EventType,
+    ManagerAdmittedData,
+    ManagerDuplicateData,
+    ManagerQueuedData,
+    ManagerRecoveredData,
+    ManagerSkippedData,
+)
 from sentinel.domain.run import Outcome, ReasonCode
 from sentinel.domain.seams import DEFAULT_TRIGGER, RunHandle, Trigger
 from sentinel.domain.workitem import WorkItem
@@ -72,7 +82,6 @@ __all__ = [
     "SubmitStatus",
 ]
 
-POL19 = "POL-19"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -202,6 +211,28 @@ class RunManager:
     def release_runner_lock(self) -> None:
         self.runner_lock.release()
 
+    # -- events (L-G8; P3-LC, M9) ----------------------------------------------------------------
+
+    def run_event(self, run_id: str | None, etype: EventType, model: type[BaseModel],
+                  **fields: Any) -> bool:
+        """A typed `manager.*` event in the run's trace. Never raises: an event that cannot be
+        built or written is a missing record, never a failed admission."""
+        if not run_id:
+            return False
+        try:
+            return self.deps.writer.event(run_id, etype, f"manager: {etype.value[8:]}",
+                                          model(**fields))
+        except Exception:
+            return False
+
+    def system_event(self, etype: EventType, summary: str, model: type[BaseModel],
+                     **fields: Any) -> bool:
+        """A system-scope `manager.*` event (13 §2 L68). Never raises."""
+        try:
+            return self.deps.writer.system(etype, summary, model(**fields))
+        except Exception:
+            return False
+
     # -- limit --------------------------------------------------------------------------------
 
     @property
@@ -308,6 +339,7 @@ class RunManager:
         key = work_item.idempotency_key
         role = "first"
         first_item = item_id
+        dup_records = 0
         try:
             with self.store.tx() as conn:
                 row = conn.execute(
@@ -377,7 +409,7 @@ class RunManager:
         handle_json = handle.model_dump_json()
         if role == "dup":
             self._set_run(item_id, handle.run_id, handle_json)
-            self._close_duplicate(item_id, handle.run_id, first_item)
+            self._close_duplicate(item_id, handle.run_id, first_item, record=dup_records + 1)
             return SubmitResult(SubmitStatus.DUPLICATE, item_id=item_id, run_id=handle.run_id,
                                 dup_of=first_item)
         if not self._promote(item_id, handle.run_id, handle_json, now):
@@ -386,9 +418,9 @@ class RunManager:
             # in the index; the kill path writes its CANCELLED record.
             self._report_cancelled((handle.run_id,))
             return SubmitResult(SubmitStatus.REFUSED_KILL, item_id=item_id, run_id=handle.run_id)
-        self.deps.writer.note(handle.run_id, "queued", {
-            "key_prefix": key[:16], "repo_id": work_item.repo_id,
-            "channel": work_item.channel.value})
+        self.run_event(handle.run_id, EventType.MANAGER_QUEUED, ManagerQueuedData,
+                       repo_id=work_item.repo_id, channel=work_item.channel,
+                       idempotency_key=key)
         return SubmitResult(SubmitStatus.QUEUED, item_id=item_id, run_id=handle.run_id,
                             busy=self._busy(work_item.repo_id, item_id))
 
@@ -437,9 +469,18 @@ class RunManager:
             if release_key:
                 conn.execute("DELETE FROM keys WHERE idem_key=? AND first_item=?", (key, item_id))
 
-    def _close_duplicate(self, item_id: str, run_id: str, first_item: str) -> None:
+    def _close_duplicate(self, item_id: str, run_id: str, first_item: str,
+                         record: int = 0) -> None:
         first = self.store.get(first_item)
         first_run = None if first is None else first.run_id
+        dup = self.store.get(item_id)
+        if dup is not None:
+            if record < 1:  # recovery: the record number is the key's count so far
+                row = self.store.key_row(dup.idem_key)
+                record = row[1] if row is not None else 1
+            self.run_event(run_id, EventType.MANAGER_DUPLICATE, ManagerDuplicateData,
+                           first_work_item_id=first_item, first_run_id=first_run,
+                           idempotency_key=dup.idem_key, duplicate_record=max(1, record))
         notes = (f"duplicate of work item {first_item}",)
         if first_run:
             notes += (f"first run {first_run}",)
@@ -493,9 +534,14 @@ class RunManager:
                 self._release_to_queue(chosen.item_id)
                 excluded.add(chosen.repo_id)
                 self._safe_note("adopt_failed", chosen.item_id)
+                self.system_event(EventType.MANAGER_SKIPPED,
+                                  "manager: an orphaned item could not be adopted",
+                                  ManagerSkippedData, reason="adopt_failed")
                 continue
-            if chosen.run_id:
-                self.deps.writer.note(chosen.run_id, "admitted", {"repo_id": chosen.repo_id})
+            self.run_event(chosen.run_id, EventType.MANAGER_ADMITTED, ManagerAdmittedData,
+                           repo_id=chosen.repo_id,
+                           active_runs=max(1, self.store.count("ACTIVE")),
+                           concurrency_limit=self.limit)
             return Admission(item=chosen, handle=handle)
 
     def _pick(self, only_item: str | None, excluded: set[str], held: list[str]
@@ -577,10 +623,10 @@ class RunManager:
                                    "wait_noted=0", (item.item_id,)).rowcount
             if won != 1 or not item.run_id:
                 continue
-            # POL-19 QUEUE, once per wait episode (L27, L62, L63); the flag is reset when the
-            # record could not be written, so a crash or failure never loses the episode (M9).
-            if not self.deps.writer.note(item.run_id, "policy_queue", {
-                    "rule_id": POL19, "decision": "QUEUE", "blocked_by": why}):
+            # POL-19 QUEUE, once per wait episode, as a real `policy.decision` on the code
+            # action ADMIT (L27, L62, L63; P3-LC); the flag is reset when the record could not
+            # be written, so a failure never loses the episode (M9).
+            if not self.deps.writer.policy_queue(item.run_id, why):
                 with self.store.tx() as conn:
                     conn.execute("UPDATE items SET wait_noted=0 WHERE item_id=?", (item.item_id,))
 
@@ -596,6 +642,8 @@ class RunManager:
             self._last_skip = reason
         if changed and reason is not None:
             self._safe_note("admission_skipped", reason)
+            self.system_event(EventType.MANAGER_SKIPPED, f"manager: admission paused ({reason})",
+                              ManagerSkippedData, reason=reason)
 
     def _safe_note(self, name: str, detail: str) -> None:
         with contextlib.suppress(Exception):
@@ -734,6 +782,10 @@ class RunManager:
                           note: str = "kill_cancelled_queued") -> None:
         for run_id in run_ids:
             self._safe_note(note, run_id)
+        if run_ids:  # one system event per hand-off, every ID in it (M5, M9)
+            self.system_event(EventType.MANAGER_SKIPPED,
+                              f"manager: {len(run_ids)} queued run(s) cancelled ({note})",
+                              ManagerSkippedData, reason=note, cancelled_queued_runs=run_ids)
         if run_ids and self.deps.on_cancelled is not None:
             with contextlib.suppress(Exception):
                 self.deps.on_cancelled(run_ids)
@@ -801,6 +853,14 @@ class RunManager:
                 with contextlib.suppress(Exception):
                     self.deps.writer.close_orphans(item.item_id)
                 report.abandoned_pending.append(item.item_id)
+        if (report.interrupted or report.abandoned_pending or report.duplicates_closed
+                or report.failures):  # only a pass that found something writes (M9)
+            self.system_event(
+                EventType.MANAGER_RECOVERED, "manager: recovery freed a dead process's work",
+                ManagerRecoveredData, interrupted_runs=tuple(report.interrupted),
+                abandoned_items=tuple(report.abandoned_pending),
+                duplicates_closed=tuple(report.duplicates_closed),
+                failed_items=tuple(report.failures))
         return report
 
     def startup(self) -> RecoveryReport:

@@ -166,11 +166,12 @@ def test_one_repo_never_overlaps_and_waiters_get_pol19(tmp_path: Path) -> None:
     assert kit.engine.max_total <= 3
     waited = 0
     for run_id in kit.engine.created:
-        pol = [e for e in kit.events(run_id) if e["data"].get("rule_id") == "POL-19"]
+        pol = [e for e in kit.events(run_id) if e["type"] == "policy.decision"
+               and [r["rule_id"] for r in e["data"]["rules"]] == ["POL-19"]]
         assert len(pol) <= 1  # once per wait episode
         waited += len(pol)
-        for e in pol:
-            assert e["data"]["decision"] == "QUEUE" and e["data"]["blocked_by"]
+        for e in pol:  # a real policy.decision since P3-LC (M9): QUEUE on ADMIT, the blocker
+            assert e["data"]["decision"] == "QUEUE" and e["data"]["rules"][0]["detail"]
     assert waited >= 9  # 12 items, 3 repositories: at least nine had to wait
 
 

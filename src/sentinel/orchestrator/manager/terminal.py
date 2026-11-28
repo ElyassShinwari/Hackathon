@@ -12,6 +12,10 @@ same order as `Orchestrator._write_terminal` (state.transition, run.outcome, rep
 trace.closed, then the saved Run) through the same EventSink and index. It is idempotent: a run
 whose saved record is already ENDED is left alone, so a recovery that itself crashed can be
 repeated.
+
+It is also the manager's one path into the EventSink for its decisions (L-G8; P3-LC, M9): the
+typed `manager.*` run events, the system-scope `manager.*` events that belong to no run (13 §2
+L68), and a POL-19 wait as a real `policy.decision` QUEUE on the code action ADMIT (L27, L62).
 """
 
 from __future__ import annotations
@@ -19,6 +23,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel
+
+from sentinel.domain.actions import CodeAction
 from sentinel.domain.common import Actor, Provenance, utc_now
 from sentinel.domain.events import (
     EventDraft,
@@ -27,11 +34,21 @@ from sentinel.domain.events import (
     RunOutcomeData,
     StateTransitionData,
 )
+from sentinel.domain.policy import (
+    Decision,
+    GateStage,
+    PolicyDecision,
+    Requester,
+    RuleOutcome,
+    is_code_derived_deny,
+    pol24_counts,
+)
 from sentinel.domain.run import Outcome, ReasonCode, Run, RunState
 from sentinel.orchestrator.report import ReportFacts, render_report, write_report
 
 #: The only outcomes this writer may write.
 ALLOWED = frozenset({Outcome.NO_ACTION, Outcome.INTERRUPTED, Outcome.ERROR})
+POL19 = "POL-19"
 
 
 class TerminalWriter:
@@ -106,16 +123,56 @@ class TerminalWriter:
                          "the submitting process died before the run was queued",
                          notes=("recovery report written by the run manager",))
 
-    def note(self, run_id: str, name: str, data: dict[str, Any]) -> bool:
-        """A manager event in the run's own trace (L-G8): hashes, counts and rule IDs only
-        (L64). `plan.updated` is the free-form type used until the lead adds `manager.*`
-        types (PR request); a POL-19 wait is `data.rule_id == "POL-19"`, decision QUEUE."""
-        run = self._index.read_run(run_id)
-        if run is None or run.state is RunState.ENDED:
+    def event(self, run_id: str, etype: EventType, summary: str, payload: BaseModel) -> bool:
+        """A typed `manager.*` event in the run's own trace (L-G8; P3-LC): hashes, counts, IDs
+        and rule IDs only (L64). False when the run is gone or ended or nothing was written;
+        never raises."""
+        try:
+            run = self._index.read_run(run_id)
+            if run is None or run.state is RunState.ENDED:
+                return False
+            data = payload.model_dump(mode="json")
+        except Exception:
             return False
-        state = run.state
-        return self._write(run_id, state, EventType.PLAN_UPDATED, f"manager: {name}",
-                           {"manager_event": name, **data})
+        return self._write(run_id, run.state, etype, summary, data)
+
+    def system(self, etype: EventType, summary: str, payload: BaseModel) -> bool:
+        """A `manager.*` event that belongs to no run: the system trace (13 §2 L68). Never
+        raises."""
+        try:
+            result = self._events.write(EventDraft(
+                scope=EventScope.SYSTEM, type=etype, actor=Actor.SYSTEM, summary=summary[:300],
+                data=payload.model_dump(mode="json")))
+        except Exception:
+            return False
+        return bool(result.persisted)
+
+    def policy_queue(self, run_id: str, blocked_by: str) -> bool:
+        """A POL-19 wait as a real `policy.decision` (actor policy): decision QUEUE on the code
+        action ADMIT of the QUEUED run (L27, L62, L63; P3-LC). Never counted (L28). Never
+        raises."""
+        try:
+            run = self._index.read_run(run_id)
+            if run is None or run.state is RunState.ENDED:
+                return False
+            none: frozenset[str] = frozenset()
+            args = (Decision.QUEUE, Requester.CODE, none, frozenset({POL19}))
+            decision = PolicyDecision(
+                decision=Decision.QUEUE, stage=GateStage.POLICY, run_id=run_id,
+                state=run.state, requester=Requester.CODE, action=CodeAction.ADMIT,
+                model_supplied=none,
+                rules=(RuleOutcome(rule_id=POL19, outcome=Decision.QUEUE,
+                                   detail=blocked_by[:500]),),
+                full_reason=f"POL-19: one active run per repository; waits ({blocked_by})"[:4000],
+                short_reason="POL-19: one active run per repository; this run waits its turn",
+                counted=pol24_counts(*args), code_derived_deny=is_code_derived_deny(*args))
+            result = self._events.write(EventDraft(
+                scope=EventScope.RUN, run_id=run_id, type=EventType.POLICY_DECISION,
+                state=run.state, actor=Actor.POLICY, summary="QUEUE admit at policy: POL-19",
+                data=decision.model_dump(mode="json")))
+        except Exception:
+            return False
+        return bool(result.persisted)
 
     def _write(self, run_id: str, state: RunState, etype: EventType, summary: str,
                data: dict[str, Any]) -> bool:

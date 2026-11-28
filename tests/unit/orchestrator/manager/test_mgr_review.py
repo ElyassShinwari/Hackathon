@@ -723,6 +723,75 @@ def test_n4_a_file_from_the_rearm_millisecond_is_held(tmp_path):
     w.close()
 
 
+def _system(kit, etype):
+    import json
+
+    path = kit.writer.layout.system_trace_path
+    lines = path.read_text().splitlines() if path.exists() else []
+    return [e for e in map(json.loads, filter(None, lines)) if e["type"] == etype]
+
+
+def test_m9_pol19_wait_is_a_policy_decision_and_run_events_are_typed(tmp_path):
+    kit = make_kit(tmp_path)
+    first = kit.manager.submit(make_item("one", repo="r"), "judge")
+    second = kit.manager.submit(make_item("two", repo="r"), "judge")
+    assert kit.manager.admit_next() is not None
+    assert kit.manager.admit_next() is None  # the second waits: POL-19 QUEUE
+    pol = [e for e in kit.events(second.run_id) if e["type"] == "policy.decision"]
+    assert len(pol) == 1 and pol[0]["actor"] == "policy" and pol[0]["state"] == "QUEUED"
+    data = pol[0]["data"]
+    assert (data["decision"], data["action"], data["requester"]) == ("QUEUE", "admit", "code")
+    assert [r["rule_id"] for r in data["rules"]] == ["POL-19"] and data["counted"] is False
+    types = [e["type"] for e in kit.events(first.run_id)]
+    assert "manager.queued" in types and "manager.admitted" in types
+    assert "plan.updated" not in types  # the stand-in is gone
+    admitted = [e for e in kit.events(first.run_id) if e["type"] == "manager.admitted"][0]
+    assert admitted["data"] == {"repo_id": "r", "active_runs": 1, "concurrency_limit": 1}
+    dup = kit.manager.submit(make_item("one", repo="r"), "judge")
+    ev = [e for e in kit.events(dup.run_id) if e["type"] == "manager.duplicate"]
+    assert len(ev) == 1 and ev[0]["data"]["first_work_item_id"] == first.item_id
+    assert ev[0]["data"]["first_run_id"] == first.run_id and ev[0]["data"]["duplicate_record"] == 1
+
+
+def test_m9_watcher_and_admission_decisions_are_system_events(tmp_path):
+    kit = make_kit(tmp_path, max_queue=2, max_queue_per_channel=10)
+    inbox = tmp_path / "inbox"
+    w = _watcher(kit, inbox, max_file_bytes=64)
+    (inbox / "big.eml").write_bytes(b"x" * 100)
+    for i in range(3):
+        (inbox / f"f{i}.eml").write_bytes(f"report {i}".encode())
+    w.poll_once()
+    w.poll_once()
+    rejected = _system(kit, "manager.rejected")
+    assert [(e["data"]["code"], e["data"]["count"]) for e in rejected] == [("oversize", 1)]
+    bp = _system(kit, "manager.backpressure")
+    assert len(bp) == 1 and bp[0]["data"] == {"queue_depth": 2, "max_queue": 2}
+    ids = {i.run_id for i in kit.manager.store.items("QUEUED")}
+    _kill(kit)
+    assert kit.manager.admit_next() is None
+    _rearm(kit)
+    assert kit.manager.admit_next() is None
+    skipped = _system(kit, "manager.skipped")
+    assert [e["data"]["reason"] for e in skipped] == ["kill", "kill_cancelled_queued"]
+    assert set(skipped[1]["data"]["cancelled_queued_runs"]) == ids
+    assert all(e["scope"] == "system" and e.get("run_id") is None for e in skipped + bp)
+    w.close()
+
+
+def test_m9_recovery_writes_one_system_event_only_when_it_finds_something(tmp_path, monkeypatch):
+    kit = make_kit(tmp_path)
+    a = kit.manager.submit(make_item("x"), "judge")
+    assert kit.manager.admit_next() is not None  # ACTIVE, owned by this process
+    monkeypatch.setattr("sentinel.orchestrator.manager.core.pid_alive", lambda p, s: False)
+    survivor = kit.new_manager()
+    monkeypatch.setattr(survivor.store, "pid", 999_999_999)
+    survivor.startup()
+    rec = _system(kit, "manager.recovered")
+    assert len(rec) == 1 and rec[0]["data"]["interrupted_runs"] == [a.run_id]
+    survivor.recover_dead()  # nothing left: no event
+    assert len(_system(kit, "manager.recovered")) == 1
+
+
 def test_h4_owner_in_another_pid_namespace_counts_as_alive():
     token = store_mod.process_start_token(os.getpid())
     boot, ns, ticks = token.split("/")
