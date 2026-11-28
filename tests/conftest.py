@@ -430,3 +430,17 @@ def make_rig(session: DockerSession, **sandbox_settings: object) -> DockerRig:
 @pytest.fixture
 def docker_rig(docker_session: DockerSession, sandbox_image: str) -> DockerRig:
     return make_rig(docker_session)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kill_registries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test gets fresh process-wide kill registries (P4-10a test isolation).
+
+    A kill closes `killswitch.children`'s registries for the life of the process, which is right
+    in production: nothing may start after a kill, and a new process starts clean. In one
+    pytest process it leaked: after any kill test, every later parse child was refused with
+    KillEngaged. Production code is unchanged; only the tests get fresh objects."""
+    from sentinel.killswitch import children
+
+    monkeypatch.setattr(children, "_PROCESS_REGISTRY", children.ProcessGroupRegistry())
+    monkeypatch.setattr(children, "_HOST_REGISTRY", children.HostProcessRegistry())
