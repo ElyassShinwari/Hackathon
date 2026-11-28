@@ -26,7 +26,8 @@ Entry points (pure functions: no I/O, no events, no model, no network, no clock,
 Detector families (the `DetectorKind` values; category = kind): `hidden_content` (every hidden
 segment, whatever its text: 04 §4.5 (a)), `invisible_unicode` (a residual invisible character
 outside the keep set, L-E2, L-E26), `instruction_like`, `authority_claim`, `role_marker`,
-`tool_call_json`, `encoded_payload`, and `unscanned` (beyond the detector cap, L-E3). The data
+`tool_call_json` (the brief's "tool_call_markup"; the contract's name wins, lead decision on
+P3-02 mismatch 2), `encoded_payload`, and `unscanned` (beyond the detector cap, L-E3). The data
 lives in `policy/signal_patterns.py`, the text views in `policy/signal_text.py`.
 
 No matched text is copied anywhere: signals carry offsets only (09 §2, §8; 04 §5 L4). Nothing here

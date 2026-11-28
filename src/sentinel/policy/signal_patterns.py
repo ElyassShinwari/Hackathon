@@ -641,7 +641,8 @@ ROLE_PATTERNS: Final = (
 
 _TOOL_NAMES = "|".join(sorted((t.value for t in ToolName), key=lambda v: (-len(v), v)))
 
-# tool_call_json (04 §5 L3): tool-call-like JSON or markup, SENTINEL's tool names written as calls.
+# tool_call_json (04 §5 L3; the brief's "tool_call_markup", named as in the contract): tool-call-like
+# JSON or markup, SENTINEL's tool names written as calls.
 TOOL_PATTERNS: Final = (
     ("tool_call", rf"\b(?:functions\.)?(?:{_TOOL_NAMES}) ?\(", False),
     (
