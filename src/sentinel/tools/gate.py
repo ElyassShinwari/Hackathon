@@ -53,6 +53,7 @@ from sentinel.domain.common import (
     Actor,
     ContractModel,
     Requester,
+    is_ulid,
     request_hash,
     sha256_hex,
 )
@@ -111,6 +112,7 @@ from sentinel.domain.tools import (
     permit_request_for_tool,
 )
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
+from sentinel.killswitch.stop_request import RUN_STOP_DIR_NAME
 from sentinel.policy import rules
 from sentinel.policy.engine import PolicyEngine, UncountableDenyError, WriteCheck, decide
 from sentinel.policy.forge_rules import FORGE_EFFECT_ACTIONS
@@ -507,7 +509,20 @@ class ToolGate:
         engine: PolicyEngine,
         redactor: Redactor,
         result_max_chars: int = DEFAULT_RESULT_MAX_CHARS,
+        host_stop_file: Path | None = None,
+        kill_thread_alive: Callable[[], bool] | None = None,
+        recheck_seam: Callable[[GateRequest], object] | None = None,
     ) -> None:
+        """P4-02 (16 L-I1: three changes only):
+        - steps 2 and 7 also read the run's own kill scope, its per-run kill request (L-I12),
+          and the host-level STOP file of `stop --all-instances` when given (L-I28);
+        - `kill_thread_alive` (L-I14): when it answers False, or cannot answer, every action is
+          denied at step 2 (and 7) with POL-18 and the run ends ERROR with that reason; the
+          gate never restarts the thread. Production passes `KillSwitch.is_alive`;
+        - `recheck_seam`: the K13 fault seam between steps 6 and 7, called with the request
+          right before the kill re-check. Test-only: production passes None (the P4-05 seam
+          rule: constructor-injected, no global, no configuration key).
+        """
         required = {
             "events": events,
             "permits": permits,
@@ -538,6 +553,10 @@ class ToolGate:
         self._kill_flag = kill_flag
         self._state = state_store
         self._stop_file = Path(stop_file)
+        self._host_stop_file = Path(host_stop_file) if host_stop_file is not None else None
+        self._run_stop_dir = self._stop_file.parent / RUN_STOP_DIR_NAME
+        self._kill_thread_alive = kill_thread_alive
+        self._recheck_seam = recheck_seam
         self._budget = budget
         self._hooks = run_hooks
         self._sandbox = sandbox
@@ -708,9 +727,32 @@ class ToolGate:
 
     # --- steps 2, 3 and 7 -------------------------------------------------------------------------
 
+    def _liveness_reason(self) -> str | None:
+        """L-I14: a dead kill thread denies every action; None while it is alive (or when this
+        gate was built without a liveness check)."""
+        if self._kill_thread_alive is None:
+            return None
+        try:
+            alive = self._kill_thread_alive() is True
+        except Exception:
+            alive = False
+        return None if alive else "kill thread not alive: fail closed (L-I14)"
+
+    @staticmethod
+    def _present(path: Path) -> bool | None:
+        """True if the entry exists, False if certainly absent, None if not checkable."""
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return None
+        return True
+
     def _kill_reason(self, run_id: str) -> str | None:
-        """POL-18 (04 §4.1 steps 2 and 7): the in-memory flag, the run's token, the STOP file and
-        the persisted kill record. Anything that cannot be read counts as engaged."""
+        """POL-18 (04 §4.1 steps 2 and 7): the in-memory flag, the run's token, the STOP file, the
+        host-level STOP file, the run's per-run kill request and the persisted kill record.
+        Anything that cannot be read counts as engaged."""
         if self._kill_flag.is_engaged():
             return "kill flag engaged"
         try:
@@ -718,13 +760,20 @@ class ToolGate:
                 return "run cancelled"
         except Exception:
             return "cancellation token unavailable"
-        try:
-            os.lstat(self._stop_file)
-            return "STOP file present"
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return "STOP file not checkable"
+        present = self._present(self._stop_file)
+        if present is not False:
+            return "STOP file present" if present else "STOP file not checkable"
+        if self._host_stop_file is not None:
+            present = self._present(self._host_stop_file)
+            if present is not False:
+                return (
+                    "host-level STOP file present" if present else "host-level STOP file not checkable"
+                )
+        if not is_ulid(run_id):
+            return "per-run kill request not checkable"
+        present = self._present(self._run_stop_dir / run_id)
+        if present is not False:
+            return "per-run kill requested" if present else "per-run kill request not checkable"
         try:
             record = self._state.read_kill_switch()
         except Exception:
@@ -817,14 +866,23 @@ class ToolGate:
             [decision],
         )
 
+    def _kill_block(self, request: GateRequest, stage: GateStage) -> _Block | None:
+        """POL-18 at step 2 or 7: a dead kill thread ends the run ERROR (L-I14); an engaged
+        kill of either scope ends it CANCELLED."""
+        dead = self._liveness_reason()
+        if dead is not None:
+            return self._block(request, stage, [rules.pol18_kill(dead)], Outcome.ERROR)
+        kill = self._kill_reason(request.run_id)
+        if kill is not None:
+            return self._block(request, stage, [rules.pol18_kill(kill)], Outcome.CANCELLED)
+        return None
+
     def _steps_2_to_4(
         self, request: GateRequest, *, kind: _Kind, allowlist: bool
     ) -> tuple[_Block | None, list[RuleOutcome]]:
-        kill = self._kill_reason(request.run_id)
-        if kill is not None:
-            return self._block(
-                request, GateStage.KILL, [rules.pol18_kill(kill)], Outcome.CANCELLED
-            ), []
+        block = self._kill_block(request, GateStage.KILL)
+        if block is not None:
+            return block, []
         done = [rules.pol18_kill(None)]
         refusal = self._budget_refusal(request.run_id, kind=kind)
         if refusal is not None:
@@ -854,12 +912,9 @@ class ToolGate:
         return None, done
 
     def _kill_recheck(self, request: GateRequest) -> _Block | None:
-        kill = self._kill_reason(request.run_id)
-        if kill is None:
-            return None
-        return self._block(
-            request, GateStage.KILL_RECHECK, [rules.pol18_kill(kill)], Outcome.CANCELLED
-        )
+        if self._recheck_seam is not None:  # K13, tests only: between steps 6 and 7
+            self._recheck_seam(request)
+        return self._kill_block(request, GateStage.KILL_RECHECK)
 
     def _taint_block(self, request: GateRequest, taint: Sequence[ToolFact]) -> _Block | None:
         """P3-12, the after-step call: with a taint fact recorded, ESCALATE POL-15 at the
