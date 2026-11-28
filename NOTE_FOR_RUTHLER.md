@@ -158,9 +158,9 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P4-04 | Audit v2 | Person 1 (L237) | merged 6db63c3 (4 review rounds; L244) |
 | P4-05 | Reliability | Person 1 | merged 56aa000 (3 review rounds) |
 | P4-06 | Reliability matrix and K-tests | Person 1 (L237) | planned (after P4-02, P4-05) |
-| P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | planned (after P4-01 to P4-04, P4-06) |
+| P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | 4 group attacks merged f4b8cfa; 9 live attacks run by the lead (docs/verification/P4-07-live-attacks.md, babaf25, $0.387); audit pass running (p1/P4-07-audit) |
 | P4-08 | Trap Pack full run and POL-27 export gate | Person 1 (L237) | POL-27 gate merged 6bd6352 and 8431ea6 (L242, L247, L250); the Trap Pack run waits for the file (user) |
 | P4-INT | Integration of P4-01 to P4-08 | Person 1 (Opus) | merged fa3388a; fresh review MERGE |
-| P4-10 | Fix findings, report, G4 | Person 1 (lead) | planned (list in the lead's notes) |
+| P4-10 | Fix findings, report, G4 | Person 1 (lead) | P4-10a, P4-10b (in, act, rec), P4-10c-rec merged; P4-10c running: in, act, ops, orch (in review), rec2; decisions L256, L257 |
 | P2-15b | ADV-03 browser test | Person 1 (L218) | merged 8330bb0 (ADV-03 browser test passes, L219) |
 
