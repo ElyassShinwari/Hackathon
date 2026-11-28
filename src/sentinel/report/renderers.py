@@ -27,6 +27,7 @@ from sentinel.domain.evidence import (
     EvidenceStatus,
     V6OutcomeStatus,
 )
+from sentinel.domain.forge import PR_TITLE_MAX_CHARS
 from sentinel.domain.grammars import NODE_ID_RE, ULID_RE, is_rule_id, matches
 from sentinel.domain.run import Outcome
 from sentinel.domain.triage import MissingInformation
@@ -382,13 +383,24 @@ def render_pr_title(
     checks: Checks | None = None,
     omit: frozenset[str] = frozenset(),
 ) -> Rendered:
-    """Fixed prefix, work-item ID and the sanitised triage summary cut to 60 characters."""
+    """Lead decision L232: the code-built `SENTINEL <ULID>: <category> in <repository>`, then,
+    when triage's validated one-line `summary` is present, ` - <summary>` as a MODEL slot
+    (sanitised, verified, cut to the title cap). An omitted summary leaves the code-built part;
+    the multi-line `render_summary` text is never used here."""
     _check_ids(facts)
     slots = _Slots(checks, code_facts_only, omit)
-    summary = slots.slot("pr_title_summary", facts.slots.summary, TITLE_SUMMARY_CAP)
     title = f"{T.PR_TITLE_PREFIX} {facts.work_item_id}"
+    category = code_value(facts.category, 40) if facts.category else None
+    repository = code_value(facts.repository, 100) if facts.repository else None
+    if category and repository:
+        title += f": {category} in {repository}"
+    elif category or repository:
+        title += f": {category or repository}"
+    room = PR_TITLE_MAX_CHARS - len(title) - len(T.PR_TITLE_SUMMARY_SEPARATOR)
+    cap = min(TITLE_SUMMARY_CAP, room)
+    summary = slots.slot("pr_title_summary", facts.slots.title_summary, cap) if cap > 8 else None
     if summary and summary != OMITTED:
-        title += f": {summary}"
+        title += f"{T.PR_TITLE_SUMMARY_SEPARATOR}{summary}"
     return slots.done(title)
 
 

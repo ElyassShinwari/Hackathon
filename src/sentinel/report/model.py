@@ -49,6 +49,8 @@ class ModelSlots:
     """Model-derived free text. All null until P3-02's detectors are wired (15 L-F7)."""
 
     summary: str | None = None  # triage.summary through the one L-F8 renderer
+    #: Triage's validated one-line `summary` field, the PR title's only model slot (L232).
+    title_summary: str | None = None
     root_cause: str | None = None
     change_summary: str | None = None
     risk_notes: str | None = None
@@ -91,6 +93,9 @@ class StopFacts:
     test_output_after: str | None = None
     #: The first work item of a duplicate (ST-02); a ULID, rendered as a code fact (L-G2).
     duplicate_of: str | None = None
+    #: Code facts of the PR title (L232): triage's validated category and the run's repository.
+    category: str | None = None
+    repository: str | None = None
 
     @classmethod
     def from_triage(
@@ -105,6 +110,8 @@ class StopFacts:
         trace_link: str | None = None,
         summary: str | None = None,
         contradiction: ContradictionQuote | None = None,
+        category: str | None = None,
+        repository: str | None = None,
     ) -> StopFacts:
         """The L-F8 mapping (P3-LC): outcome, reason, flags and parse-warning codes directly;
         `missing_information` as the enum; `rule_ids` is POL-14 for row R4, else none; the
@@ -125,4 +132,6 @@ class StopFacts:
             parse_warning_codes=tuple(facts.parse_warning_codes),
             slots=ModelSlots(summary=summary),
             contradiction=contradiction,
+            category=category if category is not None else facts.category,
+            repository=repository,
         )

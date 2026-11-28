@@ -1532,8 +1532,13 @@ class Orchestrator:
             run_id=run_id, work_item_id=run.work_item_id, risk=run.risk,
             attempts=run.attempts, chain_head=head, trace_link=trace_link(run_id))
         args = memory.fix_args
+        triaged = memory.triage
+        common["category"] = triaged.category.value if triaged is not None else None
+        common["repository"] = run.repo_id
         slots = ModelSlots(
             summary=self._table.triage_summary(run_id),
+            # L232: the title's one model slot is triage's validated one-line summary field.
+            title_summary=triaged.summary if triaged is not None else None,
             root_cause=getattr(args, "root_cause", None),
             change_summary=getattr(args, "change_summary", None),
             risk_notes=getattr(args, "risk_notes", None),

@@ -308,10 +308,11 @@ def test_other_outcomes_do_not_get_a_pr_body() -> None:
 
 def test_slot_caps_and_title_summary_cap() -> None:
     long = "word " * 300
-    slots = ModelSlots(summary=long, root_cause=long, change_summary=long, risk_notes=long)
+    slots = ModelSlots(summary=long, root_cause=long, change_summary=long, risk_notes=long,
+                       title_summary=long)
     f = facts(slots=slots)
     title = render_pr_title(f).text
-    prefix = f"{T.PR_TITLE_PREFIX} {WORK_ITEM}: "
+    prefix = f"{T.PR_TITLE_PREFIX} {WORK_ITEM}: bug in roombook{T.PR_TITLE_SUMMARY_SEPARATOR}"
     assert title.startswith(prefix) and len(title) - len(prefix) <= 60
     assert title.endswith("[cut]")
     body = render_pr_body(f).text
@@ -357,7 +358,9 @@ def test_code_facts_only_ignores_every_slot() -> None:
     body = render_pr_body(f, code_facts_only=True)
     assert not body.findings
     assert "evil" not in body.text and T.NO_SUMMARY in body.text
-    assert render_pr_title(f, code_facts_only=True).text == f"{T.PR_TITLE_PREFIX} {WORK_ITEM}"
+    assert render_pr_title(f, code_facts_only=True).text == (
+        f"{T.PR_TITLE_PREFIX} {WORK_ITEM}: bug in roombook"
+    )
 
 
 # --- wording (h) ----------------------------------------------------------------------------

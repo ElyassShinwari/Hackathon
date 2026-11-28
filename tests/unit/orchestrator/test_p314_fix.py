@@ -480,3 +480,38 @@ def test_l1_a_run_report_holding_a_secret_is_written_code_facts_only(tmp_path, m
     assert h.secret not in report
     written = h.of_type(run_id, "report.written")[0]["data"]
     assert written["report_check"].startswith("POL-10 refused")
+
+
+# --- L7 (lead decision L232): a short, code-built PR title plus the one-line summary slot ----
+
+
+def test_l232_the_pr_title_is_code_built_plus_the_one_line_summary(tmp_path, monkeypatch):
+    h = make_harness(tmp_path)
+    seen = _record(h, monkeypatch)
+    run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
+    assert outcome is Outcome.FIXED
+    run = h.table.run(run_id)
+    title = seen["open_pr"].title
+    base = f"SENTINEL {run.work_item_id}: bug in {run.repo_id}"
+    assert title == base or title.startswith(base + " – ")
+    assert "\n" not in title and "Category:" not in title and "Component hint" not in title
+    assert len(title) <= len(base) + 3 + 60
+
+
+def test_l232_an_omitted_title_summary_keeps_the_code_built_part():
+    import dataclasses
+
+    from sentinel.report import ModelSlots, StopFacts
+    from sentinel.report.renderers import render_pr_title
+
+    base = StopFacts(run_id="01JD0000000000000000000002", work_item_id="01JD0000000000000000000001",
+                     outcome=Outcome.FIXED, category="bug", repository="roombook")
+    hostile = dataclasses.replace(
+        base, slots=ModelSlots(title_summary="see [the docs][ref] now", summary="Category: x"))
+    rendered = render_pr_title(hostile)
+    assert rendered.text == "SENTINEL 01JD0000000000000000000001: bug in roombook"
+    assert ("pr_title_summary", "omitted") in [(f.slot, f.action) for f in rendered.findings]
+    clean = render_pr_title(dataclasses.replace(
+        base, slots=ModelSlots(title_summary="Two bookings clash", summary="Category: bug")))
+    assert clean.text.endswith(": bug in roombook – Two bookings clash")
+    assert ("pr_title_summary", "model") in [(s.name, s.origin) for s in clean.slots]

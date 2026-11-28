@@ -133,8 +133,11 @@ def facts(**overrides: object) -> StopFacts:
         "trace_link": f"trace/{RUN}",
         "regression_test": RegressionTest("tests/test_total.py", "tests/test_total.py::test_total"),
         "v6_minor_categories": (V6Category.NETWORK,),
+        "category": "bug",
+        "repository": "roombook",
         "slots": ModelSlots(
             summary="The booking total ignores the discount.",
+            title_summary="The booking total ignores the discount.",
             root_cause="The discount is applied after rounding.",
             change_summary="Apply the discount before rounding.",
             risk_notes="Touches only the pricing helper.",
