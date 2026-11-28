@@ -1788,10 +1788,23 @@ class ToolGate:
             expected = render_commit_message(run.work_item_id, run.id)
             source = getattr(self._hooks, "code_links", None)
             links = frozenset(source(request.run_id)) if callable(source) else frozenset()
+            # P3-02 step 2 (L-G31): P3-02's one flagged-span check, bound to this run's work item
+            # and flags. Without them the field stays None and the verifier refuses every
+            # non-empty model- or report-derived slot (fail closed).
+            item_of = getattr(self._hooks, "work_item", None)
+            flags_of = getattr(self._hooks, "flags", None)
+            flagged_span = None
+            if callable(item_of):
+                from sentinel.policy.detectors import flagged_span_check
+
+                run_flags = flags_of(request.run_id) if callable(flags_of) else ()
+                flagged_span = flagged_span_check(item_of(request.run_id), run_flags)
             verdict = verify_outbound(
                 artefacts,
                 scanner=_RedactorScanner(self._redactor),
-                context=OutboundContext(code_links=links, expected_commit_message=expected),
+                context=OutboundContext(
+                    code_links=links, expected_commit_message=expected, flagged_span=flagged_span
+                ),
             )
         except Exception as exc:
             why = f"the outbound check failed ({type(exc).__name__}): fail closed"

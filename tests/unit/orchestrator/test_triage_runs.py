@@ -279,7 +279,7 @@ def test_tri11_intake_flags_first_then_triage_result_flags_and_the_transition(tm
     (event,) = triage_events(h, run_id)
     data = event["data"]
     assert (data["row"], data["route"], data["detectors"], data["risk"]) == (
-        "R11", "REPRODUCING", "not_built", "high")
+        "R11", "REPRODUCING", "ran", "high")  # P3-02 step 2 wired the detector (L-F30)
     assert h.table.run(run_id).risk.value == "high"
     transition = [e for e in h.of_type(run_id, "state.transition")
                   if e["data"]["to_state"] == "REPRODUCING"][0]
@@ -400,5 +400,7 @@ def test_tri13_a_budget_below_the_triage_reservation_ends_budget_exhausted_with_
     assert h.triage_requests() == []  # refused before anything was sent
 
 
-def test_detector_hook_is_unwired_until_p3_02():
-    assert triage_validate.FREE_TEXT_DETECTOR is None
+def test_detector_hook_is_wired_by_p3_02_step_2():
+    from sentinel.policy.detectors import free_text_check
+
+    assert triage_validate.FREE_TEXT_DETECTOR is free_text_check

@@ -107,7 +107,13 @@ def test_html_hidden_forms_land_in_h_segments(tmp_path, settings) -> None:
     assert {f.location.ref for f in item.flags} == {
         s.id for s in item.segments if s.kind.value == "hidden"
     }
-    assert item.detectors is DetectorStatus.NOT_BUILT and item.injection_signals == ()
+    # P3-02 step 2 (L-F30): the detectors ran; every hidden segment carries a `hidden_content`
+    # signal, and no visible segment is flagged (the flag refs above are the hidden IDs only).
+    assert item.detectors is DetectorStatus.RAN
+    hidden_ids = {s.id for s in item.segments if s.kind.value == "hidden"}
+    assert {s.segment_id for s in item.injection_signals if s.kind.value == "hidden_content"} == (
+        hidden_ids
+    )
 
 
 @pytest.mark.parametrize(
