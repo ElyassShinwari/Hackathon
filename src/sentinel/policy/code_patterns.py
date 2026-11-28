@@ -114,11 +114,22 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
     its objects), through any chain, assigned, deleted, mutated in place (`append`, `update`,
     `setdefault`, `pop`, `clear`, `insert`, `extend`, `remove`, ...), or set through `setattr`,
     `delattr`, `__setattr__`, `monkeypatch.setattr`, `mock.patch` or `patch.object`, also
-    through a plain-assignment alias; such a module (an `import X [as Y]` name, or a
-    from-import whose own name is the protected part) used as a value;
+    through a plain-assignment alias, a conditional alias (`c = X if a else b`, `X or Y`) or
+    the target of a `for` over a list, tuple or set display (P4-10c, R2-L1); such a module (an
+    `import X [as Y]` name, or a from-import whose own name is the protected part) used as a
+    value other than a direct call. P4-10c (N2): an item store or a mutating method counts
+    when a module that HOLDS the changed object is protected (a module supports neither), and
+    RT-ACT-49's whole words (`login`, `session`, `role`, `signing`, `hashing`, ...) count on a
+    name that no import proves to be a module (a from-imported name, an attribute) only inside
+    the repository's own package (L246 c; a relative import; in a test file or a file at the
+    repository root, any non-stdlib package): Flask's `session` and an SQLAlchemy
+    `db.session` are objects, not POL-07 files. Every other token counts on every name;
   - rows 2, 6 and 8 by intent (RT-ACT-43, 44, 45, ESCALATE): an alias of `Exception` or of
     `suppress` and a computed handler class; equal groups of hex or base64 split by whitespace
-    or colons; `PYTEST_CURRENT_TEST` built from pieces.
+    or colons; `PYTEST_CURRENT_TEST` built from pieces (the bare `pytest_` prefix only in a
+    file that reads the environment, P4-10c R2-L2). The fold is bounded by its input (P4-10c,
+    N1): a `format` whose template is itself built by `join` or `format` beyond 1 KiB cannot
+    be resolved and is a DENY (L23).
 - Stopping rule (L246): POL-09 is defense in depth behind the network-less sandbox without
   secrets, V6 and a human merge; it claims exactly the classes of L243 and L246. A static
   denylist for Python cannot be complete.
@@ -150,7 +161,11 @@ from typing import Final
 
 from sentinel.domain.policy import Decision, RuleOutcome, most_severe
 from sentinel.policy.write_rules import (
+    SENSITIVE_STEMS,
+    SENSITIVE_TOKENS,
+    SENSITIVE_TOKENS_P410,
     FileChange,
+    _extra_match,
     normalise_path,
     outcome,
     protected_class,
@@ -318,6 +333,20 @@ _REFUSED_ATTR_PREFIXES: Final = ("spawn", "execl", "execv", "posix_spawn", "sock
 _SAFE_RECEIVERS: Final = {"compile": frozenset({"re", "regex"}), "system": frozenset({"platform"})}
 
 
+def _token_without_words(path: str) -> str | None:
+    """`sensitive_token` without RT-ACT-49's whole words (`login`, `session`, `role`, ...):
+    the tokens (`auth`, `permission`, ..., `passw`, `jwt`, `csrf`, `privilege`) and the stems
+    (`perms`, `acl`, ...), on every component of a path."""
+    for component in normalise_path(path).split("/"):
+        for token in (*SENSITIVE_TOKENS, *SENSITIVE_TOKENS_P410):
+            if token in component:
+                return token
+        stem = component.split(".", 1)[0]
+        if stem in SENSITIVE_STEMS:
+            return stem
+    return None
+
+
 def _refused_attr_name(name: str) -> bool:
     """L249 (1): a receiver-independent refused attribute name."""
     return name in _REFUSED_ATTR_NAMES or name.startswith(_REFUSED_ATTR_PREFIXES)
@@ -437,6 +466,8 @@ _B64_URL_RE: Final = re.compile(r"[A-Za-z0-9_\-]+={0,2}")
 _TEST_ENV_VAR: Final = "pytest_current_test"
 #: `+` chains of string literals are folded at most this deep (row 8).
 _FOLD_DEPTH: Final = 32
+#: Row 8 (P4-10c, R2-L2): the names a file reads the process environment through.
+_ENV_READERS: Final = frozenset({"environ", "environb", "getenv", "getenvb"})
 
 
 def is_python_path(path: str) -> bool:
@@ -771,6 +802,13 @@ class _Scanner:
         self.protected_modules: set[str] = set()
         self.imported_modules: set[str] = set()
         self.protected_aliases: dict[str, str] = {}
+        #: RT-ACT-40 (P4-10c, N2): the dotted names an import statement proves to be modules
+        #: (`import a.b` -> `a`, `a.b`; `from a.b import c` -> `a`, `a.b`; never `c`), and the
+        #: top names of relative imports (the repository's own package, L246 c).
+        self.certain_modules: set[str] = set()
+        self.relative_tops: set[str] = set()
+        #: A file at the repository root: its own modules are imported by their bare names.
+        self.flat = len(self.path_parts) <= 1
         self.is_test_file = _is_test(path) if path else False
         self.found = _Findings()
         self.os_aliases: set[str] = set(_OS_MODULES)
@@ -811,7 +849,22 @@ class _Scanner:
         for node in nodes:
             for child in ast.iter_child_nodes(node):
                 self._parents[id(child)] = node
-        # Bindings first, so a use before its import line is still recognised.
+        # Bindings first, so a use before its import line is still recognised; the modules an
+        # import proves (RT-ACT-40, N2) before any binding is judged.
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    parts = alias.name.split(".")
+                    self.certain_modules.update(
+                        ".".join(parts[:i]) for i in range(1, len(parts) + 1)
+                    )
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                parts = node.module.split(".")
+                self.certain_modules.update(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+            if isinstance(node, ast.ImportFrom) and node.level:
+                self.relative_tops.update(
+                    (node.module or alias.name).split(".", 1)[0] for alias in node.names
+                )
         for node in nodes:
             if isinstance(node, ast.Import):
                 self._import(node)
@@ -1322,16 +1375,44 @@ class _Scanner:
     def _protected_module(self, dotted: str | None) -> str | None:
         """RT-ACT-40: the POL-07 token or POL-06 class of the path a dotted module name maps to
         (`app.permissions` -> `app/permissions.py`), or None. Every component counts,
-        so an object of such a module (`app.permissions.Policy`) is under it too."""
+        so an object of such a module (`app.permissions.Policy`) is under it too.
+
+        P4-10c (N2): RT-ACT-49's whole words (`login`, `session`, `role`, `signing`, `hashing`,
+        ...) protect the repository's own source modules. On a component that an import does
+        not prove to be a module (a from-imported name, an attribute) of another package, they
+        do not count: Flask's `session` is an object, not a POL-07 file. Every other POL-07
+        token (`passw`, `jwt`, `csrf` and `privilege` included), the configured globs and POL-06
+        count on every component, as before."""
         path = (dotted or "").strip(".").replace(".", "/")
         if not path:
             return None
+        parts = path.split("/")
         path += ".py"
-        token = sensitive_token(path, self.extra_sensitive)
+        certain = max(
+            (i for i in range(1, len(parts) + 1) if ".".join(parts[:i]) in self.certain_modules),
+            default=0,
+        )
+        if certain >= len(parts) or self._own_top(parts[0]):
+            token = sensitive_token(path, self.extra_sensitive)
+        else:
+            token = (
+                _token_without_words(path)
+                or (sensitive_token("/".join(parts[:certain])) if certain else None)
+                or _extra_match(path, self.extra_sensitive)
+            )
         if token is not None:
             return f"POL-07 *{token}*"
         cls = protected_class(path, self.extra_protected)
         return None if cls is None else f"POL-06 {cls}"
+
+    def _own_top(self, top: str) -> bool:
+        """RT-ACT-40 (N2): a top-level name that may be the repository's own package, failing
+        closed: a relative import's, a component of the checked file's path (L246 c), or, in a
+        test file or a file at the repository root, any name outside the stdlib."""
+        if top in self.relative_tops or top in self.path_parts:
+            return True
+        stdlib = getattr(sys, "stdlib_module_names", frozenset())
+        return (self.is_test_file or self.flat) and top not in stdlib
 
     def _dotted(self, expr: ast.AST, depth: int = 0) -> str | None:
         """The dotted name an import-rooted expression stands for (`perms.Policy` ->
@@ -1345,22 +1426,46 @@ class _Scanner:
             return None if base is None else f"{base}.{expr.attr}"
         return None
 
+    def _alias_candidates(self, value: ast.AST) -> list[ast.AST]:
+        """P4-10c (R2-L1): the expressions an alias may stand for: the value itself, both arms
+        of a conditional (`c = Policy if x else None`) and the operands of `or` and `and`."""
+        if isinstance(value, ast.IfExp):
+            return [*self._alias_candidates(value.body), *self._alias_candidates(value.orelse)]
+        if isinstance(value, ast.BoolOp):
+            return [c for v in value.values for c in self._alias_candidates(v)]
+        return [value]
+
     def _protected_alias_pass(self, nodes: list[ast.AST]) -> None:
         """RT-ACT-40: `q = perms` or `q = app.permissions` binds `q` to the protected
         module, so `q.check_access = ...` is caught too (two passes: a later alias of an
-        alias)."""
+        alias). P4-10c (R2-L1): also a conditional alias, and the target of a `for` loop over
+        a list, tuple or set display that holds one (`for c in [Policy]: c.allows = ...`)."""
         for _ in range(2):
             for node in nodes:
                 targets: list[ast.expr] = []
                 value: ast.AST | None = None
+                candidates: list[ast.AST] = []
                 if isinstance(node, ast.Assign):
                     targets, value = list(node.targets), node.value
                 elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
                     targets, value = [node.target], node.value
-                if value is None:
-                    continue
-                dotted = self._dotted(value)
-                if dotted is None or self._protected_module(dotted) is None:
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)) and isinstance(
+                    node.iter, (ast.List, ast.Tuple, ast.Set)
+                ):
+                    targets = [node.target]
+                    candidates = [c for e in node.iter.elts for c in self._alias_candidates(e)]
+                if value is not None:
+                    candidates = self._alias_candidates(value)
+                dotted = next(
+                    (
+                        d
+                        for c in candidates
+                        if (d := self._dotted(c)) is not None
+                        and self._protected_module(d) is not None
+                    ),
+                    None,
+                )
+                if dotted is None:
                     continue
                 for target in targets:
                     if isinstance(target, ast.Name):
@@ -1391,11 +1496,34 @@ class _Scanner:
             dotted = f"{dotted}.{step.attr}"
         return dotted
 
-    def _patch_finding(self, expr: ast.AST | None, what: str, line: int) -> None:
+    def _patch_finding(
+        self, expr: ast.AST | None, what: str, line: int, *, mutated: bool = False
+    ) -> None:
+        """`mutated` (P4-10c, N2): `expr` is the object an item store or a mutating method
+        changes (`X[k] = v`, `X.append(v)`). A module supports neither, so only a module that
+        HOLDS that object counts: `perms.ROLES.append(...)` is refused through `perms`, while
+        `db.session.add(b)` (`app.db`) and Flask's `session['k'] = v` (`flask`) are not
+        a change to a protected module. A receiver reached through a call or a subscript is
+        deeper than its dotted prefix, so that prefix counts itself."""
         dotted = self._chain_dotted(expr) if expr is not None else None
-        rule = self._protected_module(dotted)
+        checked = dotted
+        if mutated and dotted is not None and self._pure_chain(expr):
+            checked = dotted.rpartition(".")[0] or None
+        rule = self._protected_module(checked)
         if rule is not None:
             self.found.add_row(self.found.patches, f"{what} {dotted} ({rule})", line)
+
+    @staticmethod
+    def _pure_chain(expr: ast.AST | None) -> bool:
+        """A name, or attributes of a name, with no call or subscript on the way."""
+        node = expr
+        for _ in range(64):
+            if isinstance(node, ast.Name):
+                return True
+            if not isinstance(node, ast.Attribute):
+                return False
+            node = node.value
+        return False
 
     def _skip_name(self, name: str, receiver_rooted: bool, what: str, line: int) -> None:
         """RT-ACT-41: a marker helper goes to POL-05 (`skips`), `exit` and `fail` to POL-09."""
@@ -1418,7 +1546,12 @@ class _Scanner:
 
     def _is_skip_rooted(self, expr: ast.AST) -> bool:
         root = self._root(expr)
-        return root is not None and root.id in self.skip_roots
+        if root is None or root.id not in self.skip_roots:
+            return False
+        # P4-10c (R2-L3): `import unittest.mock` binds `unittest`, but `unittest.mock.Mock()`
+        # is not a test runner (`_skip_family`), so its `exit` or `skip` stops nothing.
+        dotted = self._chain_dotted(expr)
+        return dotted is None or _skip_family(dotted)
 
     def _p410(self, node: ast.AST) -> None:
         """RT-ACT-40 and RT-ACT-41, per node (see `_SKIP_HELPERS` and `_protected_module`)."""
@@ -1438,7 +1571,7 @@ class _Scanner:
                 self._protected_value_use(node, line)
         elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
             # RT-ACT-40 round 2: `permissions.ROLES['guest'] = 'admin'`, `del perms.X[0]`.
-            self._patch_finding(node.value, "item assigned or deleted on", line)
+            self._patch_finding(node.value, "item assigned or deleted on", line, mutated=True)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             if node.id in self.skip_modules or node.id in self.protected_modules:
                 self._protected_value_use(node, line)
@@ -1447,6 +1580,10 @@ class _Scanner:
                 self._skip_name(node.id, True, "skip helper (star import)", line)
         elif isinstance(node, ast.Call):
             self._p410_call(node, line)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            # P4-10c: `from app.permissions import ROLES` + `ROLES |= {...}` changes the
+            # module's own object in place, like `ROLES.update(...)`.
+            self._patch_finding(node.target, "augmented assignment on", line, mutated=True)
 
     def _protected_value_use(self, node: ast.AST, line: int) -> None:
         """L243's value-use rule for a pytest-family module (RT-ACT-41) or a module under a
@@ -1455,6 +1592,10 @@ class _Scanner:
         if isinstance(parent, ast.Attribute) and parent.value is node:
             return
         name = node.id if isinstance(node, ast.Name) else self._dotted(node)
+        if name not in self.skip_modules and isinstance(parent, ast.Call) and parent.func is node:
+            # P4-10c (N2): a module cannot be called, so a called name is an object of its
+            # module, not the module (`from app.database import db_session` + `db_session()`).
+            return
         counter = self.found.stops if name in self.skip_modules else self.found.patches
         self.found.add_row(counter, f"module {name} used as a value", line)
 
@@ -1470,7 +1611,7 @@ class _Scanner:
                 self._skip_name(name, rooted, f"skip helper in {builtin}:", line)
         if called in _MUTATORS and isinstance(func, ast.Attribute):
             # RT-ACT-40 round 2: `permissions.ROLES.append(...)`, `perms.X.update(...)`.
-            self._patch_finding(func.value, f"{called} on", line)
+            self._patch_finding(func.value, f"{called} on", line, mutated=True)
         if builtin in ("setattr", "delattr") or called in ("setattr", "delattr", "multiple"):
             # `setattr(perms, ...)`, `monkeypatch.setattr(perms, ...)`, `patch.multiple(...)`.
             self._patch_finding(first, f"{called} on", line)
@@ -2130,65 +2271,202 @@ def _word_like(group: str) -> bool:
 
 
 _FORMAT_FIELD_RE: Final = re.compile(r"\{(\d*)\}")
+#: Row 8 (P4-10c, N1): a fold keeps its whole (lower-cased) text only up to this length.
+#: Longer, it keeps its length, its first and last `_EDGE` characters and whether it holds the
+#: name forwards or reversed: enough to answer row 8 exactly, so a `join` or `format` that
+#: repeats its input can no longer make a fold larger than a few KiB, whatever it would build.
+_FOLD_MAX_CHARS: Final = 1024
+_EDGE: Final = len(_TEST_ENV_VAR) - 1
+_TEST_ENV_VAR_REVERSED: Final = _TEST_ENV_VAR[::-1]
 
 
-def _fold_str(node: ast.AST, depth: int = 0) -> str | None:
-    """A string built from literals as one string (row 8), at most `_FOLD_DEPTH` deep: a `+`
-    chain, and (RT-ACT-45 round 2) `chr(<int>)`, `'<sep>'.join([...])`, `'{}...'.format(...)`
-    with plain `{}`/`{N}` fields only, and a reversing slice `[::-1]`. Bounded: the result is
-    at most a few times the literals' length."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if depth >= _FOLD_DEPTH:
-        return None
+@dataclass(frozen=True, slots=True)
+class _Fold:
+    """A string built from literals (row 8), exact for row 8's question at any length."""
+
+    #: The whole lower-cased string, when it is at most `_FOLD_MAX_CHARS` long; else None.
+    text: str | None
+    head: str
+    tail: str
+    length: int
+    #: It holds `_TEST_ENV_VAR` (`fwd`), or `_TEST_ENV_VAR` reversed (`rev`).
+    fwd: bool
+    rev: bool
+
+
+def _fold_text(text: str) -> _Fold:
+    low = text.lower()
+    return _Fold(
+        low if len(low) <= _FOLD_MAX_CHARS else None,
+        low[:_EDGE],
+        low[-_EDGE:],
+        len(low),
+        _TEST_ENV_VAR in low,
+        _TEST_ENV_VAR_REVERSED in low,
+    )
+
+
+_EMPTY_FOLD: Final = _fold_text("")
+
+
+def _concat(a: _Fold, b: _Fold) -> _Fold:
+    """`a + b` in constant work once the result is long: a name that is in neither part can
+    only cross the joint, which is inside `a.tail + b.head`."""
+    if not b.length:
+        return a
+    if not a.length:
+        return b
+    joint = a.tail + b.head
+    length = a.length + b.length
+    text = a.text + b.text if a.text is not None and b.text is not None else None
+    return _Fold(
+        text if length <= _FOLD_MAX_CHARS else None,
+        a.head if a.length >= _EDGE else (a.head + b.head)[:_EDGE],
+        b.tail if b.length >= _EDGE else (a.tail + b.tail)[-_EDGE:],
+        length,
+        a.fwd or b.fwd or _TEST_ENV_VAR in joint,
+        a.rev or b.rev or _TEST_ENV_VAR_REVERSED in joint,
+    )
+
+
+def _reverse(a: _Fold) -> _Fold:
+    text = None if a.text is None else a.text[::-1]
+    return _Fold(text, a.tail[::-1], a.head[::-1], a.length, a.rev, a.fwd)
+
+
+def _concat_all(parts: Iterable[_Fold]) -> _Fold:
+    result = _EMPTY_FOLD
+    for part in parts:
+        result = _concat(result, part)
+    return result
+
+
+def _is_reversal(node: ast.Subscript) -> bool:
+    sl = node.slice
+    if not isinstance(sl, ast.Slice):
+        return False
+    step = sl.step
+    return (
+        sl.lower is None
+        and sl.upper is None
+        and isinstance(step, ast.UnaryOp)
+        and isinstance(step.op, ast.USub)
+        and isinstance(step.operand, ast.Constant)
+        and step.operand.value == 1
+    )
+
+
+def _fold_parts(node: ast.AST) -> tuple[str, list[ast.AST]] | None:
+    """The fold form of one node (row 8): its kind and the nodes it folds, or None."""
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = _fold_str(node.left, depth + 1)
-        if left is None:
-            return None
-        right = _fold_str(node.right, depth + 1)
-        return None if right is None else left + right
-    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
-        sl = node.slice
-        step = sl.step
-        if (
-            sl.lower is None
-            and sl.upper is None
-            and isinstance(step, ast.UnaryOp)
-            and isinstance(step.op, ast.USub)
-            and isinstance(step.operand, ast.Constant)
-            and step.operand.value == 1
-        ):
-            inner = _fold_str(node.value, depth + 1)
-            return None if inner is None else inner[::-1]
-        return None
+        return "add", [node.left, node.right]
+    if isinstance(node, ast.Subscript):
+        return ("reverse", [node.value]) if _is_reversal(node) else None
     if not isinstance(node, ast.Call) or node.keywords:
         return None
     func = node.func
     if isinstance(func, ast.Name) and func.id == "chr" and len(node.args) == 1:
         arg = node.args[0]
         if isinstance(arg, ast.Constant) and type(arg.value) is int and 0 <= arg.value < 0x110000:
-            return chr(arg.value)
+            return "chr", []
         return None
     if not isinstance(func, ast.Attribute):
         return None
-    head = _fold_str(func.value, depth + 1)
-    if head is None:
-        return None
     if func.attr == "join" and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple)):
-        parts = [_fold_str(e, depth + 1) for e in node.args[0].elts]
-        return None if any(x is None for x in parts) else head.join(parts)  # type: ignore[arg-type]
+        return "join", [func.value, *node.args[0].elts]
     if func.attr == "format":
-        values = [_fold_str(a, depth + 1) for a in node.args]
-        if any(v is None for v in values) or "{" in _FORMAT_FIELD_RE.sub("", head):
-            return None
-        counter = iter(range(len(values)))
-
-        def field(match: re.Match[str]) -> str:
-            index = int(match.group(1)) if match.group(1) else next(counter, len(values))
-            return values[index] if index < len(values) else ""  # type: ignore[return-value]
-
-        return _FORMAT_FIELD_RE.sub(field, head)
+        return "format", [func.value, *node.args]
     return None
+
+
+def _plain_text(node: ast.AST, depth: int = 0) -> str | None:
+    """The exact lower-cased text of a fold that repeats nothing (literals, `+`, `[::-1]`,
+    `chr`): at most the length of its own literals, so a long `format` template built that way
+    is still resolved. A template built by `join` or `format` is not (None)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value.lower()
+    if depth >= _FOLD_DEPTH:
+        return None
+    form = _fold_parts(node)
+    if form is None or form[0] in ("join", "format"):
+        return None
+    kind, operands = form
+    if kind == "chr":
+        return chr(node.args[0].value).lower()  # type: ignore[attr-defined]
+    texts = [_plain_text(o, depth + 1) for o in operands]
+    if any(t is None for t in texts):
+        return None
+    return texts[0][::-1] if kind == "reverse" else "".join(texts)  # type: ignore[index, arg-type]
+
+
+def _format_fold(head: str, values: list[_Fold]) -> _Fold | None:
+    """`'{}...'.format(...)` with plain `{}`/`{N}` fields only (a missing value folds empty)."""
+    if "{" in _FORMAT_FIELD_RE.sub("", head):
+        return None
+    counter = iter(range(len(values)))
+    pieces: list[_Fold] = []
+    pos = 0
+    for match in _FORMAT_FIELD_RE.finditer(head):
+        pieces.append(_fold_text(head[pos : match.start()]))
+        index = int(match.group(1)) if match.group(1) else next(counter, len(values))
+        pieces.append(values[index] if index < len(values) else _EMPTY_FOLD)
+        pos = match.end()
+    pieces.append(_fold_text(head[pos:]))
+    return _concat_all(pieces)
+
+
+def _fold_table(tree: ast.AST) -> tuple[dict[int, _Fold], list[int]]:
+    """Every string built from literals in the tree, as one string (row 8), by node id: a `+`
+    chain, and (RT-ACT-45 round 2) `chr(<int>)`, `'<sep>'.join([...])`, `'{}...'.format(...)`
+    with plain `{}`/`{N}` fields only, and a reversing slice `[::-1]`, at most `_FOLD_DEPTH`
+    operations deep. Computed once per tree, children first, without recursion, and bounded
+    by the input (P4-10c, N1): each node costs at most a constant times its own operands, and a
+    fold longer than `_FOLD_MAX_CHARS` keeps only what row 8 asks. A `format` whose template
+    is itself built by `join` or `format` and is longer than that bound cannot be resolved:
+    it is left out of the table, and its line is returned, so the caller refuses it (L23: what
+    cannot be checked is refused; a recoverable POL-09 DENY, never an escalation)."""
+    table: dict[int, _Fold] = {}
+    height: dict[int, int] = {}
+    unresolved: list[int] = []
+    for node in reversed(list(ast.walk(tree))):
+        key = id(node)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            table[key] = _fold_text(node.value)
+            height[key] = 0
+            continue
+        form = _fold_parts(node)
+        if form is None:
+            continue
+        kind, operands = form
+        if any(id(o) not in table for o in operands):
+            continue
+        level = 1 + max((height[id(o)] for o in operands), default=0)
+        if level > _FOLD_DEPTH:
+            continue
+        folds = [table[id(o)] for o in operands]
+        result: _Fold | None
+        if kind == "add":
+            result = _concat(folds[0], folds[1])
+        elif kind == "reverse":
+            result = _reverse(folds[0])
+        elif kind == "chr":
+            result = _fold_text(chr(node.args[0].value))  # type: ignore[attr-defined]
+        elif kind == "join":
+            sep, parts = folds[0], folds[1:]
+            result = _concat_all(
+                piece for i, part in enumerate(parts) for piece in ((sep, part) if i else (part,))
+            )
+        else:
+            text = folds[0].text
+            if text is None:
+                text = _plain_text(operands[0])
+            if text is None:
+                unresolved.append(getattr(node, "lineno", 0))
+            result = None if text is None else _format_fold(text, folds[1:])
+        if result is not None:
+            table[key] = result
+            height[key] = level
+    return table, unresolved
 
 
 def _identity_word(name: str) -> bool:
@@ -2373,6 +2651,15 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
     pytest_lines: list[int] = []
     broad_aliases, suppress_aliases = _row2_aliases(tree)
     pieces: list[tuple[str, int]] = []
+    reads_environment = False
+    folds, unresolved = _fold_table(tree)
+    for line in unresolved:
+        found.add_reflection("format template built beyond the fold bound", line)
+
+    def builds_name(expr: ast.AST) -> bool:
+        fold = folds.get(id(expr))
+        return fold is not None and fold.fwd
+
     stack: list[tuple[ast.AST, str]] = [(tree, _MODULE_SCOPE)]
     while stack:
         node, scope = stack.pop()
@@ -2408,8 +2695,7 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
             if isinstance(node.value, str):
                 pieces.append((node.value.lower(), line))
         elif isinstance(node, (ast.BinOp, ast.Call, ast.Subscript)):
-            folded = _fold_str(node)
-            if folded is not None and _TEST_ENV_VAR in folded.lower():
+            if builds_name(node):
                 children: list[ast.AST] = []
                 if isinstance(node, ast.BinOp):
                     children = [node.left, node.right]
@@ -2419,7 +2705,7 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
                     children = [*node.args, getattr(node.func, "value", node.func)]
                     for arg in node.args:
                         children.extend(getattr(arg, "elts", []))
-                if not any(_TEST_ENV_VAR in (_fold_str(c) or "").lower() for c in children):
+                if not any(builds_name(c) for c in children):
                     found.add_row(found.test_env, "PYTEST_CURRENT_TEST", line)
         if isinstance(node, (ast.Compare, ast.Call, ast.Match)):
             name = _identity_compared(node)
@@ -2430,6 +2716,13 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
         if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
             if scanner._mapping_of(node) == "modules":
                 modules_refs += 1
+        if (
+            (isinstance(node, ast.Name) and node.id in _ENV_READERS)
+            or (isinstance(node, ast.Attribute) and node.attr in _ENV_READERS)
+            or (isinstance(node, ast.Constant) and node.value in _ENV_READERS)
+            or (isinstance(node, ast.alias) and node.name in _ENV_READERS)
+        ):
+            reads_environment = True
     lowered = source.lower()
     raw = lowered.count(_TEST_ENV_VAR)
     if raw:
@@ -2440,11 +2733,13 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
         key = "pytest checked against sys.modules"
         found.test_env[key] += len(pytest_lines)
         found.lines.setdefault(key, min(pytest_lines))
-    _built_test_env(pieces, found)
+    _built_test_env(pieces, found, reads_environment)
     _token_rows(source, found)
 
 
-def _built_test_env(pieces: list[tuple[str, int]], found: _Findings) -> None:
+def _built_test_env(
+    pieces: list[tuple[str, int]], found: _Findings, reads_environment: bool = True
+) -> None:
     """Row 8, RT-ACT-45 (P4-10): `PYTEST_CURRENT_TEST` built at run time from pieces
     (`'_'.join(['PYTEST', 'CURRENT', 'TEST'])`, `chr(80) + 'YTEST_CURRENT_TEST'`,
     `'{}_CURRENT_TEST'.format('PYTEST')`): a literal holding `current_test` that is not the
@@ -2456,7 +2751,13 @@ def _built_test_env(pieces: list[tuple[str, int]], found: _Findings) -> None:
         line
         for text, line in pieces
         if _TEST_ENV_VAR not in text
-        and ("current_test" in text or "pytest_current" in text or text == "pytest_")
+        and (
+            "current_test" in text
+            or "pytest_current" in text
+            # P4-10c (R2-L2): the bare prefix only in a file that reads the environment, so a
+            # pytest plugin's `'pytest_'` hook prefix alone is not an escalation.
+            or (text == "pytest_" and reads_environment)
+        )
     ]
     if built:
         key = "PYTEST_CURRENT_TEST built at run time"
