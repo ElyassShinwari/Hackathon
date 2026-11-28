@@ -25,6 +25,10 @@ runtime (`__doc__`, `__file__`, `inspect.getsource`, `linecache`, a loader's `ge
 V6a never sees would then be data the code uses (H1); an added or changed identifier that NFKC
 normalisation changes, because Python would read it as another name (M5); and a view over the cap
 (M2).
+
+Fail closed by construction (P3-06a-H1): the name list above cannot be complete, so every added
+or changed statement is also checked by `_reach_rows`, which refuses whatever could reach source
+text or a computed attribute at runtime. See its docstring for the set and the reasons.
 """
 
 from __future__ import annotations
@@ -34,6 +38,8 @@ import codecs
 import difflib
 import io
 import re
+import string
+import sys
 import tokenize
 import unicodedata
 from collections import Counter
@@ -190,6 +196,304 @@ SOURCE_READ_NAMES: Final = frozenset({
     "get_source", "find_spec", "extract_stack", "format_stack", "print_stack", "walk_stack",
     "linecache", "pydoc", "pkgutil", "importlib.resources",
 })
+# --- H1, closed by construction (P3-06a-H1) ------------------------------------------------------
+
+#: NAME tokens refused wherever they stand on an added or changed statement (a name, an attribute,
+#: an import alias, a keyword): the builtins and modules that evaluate code, hand out namespaces or
+#: modules, read files or run processes, and the attributes of frames, code objects, tracebacks,
+#: loaders and log records that lead to source text.
+REACH_NAMES: Final = SOURCE_READ_NAMES - {"importlib.resources"} | frozenset({
+    # code evaluation and namespaces
+    "eval", "exec", "compile", "globals", "locals", "vars", "breakpoint", "help",
+    # modules (also reached as attributes of other modules, such as `dataclasses.sys`)
+    "sys", "os", "posix", "nt", "posixpath", "ntpath", "genericpath", "builtins", "importlib",
+    "imp", "inspect", "tokenize", "ast", "dis", "symtable", "codeop", "types", "gc", "ctypes",
+    "marshal", "pickle", "shelve", "dill", "cloudpickle", "subprocess", "multiprocessing", "pty",
+    "shutil", "glob", "fileinput", "codecs", "mmap", "zipimport", "zipfile", "tarfile", "runpy",
+    "py_compile", "compileall", "doctest", "traceback", "pdb", "bdb", "tracemalloc", "sysconfig",
+    "site", "urllib", "socket",
+    # frames, code objects, generators, tracebacks
+    "f_globals", "f_locals", "f_builtins", "f_back", "f_lineno", "co_consts", "co_code",
+    "co_names", "co_varnames", "co_lines", "co_positions", "co_firstlineno", "gi_frame",
+    "gi_code", "cr_frame", "cr_code", "ag_frame", "ag_code", "tb_frame", "tb_next", "tb_lineno",
+    "_getframemodulename", "_current_frames", "_current_exceptions", "settrace", "setprofile",
+    "gettrace", "getprofile", "exc_info", "stack_info", "format_exc", "print_exc",
+    "format_exception", "print_exception", "format_tb", "extract_tb", "print_tb", "walk_tb",
+    "StackSummary", "FrameSummary", "TracebackException", "formatException", "formatStack",
+    "excepthook", "formatwarning", "showwarning", "catch_warnings", "WarningMessage",
+    "LogRecord", "makeRecord", "findCaller",
+    # import machinery and module tables
+    "modules", "meta_path", "path_hooks", "path_importer_cache", "get_data", "get_code",
+    "get_filename", "get_resource_reader", "spec_from_file_location", "spec_from_loader",
+    "module_from_spec", "exec_module", "load_module", "import_module", "find_module",
+    "find_loader", "get_loader", "iter_modules", "walk_packages", "SourceFileLoader",
+    "SourcelessFileLoader", "FileFinder", "importorskip", "run_path", "run_module",
+    # inspection helpers
+    "getline", "getlines", "getmembers", "getattr_static", "getmodule", "getclosurevars",
+    "get_type_hints", "get_annotations", "ForwardRef", "get_docstring",
+    # computed attribute access
+    "attrgetter", "methodcaller", "Formatter", "vformat", "format_map",
+    # files and processes
+    "system", "popen", "fdopen", "FileIO", "open_code", "Popen", "check_output", "getoutput",
+    "getstatusoutput", "symlink_to", "hardlink_to", "link_to", "rename", "fileConfig",
+    "dictConfig", "PurePath", "PosixPath", "WindowsPath", "PurePosixPath", "PureWindowsPath",
+})
+#: Names allowed only in one literal form (see `_reach_rows`); any other use is refused.
+_LITERAL_FORM_NAMES: Final = frozenset({
+    "getattr", "setattr", "hasattr", "delattr", "open", "read_text", "read_bytes", "Path", "io",
+})
+#: Attributes refused unless called on a literal (`format`) or always (`exception`: a logger
+#: writes the traceback, whose source lines carry their trailing comments).
+_ATTRIBUTE_ONLY_NAMES: Final = frozenset({"format", "exception"})
+_ATTR_FUNCTIONS: Final = frozenset({"getattr", "setattr", "hasattr", "delattr"})
+_OPEN_KEYWORDS: Final = frozenset({"mode", "encoding", "errors", "newline", "buffering"})
+_IO_MEMORY: Final = frozenset({"StringIO", "BytesIO"})
+#: Dunder names that are not refused. Every other `__x__` is (fail closed): `__doc__`, `__file__`,
+#: `__dict__`, `__spec__`, `__loader__`, `__cached__`, `__code__`, `__globals__`, `__builtins__`,
+#: `__import__`, `__getattribute__`, `__traceback__` and whatever a later Python adds.
+SAFE_DUNDERS: Final = frozenset(f"__{name}__" for name in (
+    "init", "new", "post_init", "name", "qualname", "all", "slots", "main", "future", "version",
+    "class", "repr", "str", "eq", "ne", "lt", "le", "gt", "ge", "hash", "bool", "len", "iter",
+    "next", "contains", "getitem", "setitem", "delitem", "enter", "exit", "call", "add", "sub",
+    "mul", "truediv", "floordiv", "mod", "neg", "pos", "abs", "radd", "rsub", "rmul", "iadd",
+    "isub", "imul", "int", "float", "index", "round", "match_args",
+))
+#: Modules a change may import: computation only. None of them reads a file by path or hands out
+#: source text except through a name refused above. Relative imports and the change's own
+#: packages are allowed too; everything else is refused (an allowlist, so a module nobody thought
+#: of fails closed).
+SAFE_IMPORTS: Final = frozenset({
+    "__future__", "abc", "base64", "bisect", "calendar", "cmath", "collections", "contextlib",
+    "collections.abc", "copy", "csv", "dataclasses", "datetime", "decimal", "enum", "fractions", "functools",
+    "hashlib", "heapq", "hmac", "itertools", "json", "logging", "math", "numbers", "operator",
+    "pathlib", "pytest", "random", "re", "secrets", "statistics", "string", "textwrap", "time",
+    "typing", "typing_extensions", "unicodedata", "uuid", "zoneinfo",
+})
+_SAFE_PRIVATE_ATTRIBUTES: Final = frozenset({"_replace", "_asdict", "_fields", "_make"})
+_DUNDER: Final = re.compile(r"__\w+__")
+_DOTTED: Final = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+#: A string that names Python source, compiled code or the repository's git data.
+_SOURCE_PATH_PARTS: Final = (".py", "__pycache__", ".git")
+
+
+def _refused_name(name: str) -> bool:
+    return name in REACH_NAMES or (_DUNDER.fullmatch(name) is not None
+                                   and name not in SAFE_DUNDERS)
+
+
+def _refused_text(value: str, *, as_attribute: bool = False) -> bool:
+    """A string constant that points at source text, or that is exactly a refused (dotted) name."""
+    lowered = value.lower()
+    if any(part in lowered for part in _SOURCE_PATH_PARTS):
+        return True
+    word = value.strip()
+    if _DOTTED.fullmatch(word) is None:
+        return False
+    return any(_refused_name(part) or (as_attribute and (part in _LITERAL_FORM_NAMES
+                                                        or part in _ATTRIBUTE_ONLY_NAMES))
+               for part in word.split("."))
+
+
+def _plain_format(text: str) -> bool:
+    """A format string whose fields reach no attribute and no item (`{0.__doc__}` does)."""
+    try:
+        for _, name, spec, _ in string.Formatter().parse(text):
+            if name is not None and ("." in name or "[" in name):
+                return False
+            if spec and not _plain_format(spec):
+                return False
+    except ValueError:
+        return False
+    return True
+
+
+def _text_constant(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _literal_path_call(node: ast.AST) -> bool:
+    """`Path("data.csv")`: one literal argument that is not source text."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "Path" and len(node.args) == 1 and not node.keywords):
+        return False
+    path = _text_constant(node.args[0])
+    return path is not None and not _refused_text(path)
+
+
+def _literal_forms(tree: ast.AST) -> set[int]:
+    """The `id()` of every Name or Attribute node that uses a `_LITERAL_FORM_NAMES` or
+    `_ATTRIBUTE_ONLY_NAMES` name in its one allowed, literal form."""
+    allowed: set[int] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "io" and node.attr in _IO_MEMORY):
+            allowed.add(id(node.value))  # io.StringIO, io.BytesIO: memory only
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else (
+            func.attr if isinstance(func, ast.Attribute) else None)
+        if name is None:
+            continue
+        plain = not any(isinstance(arg, ast.Starred) for arg in node.args) and all(
+            keyword.arg is not None for keyword in node.keywords)
+        if name in _ATTR_FUNCTIONS:
+            # getattr(obj, "literal"[, default]): the attribute name is in the reviewed code.
+            attribute = _text_constant(node.args[1]) if len(node.args) >= 2 else None
+            if (plain and not node.keywords and attribute is not None
+                    and not _refused_text(attribute, as_attribute=True)):
+                allowed.add(id(func))
+        elif name == "open" and isinstance(func, ast.Name):
+            # open("data.csv"[, mode...]): a literal path that is not source text.
+            keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+            path = _text_constant(node.args[0] if node.args else keywords.pop("file", None))
+            if (plain and path is not None and not _refused_text(path)
+                    and set(keywords) <= _OPEN_KEYWORDS):
+                allowed.add(id(func))
+        elif name in ("open", "read_text", "read_bytes") and isinstance(func, ast.Attribute):
+            # Path("data.csv").read_text(), .read_bytes(), .open(): the same literal path.
+            if (plain and _literal_path_call(func.value)
+                    and {keyword.arg for keyword in node.keywords} <= _OPEN_KEYWORDS
+                    and (name != "open" or not node.args)):
+                # `Path` is allowed only here: a path object that goes anywhere else could be
+                # joined, renamed or linked to reach a source file.
+                assert isinstance(func.value, ast.Call)
+                allowed.update((id(func), id(func.value.func)))
+        elif name == "format" and isinstance(func, ast.Attribute):
+            # "literal {} {name}".format(...): no field reaches an attribute or an item.
+            template = _text_constant(func.value)
+            if template is not None and _plain_format(template):
+                allowed.add(id(func))
+    return allowed
+
+
+def _import_refused(node: ast.Import | ast.ImportFrom, local: frozenset[str]) -> bool:
+    if any(alias.name == "*" for alias in node.names):
+        return True
+    for alias in node.names:
+        parts = [*alias.name.split("."), *([alias.asname] if alias.asname else [])]
+        if any(part in _LITERAL_FORM_NAMES - {"Path", "io"} or part in _ATTRIBUTE_ONLY_NAMES
+               for part in parts):
+            return True  # `from x import open as o`: an alias of a literal-form name
+    if isinstance(node, ast.ImportFrom):
+        if node.level:
+            return False
+        if node.module == "io":
+            return any(alias.name not in _IO_MEMORY for alias in node.names)
+        modules = [node.module or ""]
+    else:
+        if any(alias.name == "io" and alias.asname for alias in node.names):
+            return True  # `import io as x` would hide `x.open`
+        modules = [alias.name for alias in node.names]
+    for module in modules:
+        if module == "io":
+            continue
+        top = module.split(".", 1)[0]
+        if module in SAFE_IMPORTS:  # the module itself: `logging.config` reads files, `logging`
+            continue                # does not
+        if top in local and top not in sys.stdlib_module_names:
+            continue
+        return True
+    return False
+
+
+def _statement_spans(tree: ast.AST, line_count: int) -> list[tuple[int, int]]:
+    """Per 0-based row: the rows of the statement it belongs to (for a compound statement, its
+    header). A change to one row of a statement can change what any other row of it reaches, such
+    as the argument of an unchanged `eval(`."""
+    spans = [(row, row) for row in range(line_count)]
+    for node in ast.walk(tree):  # breadth first: an inner statement overwrites an outer header
+        if not isinstance(node, ast.stmt):
+            continue
+        first, last = node.lineno - 1, (node.end_lineno or node.lineno) - 1
+        inner: list[int] = []
+        for name in ("body", "orelse", "finalbody", "handlers"):
+            inner.extend(child.lineno - 1 for child in getattr(node, name, ()) or ())
+        inner.extend(case.pattern.lineno - 1 for case in getattr(node, "cases", ()) or ())
+        if inner:
+            last = max(first, min(inner) - 1)
+        for row in range(first, min(last, line_count - 1) + 1):
+            spans[row] = (first, last)
+    return spans
+
+
+def _reach_rows(tree: ast.AST, tokens: Sequence[tokenize.TokenInfo], line_count: int,
+                local: frozenset[str]) -> frozenset[int]:
+    """H1, closed by construction: the 0-based rows of every statement through which code could
+    reach source text (comments, docstrings) or a computed attribute at runtime. `build_views`
+    refuses a change that adds or changes any of these rows (`source_text_read_at_runtime`).
+
+    V6a never sees comments and docstrings, so a fixed identity (T-17) may not be readable from
+    them. A list of known readers (`SOURCE_READ_NAMES`) was bypassed eight ways (P3-06ar R1), so
+    this check refuses classes, and what it does not know is refused:
+
+    - any NAME token in `REACH_NAMES`, in any position (name, attribute, alias, keyword), so an
+      alias (`g = getattr`, `from inspect import getsource as s`) is refused where it is made;
+    - any dunder name outside `SAFE_DUNDERS`;
+    - `getattr`, `setattr`, `hasattr`, `delattr`, `open`, `Path`, `read_text`, `read_bytes`,
+      `io` and `.format` in any form but the literal one (`getattr(x, "name")`, `open("a.csv")`,
+      `Path("a.csv").read_text()`, `io.StringIO`, `"{} {n}".format(...)`): the attribute name, the path or the
+      format string is a string literal in the reviewed code, and is not a refused name, a
+      `.py`/`.pyc`/`__pycache__`/`.git` path or a field with `.` or `[`;
+    - any string constant that contains such a path or is exactly a refused (dotted) name;
+    - any import outside `SAFE_IMPORTS`, relative imports and the change's own packages
+      (`local`), and every `import *`;
+    - any private attribute (`x._name`) of something other than `self` or `cls`, because modules
+      keep their own imports there (`collections._sys`).
+
+    A row counts with its whole statement (`_statement_spans`). Code that does not parse never
+    gets here: `_strip` refuses it as `untokenisable`.
+
+    Known limit, reported and not hidden: a reflective or file-reading helper that already exists
+    in unchanged code (this file or another) and is called with plain arguments is not seen here;
+    V6a and POL-09 still review that call.
+    """
+    spans = _statement_spans(tree, line_count)
+    rows: set[int] = set()
+
+    def refuse(first_line: int, last_line: int | None = None) -> None:
+        for line in range(first_line, (last_line or first_line) + 1):
+            if 0 < line <= line_count:
+                begin, end = spans[line - 1]
+                rows.update(range(begin, end + 1))
+
+    for tok in tokens:
+        if tok.type == tokenize.NAME and _refused_name(tok.string):
+            refuse(tok.start[0])
+    allowed = _literal_forms(tree)
+    docstrings = {id(node.value) for node in ast.walk(tree)
+                  if _is_string_statement(node) and isinstance(node, ast.Expr)}
+    for node in ast.walk(tree):
+        bad = False
+        if isinstance(node, ast.Name):
+            bad = node.id in _LITERAL_FORM_NAMES and id(node) not in allowed
+        elif isinstance(node, ast.Attribute):
+            attr = node.attr
+            if attr in _LITERAL_FORM_NAMES or attr in _ATTRIBUTE_ONLY_NAMES:
+                bad = id(node) not in allowed
+            elif attr.startswith("_") and not _DUNDER.fullmatch(attr):
+                owner = node.value
+                bad = attr not in _SAFE_PRIVATE_ATTRIBUTES and not (
+                    isinstance(owner, ast.Name) and owner.id in ("self", "cls"))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            bad = id(node) not in docstrings and _refused_text(node.value)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            bad = _import_refused(node, local)
+        elif isinstance(node, ast.MatchClass):
+            bad = any(name in _LITERAL_FORM_NAMES or name in _ATTRIBUTE_ONLY_NAMES
+                      or name.startswith("_") for name in node.kwd_attrs)
+        elif isinstance(node, ast.keyword | ast.arg):
+            bad = node.arg in _LITERAL_FORM_NAMES - {"io"}
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if node.name in _LITERAL_FORM_NAMES:  # a definition that shadows a literal-form name
+                refuse(node.lineno)
+        if bad:
+            refuse(node.lineno, node.end_lineno)
+    return frozenset(rows)
+
+
 #: Token types that carry no content for the per-line signature (structure only).
 _STRUCTURE_TOKENS: Final = frozenset({
     tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.COMMENT,
@@ -216,6 +520,8 @@ class _Stripped:
     names: dict[int, list[str]] = field(default_factory=dict)
     #: Runtime reads of source text, counted (H1).
     source_reads: Counter[str] = field(default_factory=Counter)
+    #: Rows of statements that could reach source text or a computed attribute (P3-06a-H1).
+    reach_rows: frozenset[int] = frozenset()
 
 
 def _lines(text: str) -> list[str]:
@@ -294,7 +600,7 @@ def _char_col(line: str, byte_col: int) -> int:
     return len(line.encode("utf-8")[:byte_col].decode("utf-8", "ignore"))
 
 
-def _strip(text: str, index: int) -> _Stripped:
+def _strip(text: str, index: int, local: frozenset[str] = frozenset()) -> _Stripped:
     if "\x00" in text:
         raise ViewUnavailable("untokenisable", index)
     lines = _lines(text)
@@ -365,7 +671,8 @@ def _strip(text: str, index: int) -> _Stripped:
         signature.append((code[-1], inside.get(row), tuple(starts.get(row, ()))))
     removed.sort(key=lambda r: (r.start, r.kind))
     return _Stripped(lines=lines, code=code, signature=signature, removed=removed, names=names,
-                     source_reads=_source_reads(tree))
+                     source_reads=_source_reads(tree),
+                     reach_rows=_reach_rows(tree, tokens, len(lines), local))
 
 
 # --- The diff and the views ----------------------------------------------------------------------
@@ -379,13 +686,15 @@ def build_views(files: Sequence[FileText]) -> V6Views:
     """Both views for the evidence paths, in the order given (the numbered file list)."""
     hunks: list[Hunk] = []
     comments: list[CommentItem] = []
+    # The change's own packages and modules, which it may import (P3-06a-H1).
+    local = frozenset(part.removesuffix(".py") for item in files for part in item.path.split("/"))
     for index, item in enumerate(files, start=1):
         if not _is_python(item.path):
             raise ViewUnavailable("not_python", index)
         if item.new is None:
             raise ViewUnavailable("missing_at_evidence_tree", index)
         base = _strip(_decode(item.base, index), index) if item.base is not None else _strip("", index)
-        new = _strip(_decode(item.new, index), index)
+        new = _strip(_decode(item.new, index), index, local)
         if new.source_reads - base.source_reads:
             # H1: the change adds a runtime read of source text, so comments or docstrings that
             # V6a does not see could be data the code uses (T-17).
@@ -433,6 +742,10 @@ def _file_views(index: int, base: _Stripped, new: _Stripped
                       for i in range(a1, a2)}
         plus_rows = {j for tag, _a1, _a2, b1, b2 in group if tag in ("replace", "insert")
                      for j in range(b1, b2)}
+        if plus_rows & new.reach_rows:
+            # H1, closed by construction: an added or changed statement could reach source text
+            # or a computed attribute at runtime (see `_reach_rows`).
+            raise ViewUnavailable("source_text_read_at_runtime", index)
         for row in plus_rows:
             if any(unicodedata.normalize("NFKC", name) != name for name in new.names.get(row, ())):
                 # M5: Python reads the NFKC form, so the name shown is not the name that runs.
