@@ -286,6 +286,12 @@ INTAKE_REFUSED = {
     "updated_at": "2026-11-27T18:30:00Z",
     "sender": "octocat",
 }
+REPLY_DRAFT = {
+    "run_id": RUN_ID,
+    "work_item_id": ITEM_ID,
+    "path": f"{RUN_ID}.reply_draft.md",
+    "text": "Thank you for your report.\n\nDraft written by SENTINEL. It was not sent to anyone.\n",
+}
 
 _EXAMPLES: dict[type, dict[str, Any]] = {
     # workitem
@@ -621,6 +627,8 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
     events.ManagerSkippedData: {"reason": "kill", "cancelled_queued_runs": [RUN_ID]},
     events.ManagerBackpressureData: {"queue_depth": 50, "max_queue": 50},
     events.ManagerRecoveredData: {"interrupted_runs": [RUN_ID]},
+    # P3-LC2: the typed request of the reply-draft write
+    evidence.ReplyDraftRequest: REPLY_DRAFT,
 }
 
 
