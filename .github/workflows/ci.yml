@@ -70,6 +70,10 @@ jobs:
     # "Docker daemon not available". No secret is used; the token stays read-only.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # The runner is ephemeral and single-tenant, so the host-wide kill tests are safe here
+      # (RT-OPS-08; P4-10c-orchr L4). Locally they stay opt-in.
+      SENTINEL_TEST_HOST_WIDE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -516,12 +516,6 @@ def test_rec3_14_trace_show_labels_a_scripted_trace(tmp_path: Path) -> None:
 # --- REC-3.7 blobs hold the full model I/O; a cap breach fails closed ----------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-41: EventWriter.put_blob with the production Redactor stores a blob over the "
-    "redactor's 1 Mi-character input cap cut short (head + [REDACTED:over_cap]) and returns "
-    "PERSISTED; L-J7 says a cap breach stops the run fail-closed instead of dropping data (MEDIUM)",
-)
 def test_rec3_15_a_blob_over_the_redactor_cap_is_refused_not_truncated(tmp_path: Path) -> None:
     """Attack: a 1.3 MB plain-ASCII model request body (no secret in it), well under the 64 MiB
     per-blob cap, through the writer built as `wiring.make_event_sink` builds it (the production
