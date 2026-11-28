@@ -13,6 +13,7 @@ import importlib.util
 import pytest
 from orch_harness import make_harness
 
+from sentinel.domain.forge import ForgeKind
 from sentinel.domain.run import Outcome, RunState
 from sentinel.domain.seams import SEAM_PATHS
 from sentinel.llm.scripted import ScriptedModel
@@ -34,7 +35,8 @@ def test_seams_resolve_to_the_entry_functions():
 def process(tmp_path, monkeypatch):
     h = make_harness(tmp_path)
     proc = entry._Process(settings=h.settings, events=h.writer, index=h.writer.index,
-                          state_store=h.store, table=RunTable(), pending={})
+                          state_store=h.store, table=RunTable(evidence_source=h.writer.index),
+                          pending={})
     monkeypatch.setattr(entry, "_PROCESS", proc)
     monkeypatch.setattr(entry, "_ORCHESTRATOR", None)
     return h, proc
@@ -117,7 +119,8 @@ def test_production_repo_tools_are_wired_or_refused_loudly(process):
     from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
     from sentinel.tools.permits import PermitIssuer
 
-    engine = PolicyEngine(repos=h.settings.repos, write_policy=ChangeSetWritePolicy())
+    engine = PolicyEngine(repos=h.settings.repos, write_policy=ChangeSetWritePolicy(),
+                          forge_kind=ForgeKind.LOCAL)
     if not built:
         with pytest.raises(NotBuiltError, match="P2-06b"):
             entry._repo_tools(h.settings, engine, h.sandbox, PermitIssuer(), None)

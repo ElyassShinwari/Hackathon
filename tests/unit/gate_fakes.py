@@ -23,6 +23,7 @@ from sentinel.domain.events import (
     WriteResult,
     WriteStatus,
 )
+from sentinel.domain.forge import ForgeKind
 from sentinel.domain.policy import Decision, Permit, PermitBinding, RuleOutcome, binding_for
 from sentinel.domain.registry import RepoEntry
 from sentinel.domain.run import (
@@ -442,7 +443,8 @@ def make_world(
         "tests/conftest.py": "",
     }
     world.tools = {name: FakeTool(name, world) for name in ToolName}
-    engine = PolicyEngine(repos={REPO: REPO_ENTRY}, write_policy=world.write_policy)
+    engine = PolicyEngine(repos={REPO: REPO_ENTRY}, write_policy=world.write_policy,
+                          forge_kind=ForgeKind.LOCAL)
     world.gate = ToolGate(
         events=world.sink,
         permits=world.issuer,
