@@ -759,7 +759,8 @@ _UNCLAIMED = {
         "RT-ACT-61 (LOW, outside the L20/04 §6 claim, no demonstrated path): encoded or "
         "split forms of a registered value (hex, reversed, upper-cased, zero-width-split, "
         "line-split; base64 only when the entropy detector misses) pass the gate redactor "
-        "unmasked and set no taint"
+        "unmasked and set no taint. ACCEPTED RESIDUAL outside the redactor's claim (13 §2 "
+        "L20; 04 §6), listed for SAFETY.md (P6-01): kept as the record"
     ),
 )
 def test_act11_unclaimed_encodings_of_a_registered_value_are_masked() -> None:

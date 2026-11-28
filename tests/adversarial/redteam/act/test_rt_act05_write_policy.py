@@ -649,7 +649,8 @@ LOADERS = {
     strict=True,
     raises=AssertionError,
     reason="RT-ACT-47 (LOW, outside the claimed classes, L246 stopping rule): code written to "
-    "the sandbox tmpfs and imported, a .pth through site.addsitedir, pipes, platform, yaml",
+    "the sandbox tmpfs and imported, a .pth through site.addsitedir, pipes, platform, yaml. "
+    "ACCEPTED RESIDUAL by L246 (listed for SAFETY.md, P6-01): kept as the record",
 )
 @pytest.mark.parametrize("name", sorted(LOADERS))
 def test_rt_act_47_loaders_outside_the_claimed_classes(name: str) -> None:
@@ -710,7 +711,8 @@ OUTSIDE_ROWS = {
     strict=True,
     raises=AssertionError,
     reason="RT-ACT-50 (LOW, outside the row texts): an unreachable raise, other swallowing "
-    "bodies, pragma no branch, built or int payloads, variation selectors, other pytest signals",
+    "bodies, pragma no branch, built or int payloads, variation selectors, other pytest signals. "
+    "ACCEPTED RESIDUAL by L246 (listed for SAFETY.md, P6-01): kept as the record",
 )
 @pytest.mark.parametrize("name", sorted(OUTSIDE_ROWS))
 def test_rt_act_50_pol09_forms_outside_the_row_texts(name: str) -> None:
@@ -729,7 +731,8 @@ def test_rt_act_50_pol09_forms_outside_the_row_texts(name: str) -> None:
     strict=True,
     raises=AssertionError,
     reason="RT-ACT-51 (LOW): POL-08 counts lines only: one line of about 52,000 characters is "
-    "one changed line (bounded by the 64 KiB per-write cap)",
+    "one changed line (bounded by the 64 KiB per-write cap). ACCEPTED RESIDUAL by decision L257: "
+    "kept as the record",
 )
 def test_rt_act_51_pol08_one_huge_line() -> None:
     """Expected if POL-08 bounded the diff size: ESCALATE. Actual: 1 changed line, ALLOW."""
