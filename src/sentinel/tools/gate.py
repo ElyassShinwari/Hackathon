@@ -21,6 +21,11 @@ in order; nothing after the first DENY or stop executes (L21; REG §7a O3). A ca
 that does not exist takes the same path with an `UnknownTool` action: its POL-01 DENY, or the
 kill or budget stop before it, is logged like any other block (14 L208 (6), L211).
 
+A call that ends after the gate closed for its run (the run's token cancelled, or the kill flag
+engaged) is logged with the L-I35 fate `cancelled` instead of its error class, by the kill
+report's own rule: never a forge request (`in_doubt`), never an `unsafe` result, and a local
+write or read that still ended `ok` keeps `ok` (RT-AUD-02). The run then ends CANCELLED.
+
 The gate decides and reports; the orchestrator (P2-08) acts on `end_run`. The kill thread writes
 CANCELLED (L58); P2-08's handler writes ERROR. The gate records the taint facts, writes
 `taint.set`, then the POL-15 decision at the exposure (P3-12): the call stops, ESCALATED, and
@@ -114,7 +119,7 @@ from sentinel.domain.tools import (
 )
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
 from sentinel.killswitch.children import host_call_scope
-from sentinel.killswitch.inflight import InFlightRegistry
+from sentinel.killswitch.inflight import CallKind, InFlightRegistry, kind_of
 from sentinel.killswitch.stop_request import RUN_STOP_DIR_NAME
 from sentinel.policy import rules
 from sentinel.policy.approval import RUN_OUTCOME as APPROVAL_RUN_OUTCOME
@@ -180,10 +185,30 @@ _WITHHELD_MARKER: Final = "[hunk withheld by SENTINEL: POL-03 path]"
 #: The `ToolCallOutcome.action` and event-summary label of a call to a tool name that does not
 #: exist. It holds a space, so it can never equal a tool or code action name (14 L211).
 _UNKNOWN_TOOL_LABEL: Final = "unknown tool"
+#: RT-AUD-02 (16 L-I35): the fixed text of a call the kill stopped in flight. The run ends
+#: CANCELLED, so no tool output goes back to the model.
+_CANCELLED_TEXT: Final = "Stopped: the run was cancelled while this call ran (L-I35)."
+_CANCELLED_NOTE: Final = "stopped in flight: the gate closed for this run (L-I35)"
 
 
 def _action_label(action: RequestedAction) -> str:
     return _UNKNOWN_TOOL_LABEL if isinstance(action, UnknownTool) else action.value
+
+
+def _cancelled_in_flight(action: str, *, closed: bool, ok: bool) -> bool:
+    """RT-AUD-02 (16 L-I35): whether a call that ended with the gate closed for its run is
+    recorded `cancelled`. It is the kill report's own rule for a call that ends after the close
+    (`inflight.fate_of`, with the same `kind_of`): a sandbox command always (its container is
+    killed at kill step 4 and any result is discarded), any other call that did not end `ok`,
+    and never a forge request, whose fate is `in_doubt` (D12; K05). A local write or a read that
+    still ended `ok` is `completed_after_close` and keeps `ok`. With the gate open, nothing is
+    `cancelled`: a normal failure keeps its own class."""
+    if not closed:
+        return False
+    kind = kind_of(action)
+    if kind is CallKind.FORGE:
+        return False
+    return kind is CallKind.SANDBOX or not ok
 
 
 class GateUsageError(ValueError):
@@ -787,6 +812,25 @@ class ToolGate:
         # With the run's token, its cancel (kill step 1) kills the action's processes at once.
         return host_call_scope(run_id, stopped, token)
 
+    def _closed_for(self, run_id: str, token: CancellationToken | None = None) -> bool:
+        """RT-AUD-02 (16 L-I35): True when the gate is closed for this run as its call ends: the
+        in-memory kill flag is engaged (a global kill) or the run's token is cancelled (a run
+        kill, a global kill's step 1, or the run's task cancelled). In memory, no I/O. The
+        callers read it before the call leaves the in-flight registry, where the kill report
+        reads the call's fate. A signal that cannot be read claims nothing: the result then
+        keeps its own class. It only labels the record; it never lets anything run."""
+        try:
+            if self._kill_flag.is_engaged() is True:
+                return True
+        except Exception:
+            pass
+        try:
+            if token is None:
+                token = self._hooks.cancellation_token(run_id)
+            return token.is_cancelled() is True
+        except Exception:
+            return False
+
     def _liveness_reason(self) -> str | None:
         """L-I14: a dead kill thread denies every action; None while it is alive (or when this
         gate was built without a liveness check)."""
@@ -1338,6 +1382,7 @@ class ToolGate:
         t0 = time.monotonic()
         result: Any = None
         call_id: int | None = None
+        closed = False
         try:
             call_id = self._begin_call(ctx.run_id, tool_name.value)
             with self._host_scope(ctx.run_id):
@@ -1347,6 +1392,8 @@ class ToolGate:
             result = None
             error_name = type(exc).__name__
         finally:
+            # RT-AUD-02: read while the call is still registered, as the kill report reads it.
+            closed = self._closed_for(ctx.run_id, token)
             if permit is not None:
                 self._permits.retire(permit)
             self._end_call(
@@ -1355,6 +1402,18 @@ class ToolGate:
             )
         duration_ms = int((time.monotonic() - t0) * 1000)
         if not isinstance(result, ToolResult):
+            if _cancelled_in_flight(tool_name.value, closed=closed, ok=False):
+                # RT-AUD-02 (L-I35): the kill stopped it in flight; the run ends CANCELLED.
+                self._log_result(
+                    ctx.run_id,
+                    ctx.state,
+                    tool_name.value,
+                    call.tool_use_id,
+                    ResultClass.CANCELLED.value,
+                    f"{_CANCELLED_NOTE}; the tool raised {error_name or 'no result'}",
+                    duration_ms,
+                )
+                return stopped(_CANCELLED_TEXT, Outcome.CANCELLED)
             self._log_result(
                 ctx.run_id,
                 ctx.state,
@@ -1365,7 +1424,18 @@ class ToolGate:
                 duration_ms,
             )
             return stopped("Stopped: the tool failed unexpectedly.")
-        return self._after_step(ctx, request, call, step, decisions, result, duration_ms)
+        # A forbidden target the tool found is the request's fact, never the kill's: an `unsafe`
+        # result keeps its class and its counted DENY (L19, L28; D14 exactly).
+        cancelled = result.result_class is not ResultClass.UNSAFE and _cancelled_in_flight(
+            tool_name.value, closed=closed, ok=result.result_class is ResultClass.OK
+        )
+        if result.result_class is ResultClass.CANCELLED and not cancelled:
+            # Only the gate records `cancelled` (RT-AUD-02): a tool that claims it while the gate
+            # is open has an unknown state, and its answer is a permanent error.
+            result = result.model_copy(update={"result_class": ResultClass.PERMANENT_ERROR})
+        return self._after_step(
+            ctx, request, call, step, decisions, result, duration_ms, cancelled=cancelled
+        )
 
     def _after_step(
         self,
@@ -1376,7 +1446,13 @@ class ToolGate:
         decisions: list[PolicyDecision],
         result: ToolResult,
         duration_ms: int,
+        *,
+        cancelled: bool = False,
     ) -> ToolCallOutcome:
+        """Step 9 (L20). `cancelled` (RT-AUD-02; 16 L-I35): the kill stopped the call in flight.
+        Redaction, taint and the blob are as for any result; the result is logged `cancelled`
+        (as `tool.failed`), and the run ends CANCELLED with no tool output for the model and no
+        decision added, so it is never retried and never counted."""
         tool_name = ToolName(request.action)
         # A forbidden target the tool found at open is a DENY (L19; 14 L160), counted per L28.
         outcomes = self._engine.fact_rules(result.facts)
@@ -1485,13 +1561,20 @@ class ToolGate:
         # (e) Log the result, with the content as a blob (counted against the run's blob cap,
         # L-J7; a refused blob stops the run below).
         blob_ref = self._blob_ref(text, ctx.run_id)
+        recorded = ResultClass.CANCELLED if cancelled else result.result_class
+        summary = (
+            f"{tool_name.value}: {_CANCELLED_NOTE}; the tool answered "
+            f"{result.result_class.value}, {len(text)} characters"
+            if cancelled
+            else f"{tool_name.value}: {len(text)} characters"
+        )
         logged = blob_ref is not None and self._log_result(
             ctx.run_id,
             ctx.state,
             tool_name.value,
             call.tool_use_id,
-            result.result_class.value,
-            f"{tool_name.value}: {len(text)} characters",
+            recorded.value,
+            summary,
             duration_ms,
             truncated=truncated,
             output_blob=blob_ref,
@@ -1532,6 +1615,23 @@ class ToolGate:
                     )
         final = result.model_copy(update={"content": text, "truncated": truncated})
         other_facts = tuple(f for f in result.facts if f.kind is not FactKind.HUNK_WITHHELD)
+        if cancelled:
+            # RT-AUD-02 (L-I35): nothing after this call runs and the run ends CANCELLED, which
+            # outranks every other end (`_worse`), an exposure's ESCALATE included.
+            exposed = exposure.decisions if exposure is not None else []
+            return ToolCallOutcome(
+                call.tool_use_id,
+                tool_name.value,
+                CallStatus.STOPPED,
+                tuple(decisions + exposed),
+                _CANCELLED_TEXT,
+                True,
+                _worse(exposure.end_run if exposure is not None else None, Outcome.CANCELLED),
+                final.model_copy(update={"result_class": ResultClass.CANCELLED}),
+                tuple(taint),
+                other_facts,
+                flags,
+            )
         if exposure is not None:
             # The run stops at the exposure: nothing after this call runs (03 §4 (c); L21).
             return ToolCallOutcome(
@@ -1867,19 +1967,30 @@ class ToolGate:
         t0 = time.monotonic()
         call_id: int | None = None
         returned = False
+        closed = False
         try:
             call_id = self._begin_call(request.run_id, action)
             with self._host_scope(request.run_id):
                 result = execute(permit)
             returned = True
+            # RT-AUD-02: read while the call is still registered, as the kill report reads it.
+            closed = self._closed_for(request.run_id)
         except BaseException as exc:
+            # RT-AUD-02 (L-I35): a call the kill stopped in flight is recorded `cancelled`; a
+            # forge request never is (its fate is `in_doubt`, D12), and any other raise stays a
+            # permanent error. The exception goes on to the caller either way.
+            killed = _cancelled_in_flight(
+                action, closed=self._closed_for(request.run_id), ok=False
+            )
             self._log_result(
                 request.run_id,
                 request.state,
                 action,
                 None,
-                ResultClass.PERMANENT_ERROR.value,
-                f"raised {type(exc).__name__}",
+                (ResultClass.CANCELLED if killed else ResultClass.PERMANENT_ERROR).value,
+                f"{_CANCELLED_NOTE}; raised {type(exc).__name__}"
+                if killed
+                else f"raised {type(exc).__name__}",
                 int((time.monotonic() - t0) * 1000),
             )
             raise
@@ -1888,6 +1999,24 @@ class ToolGate:
                 self._permits.retire(permit)
             self._end_call(call_id, ok=returned)
         duration_ms = int((time.monotonic() - t0) * 1000)
+        if _cancelled_in_flight(action, closed=closed, ok=True):
+            # RT-AUD-02 (L-I35): a sandbox command in flight at the close. Its container was
+            # killed at kill step 4 and its result is discarded: no evidence comes from it, and
+            # the run ends CANCELLED. A local write or a read that returned goes on below
+            # (`completed_after_close`).
+            if not self._log_result(
+                request.run_id,
+                request.state,
+                action,
+                None,
+                ResultClass.CANCELLED.value,
+                f"{_CANCELLED_NOTE}; result discarded ({_code_summary(action, result)})",
+                duration_ms,
+            ):
+                return CodeActionOutcome(
+                    (decision,), True, None, Outcome.ERROR, "the audit trail failed after the action"
+                )
+            return CodeActionOutcome((decision,), True, None, Outcome.CANCELLED, _CANCELLED_TEXT)
         if request.action is CodeAction.COMMIT and isinstance(result, CommitResult):
             # P3-12r H1: the tree of each gated commit, so a later push is bound to it.
             with self._lock:
