@@ -10,6 +10,7 @@ owner's guard), so nothing this test did not create is ever touched (14 L193).
 
 from __future__ import annotations
 
+import os
 import secrets
 import time
 from pathlib import Path
@@ -196,6 +197,10 @@ def test_m_run_global_and_startup_kills_in_a_leave_b_running_the_host_stop_stops
     )
 
 
+@pytest.mark.skipif(
+    os.environ.get("SENTINEL_TEST_HOST_WIDE") != "1",
+    reason="kills every labelled SENTINEL container on the host (--all-instances); another instance's containers would die. Set SENTINEL_TEST_HOST_WIDE=1 to run it on a host you own alone (RT-OPS-08)",
+)
 def test_m_stop_all_instances_stops_both_when_no_other_sentinel_container_exists(
     pair: Any,
 ) -> None:
