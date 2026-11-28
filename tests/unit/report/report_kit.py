@@ -14,6 +14,10 @@ from sentinel.domain.evidence import (
     EvidenceStatus,
     FailureSignature,
     V6Category,
+    V6OutcomeStatus,
+    V6Result,
+    V6Verdict,
+    V6View,
 )
 from sentinel.domain.forge import ForgeKind, PrRecord
 from sentinel.domain.run import Attempts, Outcome, ReasonCode, Risk
@@ -53,8 +57,14 @@ def evidence(
     elif kind is EvidenceKind.REVIEW_PASSED:
         if status is EvidenceStatus.NOT_BUILT:
             extra = {}
-        else:
-            raise ValueError("build V6 passed evidence in the test that needs it")
+        else:  # a real V6 pass: both views, for this diff
+            extra = {
+                "diff_hash": TREE,
+                "v6_status": V6OutcomeStatus.PASSED,
+                "v6_results": tuple(
+                    V6Result(view=view, diff_hash=TREE, verdict=V6Verdict.PASS) for view in V6View
+                ),
+            }
     else:
         extra = {"exit_code": 0, "diff_hash": TREE}
     return Evidence(run_id=RUN, kind=kind, status=status, ts=TS, **extra)  # type: ignore[arg-type]
@@ -67,7 +77,7 @@ def full_evidence() -> tuple[Evidence, ...]:
         evidence(EvidenceKind.SUITE_PASSED),
         evidence(EvidenceKind.LINT_PASSED),
         evidence(EvidenceKind.POLICY_PASSED),
-        evidence(EvidenceKind.REVIEW_PASSED, EvidenceStatus.NOT_BUILT),
+        evidence(EvidenceKind.REVIEW_PASSED),
     )
 
 
@@ -138,3 +148,25 @@ def facts(**overrides: object) -> StopFacts:
 
 ALL_MISSING = tuple(MissingInformation)
 REASONS = tuple(ReasonCode)
+
+
+def v6_cases() -> tuple[tuple[Evidence, ...], ...]:
+    """FIXED evidence that must be refused: no V6, a not_built V6, a V6 for another tree."""
+    base = full_evidence()[:5]
+    other = "e" * 40
+    wrong = Evidence(
+        run_id=RUN,
+        kind=EvidenceKind.REVIEW_PASSED,
+        status=EvidenceStatus.PASSED,
+        v6_status=V6OutcomeStatus.PASSED,
+        diff_hash=other,
+        v6_results=tuple(
+            V6Result(view=view, diff_hash=other, verdict=V6Verdict.PASS) for view in V6View
+        ),
+        ts=TS,
+    )
+    return (
+        base,
+        (*base, evidence(EvidenceKind.REVIEW_PASSED, EvidenceStatus.NOT_BUILT)),
+        (*base, wrong),
+    )

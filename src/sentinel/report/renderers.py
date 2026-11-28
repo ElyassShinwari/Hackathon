@@ -301,7 +301,7 @@ def _require_fix_evidence(facts: StopFacts) -> dict[EvidenceKind, Evidence]:
     if passed_here:
         chosen[EvidenceKind.REVIEW_PASSED] = v6s[passed_here[-1]]
     else:
-        pass  # no passed V6: nothing is chosen, so the line reads "not run", never a pass
+        raise ReportRefused("V6 is missing or did not pass for this diff")
     return chosen
 
 
