@@ -123,3 +123,46 @@ These runs close evidence gaps that the audit pass recorded (`docs/reviews/P4-07
   - G7: the two host-wide Docker tests with `SENTINEL_TEST_HOST_WIDE=1`.
   - G8: `stop --all-instances` in a throwaway checkout whose `XDG_CACHE_HOME` is a throwaway directory shared with an armed throwaway instance B and a lead-made labelled container. The user's real cache directory is never touched, so no instance outside the test needs a human rearm.
 - **Throwaway checkouts** are discarded afterwards. Nothing is rearmed.
+
+## P4-10 live runs for G4: results (2026-11-28, 19:54–20:19 UTC)
+
+All six runs are LIVE, on the `judge` profile. The spend comes from each trace's last `budget.update`: **$0.451 in total**, against the $9.00 bound. Every killed run ended **CANCELLED (ST-12)** with **no container of the run left**.
+
+- **Code:**
+  - CEN-1 ran on `9407fa2`.
+  - The kill runs and the global window ran on `b919495`, with P4-10c-orch and P4-10c-ops merged.
+- **Checkouts:**
+  - CEN-1 and the three kill runs: `lead-live`.
+  - G1 to G4: two fresh throwaway checkouts, A (`lead-gA`) and B (`lead-gB`), each with its own data directory and instance ID.
+
+| Run | Run ID | Where the kill landed (from the trace) | Outcome and checks | Spend (USD) |
+|---|---|---|---|---|
+| CEN-1 | `01M8HVK9S8RFBMNRQEQ99KMQ8B` | not killed (census run, REC §7) | FIXED; the census checks are listed after this table | 0.079901 |
+| K-V6 | `01M8HWR76V0T7216H839W42HHA` | the V6 model call (`v6a`, seq 271). The kill arrived 55 ms after the event was seen. The call was **refused at the gate's kill re-check, step 7, POL-18** (seq 273), and its attempt is recorded `cancelled` (seq 274) | CANCELLED from VERIFYING. No ledger entry, no PR. The kill report says "none in flight" | 0.063171 |
+| K-COMMIT | `01M8HWSCKNDEATE48Z4G73P5T8` | **the commit, in flight** (`tool.started commit`, seq 299) | CANCELLED from PROPOSING. The kill report records "host processes and requests stopped 1" and the call's fate "commit (local_write): cancelled". No push, no ledger entry, no PR. The run trace shows the commit as `tool.failed permanent_error` (RT-AUD-02, Low) | 0.070811 |
+| K-PUSHED | `01M8HWTTTPFWN8P0CHSW9NZWEZ` | **between the push and the PR**: `push_branch` COMMITTED (seq 293), then `open_pr` **refused at gate step 2, POL-18** (seq 296) | CANCELLED from PROPOSING. The kill report lists the pushed branch under "done before the kill (ledger COMMITTED)", with its compensation, which runs only on a human command (03 §9). No PR record | 0.055064 |
+| G1 (A) | `01M8HWXD1CW60YSA5RFR6N60FN` | `sentinel stop` (global, instance A), launched once A's container was up | CANCELLED from REPRODUCING. The stop printed "flag persisted: True", "STOP file written: True", "containers remaining: 0", rc 0. Kill-thread steps: gate closed 7 ms, record persisted 13 ms, tasks cancelled 13 ms, containers killed 32 ms, runs cancelled 69 ms, report 71 ms (n = 1). The container seen up when the stop was launched had exited by the time the kill ran: 0 killed, 0 remaining | 0.120546 |
+| G4 (B) | `01M8HWXD45F0NMD8BEBZR82DE0` | not killed: the other instance | **FIXED**. B had one container up at the moment of A's global stop, and it was not touched (L-I28) | 0.061555 |
+
+**CEN-1 census** (REC §7 L2–L11), live run `01M8HVK9S8RFBMNRQEQ99KMQ8B`, instance `9f5fdb22…`:
+
+| Check | Result |
+|---|---|
+| Container starts (`docker events`, run and instance labels) vs sandbox `tool.started` | **7 = 7**: `run_tests` ×2, `v4_lint` ×2, `v1_rerun`, `v2`, `v3_suite` |
+| Tool requests, each followed by a `policy.decision` before any start | 44 of 44 |
+| Tool starts with a result | 44 of 44 |
+| Ledger COMMITTED | 1 `push_branch`, 1 `open_pr`, 1 `write_reply_draft`; the run's branch and PR record exist |
+| Model calls with an input blob and a prompt SHA-256 | 15 of 15 |
+| Model answers with an output blob and the client's `request_id` | 15 of 15 |
+| Keyed `trace verify` | rc 0: chain intact; SQLite, PR record and both report anchors MATCH; `trace.closed` is the last event |
+| `trace show` | rc 0, 0 control characters |
+| `replay` | rc 0, REPLAY banner on each screen, provenance LIVE |
+| Copy with one edited event | **verify rc 1, "edit" at seq 4** |
+| Copy cut to 20 lines with its index row deleted | **verify rc 1**: no anchor, the PR record head matches no event, no `trace.closed` |
+
+The copies were deleted afterwards.
+
+**After G1, no model call:**
+- **G2, restart while killed:** `sentinel ingest` in A answers "refused: the STOP file exists; run `sentinel rearm` after clearing the cause", exit 3 (KS-I5, L29).
+- **G3, a trigger during the global kill:** `serve --inbox` in A is refused the same way, exit 3. A report dropped into the inbox is still unread 10 s later (04 §7; L-G22).
+- A's status shows the kill flag engaged since 20:18:13Z and the STOP file present. A is never rearmed and is discarded afterwards.
