@@ -270,11 +270,11 @@ def test_fixed_body_refused_without_v1_to_v5() -> None:
         render_pr_body(facts(evidence=failed))
 
 
-def test_v6_not_built_or_missing_carries_only_the_phase2_label() -> None:
+def test_v6_not_built_or_missing_reads_not_run_never_a_pass() -> None:
     for evid in (facts().evidence, facts().evidence[:5]):
         body = render_pr_body(facts(evidence=evid)).text
         v6 = [line for line in body.splitlines() if line.startswith("- V6 ")]
-        assert v6 == [f"- {T.V6_PHASE2_LABEL}"]
+        assert v6 == ["- V6 security review: not run"]
         assert "V6 security review: passed" not in body
 
 

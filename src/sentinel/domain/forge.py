@@ -44,7 +44,6 @@ class ForgeKind(StrEnum):
 
 
 #: The PR-record label while V6 does not exist (06 G2; 13 §2 L56). Removed at G3 (15 L-E11).
-V6_NOT_RUN_LABEL = "V6 not run (Phase 2 build)"
 
 # --- Caps of the rendered texts a forge request carries (P3-LC) ---------------------------------
 # The permit's request hash covers these fields, so the gate's step 5 checks (POL-10) and the
@@ -154,8 +153,7 @@ class OpenPrRequest(ContractModel):
     """One PR per work item; an existing record is reused (03 §9). Phase 2 text is a fixed
     template from code facts only (14 L85).
 
-    A `not_built` V6 record passes this model; the GitHub forge always refuses it, and the
-    local forge refuses it from G3 (04 POL-12; 13 §2 L56; 15 L-E11).
+    A not-passed V6 record is refused on every forge (04 POL-12; 06 G3; 15 L-E11).
     """
 
     run_id: Ulid
@@ -186,8 +184,7 @@ class OpenPrRequest(ContractModel):
 
     @model_validator(mode="after")
     def _evidence_for_this_diff(self) -> Self:
-        # 04 POL-12; 03 §4: V1-V5 must exist for the current diff hash. V6 must exist too, except
-        # the Phase 2 `not_built` record, which only the local forge accepts until G3 (L56).
+        # 04 POL-12; 03 §4: V1-V5 must exist for the current diff hash. V6 must exist too.
         if any(e.run_id != self.run_id for e in self.evidence):
             raise ValueError("evidence from another run")
         by_kind = {e.kind: e for e in self.evidence}
@@ -263,7 +260,7 @@ class PrRecord(ContractModel):
     chain_head: TraceHead
     #: Code-written evidence facts (no free text, so no model text reaches the PR, L85).
     evidence_summary: tuple[EvidenceSummary, ...]
-    #: `V6_NOT_RUN_LABEL` on a Phase 2 local-forge PR, else None.
+    #: Always None since G3; kept so old records parse.
     v6_label: str | None = None
     #: Where the record lives: a file path for the local forge, a URL for GitHub.
     external_ref: str = Field(min_length=1, max_length=4096)
@@ -273,10 +270,8 @@ class PrRecord(ContractModel):
     def _v6_label_local_only(self) -> Self:
         if self.branch != branch_name(self.work_item_id):
             raise ValueError("the branch derives only from the work-item ULID (ID-01)")
-        if self.v6_label is not None and (
-            self.forge is not ForgeKind.LOCAL or self.v6_label != V6_NOT_RUN_LABEL
-        ):
-            raise ValueError("only the local forge carries the Phase 2 V6 label (04 POL-12)")
+        if self.v6_label is not None:
+            raise ValueError("no PR record carries a V6 label any more (06 G3)")
         return self
 
 

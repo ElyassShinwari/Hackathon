@@ -97,7 +97,7 @@ def pr_record() -> PrRecord:
         tree_id=TREE,
         chain_head=head(),
         evidence_summary=(),
-        v6_label="V6 not run (Phase 2 build)",
+        v6_label=None,
         external_ref=f"/data/pr/booking/{WORK_ITEM}.md",
         created_at=TS,
     )

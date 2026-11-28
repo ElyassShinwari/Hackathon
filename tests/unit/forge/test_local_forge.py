@@ -193,10 +193,13 @@ def test_v6_rule_is_the_github_rule_and_no_not_built_path_remains(harness: Harne
     ):
         with pytest.raises(ForgeRefused):
             _require_full_evidence(tuple(bad), tree)
-    owned = ("forge/local.py", "orchestrator/checks.py", "orchestrator/report.py", "audit/render.py")
-    for rel in owned:
-        text = (FORGE_SRC.parent / rel).read_text()
-        for needle in ("EvidenceStatus.NOT_BUILT", "V6_NOT_RUN_LABEL", "Phase 2 build", "v6: not_built"):
+    for path in FORGE_SRC.parent.rglob("*.py"):
+        if path.name == "evidence.py" and path.parent.name == "domain":
+            continue
+        rel, text = path.name, path.read_text()
+        needles = ("EvidenceStatus.NOT_BUILT", "V6_NOT_RUN_LABEL", "V6_PHASE2_LABEL",
+                   "LOCAL_V6_NOT_BUILT_ACCEPTED", "Phase 2 build", "v6: not_built")
+        for needle in needles:
             assert needle not in text, (rel, needle)
 
 

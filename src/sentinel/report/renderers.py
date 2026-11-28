@@ -175,8 +175,6 @@ def _evidence_line(kind: EvidenceKind, record: Evidence | None) -> str:
     label = T.EVIDENCE_LABEL[kind]
     if record is None:
         return f"- {label}: not run"
-    if record.status is EvidenceStatus.NOT_BUILT:
-        return f"- {T.V6_PHASE2_LABEL}"
     parts = [record.status.value]
     if record.exit_code is not None:
         parts.append(f"exit code {record.exit_code}")
@@ -193,14 +191,10 @@ def _evidence_line(kind: EvidenceKind, record: Evidence | None) -> str:
 def _evidence_lines(
     facts: StopFacts,
     *,
-    phase2_v6: bool = False,
     selected: dict[EvidenceKind, Evidence] | None = None,
 ) -> list[str]:
     by_kind = _evidence_by_kind(facts.evidence) if selected is None else selected
     lines = [_evidence_line(kind, by_kind.get(kind)) for kind in CHECK_OF_KIND]
-    if phase2_v6 and EvidenceKind.REVIEW_PASSED not in by_kind:
-        # No V6 record in the Phase 2 build: the label, never a pass (L56; removed at G3).
-        lines[-1] = f"- {T.V6_PHASE2_LABEL}"
     return lines
 
 
@@ -307,10 +301,7 @@ def _require_fix_evidence(facts: StopFacts) -> dict[EvidenceKind, Evidence]:
     if passed_here:
         chosen[EvidenceKind.REVIEW_PASSED] = v6s[passed_here[-1]]
     else:
-        # Only a not_built record or none: the Phase 2 label, never a pass.
-        notbuilt = [e for e in v6s if e.status is EvidenceStatus.NOT_BUILT]
-        if notbuilt:
-            chosen[EvidenceKind.REVIEW_PASSED] = notbuilt[-1]
+        pass  # no passed V6: nothing is chosen, so the line reads "not run", never a pass
     return chosen
 
 
@@ -354,7 +345,7 @@ def render_pr_body(
     lines.append("")
 
     lines += ["## Evidence", ""]
-    lines += _evidence_lines(facts, phase2_v6=True, selected=selected)
+    lines += _evidence_lines(facts, selected=selected)
     for title, key, text in (
         ("Test output before the fix", "test_output_before", facts.test_output_before),
         ("Test output after the fix", "test_output_after", facts.test_output_after),

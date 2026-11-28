@@ -12,13 +12,11 @@ from __future__ import annotations
 from typing import Final
 
 from sentinel.domain.evidence import EvidenceKind, V6Category
-from sentinel.domain.forge import V6_NOT_RUN_LABEL
 from sentinel.domain.run import Outcome, ReasonCode
 from sentinel.domain.triage import MissingInformation
 from sentinel.domain.workitem import FlagCategory, FlagLocationKind
 
 #: The one constant for the Phase 2 label (L56); G3 removes the path that uses it.
-V6_PHASE2_LABEL: Final = V6_NOT_RUN_LABEL
 
 PR_TITLE_PREFIX: Final = "SENTINEL fix proposal for work item"
 NO_SUMMARY: Final = "No summary available."
