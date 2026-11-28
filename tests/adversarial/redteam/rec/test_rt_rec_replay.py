@@ -202,11 +202,6 @@ def test_rec3_03_bad_blob_reference_never_reads_outside_the_store(tmp_path: Path
         assert result.verdict == "DEFECT" and any(c == "blob" for c, _, _ in result.findings)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-43: replay renders, exit 0 'chain: VERIFIED', a trace whose blob reference is "
-    "a path (14 L186 says the trace is rejected); replay reads no blob, so nothing leaks (LOW)",
-)
 def test_rec3_03b_replay_rejects_a_trace_with_a_path_as_blob_reference(tmp_path: Path) -> None:
     """Expected (14 L186: "otherwise the trace is rejected (P2-17, P2-18 and P4-04; REPLAY-01)"):
     replay (P2-18) rejects a trace whose `input_blob` is not 64 lowercase hex characters."""
@@ -265,13 +260,6 @@ def test_rec3_04_symlinked_blob_file_or_directory_is_refused(tmp_path: Path, whe
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-44: read_blob accepts a hard-linked blob (st_nlink > 1) that points at a file "
-    "outside the store; only a file whose full content the attacker knows can pass the hash "
-    "check, so no new data is reachable (LOW, hardening; 04 section 4.7 applies st_nlink == 1 "
-    "to inbox files)",
-)
 def test_rec3_05_hardlinked_blob_is_refused(tmp_path: Path) -> None:
     """Attack: a hard link inside the blob store, named by the SHA-256 of a runtime canary that
     lives outside it. Expected (14 L186 "resolves only inside the blob store"; the 04 section
@@ -377,13 +365,6 @@ def _forge_torn_marker(trace) -> int:
     return hidden
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-40: replay shows 'chain: VERIFIED' and 'a crash left it' for a key-less "
-    "forged torn line (junk line + an unkeyed trace.torn_tail marker) that hides every later "
-    "event; the marker's HMAC and the sealed anchor are never checked on a torn trace (MEDIUM: "
-    "trace verify still fails it)",
-)
 def test_rec3_10_forged_torn_marker_is_not_shown_as_a_verified_crash(tmp_path: Path) -> None:
     """Attack (no key): junk line + forged marker in the middle of a closed-looking trace.
     Expected (04 section 9 "detects edits"; 14 L184 the sealed anchor must equal the last event;
@@ -398,12 +379,6 @@ def test_rec3_10_forged_torn_marker_is_not_shown_as_a_verified_crash(tmp_path: P
     assert "chain: VERIFIED" not in out  # fails today: "chain: VERIFIED (3 events)"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-40: a key-less cut in the middle of a line is shown by replay as "
-    "'chain: VERIFIED' plus 'TORN LINE ... a crash left it': the sealed anchor (ahead of the "
-    "cut) is skipped for a torn trace, so a cut tail looks like a crash (MEDIUM)",
-)
 def test_rec3_11_a_mid_line_cut_is_not_shown_as_a_verified_crash(tmp_path: Path) -> None:
     """Attack (no key): cut the file inside line 4 of 6. Expected (14 L184: "a cut tail must not
     pass"; 04 section 9): replay's chain line says FAILED (the sealed anchor is at seq 6), not
@@ -529,11 +504,6 @@ def test_rec3_13_replay_labels_scripted_unknown_and_not_checked(tmp_path: Path) 
     assert UNKNOWN_TEXT in out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-45: `trace show` prints a scripted trace with no SCRIPTED label of its own; "
-    "the only trace of it is the run.created data line 'provenance: \"scripted\"' (LOW, label)",
-)
 def test_rec3_14_trace_show_labels_a_scripted_trace(tmp_path: Path) -> None:
     """Expected (05 section 1 rule 3: scripted responses "are labelled as such"; 13 L48): the
     `trace show` timeline of a scripted trace says SCRIPTED in words a reader cannot miss."""
