@@ -282,14 +282,23 @@ class PolicyEngine:
         found = pol20_approval(action, self._approval)
         return [] if found is None else [found]
 
-    def code_action_rules(self, request: GateRequest) -> list[RuleOutcome]:
+    def code_action_rules(
+        self, request: GateRequest, prior: Sequence[RuleOutcome] = ()
+    ) -> list[RuleOutcome]:
         """Gate step 5 for every code-started action (P4-01): POL-13, the capability rule for
         code-started action kinds (16 L-I30; a DENY is a code defect, the run ends ERROR with
-        POL-13 and nothing is counted, L28), then POL-20 when it is enabled (L-I8). A model
+        POL-13 and nothing is counted, L28), then POL-20 when it is enabled (L-I8) and every
+        other step-5 outcome (`prior`, which the gate passes last) allows (P4-01r L6). A model
         call never reaches POL-13: an unknown or messaging tool is POL-01's at step 4."""
         if request.requester is not Requester.CODE:
             raise ValueError("code_action_rules is for code-started actions only (L-I30)")
-        return [pol13_capability(request.action), *self.approval_rules(request.action)]
+        capability = pol13_capability(request.action)
+        outcomes = [capability]
+        if capability.outcome is Decision.ALLOW and all(
+            o.outcome is Decision.ALLOW for o in prior
+        ):
+            outcomes.extend(self.approval_rules(request.action))
+        return outcomes
 
     def _pr_facts(self, hooks: Any, run_id: str) -> tuple[forge_rules.PrFacts | None, bool]:
         """POL-12 checks 7 and 8 read the PR facts of the run (L-I44) through the run table's
@@ -425,7 +434,10 @@ class PolicyEngine:
             elif tool is ToolName.EDIT_SOURCE:
                 outcomes.append(rules.pol04_edit_target(path, test_dir))
                 outcomes.append(rules.pol05_edit_target(path, test_dir))
-        outcomes.extend(self.approval_rules(tool))
+        if all(o.outcome is Decision.ALLOW for o in outcomes):
+            # P4-01r L6: REQUIRE_APPROVAL outranks DENY (L62), so POL-20 is evaluated only
+            # when the other rules allow; a forbidden argument is decided and counted first.
+            outcomes.extend(self.approval_rules(tool))
         return outcomes
 
     def write_rules(

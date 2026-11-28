@@ -428,7 +428,6 @@ def test_string_exec_modules_are_refused(module: str, form: str) -> None:
     "source",
     [
         "import platform\nNAME = platform.system()\n",
-        "def get(self, name):\n    return getattr(self, name)\n",
         "import config\nT = getattr(config, 'timeout', 5)\n",
         "import operator\nKEY = operator.attrgetter('room', 'check_in')\n",
         "import operator\ndef split(sep):\n    return operator.methodcaller('split', sep)\n",

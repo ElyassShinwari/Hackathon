@@ -132,21 +132,25 @@ def entropy_threshold(length: int) -> float:
     return min(_ENTROPY_CEILING, _ENTROPY_FACTOR * math.log2(max(length, 2)))
 
 
-def _class(ch: str) -> int:
-    if "a" <= ch <= "z":
-        return 0
-    if "A" <= ch <= "Z":
-        return 1
-    if "0" <= ch <= "9":
-        return 2
-    return 3
+#: Each candidate character to its class letter (lower, upper, digit, other); candidates are
+#: ASCII by `_CANDIDATE_RE`. Runs of one class are then counted by one regex (P4-01r L1: C speed).
+_CLASS_TABLE: Final = str.maketrans(
+    {
+        **{chr(c): "a" for c in range(ord("a"), ord("z") + 1)},
+        **{chr(c): "A" for c in range(ord("A"), ord("Z") + 1)},
+        **{chr(c): "0" for c in range(ord("0"), ord("9") + 1)},
+        **{c: "_" for c in "+/_-="},
+    }
+)
+_CLASS_RUN_RE: Final = re.compile(r"a+|A+|0+|_+|[^aA0_]+")
 
 
 def _class_change_ratio(token: str) -> float:
+    """The share of neighbouring pairs that change class: (runs - 1) / (length - 1)."""
     if len(token) < 2:
         return 0.0
-    changes = sum(1 for a, b in zip(token, token[1:], strict=False) if _class(a) != _class(b))
-    return changes / (len(token) - 1)
+    runs = sum(1 for _ in _CLASS_RUN_RE.finditer(token.translate(_CLASS_TABLE)))
+    return (runs - 1) / (len(token) - 1)
 
 
 def _word_coverage(token: str) -> float:

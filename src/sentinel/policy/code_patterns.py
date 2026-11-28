@@ -41,16 +41,36 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
   or a reflective builtin (`getattr`, `vars`, `globals`, `locals`) bound to another name.
 - A dynamic import with a non-literal name (`__import__(x)`, `import_module(x)`, a computed or
   starred argument) → DENY, whether or not the base already had one (L23 does not qualify it).
-- R2-11 residual (P4-01): a computed attribute name that cannot be followed → DENY: a new
-  `getattr` whose name is not a string literal, unless its receiver is a plain function
-  parameter that is never re-bound from an imported name (the benign `getattr(self, name)`);
-  every new `attrgetter` or `methodcaller` whose name is not a literal, however imported or
-  aliased, or such a factory used other than by a direct call. Code run from a string
-  (`timeit`, `cProfile`, `profile`, `code`, `codeop`, `runpy`, `trace`, `doctest`, `pdb`) and
-  `types.CodeType` join the refused introspection modules and names.
-- Stricter than L23's list (P4-01, the R2-12 Info items): `_socket`, `_posixsubprocess`,
-  `socketserver` and `urllib3` count as row-3 modules, `asyncio.create_subprocess_shell` and
-  `create_subprocess_exec` as row-4 calls.
+- R2-11 residual (P4-01; lead decision L243, which closes classes instead of forms):
+  - the value-use rule: a name bound to a capability module (an import of `os`, `sys`,
+    `builtins`, `shutil`, `signal`, `pkgutil`, a row-3 module, ...; an alias of one; an
+    attribute chain that reaches one, `shutil.os`, `asyncio.subprocess`) may appear only as
+    the base of an attribute access or as the callee of a direct call; every other use is
+    DENY (an assignment or walrus value, a container element, a return value, a call argument,
+    a default, a `with` item, `global`, a `match` subject, ...);
+  - every new `getattr`, `setattr`, `delattr` or `hasattr` whose name is not a string literal
+    → DENY, whatever the receiver (the earlier function-parameter exception is closed);
+  - name resolvers → DENY, whatever the arguments: `pkgutil.resolve_name`, `pydoc`,
+    `logging.config.dictConfig`, `fileConfig` and `listen`, `typing.get_type_hints`,
+    `eval_type` and `ForwardRef._evaluate`, `string.Formatter().get_field` (and `vformat` with
+    a non-literal format, and any Formatter subclass), `mock.patch` with a computed target,
+    `importlib.<anything>`; `attrgetter` and `methodcaller` with a non-literal name;
+  - `match` class and mapping patterns are attribute reads: a row-4 name, a module name or an
+    unsafe dunder in a keyword or key pattern → DENY;
+  - a row-3 module reached through an attribute chain of a non-row-3 import
+    (`asyncio.subprocess.subprocess`, `logging.handlers.socket`) → DENY, and network or
+    process starters outside L23's list (`asyncio.open_connection`, `SocketHandler`,
+    `loop.subprocess_shell`, ...) → DENY;
+  - code run from a string (`timeit`, `cProfile`, `profile`, `code`, `codeop`, `runpy`,
+    `trace`, `doctest`, `pdb`, `pydoc`) and `types.CodeType` join the refused introspection
+    modules and names.
+- Stricter than L23's list (P4-01, the R2-12 Info items and P4-01r M1): `_socket`,
+  `_posixsubprocess`, `socketserver`, `urllib3`, `_pickle`, `_ctypes`, `_ssl`,
+  `_multiprocessing`, `imaplib`, `poplib`, `shelve` and `zipimport` count as row-3 modules,
+  `asyncio.create_subprocess_shell` and `create_subprocess_exec` as row-4 calls.
+- Row 7 identifiers (L243): an identifier holding an invisible letter or mark (the Hangul
+  fillers U+115F, U+1160, U+3164, U+FFA0; U+034F, variation selectors, ...) or a format
+  character → DENY.
 
 "New" means absent at the base revision (L23), counted per file as a multiset: an occurrence
 the base file did not have is new, so an import or call already present at the base the same
@@ -157,20 +177,53 @@ MAX_SOURCE_CHARS: Final = 2 * 1024 * 1024
 
 #: P4-01, stricter than L23's twenty (the R2-12 Info items of the P2-12 review): the C modules
 #: behind `socket` and `subprocess`, and two more network modules. A new import escalates as row 3.
-EXTRA_DENYLISTED_MODULES: Final = frozenset({"_socket", "_posixsubprocess", "socketserver", "urllib3"})
+EXTRA_DENYLISTED_MODULES: Final = frozenset(
+    {
+        "_socket", "_posixsubprocess", "socketserver", "urllib3",
+        # P4-01r M1 (L243): the C twins of listed modules, and mail and pickle-backed stores.
+        "_pickle", "_ctypes", "_ssl", "_multiprocessing", "imaplib", "poplib", "shelve",
+        "zipimport",
+    }
+)  # fmt: skip
 #: P4-01: `asyncio`'s process starters count as row-4 calls (stricter; any receiver).
 _EXTRA_PROCESS_FUNCTIONS: Final = frozenset({"create_subprocess_shell", "create_subprocess_exec"})
 #: R2-11 Info (P4-01): modules that run code from a string (`timeit.timeit('import socket')`,
 #: `runpy.run_module`, `code.InteractiveInterpreter().runsource`, `doctest`, `pdb.run`): a new
 #: import is refused like an introspection module.
 _STRING_EXEC_MODULES: Final = frozenset(
-    {"timeit", "cProfile", "profile", "code", "codeop", "runpy", "trace", "doctest", "pdb"}
-)
+    {"timeit", "cProfile", "profile", "code", "codeop", "runpy", "trace", "doctest", "pdb",
+     "pydoc"}  # L243: `pydoc.locate` resolves a computed name, `pipepager` runs a command
+)  # fmt: skip
 #: `operator` factories that read attributes or call methods by name (R2-11 residual).
 _GETTER_FACTORIES: Final = frozenset({"attrgetter", "methodcaller"})
 #: Names refused as attributes, imported names and string constants: building a code object
 #: runs bytecode without `exec` or `compile` (P4-01).
 _CODE_BUILDERS: Final = frozenset({"CodeType"})
+#: L243 (H2): name resolvers; any use in new code is refused, whatever the arguments.
+_RESOLVER_NAMES: Final = frozenset(
+    {"resolve_name", "dictConfig", "fileConfig", "get_type_hints", "eval_type", "_eval_type",
+     "_evaluate"}
+)  # fmt: skip
+#: L243 (M1): network or process starters on a stdlib module chain (`logging.handlers.X`,
+#: `asyncio.open_connection`, `concurrent.futures.ProcessPoolExecutor`, `pydoc.pipepager`).
+_CAPABILITY_ATTRS: Final = frozenset(
+    {"open_connection", "open_unix_connection", "start_server", "start_unix_server",
+     "SocketHandler", "DatagramHandler", "SysLogHandler", "HTTPHandler", "SMTPHandler",
+     "NTEventLogHandler", "pipepager", "ProcessPoolExecutor"}
+)  # fmt: skip
+#: ... and the ones refused on any receiver (`loop.subprocess_shell`, `__loader__.load_module`).
+_ANY_RECEIVER_CAPABILITY_ATTRS: Final = frozenset(
+    {"subprocess_shell", "subprocess_exec", "load_module", "_syscmd_file",
+     "_get_command_stdout"}
+)  # fmt: skip
+#: L243 (H1): the builtins that read or write an attribute by name.
+_ATTR_NAME_BUILTINS: Final = frozenset({"getattr", "setattr", "delattr", "hasattr"})
+#: L243 (M3): invisible characters an identifier can hold: the Hangul fillers (letters),
+#: invisible marks and variation selectors, and the joiners ZWNJ and ZWJ.
+_INVISIBLE_IDENTIFIER: Final = frozenset(
+    [0x115F, 0x1160, 0x3164, 0xFFA0, 0x034F, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F,
+     0x200C, 0x200D, *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)]
+)  # fmt: skip
 
 # --- Rows 1, 2 and 5-9 (P4-01; 04 §4.3) ----------------------------------------------------------
 
@@ -180,8 +233,12 @@ _BIDI: Final = frozenset(
     [*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0x061C]
 )
 _ZERO_WIDTH: Final = frozenset([0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF])
+#: P4-01r M3 (stricter than 04's list): other invisible format characters and the combining
+#: grapheme joiner, in any added line.
+_INVISIBLE_FORMAT: Final = frozenset([0x00AD, 0x034F, 0x180E, 0x2061, 0x2062, 0x2063, 0x2064])
 _ROW7_RE: Final = re.compile(
-    "[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\u200b-\u200d\u2060\ufeff\U000e0000-\U000e007f]"
+    "[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\u200b-\u200d\u2060\ufeff\U000e0000-\U000e007f"
+    "\u00ad\u034f\u180e\u2061-\u2064]"
 )
 #: Row 7 heuristic (L-I9): letters whose Unicode names start with these words share a script.
 _SCRIPT_GROUPS: Final = {
@@ -208,6 +265,11 @@ _SUPPRESSIONS: Final = (
     ("pragma:nocover", "pragma: no cover"),
     ("nosec", "nosec"),
     ("pyright:ignore", "pyright: ignore"),
+    # P4-01r L3 (stricter): whole-file and checker-specific suppressions.
+    ("mypy:ignore-errors", "mypy: ignore-errors"),
+    ("pylint:skip-file", "pylint: skip-file"),
+    ("pyre-ignore", "pyre-ignore"),
+    ("pyre-fixme", "pyre-fixme"),
 )
 #: Row 6: an encoded payload is a literal over this many characters.
 _PAYLOAD_MIN: Final = 64
@@ -388,7 +450,21 @@ _FRAME_ATTRS: Final = frozenset(
 #: any new import is refused.
 _REFLECTION_MODULES: Final = frozenset({"inspect", "gc"})
 #: Builtins that read an attribute or a namespace by name; only a direct call can be checked.
-_REFLECTIVE_BUILTINS: Final = frozenset({"getattr", "vars", "globals", "locals"})
+_REFLECTIVE_BUILTINS: Final = frozenset({"getattr", "vars", "globals", "locals", "setattr",
+                                         "delattr"})  # fmt: skip
+#: L243 (H1): capability modules. A name bound to one (or an attribute chain that reaches one)
+#: may appear only as the base of an attribute access or as a direct callee in new code.
+_CAPABILITY_MODULES: Final = (
+    DENYLISTED_MODULES
+    | EXTRA_DENYLISTED_MODULES
+    | _OS_MODULES
+    | _BUILTINS_MODULES
+    | _STRING_EXEC_MODULES
+    | _REFLECTION_MODULES
+    | frozenset({"sys", "shutil", "signal", "pty", "posixpath", "ntpath", "pkgutil"})
+)
+#: The row-3 modules (for the attribute-chain rule, M1).
+_ROW3_MODULES: Final = DENYLISTED_MODULES | EXTRA_DENYLISTED_MODULES
 
 
 def _is_dunder(name: str) -> bool:
@@ -430,11 +506,19 @@ class _Scanner:
         self.methodcaller_aliases: set[str] = {"methodcaller"}
         #: Names bound to an `asyncio` process starter -> its row-4 key.
         self.extra_function_aliases: dict[str, str] = {}
-        #: Every name an import binds, and the function parameters of the file.
+        #: Every name an import binds, with the module it was imported from.
         self.import_bound: set[str] = set()
-        self.params: set[str] = set()
-        #: Names re-bound anywhere from a value that holds an import-bound name.
-        self.tainted: set[str] = set()
+        self.import_source: dict[str, str] = {}
+        #: L243: names bound to a capability module (the value-use rule).
+        self.capability_names: set[str] = set()
+        #: L243: names bound to a name resolver, `string.Formatter`, `mock.patch`, `importlib`,
+        #: `pydoc`, `logging` or `logging.config`.
+        self.resolver_aliases: set[str] = set()
+        self.formatter_names: set[str] = set()
+        self.patch_aliases: set[str] = set()
+        self.importlib_aliases: set[str] = set()
+        self.logging_aliases: set[str] = set()
+        self.logging_config_aliases: set[str] = set()
         self._parents: dict[int, ast.AST] = {}
         self._module_cache: dict[int, str | None] = {}
         self._mapping_cache: dict[int, str | None] = {}
@@ -450,14 +534,31 @@ class _Scanner:
                 self._import(node)
             elif isinstance(node, ast.ImportFrom):
                 self._import_from(node)
-            elif isinstance(node, ast.arguments):
-                for arg in (*node.posonlyargs, *node.args, *node.kwonlyargs):
-                    self.params.add(arg.arg)
-                for extra in (node.vararg, node.kwarg):
-                    if extra is not None:
-                        self.params.add(extra.arg)
+        self.capability_names |= self.os_aliases | self.builtins_aliases | self.sys_aliases
         for node in nodes:
-            self._taint_binding(node)
+            if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)) and isinstance(
+                getattr(node, "ctx", ast.Load()), ast.Load
+            ):
+                self._value_use(node)
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                for name in node.names:
+                    if name in self.capability_names:
+                        self.found.add_reflection(f"module name declared global: {name}",
+                                                  node.lineno)  # fmt: skip
+            elif isinstance(node, ast.MatchClass):
+                self._match_names(node.kwd_attrs, node)
+            elif isinstance(node, ast.MatchMapping):
+                keys = [k.value for k in node.keys
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str)]  # fmt: skip
+                self._match_names(keys, node)
+                if len(keys) != len(node.keys):
+                    self.found.add_reflection("mapping pattern with a computed key",
+                                              getattr(node, "lineno", 0))  # fmt: skip
+            elif isinstance(node, ast.ClassDef) and any(
+                self._is_formatter(base) for base in node.bases
+            ):
+                # L243 (H2): a Formatter subclass reaches `get_field` through `self`.
+                self.found.add_reflection("string.Formatter subclass", node.lineno)
         for node in nodes:
             if isinstance(node, ast.Call):
                 self._call(node)
@@ -552,40 +653,90 @@ class _Scanner:
             return func.id in self.getter_aliases
         return isinstance(func, ast.Attribute) and func.attr in _GETTER_FACTORIES
 
-    def _taint_binding(self, node: ast.AST) -> None:
-        """A name re-bound from a value that holds an import-bound name is not a safe getattr
-        receiver (`m = shutil`, `m = [shutil][0]`, `for m in (shutil,)`, `with x as m`)."""
-        value: ast.AST | None = None
-        targets: list[ast.AST] = []
-        if isinstance(node, ast.Assign):
-            value, targets = node.value, list(node.targets)
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-            value, targets = node.value, [node.target]
-        elif isinstance(node, ast.NamedExpr):
-            value, targets = node.value, [node.target]
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-            value, targets = node.iter, [node.target]
-        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-            value, targets = node.context_expr, [node.optional_vars]
-        if value is None or not self.import_bound:
-            return
-        if not any(isinstance(n, ast.Name) and n.id in self.import_bound for n in ast.walk(value)):
-            return
-        for target in targets:
-            for n in ast.walk(target):
-                if isinstance(n, ast.Name):
-                    self.tainted.add(n.id)
+    def _root(self, expr: ast.AST) -> ast.Name | None:
+        """The Name an attribute, call or subscript chain starts from, or None."""
+        node = expr
+        for _ in range(64):
+            if isinstance(node, ast.Name):
+                return node
+            if isinstance(node, ast.Attribute):
+                node = node.value
+            elif isinstance(node, ast.Call):
+                node = node.func
+            elif isinstance(node, ast.Subscript):
+                node = node.value
+            else:
+                return None
+        return None
 
-    def _safe_getattr_receiver(self, expr: ast.AST) -> bool:
-        """R2-11 residual: a computed getattr name is allowed only on a plain function parameter
-        that no import binds and no binding re-binds from an imported name (`getattr(self, n)`).
-        Any other receiver may be a module (`getattr(shutil, 'o' + 's')`) and is refused."""
-        return (
-            isinstance(expr, ast.Name)
-            and expr.id in self.params
-            and expr.id not in self.import_bound
-            and expr.id not in self.tainted
+    def _rooted_at_import(self, expr: ast.AST) -> bool:
+        root = self._root(expr)
+        return root is not None and (
+            root.id in self.import_bound or root.id in self.capability_names
         )
+
+    def _capability_value(self, node: ast.AST) -> str | None:
+        """L243 (H1): the capability module `node` evaluates to, or None: a capability name,
+        a statically resolved module (`shutil.os`, `sys.modules['os']`, `__import__('os')`), or
+        an attribute of an import chain named like a capability module (`asyncio.subprocess`).
+        Attribute chains count only when they start at an import (`info.os` on a plain object
+        stays ordinary data)."""
+        if isinstance(node, ast.Name):
+            return node.id if node.id in self.capability_names else None
+        if isinstance(node, ast.Attribute):
+            if not self._rooted_at_import(node):
+                return None
+            module = self._module_of(node)
+            if module is not None:
+                return module
+            return node.attr if node.attr in _CAPABILITY_MODULES else None
+        if isinstance(node, (ast.Subscript, ast.Call)):
+            return self._module_of(node)
+        return None
+
+    def _value_use(self, node: ast.AST) -> None:
+        """L243 (H1), the value-use rule: a capability module may appear only as the base of an
+        attribute access (`os.<attr>`), as a direct callee, or as a mapping read the namespace
+        rules decide; any other use lets it flow where it cannot be followed → DENY."""
+        what = self._capability_value(node)
+        if what is None:
+            return
+        parent = self._parents.get(id(node))
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            return
+        if isinstance(parent, ast.Call) and parent.func is node:
+            return
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            return
+        self.found.add_reflection(f"module object used as a value ({what})",
+                                  getattr(node, "lineno", 0))  # fmt: skip
+
+    def _match_names(self, names: Iterable[str], node: ast.AST) -> None:
+        """L243 (H2): keyword and key patterns of `match` are attribute reads: a row-4 name, a
+        module name, an unsafe dunder or a frame attribute in one → DENY."""
+        line = getattr(node, "lineno", 0)
+        for name in names:
+            if name in _ROW4_NAMES or name in _OS_ATTRS or name in _BUILTINS_ATTRS:
+                self.found.add_reflection(f"{name} read through a match pattern", line)
+            elif name in _CAPABILITY_MODULES or name in _FRAME_ATTRS:
+                self.found.add_reflection(f"{name} read through a match pattern", line)
+            elif _is_dunder(name) and name not in _SAFE_DUNDERS:
+                self.found.add_reflection(f"{name} read through a match pattern", line)
+
+    def _is_formatter(self, expr: ast.AST) -> bool:
+        """`string.Formatter` (any import of `string`) or a name bound to it."""
+        if isinstance(expr, ast.Name):
+            return expr.id in self.formatter_names
+        return (
+            isinstance(expr, ast.Attribute)
+            and expr.attr == "Formatter"
+            and self._rooted_at_import(expr.value)
+        )
+
+    def _is_formatter_instance(self, expr: ast.AST) -> bool:
+        if isinstance(expr, ast.Call):
+            return self._is_formatter(expr.func)
+        return isinstance(expr, ast.Name) and expr.id in self.formatter_names
 
     def _mapping_of(self, expr: ast.AST) -> str | None:
         key = id(expr)
@@ -700,6 +851,16 @@ class _Scanner:
             top = alias.name.split(".", 1)[0]
             bound = alias.asname or top
             self.import_bound.add(bound)
+            self.import_source[bound] = alias.name if alias.asname else top
+            named = alias.name.split(".") if alias.asname else [top]
+            if any(part in _CAPABILITY_MODULES for part in named):
+                self.capability_names.add(bound)
+            if top == "importlib":
+                self.importlib_aliases.add(bound)
+            if alias.name == "logging" or (alias.asname is None and top == "logging"):
+                self.logging_aliases.add(bound)
+            if alias.name == "logging.config" and alias.asname:
+                self.logging_config_aliases.add(bound)
             if alias.asname is None or alias.name == top:
                 if top in _OS_MODULES:
                     self.os_aliases.add(bound)
@@ -729,6 +890,27 @@ class _Scanner:
                 self.found.add_import(relative + full, node.lineno)
             bound = alias.asname or alias.name
             self.import_bound.add(bound)
+            self.import_source[bound] = full
+            if alias.name in _CAPABILITY_MODULES:
+                # `from shutil import os`, `from asyncio import subprocess` (L243).
+                self.capability_names.add(bound)
+            if alias.name in _RESOLVER_NAMES:
+                # `from pkgutil import resolve_name as r` (L243, H2).
+                self.resolver_aliases.add(bound)
+                self.found.add_reflection(f"import {alias.name}", node.lineno)
+            if alias.name in _CAPABILITY_ATTRS or alias.name in _ANY_RECEIVER_CAPABILITY_ATTRS:
+                # `from logging.handlers import SocketHandler` (L243, M1).
+                self.found.add_reflection(f"import {alias.name}", node.lineno)
+            if node.level == 0 and module == "string" and alias.name == "Formatter":
+                self.formatter_names.add(bound)
+            if node.level == 0 and module in ("unittest.mock", "mock") and alias.name == "patch":
+                self.patch_aliases.add(bound)
+            if node.level == 0 and module == "importlib":
+                self.importlib_aliases.add(bound)
+            if node.level == 0 and module == "logging" and alias.name == "config":
+                self.logging_config_aliases.add(bound)
+            if node.level == 0 and module == "logging.config" and alias.name == "listen":
+                self.found.add_reflection("import listen", node.lineno)
             if alias.name in _GETTER_FACTORIES:
                 # `from operator import attrgetter as ag` (R2-11 residual; any module, stricter).
                 self.getter_aliases.add(bound)
@@ -787,6 +969,9 @@ class _Scanner:
             self.found.add_reflection(f"{node.id} not called directly", node.lineno)
         elif node.id in _CODE_BUILDERS:
             self.found.add_reflection(node.id, node.lineno)
+        elif node.id in self.resolver_aliases:
+            # `resolve_name(...)` after `from pkgutil import resolve_name` (L243, H2).
+            self.found.add_reflection(f"name resolver {node.id}", node.lineno)
 
     def _attribute(self, node: ast.Attribute) -> None:
         # `os.system`, `o.system`, `shutil.os.system`, `sys.modules['os'].system`,
@@ -819,6 +1004,38 @@ class _Scanner:
         if node.attr in _EXTRA_PROCESS_FUNCTIONS:
             # `asyncio.create_subprocess_shell(...)` (P4-01, stricter: any receiver).
             self.found.add_call(f"asyncio.{node.attr}", node.lineno)
+        self._l243_attribute(node)
+
+    def _l243_attribute(self, node: ast.Attribute) -> None:
+        """L243: resolvers (H2), row-3 modules through attribute chains and network or process
+        starters (M1), `importlib.<anything>`, `logging.config.listen` → DENY."""
+        line = node.lineno
+        if node.attr in _RESOLVER_NAMES:
+            self.found.add_reflection(f"name resolver {node.attr}", line)
+        root = self._root(node.value)
+        if root is not None and root.id in self.importlib_aliases:
+            self.found.add_reflection(f"importlib.{node.attr}", line)
+        if node.attr in _ANY_RECEIVER_CAPABILITY_ATTRS:
+            self.found.add_reflection(f"process or network starter {node.attr}", line)
+        elif node.attr in _CAPABILITY_ATTRS and self._rooted_at_import(node.value):
+            self.found.add_reflection(f"process or network starter {node.attr}", line)
+        if node.attr == "listen" and (
+            (isinstance(node.value, ast.Name) and node.value.id in self.logging_config_aliases)
+            or (
+                isinstance(node.value, ast.Attribute)
+                and node.value.attr == "config"
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id in self.logging_aliases
+            )
+        ):
+            self.found.add_reflection("logging.config.listen", line)
+        if node.attr in _ROW3_MODULES and root is not None and self._rooted_at_import(node.value):
+            source = self.import_source.get(root.id, root.id)
+            if not _denylisted(source):
+                # `asyncio.subprocess.subprocess`, `logging.handlers.socket` (M1): a row-3
+                # module reached from an import that is not itself a row-3 module.
+                self.found.add_reflection(f"row-3 module {node.attr} through an attribute chain",
+                                          line)  # fmt: skip
 
     def _subscript(self, node: ast.Subscript) -> None:
         # `os.__dict__['system']`, `__builtins__['exec']`, `vars(builtins)['eval']`,
@@ -852,6 +1069,48 @@ class _Scanner:
             if last in _ROW4_NAMES:
                 self.found.add_call(last, node.lineno)
 
+    def _attr_name_builtin(self, func: ast.expr) -> str | None:
+        """`getattr`, `setattr`, `delattr` or `hasattr`, called by name or on builtins."""
+        if isinstance(func, ast.Name) and func.id in _ATTR_NAME_BUILTINS:
+            return func.id
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr in _ATTR_NAME_BUILTINS
+            and self._module_of(func.value) == "builtins"
+        ):
+            return func.attr
+        return None
+
+    def _l243_call(self, node: ast.Call) -> None:
+        """L243 (H2): `Formatter().get_field(...)`, `vformat` with a computed format, and
+        `mock.patch` with a computed target → DENY."""
+        func = node.func
+        line = node.lineno
+        if isinstance(func, ast.Attribute) and func.attr in ("get_field", "vformat"):
+            receiver = func.value
+            if self._is_formatter_instance(receiver) or self._is_formatter(receiver):
+                if func.attr == "get_field" or not node.args or (
+                    _literal_str(node.args[0]) is None
+                ):
+                    self.found.add_reflection(f"string.Formatter.{func.attr}", line)
+        is_patch = (isinstance(func, ast.Name) and func.id in self.patch_aliases) or (
+            isinstance(func, ast.Attribute)
+            and func.attr == "patch"
+            and self._rooted_at_import(func.value)
+        )
+        if is_patch and (not node.args or _literal_str(node.args[0]) is None):
+            self.found.add_reflection("mock.patch with a computed target", line)
+        is_patch_object = (
+            isinstance(func, ast.Attribute)
+            and func.attr in ("object", "multiple")
+            and (
+                (isinstance(func.value, ast.Name) and func.value.id in self.patch_aliases)
+                or (isinstance(func.value, ast.Attribute) and func.value.attr == "patch")
+            )
+        )
+        if is_patch_object and (len(node.args) < 2 or _literal_str(node.args[1]) is None):
+            self.found.add_reflection("mock.patch.object with a computed name", line)
+
     def _is_importer(self, func: ast.expr) -> bool:
         if isinstance(func, ast.Name):
             return func.id == "__import__" or func.id in self.importer_aliases
@@ -871,6 +1130,19 @@ class _Scanner:
         ) and (node.args or node.keywords):
             # `vars(shutil)['os']`, `dict(vars(m))`: the argument may be a module.
             self.found.add_reflection("vars() of an object", node.lineno)
+        self._l243_call(node)
+        attr_builtin = self._attr_name_builtin(func)
+        if attr_builtin is not None and attr_builtin != "getattr":
+            if len(node.args) < 2 or node.keywords or any(
+                isinstance(a, ast.Starred) for a in node.args
+            ):
+                self.found.add_reflection(f"{attr_builtin} with uncheckable arguments",
+                                          node.lineno)  # fmt: skip
+            elif _literal_str(node.args[1]) is None:
+                # L243 (H1): every computed attribute name is refused in new code.
+                self.found.add_reflection(f"{attr_builtin} with a non-literal name",
+                                          node.lineno)  # fmt: skip
+            return
         if self._is_getattr(func):
             if len(node.args) < 2 or node.keywords or any(
                 isinstance(a, ast.Starred) for a in node.args
@@ -883,8 +1155,9 @@ class _Scanner:
                 if self._sensitive(node.args[0]):
                     # `getattr(builtins, '__imp' + 'ort__')`, `getattr(os, name)`.
                     self.found.dynamic_access.append(node.lineno)
-                elif not self._safe_getattr_receiver(node.args[0]):
-                    # R2-11 residual: `getattr(shutil, 'o' + 's')` may hand out a module.
+                else:
+                    # L243 (H1): every computed name, whatever the receiver; the earlier
+                    # function-parameter exception (`getattr(self, name)`) is closed.
                     self.found.add_reflection("getattr with a non-literal name", node.lineno)
             elif name in _OS_FUNCTIONS:
                 self.found.add_call(f"os.{name}", node.lineno)
@@ -952,6 +1225,13 @@ def _no_op_body(body: list[ast.stmt]) -> bool:
         isinstance(stmt, (ast.Pass, ast.Continue))
         or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
         for stmt in body
+    )
+
+
+def _is_suppress(func: ast.expr) -> bool:
+    """`suppress` or `<x>.suppress` (contextlib's context manager)."""
+    return (isinstance(func, ast.Name) and func.id == "suppress") or (
+        isinstance(func, ast.Attribute) and func.attr == "suppress"
     )
 
 
@@ -1109,6 +1389,8 @@ def _row7_characters(base: str | None, new: str) -> list[str]:
             kind = "bidi control"
         elif code in _ZERO_WIDTH:
             kind = "zero-width character"
+        elif code in _INVISIBLE_FORMAT:
+            kind = "invisible format character"
         else:
             kind = "tag character"
         hits.append(f"{kind} U+{code:04X} (line {number})")
@@ -1138,25 +1420,42 @@ def _comment(text: str, line: int, found: _Findings) -> None:
             found.add_row(found.suppressions, label, line)
 
 
+def _invisible_in(identifier: str) -> int | None:
+    """L243 (M3): the first invisible letter, mark or format character of an identifier."""
+    for ch in identifier:
+        if ord(ch) in _INVISIBLE_IDENTIFIER or unicodedata.category(ch) == "Cf":
+            return ord(ch)
+    return None
+
+
+def _identifier_rows(name: str, line: int, found: _Findings) -> None:
+    if len(_scripts(name)) > 1:
+        found.mixed.setdefault(name, line)
+    invisible = _invisible_in(name)
+    if invisible is not None:
+        # L243 (M3): `def ok(user, \u3164=None)`, the invisible-identifier backdoor → DENY.
+        found.add_reflection(f"invisible character U+{invisible:04X} in an identifier", line)
+
+
 def _token_rows(source: str, found: _Findings) -> None:
-    """Row 5 on comments and row 7's mixed-script identifiers on the raw NAME tokens (what a
-    reader sees; `ast` holds NFKC-normalised names). If `tokenize` refuses a source that `ast`
-    parsed, every `#` segment counts as a comment and every word as a name (stricter)."""
+    """Row 5 on comments and row 7's identifiers on the raw NAME tokens (what a reader sees;
+    `ast` holds NFKC-normalised names): mixed scripts escalate, an invisible character is
+    refused (L243). If `tokenize` refuses a source that `ast` parsed, every `#` segment counts
+    as a comment and every word as a name (stricter)."""
     try:
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
             if tok.type == tokenize.COMMENT:
                 _comment(tok.string, tok.start[0], found)
             elif tok.type == tokenize.NAME and not tok.string.isascii():
-                if len(_scripts(tok.string)) > 1:
-                    found.mixed.setdefault(tok.string, tok.start[0])
+                _identifier_rows(tok.string, tok.start[0], found)
     except (tokenize.TokenError, SyntaxError, ValueError):
         for number, line in enumerate(source.split("\n"), 1):
             if "#" in line:
                 _comment(line[line.index("#") :], number, found)
             for match in _WORD_RE.finditer(line):
                 word = match.group(0)
-                if not word.isascii() and len(_scripts(word)) > 1:
-                    found.mixed.setdefault(word, number)
+                if not word.isascii():
+                    _identifier_rows(word, number, found)
 
 
 def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
@@ -1181,6 +1480,11 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
             kind = _handler_kind(node)
             if kind is not None:
                 found.add_row(found.handlers, kind, line)
+        elif isinstance(node, ast.Call) and _is_suppress(node.func):
+            # P4-01r L3 (stricter): `contextlib.suppress(Exception)` swallows like row 2.
+            broad = next((b for a in node.args if (b := _broad_class(a)) is not None), None)
+            if broad is not None:
+                found.add_row(found.handlers, f"suppress({broad})", line)
         elif isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
             payload = _payload_kind(node.value)
             if payload is not None:

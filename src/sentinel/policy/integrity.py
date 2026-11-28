@@ -183,17 +183,24 @@ def check_worktree_integrity_full(
     if git:
         parts.append(f".git entry: {_listed(git)}")
     if entries is not None:
+        if base_modes is None:
+            # P4-01r M2 (L243): without the base modes a mode change cannot be seen; refuse
+            # rather than report a check that did not run (fail closed).
+            parts.append("git entries without base modes: mode changes cannot be checked")
         modes = _mode_problems(observed, entries, base_modes)
         if modes is None:
             parts.append("an entry path is outside the worktree or given twice")
         else:
             parts.extend(modes)
     if not parts:
-        modes_note = "" if entries is None else ", every entry a regular file with its base mode"
+        if entries is None:
+            ran = "content and .git checks only; no git modes given, so modes were not checked"
+        else:
+            ran = "every entry a regular file with its base mode"
         return outcome(
             "POL-21",
             Decision.ALLOW,
-            f"delta equals the {len(expected)} tool-made edits{modes_note}",
+            f"delta equals the {len(expected)} tool-made edits ({ran})",
         )
     return outcome("POL-21", Decision.ESCALATE, "worktree delta differs: " + "; ".join(parts))
 

@@ -144,9 +144,9 @@ def pr_facts_from_ledger(
 ) -> PrFacts:
     """The PR facts of checks 7 and 8 from forge ledger entries (16 L-I44; lead decision L239).
 
-    - Check 7: the existing PR is ONLY the `external_ref` of this work item's `open_pr` key when
-      the key's latest status is COMMITTED. An INTENT or IN_DOUBT entry under that key (a
-      same-key retry after IN_DOUBT) is never an existing PR; a COMPENSATED one is closed.
+    - Check 7: the existing PR is ONLY a COMMITTED `open_pr` entry of this work item's key that
+      no later COMPENSATED entry closed (fail closed, whatever came after it). An INTENT or
+      IN_DOUBT entry under that key (a same-key retry after IN_DOUBT) is never an existing PR.
     - Check 8: the other `open_pr` keys with an entry in the window whose latest status is not
       FAILED: each counts once, an in-flight or in-doubt attempt included (it may have opened a
       PR). This work item's own key never counts against itself.
@@ -157,9 +157,12 @@ def pr_facts_from_ledger(
     since = now - window
     latest: dict[str, LedgerEntry] = {}
     recent: set[str] = set()
+    own_entries: list[LedgerEntry] = []
     for entry in entries:
         if entry.action is not LedgerAction.OPEN_PR:
             continue
+        if entry.idempotency_key == key:
+            own_entries.append(entry)
         held = latest.get(entry.idempotency_key)
         if held is None or (entry.updated_at, _STATUS_RANK[entry.status]) > (
             held.updated_at,
@@ -168,10 +171,18 @@ def pr_facts_from_ledger(
             latest[entry.idempotency_key] = entry
         if entry.created_at >= since or entry.updated_at >= since:
             recent.add(entry.idempotency_key)
-    own = latest.get(key)
+    # P4-01r L5 (b), fail closed: any COMMITTED entry of this key that no later COMPENSATED
+    # entry closed is an existing PR, whatever came after it.
+    committed = [e for e in own_entries if e.status is LedgerStatus.COMMITTED]
     existing = None
-    if own is not None and own.status is LedgerStatus.COMMITTED:
-        existing = own.external_ref or own.target
+    if committed:
+        last = max(committed, key=lambda e: e.updated_at)
+        closed = any(
+            e.status is LedgerStatus.COMPENSATED and e.updated_at >= last.updated_at
+            for e in own_entries
+        )
+        if not closed:
+            existing = last.external_ref or last.target
     opened = sum(
         1
         for other in recent

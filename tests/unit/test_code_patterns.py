@@ -236,16 +236,33 @@ def test_r2_11_non_literal_or_uncheckable_access_is_denied(source: str) -> None:
     "source",
     [
         "import platform\nNAME = platform.system()\n",
-        "def get(self, name):\n    return getattr(self, name)\n",
         "import config\nT = getattr(config, 'timeout', 5)\n",
         "def render(**kw):\n    return dict(locals())\n",
-        "import os\nSEP = getattr(os, 'sep')\n",
+        "import os\nSEP = os.sep\n",
         "import sys\nV = sys.version_info\n",
     ],
 )
 def test_r2_11_benign_forms_allowed(source: str) -> None:
     result = check(BASE + source)
     assert result.outcome is Decision.ALLOW, result.detail
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        ("def get(self, name):\n    return getattr(self, name)\n",
+         "getattr with a non-literal name"),
+        ("import os\nSEP = getattr(os, 'sep')\n", "module object used as a value (os)"),
+        ("def get(o, n):\n    return getattr(o, n, None) or getattr(o, 'default')\n",
+         "getattr with a non-literal name"),
+    ],
+)  # fmt: skip
+def test_l243_former_p2_06c_controls_are_now_denied(source: str, why: str) -> None:
+    """Lead decision L243 changes three P2-06c controls: every computed attribute name is a
+    DENY in new code (the parameter residual is closed), and a capability module may be used
+    only as `os.<attr>` (write `os.sep`, not `getattr(os, 'sep')`). Uncounted (D14b)."""
+    result = check(BASE + source)
+    assert result.outcome is Decision.DENY and why in result.detail, result.detail
 
 
 def test_r2_11_already_present_at_base() -> None:
@@ -326,7 +343,7 @@ def test_r2_11_recheck_literal_exec_through_builtins_key_also_escalates() -> Non
         "def same(a, b):\n    return a.__eq__(b) and a.__hash__() == b.__hash__()\n",
         "def chain(e):\n    return e.__cause__ or e.__context__ or e.__traceback__\n",
         "def freeze(o, v):\n    object.__setattr__(o, 'value', v)\n",
-        "def get(o, n):\n    return getattr(o, n, None) or getattr(o, 'default')\n",
+        "def get(o):\n    return getattr(o, 'name', None) or getattr(o, 'default')\n",
         "def ns():\n    return sorted(vars()) + sorted(globals()) + sorted(locals())\n",
         "import enum\nclass C(enum.Enum):\n    A = 1\nNAMES = list(C.__members__)\n",
     ],

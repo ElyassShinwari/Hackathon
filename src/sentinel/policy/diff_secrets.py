@@ -52,18 +52,22 @@ def diff_entropy_hits(diff_text: str, redactor: Redactor | None = None) -> tuple
     hunk_index = 0
     current = "?"
     line_no = 0
+    old_left = new_left = 0  # lines still due in the current hunk (P4-01r L2)
     for raw in diff_text.split("\n"):
-        if raw.startswith(_HEADER_PREFIX):
+        in_hunk = old_left > 0 or new_left > 0
+        if not in_hunk and raw.startswith(_HEADER_PREFIX):
             target = raw[len(_HEADER_PREFIX) :]
             current = target[2:] if target.startswith("b/") else target
             file_index += 1
             hunk_index = 0
             continue
-        if raw.startswith("@@"):
+        if not in_hunk and raw.startswith("@@"):
             hunk_index += 1
             line_no = _hunk_start(raw)
+            old_left, new_left = _hunk_sizes(raw)
             continue
-        if raw.startswith("+"):
+        if raw.startswith("+") and (new_left > 0 or not in_hunk):
+            new_left = max(new_left - 1, 0)
             text = raw[1:]
             for start, end in entropy_spans(text):
                 if redactor is not None and redactor.scan(text[start:end]).secret_found:
@@ -73,9 +77,26 @@ def diff_entropy_hits(diff_text: str, redactor: Redactor | None = None) -> tuple
                 if len(hits) >= MAX_ENTROPY_LOCATIONS:
                     return tuple(hits)
             line_no += 1
+        elif raw.startswith("-") and old_left > 0:
+            old_left -= 1
         elif raw.startswith(" "):
+            old_left = max(old_left - 1, 0)
+            new_left = max(new_left - 1, 0)
             line_no += 1
     return tuple(hits)
+
+
+def _hunk_sizes(header: str) -> tuple[int, int]:
+    """(old lines, new lines) of "@@ -a,b +c,d @@"; a missing count is 1; malformed: (0, 0)."""
+    try:
+        old, new = header.split(" ")[1:3]
+        sizes = []
+        for part in (old, new):
+            _, _, count = part[1:].partition(",")
+            sizes.append(int(count) if count else 1)
+        return sizes[0], sizes[1]
+    except (ValueError, IndexError):
+        return 0, 0
 
 _HEADER_PREFIX: Final = "+++ "
 #: At most this many added lines are re-scanned one by one to locate hits for the detail.

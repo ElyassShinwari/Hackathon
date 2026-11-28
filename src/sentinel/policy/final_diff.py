@@ -60,6 +60,30 @@ FINAL_DIFF_RULES: Final = ("POL-05", "POL-06", "POL-07", "POL-08", "POL-09", "PO
 #: every normalised component (L24).
 FIXTURE_DIR_NAMES: Final = frozenset({"fixtures", "testdata"})
 _LISTED: Final = 5
+#: P4-01r L4: skip forms beside L24's list, matched at V5 only on the case-folded text with all
+#: whitespace removed (`pytest.skip (`, `@mark.skip` after `from pytest import mark`,
+#: `from pytest import skip`, `importorskip`, `__test__ = False`). The edit-level POL-05 list
+#: (counted, D14b) stays L24's; these only make V5's uncounted ESCALATE stricter.
+DIFF_SKIP_MARKERS: Final = (
+    "pytest.skip(",
+    "mark.skip",
+    "mark.xfail",
+    "importorskip(",
+    "frompytestimportskip",
+    "frompytestimportxfail",
+    "__test__=false",
+)
+
+
+def diff_skip_markers(new: str, base: str | None) -> tuple[str, ...]:
+    """L24's markers and `DIFF_SKIP_MARKERS` whose count grows from the base to the new text."""
+    found = list(rules.new_skip_markers(new, base))
+    squeezed_new = "".join(new.casefold().split())
+    squeezed_old = "".join((base or "").casefold().split())
+    for marker in DIFF_SKIP_MARKERS:
+        if squeezed_new.count(marker) > squeezed_old.count(marker) and marker not in found:
+            found.append(marker)
+    return tuple(found)
 
 
 def is_fixture_path(path: str) -> bool:
@@ -93,7 +117,7 @@ def pol05_final_diff(
         if change.base is not None and protected:
             what = "deleted" if change.new is None else "modified"
             existing.append(f"{change.path} ({what})")
-        found = rules.new_skip_markers(change.new or "", change.base)
+        found = diff_skip_markers(change.new or "", change.base)
         if found:
             markers.append(f"{change.path} ({', '.join(found)})")
     parts: list[str] = []
