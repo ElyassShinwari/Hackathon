@@ -37,7 +37,7 @@ def test_correct_token_logs_in_during_a_flood_of_wrong_ones(dash) -> None:
         for i in range(LOGIN_FAIL_LIMIT * 3)
     ]
     assert codes[:LOGIN_FAIL_LIMIT] == [401] * LOGIN_FAIL_LIMIT
-    assert set(codes[LOGIN_FAIL_LIMIT:]) == {429}  # guessing stays rate limited
+    assert set(codes[LOGIN_FAIL_LIMIT:]) == {429}  # wrong tokens past the limit get 429; guessing is bounded by the token's entropy (L258)
     ok = client.post("/login", content=f"token={env.token}", headers=FORM)
     assert ok.status_code == 303 and ok.cookies.get("sentinel_session")
 

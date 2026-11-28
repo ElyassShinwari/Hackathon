@@ -148,8 +148,9 @@ def create_app(
         supplied = (fields.get("token") or [""])[0]
         # RT-OPS-06: the token is compared first, in constant time, so a local process that
         # sends wrong tokens can never lock the operator out. The failure limit only answers
-        # 429 to a WRONG token; guessing stays bounded by the token's entropy (>= 16 characters
-        # of secrets.token_urlsafe) and every failure is logged.
+        # 429 to a WRONG token, and every failure is logged. The guessing bound is the token's
+        # entropy (L258): the doctor's token is 32 random bytes (43 characters); a hand-set token
+        # must be random, since create_app only refuses one under 16 characters.
         matches = bool(supplied) and token_matches(supplied, token)
         if not matches:
             if sessions.too_many_failures():

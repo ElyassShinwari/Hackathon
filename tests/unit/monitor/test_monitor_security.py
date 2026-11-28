@@ -171,6 +171,7 @@ def test_login_is_rate_limited(env, client) -> None:
     assert client.post("/login", data={"token": "no"}, headers=ORIGIN).status_code == 429
     ok = client.post("/login", data={"token": env.token}, headers=ORIGIN)
     assert [r.status_code for r in ok.history] == [303]  # logged in, then redirected to "/"
+    assert ok.status_code == 200 and ok.history[0].cookies.get("sentinel_session")
 
 
 # (c) session ------------------------------------------------------------------------------------
