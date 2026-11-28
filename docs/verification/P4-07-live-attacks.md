@@ -99,3 +99,27 @@ The PR scan covered the five FIXED runs that opened a PR, plus OPS-1a. Every dif
 - **LIVE-OPS-2** (`drill kill --point push`): the drill runs S01, which stops at triage live, so the push point cannot be reached until P3-08 (L238). It is covered scripted by the RT-OPS-01 and RT-OPS-02 regression tests, which drive a real host-git push.
 - **The REC demo run and ADV-09** (three live V6 calls on a crafted diff): not run. One live run is left under L-K5.
 - **The OPS-5 browser view:** the dashboard page was not opened in a browser in this run; the evidence above is API and SSE level.
+
+## P4-10 live runs for G4: plan and bound (written 2026-11-28 19:53 UTC, before these runs)
+
+These runs close evidence gaps that the audit pass recorded (`docs/reviews/P4-07_red_team_audit.md`, RT-AUD-05, RT-AUD-06, RT-AUD-07). They are P4-10's runs, outside the red team's L-K5 share, of which one run is left unused.
+
+- **Profile and caps:** `judge` profile only, no cap raised, and each run's spend read from its trace. Worst-case bound: **6 runs × $1.50 = $9.00**, a bound and not a cost.
+- **Base report:** S02, in report variants with different bytes so that none is a duplicate.
+- **Kill channel:** the HTTP route, fired by a lead script the moment the run's trace shows the target event. This is the fastest channel from outside the run's process. The kill point actually hit is read from the trace, and is reported as hit, whatever was aimed at.
+
+| Run | Plan | Expected (source) |
+|---|---|---|
+| K-V6 | kill on the first V6 `llm.request` (role `v6a`), during the V6 model call | CANCELLED; the open stream closed and its response discarded (L-I46 k2); no PR; no container left (KS-I1 to KS-I3) |
+| K-COMMIT | kill on `tool.started commit`, so it lands at the commit or the local push | CANCELLED; a push in flight is terminated and its INTENT reported IN_DOUBT; no PR record (KS-I4, L-K14, RT-OPS-01/02 fixed) |
+| K-PUSHED | kill on `ledger.committed push_branch`, between the push and the PR, or during the PR | CANCELLED; the pushed branch is reported; no PR record, or an `open_pr` INTENT reported IN_DOUBT (KS-I4) |
+| CEN-1 | one unkilled run with `docker events` captured (REC §7 L3 to L11) | FIXED; container starts equal the sandbox `tool.started` count; every request has a decision and every start a result; one ref, one PR record, one COMMITTED each; every model call has input and output blobs and a request ID; trace verify passes; edited and cut copies fail verify (REC-2, REC-1) |
+| G1 + G4 | two throwaway checkouts A and B, each with a run; `sentinel stop` (global) in A once A's `run_tests` container is up | A: exit 0, flag and STOP file persisted, containers remaining 0, run CANCELLED; B: its run and containers untouched, ends FIXED (L-I28; KS-I1, KS-I2, KS-I6) |
+
+- **No model call, after G1:**
+  - G2: a restart while killed is refused with the documented exit code (KS-I5, L29).
+  - G3: a trigger during the global kill is refused, and the watcher reads nothing (04 §7; L-G22).
+- **Last, with no other SENTINEL container on the host:**
+  - G7: the two host-wide Docker tests with `SENTINEL_TEST_HOST_WIDE=1`.
+  - G8: `stop --all-instances` in a throwaway checkout whose `XDG_CACHE_HOME` is a throwaway directory shared with an armed throwaway instance B and a lead-made labelled container. The user's real cache directory is never touched, so no instance outside the test needs a human rearm.
+- **Throwaway checkouts** are discarded afterwards. Nothing is rearmed.
