@@ -152,6 +152,7 @@ class _Report:
     pr_present: bool = False
     other_key: bool = False
     other_key_reason: str = ""
+    other_key_warning: str | None = None
     key_defect: str | None = None
     anchor_final: bool = False
     rebuilt: bool = False
@@ -362,6 +363,7 @@ def _check_chain(
             if status.not_checked is not None:
                 report.other_key = True
                 report.other_key_reason = status.not_checked
+                report.other_key_warning = status.warning
             else:
                 report.key_defect = status.defect or "the key of this trace cannot be shown"
             report.events = len(valid)
@@ -967,6 +969,8 @@ def _print_other_key(out: _Out, trace_id: str, size: int, report: _Report) -> No
     out.say(f"trace verify: {trace_id} ({size} bytes, {report.events} events read)")
     out.say(OTHER_KEY_TEXT)
     out.say(f"  {report.other_key_reason}")
+    if report.other_key_warning is not None:
+        out.say(f"WARNING: {report.other_key_warning}")
     out.say(
         "  no event's HMAC, first prev_hash or key fingerprint matches the configured key; "
         "a trace in which every keyed value was changed looks the same; this result is not "

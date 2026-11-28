@@ -81,6 +81,12 @@ LOCAL_NO_ANCHOR: Final = "a local trace without its anchor"
 #: The files `sample.py` writes into a curated sample (its LABEL_NAME and MANIFEST_NAME).
 SAMPLE_MARKERS: Final = ("SAMPLE_LABEL.txt", "MANIFEST.sha256")
 NO_ANCHOR_HERE: Final = "no anchor for this trace in this data directory"
+#: Printed with every NOT CHECKED that rests on a whole-directory key rotation: the accepted
+#: limit (a key-less forgery of every seal looks the same) is said, not hidden (L244 (2)).
+ROTATION_WARNING: Final = (
+    "this data directory holds no record under the current key: if you did not rotate the key, "
+    "treat this trace as tampered"
+)
 
 
 class UnsafeIndex(Exception):
@@ -219,6 +225,8 @@ class KeyStatus:
     row: AnchorRow | None = None
     row_sealed: bool = False
     basis: str = ""
+    #: A line every NOT CHECKED output must add (the whole-directory rotation case only).
+    warning: str | None = None
 
 
 def _fingerprint_text(claimed: object) -> str:
@@ -278,6 +286,7 @@ def key_status(
                 return KeyStatus(
                     False,
                     not_checked=f"recorded under another key ({_fingerprint_text(claimed)})",
+                    warning=ROTATION_WARNING,
                 )
             why_not = (
                 "while other anchor rows of this index verify under it"

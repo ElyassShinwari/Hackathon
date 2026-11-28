@@ -156,6 +156,43 @@ def test_case2_a_whole_directory_key_rotation_is_not_checked_never_edited(
     assert "recorded under another key" in out and "edit" not in out.lower()
 
 
+WARNING_LINE = (
+    "WARNING: this data directory holds no record under the current key: if you did not rotate "
+    "the key, treat this trace as tampered"
+)
+
+
+def test_the_rotation_warning_appears_only_for_a_whole_directory_rotation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The accepted limit of L244 (2) is said wherever it applies, and nowhere else."""
+    data = tmp_path / "rot"
+    k1, k2 = new_key(), new_key()
+    w1 = make_writer(data, k1)
+    r1 = new_ulid()
+    assert w1.write(run_created(r1)).persisted
+    w1.close()
+    rotated = settings_for(data, k2)
+    path = StorageLayout(data).run_trace_path(r1)
+    assert replay_trace(path, rotated) == 0
+    assert capsys.readouterr().out.splitlines().count(WARNING_LINE) == 2  # header and footer
+    assert verify_trace(rotated, r1, system=False) == EXIT_OTHER_KEY
+    assert WARNING_LINE in capsys.readouterr().out.splitlines()
+    # never on the judge path (no row for the trace), never for a genuine trace
+    ours = Env(tmp_path / "ours")
+    judge = Env(tmp_path / "judge")
+    shipped = shipped_copy(ours.path, tmp_path)
+    judge_settings = settings_for(judge.data, judge.key)
+    assert replay_trace(shipped, judge_settings) == 0
+    assert "WARNING" not in capsys.readouterr().out
+    result = verify_trace_result(judge_settings, ours.run_id, trace_file=shipped)
+    assert result.verdict == "OTHER_KEY" and not any("WARNING" in x for x in result.lines)
+    own = settings_for(ours.data, ours.key)
+    assert replay_trace(ours.path, own) == 0
+    assert verify_trace(own, ours.run_id, system=False) == 0
+    assert "WARNING" not in capsys.readouterr().out
+
+
 def test_case2_a_mixed_key_directory_is_failed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

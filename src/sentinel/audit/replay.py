@@ -254,11 +254,12 @@ def _chain_status(settings: Settings, trace: _Trace, path: Path, *, no_key: bool
         claimed=claimed,
     )
     if status.not_checked is not None:
-        return (
+        text = (
             f"{NOT_CHECKED}: structure intact; {OTHER_KEY_TEXT} ({status.not_checked}; no "
             "keyed value verifies under the configured key; not tamper evidence; --no-key "
             "checks the structure only)"
         )
+        return text if status.warning is None else f"{text}{_WARNING_SEP}{status.warning}"
     if not status.ours:
         return f"FAILED ({status.defect})"
     problems = [] if status.defect is None else [status.defect]
@@ -291,6 +292,15 @@ def _reread(path: Path, settings: Settings) -> _Trace | None:
         return _read_trace(path, settings.trace.max_file_bytes, settings.trace.max_line_bytes)
     except (_Rejected, OSError):
         return None
+
+
+_WARNING_SEP: Final = "\n"
+
+
+def _split_warning(chain: str) -> tuple[str | None, str]:
+    """(the rotation warning line, if any; the chain status without it)."""
+    status, sep, warning = chain.partition(_WARNING_SEP)
+    return (warning if sep else None), status
 
 
 def _anchor_problem(
@@ -341,6 +351,7 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
     except _Rejected as exc:
         return _reject(name, str(exc))
     failed = chain.startswith("FAILED")
+    warning, chain = _split_warning(chain)
     total = len(trace.events)
     shown = trace.events[:MAX_EVENTS]
     if trace.torn_offset is not None:
@@ -350,6 +361,8 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
         f"provenance: {provenance}",
         f"chain: {chain}",
     ]
+    if warning is not None:
+        header.append(f"WARNING: {warning}")
 
     _say(BANNER)
     for line in header:
