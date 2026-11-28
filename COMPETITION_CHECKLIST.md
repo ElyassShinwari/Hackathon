@@ -98,7 +98,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] AGENT.md
 - [ ] SAFETY.md
 - [ ] .env.example
-- [ ] .agentware.toml — track and one-line pitch; in the brief's advisory layout (R-28)
+- [ ] .agentware.toml — track and one-line pitch; in the brief's advisory layout (R-28). Written in `e74b898`: track "Developer Workflow", the L-L15 draft pitch; open: the team's approval of the pitch and a re-check against the submission form
 - [x] LICENSE — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code
 - [ ] Automated tests
@@ -139,16 +139,16 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [x] Independent code review completed — P2-02R, P2-12b (4), P2-12 (2) fresh Opus reviewers; `docs/reviews/P2-13_resolutions.md`; PHASE_REPORTS.md "Phase 2 — Gate G2" item 6
 
 ## Phase 3 — Integrations and workflow
-- [ ] Primary tool integrations work
-- [ ] Real operations are executed
-- [ ] Full workflow implemented
-- [ ] Meaningful output generated
-- [ ] Least-privilege permissions applied
-- [ ] Sandbox execution available
-- [ ] Duplicate actions prevented
-- [ ] Main workflow works without manual intervention
-- [ ] Judge setup dependencies documented
-- [ ] Independent end-to-end verification passes
+- [ ] Primary tool integrations work — partial: local mode works live (intake from html, pdf and vtt, the Docker sandbox and the local forge: S02, S03 and S04 FIXED, PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1); the GitHub forge has code and contract tests (P3-11 E2E-04) but no real call yet (H3)
+- [ ] Real operations are executed — partial: live runs edit code, run the tests in the Docker sandbox and open local PR records (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1); the real GitHub PR waits for H3 (item 2)
+- [x] Full workflow implemented — intake, triage, reproduce, fix, verify V1–V6, propose and report in one live run: S03 `01M8GKAPFZT33ZMEJEWP3B24SE` (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1)
+- [x] Meaningful output generated — a fix with a regression test, a PR record and a reply draft for S02, S03 and S04 (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1)
+- [!] Least-privilege permissions applied — blocked: P3-11 E2E-11 needs the H3 token and the sandbox repo (`docs/verification/P3-11_e2e_report.md`)
+- [x] Sandbox execution available — V1 to V4 of every live run ran in the network-isolated Docker sandbox (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1); 58 Docker tests pass in the full suite (P3-11 E2E-01)
+- [x] Duplicate actions prevented — S16 (a byte copy of S01's email) ended NO_ACTION ST-02 without a model call, run `01M8GKHFBDS996RG37CBS9F308` (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 4); a re-ingested S03 did the same (`01M8GK6BFC6VPQ52Z5BK70V6C4`)
+- [x] Main workflow works without manual intervention — no operator event after the trigger in the live S02, S03 and S04 runs (`check_all(scripted=False)`, PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1); S01 stops at triage without a human too, and needs P3-08
+- [ ] Judge setup dependencies documented — draft: `docs/verification/P3-11_judge_setup_notes_draft.md`; the final text goes into the README (P6-01)
+- [ ] Independent end-to-end verification passes — part 1 (offline and no-key checks) in `docs/verification/P3-11_e2e_report.md`; part 2 waits for P3-08 and H3 (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 6)
 
 ## Phase 4 — Reliability, security, safety bonuses
 - [ ] Code-enforced guardrails implemented
@@ -191,7 +191,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] AGENT.md complete
 - [ ] SAFETY.md complete
 - [ ] `.env.example` complete
-- [ ] `.agentware.toml` complete (if required)
+- [ ] `.agentware.toml` complete (if required) — written in `e74b898`; the pitch waits for the team's approval (L-L15)
 - [x] OSI-approved LICENSE present — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code complete
 - [ ] Tests included

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+#
+# Agentware 2026 entry metadata (brief: "track entered, one-line pitch"). The pitch is the
+# draft of 17 L-L15, pending the team's approval and a re-check against the submission form.
+track = "Developer Workflow"
+pitch = "SENTINEL turns a bug report into a verified fix as a pull request, or stops with evidence."
