@@ -570,3 +570,166 @@ def test_l9_wait_note_resets_when_released_to_queue(tmp_path):
         conn.execute("UPDATE items SET wait_noted=1, state='ACTIVE' WHERE item_id=?", (r.item_id,))
     kit.manager._release_to_queue(r.item_id)
     assert not kit.manager.store.get(r.item_id).wait_noted
+
+
+# === Re-check P3-03r (N1-N4, H4 residual): each failed on d3e0fec and passes now ==================
+
+
+def _held_notes(mgr):
+    return [d for n, d in mgr.store.notes() if n == "held_after_kill"]
+
+
+def test_n1_item_queued_before_an_unseen_kill_never_starts_after_rearm(tmp_path):
+    """No runner was up during the kill: `ingest` left the item QUEUED and exited, then `stop`
+    and `rearm`. The next runner holds it by the persisted record and never adopts it."""
+    kit = make_kit(tmp_path)
+    assert _child_submit(tmp_path, kit.key, 1) == ["queued"]
+    item = kit.manager.store.items("QUEUED")[0]
+    _kill(kit)
+    _rearm(kit)
+    restarted = kit.new_manager()
+    got = []
+    restarted.deps.on_cancelled = got.extend
+    report = restarted.startup()
+    assert restarted.admit_next() is None
+    assert kit.engine.started == []
+    assert report.held_after_kill == [item.run_id] and got == [item.run_id]
+    assert restarted.state_of(item.item_id) == "CANCELLED"
+    assert _held_notes(restarted) == [item.run_id]
+    assert kit.writer.index.read_run(item.run_id).outcome is None  # the manager wrote no record
+
+
+def test_n1b_kill_and_rearm_between_two_passes_hold_the_item(tmp_path):
+    kit = make_kit(tmp_path)
+    old = kit.manager.submit(make_item("queued before the kill", repo="r"), "judge")
+    _kill(kit)
+    _rearm(kit)  # no admission pass saw the kill
+    got = []
+    kit.manager.deps.on_cancelled = got.extend
+    assert kit.manager.admit_next() is None
+    assert kit.manager.state_of(old.item_id) == "CANCELLED" and got == [old.run_id]
+    time.sleep(0.01)  # a new trigger after the rearm (millisecond timestamps)
+    new = kit.manager.submit(make_item("a new trigger", repo="r"), "judge")
+    adm = kit.manager.admit_next()
+    assert adm is not None and adm.item.item_id == new.item_id
+    kit.manager.run_admitted(adm)
+    assert kit.engine.started == [new.run_id]
+
+
+def test_n1c_kill_and_rearm_during_create_run_cancel_the_item(tmp_path):
+    kit = make_kit(tmp_path)
+    real = kit.engine.create_run
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_create(*a, **k):
+        entered.set()
+        assert release.wait(10)
+        return real(*a, **k)
+
+    kit.manager.deps.create_run = slow_create
+    box = {}
+    t = threading.Thread(target=lambda: box.update(r=kit.manager.submit(make_item("p"), "judge")))
+    t.start()
+    assert entered.wait(10)
+    _kill(kit)
+    _rearm(kit)  # no kill thread ran `cancel_queued`
+    release.set()
+    t.join(10)
+    assert box["r"].status is SubmitStatus.REFUSED_KILL
+    assert kit.manager.state_of(box["r"].item_id) == "CANCELLED"
+    assert kit.manager.admit_next() is None and kit.engine.started == []
+
+
+def test_n2_persistent_create_run_error_is_bounded_with_one_rejection(tmp_path):
+    kit = make_kit(tmp_path)
+    inbox = tmp_path / "inbox"
+    calls = {"n": 0}
+
+    def failing(*a, **k):
+        calls["n"] += 1
+        raise ValueError("repository 'roombook' is not registered")  # a configuration error
+
+    kit.manager.deps.create_run = failing
+    w = _watcher(kit, inbox)
+    (inbox / "a.eml").write_bytes(b"one report")
+    for _ in range(40):
+        w.poll_once()
+    assert w.reads == 5 and calls["n"] == 5
+    assert kit.manager.store.count("FAILED") == 5
+    assert kit.manager.store.rejection_codes() == ["create_run_failed"]  # one record
+    assert (inbox / "a.eml").exists()  # a rejected file stays in the inbox (L-G7)
+    w.close()
+
+
+def test_n3_a_sender_at_its_cap_stalls_no_other_sender(tmp_path):
+    kit = make_kit(tmp_path, max_queue_per_sender=2)
+    inbox = tmp_path / "inbox"
+
+    def ingest(data, name):
+        sender = "spoofed@example.org" if name.startswith("a") else "other@example.org"
+        return make_item(data.decode(), sender=sender, key=sha(data + b"eml"))
+
+    w = _watcher(kit, inbox, ingest=ingest)
+    for i in range(3):  # cap 2: the third is refused at the sender cap
+        (inbox / f"a{i}.eml").write_bytes(f"spoof {i}".encode())
+    (inbox / "z-real.eml").write_bytes(b"a real report from someone else")
+    for _ in range(10):
+        w.poll_once()
+    queued = kit.manager.store.items("QUEUED")
+    assert [i.sender for i in queued].count("other@example.org") == 1
+    assert w.reads == 4  # the capped file is not re-read while its sender stays at the cap
+    assert not [n for n in kit.manager.store.notes() if n[0] == "backpressure"]
+    assert (inbox / "a2.eml").exists()  # left for later, not seen
+    _drain(kit)
+    w.poll_once()
+    assert not (inbox / "a2.eml").exists() and w.reads == 5  # read once the sender has room
+    w.close()
+
+
+def test_n4_future_mtime_file_dropped_during_the_kill_is_held(tmp_path):
+    kit = make_kit(tmp_path)
+    inbox = tmp_path / "inbox"
+    w = _watcher(kit, inbox)
+    _kill(kit)
+    f = inbox / "dropped-during-kill.eml"
+    f.write_bytes(b"dropped while stopped")
+    future = time.time_ns() + 3600 * 10**9
+    os.utime(f, ns=(future, future))  # the writer sets mtime (touch -d, cp -p); ctime stays
+    time.sleep(0.05)
+    _rearm(kit)
+    w.poll_once()
+    w.poll_once()
+    assert w.reads == 0 and w.held == ["dropped-during-kill.eml"]
+    w.close()
+
+
+def test_n4_a_file_from_the_rearm_millisecond_is_held(tmp_path):
+    """The record keeps milliseconds: a file changed earlier in the rearm's own millisecond
+    must not look newer than the rearm (deterministic: the rearm is set to that millisecond)."""
+    from datetime import UTC, datetime, timedelta
+
+    kit = make_kit(tmp_path)
+    inbox = tmp_path / "inbox"
+    w = _watcher(kit, inbox)
+    _kill(kit)
+    f = inbox / "same-ms.eml"
+    f.write_bytes(b"dropped while stopped")
+    changed = min(f.stat().st_mtime_ns, f.stat().st_ctime_ns)
+    at = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=changed // 1_000_000)
+    kit.state.rearm_kill(kit.state.read_kill_switch().engaged_at, at)
+    w.poll_once()
+    w.poll_once()
+    assert w.reads == 0 and w.held == ["same-ms.eml"]
+    w.close()
+
+
+def test_h4_owner_in_another_pid_namespace_counts_as_alive():
+    token = store_mod.process_start_token(os.getpid())
+    boot, ns, ticks = token.split("/")
+    assert ns == os.readlink("/proc/self/ns/pid")
+    gone = 2_000_000_000  # no such PID here
+    assert store_mod.pid_alive(gone, f"{boot}/{ns}/{ticks}") is False  # ours: judged, dead
+    assert store_mod.pid_alive(gone, f"{boot}/pid:[1]/{ticks}") is True  # another namespace
+    assert store_mod.pid_alive(gone, f"{boot}//{ticks}") is True  # its namespace unknown
+    assert store_mod.pid_alive(gone, f"other-boot/pid:[1]/{ticks}") is False  # another boot
+    assert store_mod.pid_alive(os.getpid(), token) is True

@@ -26,6 +26,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sentinel.domain.common import utc_now
@@ -82,8 +83,14 @@ CREATE TABLE IF NOT EXISTS system_notes (
 """
 
 
+def _ts(value: datetime) -> str:
+    """The store's timestamp text: UTC, milliseconds, `Z`. Fixed width, so the text order of
+    two values is their time order (the kill cutoff compares `created_at` as text, N1)."""
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
 def _now() -> str:
-    return utc_now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return _ts(utc_now())
 
 
 def _boot_id() -> str:
@@ -109,31 +116,60 @@ def _read_stat(pid: int) -> tuple[list[str] | None, str]:
         return None, "error"
 
 
+def _pid_ns(pid: int | None = None) -> str:
+    """The PID namespace of `pid` (default: this process), `pid:[<inode>]`, or "" if unknown."""
+    try:
+        return os.readlink(f"/proc/{'self' if pid is None else pid}/ns/pid")
+    except OSError:
+        return ""
+
+
 def process_start_token(pid: int) -> str:
-    """Identifies one incarnation of `pid`: `<boot_id>/<start ticks>` (`/proc/<pid>/stat` field
-    22), so a reused PID or a PID from before a reboot is never mistaken for the old owner."""
+    """Identifies one incarnation of `pid`: `<boot_id>/<pid namespace>/<start ticks>`
+    (`/proc/<pid>/stat` field 22), so a reused PID, a PID from before a reboot or a PID of
+    another namespace is never mistaken for the old owner."""
     fields, _ = _read_stat(pid)
     try:
-        return "" if fields is None else f"{_boot_id()}/{fields[19]}"
+        return "" if fields is None else f"{_boot_id()}/{_pid_ns(pid)}/{fields[19]}"
     except IndexError:
         return ""
+
+
+def _parse_token(start: str) -> tuple[str, str | None, str]:
+    """(boot, namespace, ticks). The namespace is None for a token from before the namespace
+    field (judged as before); "" when the creator could not read its own."""
+    parts = start.split("/")
+    if len(parts) == 3:
+        return parts[0], parts[1], parts[2]
+    if len(parts) == 2:
+        return parts[0], None, parts[1]
+    return "", None, start
 
 
 def pid_alive(pid: int, start: str) -> bool:
     """False only on positive evidence of death: the process is gone (/proc says so AND
     `kill(pid, 0)` agrees), it is a zombie, its start token differs, or it is from another
     boot. Every failed or unclear read counts as ALIVE (fail safe, the L119 pattern): the
-    cost is a lock that waits, never a second run on a live repository (H4)."""
+    cost is a lock that waits, never a second run on a live repository (H4). An owner from
+    another PID namespace, or one where only one side knows its namespace, cannot be judged
+    from here (its PID means nothing in ours), so it counts as ALIVE (the H4 namespace
+    residual). Equal namespaces, also both unknown (a host without `/proc/<pid>/ns`), are
+    judged as before, so such a host never holds a dead owner's lock for good."""
     if pid <= 0:
         return False
+    ticks = ""
+    if start:
+        boot, ns, ticks = _parse_token(start)
+        here = _boot_id()
+        if boot and here and boot != here:
+            return False  # another boot: every process of every namespace is gone
+        if ns is not None and ns != _pid_ns():
+            return True
     fields, status = _read_stat(pid)
     if status == "ok" and fields is not None and len(fields) > 19:
         if fields[0] == "Z":
             return False
         if start:
-            boot, _, ticks = start.rpartition("/")
-            if boot and _boot_id() and boot != _boot_id():
-                return False
             return ticks == fields[19]
         return True
     if status == "gone":

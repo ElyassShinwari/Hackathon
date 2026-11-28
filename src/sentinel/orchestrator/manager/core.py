@@ -25,6 +25,11 @@ Locking and recovery choices, stated so the review can check them:
    call `start_run`: its item is DUPLICATE, never QUEUED.
 7. **Gates before admission** (L-G22): the kill flag and STOP file, then the persisted budget
    stop, then the daily cap, each read fresh for every admission; an unreadable gate refuses.
+8. **Kill cutoff** (KS-I5, N1): an item may start only if it was created after the
+   `engaged_at` of the most recent global kill, judged by the persisted kill record in the same
+   transaction that claims it. Every older QUEUED item is CANCELLED and reported as held for an
+   explicit operator re-submit, also when no runner saw the kill (no daemon was up, or the
+   kill and the rearm fell between two passes). An unreadable record admits nothing.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -52,6 +57,7 @@ from sentinel.orchestrator.manager.store import (
     ManagerStore,
     _item,
     _now,
+    _ts,
     pid_alive,
 )
 from sentinel.orchestrator.manager.terminal import TerminalWriter
@@ -67,6 +73,7 @@ __all__ = [
 ]
 
 POL19 = "POL-19"
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class SubmitStatus(StrEnum):
@@ -144,6 +151,9 @@ class SubmitResult:
     dup_of: str | None = None
     #: QUEUED only: the repository or the limit was busy when `submit` returned.
     busy: bool = False
+    #: REFUSED_FULL only: the cap that refused, "total", "channel" or "sender". Only the first
+    #: two are backpressure; the claimed sender is spoofable, so its cap stalls nobody else (N3).
+    refused_by: str | None = None
 
     @property
     def exit_code(self) -> int:
@@ -164,6 +174,9 @@ class RecoveryReport:
     abandoned_pending: list[str] = field(default_factory=list)  # item IDs
     duplicates_closed: list[str] = field(default_factory=list)
     cancelled_queued: list[str] = field(default_factory=list)  # run IDs, for the kill thread
+    #: Run IDs of QUEUED items older than the last kill that no runner had cancelled: CANCELLED,
+    #: never started; an operator re-submits them explicitly (KS-I5, N1; L-G2).
+    held_after_kill: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
 
 
@@ -244,12 +257,32 @@ class RunManager:
         return None
 
     def rearmed_at_ns(self) -> int | None:
-        """When the last `rearm` happened (ns since the epoch), or None if never. L-G35: the
-        watcher reads only files newer than this. Raises when the record is unreadable."""
+        """The last nanosecond of the millisecond in which the last `rearm` happened (ns since
+        the epoch), or None if never. L-G35: the watcher reads only files newer than this. The
+        record keeps milliseconds, so a file from the rearm's own millisecond counts as older
+        (fail closed, N4). Raises when the record is unreadable."""
         record = self.deps.state_store.read_kill_switch()
         if record is None or record.engaged or record.rearmed_at is None:
             return None
-        return int(record.rearmed_at.timestamp() * 1_000_000_000)
+        delta = record.rearmed_at - _EPOCH
+        micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+        return micros * 1_000 + 999_999
+
+    def kill_cutoff(self) -> str | None:
+        """`engaged_at` of the most recent global kill, engaged or rearmed, as store text, or
+        None if there never was one. An item created at or before it never starts (N1).
+        Raises when the record is unreadable; callers fail closed."""
+        record = self.deps.state_store.read_kill_switch()
+        return None if record is None else _ts(record.engaged_at)
+
+    def sender_at_cap(self, sender: str | None) -> bool:
+        """Whether this claimed sender's PENDING and QUEUED items fill its cap (N3)."""
+        if sender is None:
+            return False
+        row = self.store.connection().execute(
+            "SELECT COUNT(*) FROM items WHERE state IN ('PENDING','QUEUED') AND sender=?",
+            (sender,)).fetchone()
+        return int(row[0]) >= self.config.max_queue_per_sender
 
     # -- submit -------------------------------------------------------------------------------
 
@@ -265,12 +298,14 @@ class RunManager:
         """The single admission path (inbox, `ingest`, GitHub). `work_item.repo_id` is the
         trusted binding (L-G28); nothing in report text reaches it. Returns at once; it never
         starts a run (`admit_next`/`run_item_now` do)."""
+        # Stamped BEFORE the kill check: a kill that engages after the check has an
+        # `engaged_at` at or after this, so the kill cutoff holds the item (N1).
+        now = _now()
         if self.kill_engaged():
             return SubmitResult(SubmitStatus.REFUSED_KILL)
         cfg = self.config
         item_id = work_item.id
         key = work_item.idempotency_key
-        now = _now()
         role = "first"
         first_item = item_id
         try:
@@ -293,15 +328,16 @@ class RunManager:
                     ).fetchone()
                     total, by_sender, by_channel = (int(depth[0]), int(depth[1] or 0),
                                                     int(depth[2] or 0))
-                    if (
-                        total >= cfg.max_queue
-                        or (work_item.claimed_sender is not None
-                            and by_sender >= cfg.max_queue_per_sender)
-                        or by_channel >= cfg.max_queue_per_channel
-                    ):
+                    refused_by = (
+                        "total" if total >= cfg.max_queue
+                        else "channel" if by_channel >= cfg.max_queue_per_channel
+                        else "sender" if (work_item.claimed_sender is not None
+                                          and by_sender >= cfg.max_queue_per_sender)
+                        else None)
+                    if refused_by is not None:
                         # Not taken: the file is NOT marked seen, so it is read again once
                         # the queue has room (H1; L-G4, L-G7).
-                        return SubmitResult(SubmitStatus.REFUSED_FULL)
+                        return SubmitResult(SubmitStatus.REFUSED_FULL, refused_by=refused_by)
                     conn.execute("INSERT INTO keys (idem_key, first_item) VALUES (?,?)",
                                  (key, item_id))
                 else:
@@ -344,9 +380,10 @@ class RunManager:
             self._close_duplicate(item_id, handle.run_id, first_item)
             return SubmitResult(SubmitStatus.DUPLICATE, item_id=item_id, run_id=handle.run_id,
                                 dup_of=first_item)
-        if not self._promote(item_id, handle.run_id, handle_json):
-            # A kill landed while `create_run` ran (M8): the item is CANCELLED, never QUEUED.
-            # The new run is open in the index; the kill path writes its CANCELLED record.
+        if not self._promote(item_id, handle.run_id, handle_json, now):
+            # A kill landed while `create_run` ran (M8), or engaged and was rearmed since the
+            # item was stamped (N1): the item is CANCELLED, never QUEUED. The new run is open
+            # in the index; the kill path writes its CANCELLED record.
             self._report_cancelled((handle.run_id,))
             return SubmitResult(SubmitStatus.REFUSED_KILL, item_id=item_id, run_id=handle.run_id)
         self.deps.writer.note(handle.run_id, "queued", {
@@ -367,10 +404,18 @@ class RunManager:
             conn.execute("UPDATE items SET run_id=?, handle=?, updated_at=? WHERE item_id=?",
                          (run_id, handle_json, _now(), item_id))
 
-    def _promote(self, item_id: str, run_id: str, handle_json: str) -> bool:
-        """PENDING -> QUEUED, only if still PENDING and no kill is engaged, in one transaction."""
+    def _promote(self, item_id: str, run_id: str, handle_json: str, created_at: str) -> bool:
+        """PENDING -> QUEUED, only if still PENDING, no kill is engaged and no kill engaged
+        since the item was stamped (N1), in one transaction. Unreadable = CANCELLED."""
         with self.store.tx() as conn:
             engaged = self.kill_engaged()
+            if not engaged:
+                try:
+                    cutoff = self.kill_cutoff()
+                except Exception:
+                    engaged = True
+                else:
+                    engaged = cutoff is not None and created_at <= cutoff
             new_state = "CANCELLED" if engaged else "QUEUED"
             n = conn.execute(
                 "UPDATE items SET run_id=?, handle=?, state=?, outcome=?, updated_at=? "
@@ -436,7 +481,9 @@ class RunManager:
         self._skip_note(None)
         excluded: set[str] = set()
         while True:
-            chosen, waits = self._pick(only_item, excluded)
+            held: list[str] = []
+            chosen, waits = self._pick(only_item, excluded, held)
+            self._report_cancelled(tuple(held), note="held_after_kill")
             self._note_waits(waits)
             if chosen is None:
                 return None
@@ -451,13 +498,17 @@ class RunManager:
                 self.deps.writer.note(chosen.run_id, "admitted", {"repo_id": chosen.repo_id})
             return Admission(item=chosen, handle=handle)
 
-    def _pick(self, only_item: str | None, excluded: set[str]
+    def _pick(self, only_item: str | None, excluded: set[str], held: list[str]
               ) -> tuple[Item | None, list[tuple[Item, str]]]:
         waits: list[tuple[Item, str]] = []
         blocked = set(excluded)
         with self.store.tx() as conn:
             if self.gate_refusal() is not None:  # the gates, again, inside the transaction (L1)
                 return None, waits
+            ids = self._hold_pre_kill(conn)  # the kill cutoff, in the claiming transaction (N1)
+            if ids is None:
+                return None, waits  # the kill record is unreadable: admit nothing
+            held.extend(ids)
             active = int(conn.execute(
                 "SELECT COUNT(*) FROM items WHERE state='ACTIVE'").fetchone()[0])
             at_limit = active >= self.limit
@@ -652,9 +703,37 @@ class RunManager:
                          "WHERE state='QUEUED' AND kill_pending=1", (_now(),))
         self._report_cancelled(tuple(r[0] for r in rows if r[0]))
 
-    def _report_cancelled(self, run_ids: tuple[str, ...]) -> None:
+    def _hold_pre_kill(self, conn: sqlite3.Connection) -> list[str] | None:
+        """Inside the caller's transaction: CANCEL every QUEUED item created at or before the
+        most recent kill's `engaged_at` (persisted record), whether or not any runner saw that
+        kill (N1; KS-I5; L-G7, L-G22). Returns their run IDs, or None when the kill record is
+        unreadable or shows a kill engaged since the gate check (the caller then admits
+        nothing, and the kill thread's `cancel_queued` still gets every ID, M5). The manager
+        writes no CANCELLED record: the IDs go to `on_cancelled`, and a note marks each as held
+        for an explicit operator re-submit (L-G2: a re-submit of the same bytes stays a
+        duplicate until a re-ingest flag exists)."""
+        try:
+            record = self.deps.state_store.read_kill_switch()
+        except Exception:
+            return None
+        if record is None:
+            return []
+        if record.engaged:
+            return None
+        cutoff = _ts(record.engaged_at)
+        rows = conn.execute(
+            "SELECT run_id FROM items WHERE state='QUEUED' AND created_at <= ? ORDER BY seq",
+            (cutoff,)).fetchall()
+        if rows:
+            conn.execute(
+                "UPDATE items SET state='CANCELLED', outcome='CANCELLED', updated_at=? "
+                "WHERE state='QUEUED' AND created_at <= ?", (_now(), cutoff))
+        return [r[0] for r in rows if r[0]]
+
+    def _report_cancelled(self, run_ids: tuple[str, ...],
+                          note: str = "kill_cancelled_queued") -> None:
         for run_id in run_ids:
-            self._safe_note("kill_cancelled_queued", run_id)
+            self._safe_note(note, run_id)
         if run_ids and self.deps.on_cancelled is not None:
             with contextlib.suppress(Exception):
                 self.deps.on_cancelled(run_ids)
@@ -727,12 +806,19 @@ class RunManager:
     def startup(self) -> RecoveryReport:
         """Before accepting work (04 §7 startup). QUEUED items stay QUEUED, except under a
         persisted global kill, where they are CANCELLED so nothing starts by itself after a
-        rearm (L-G29, KS-I5); their run IDs are returned for the kill thread to record."""
+        rearm (L-G29, KS-I5); their run IDs are returned for the kill thread to record. After a
+        rearm, the items the kill should have cancelled but no runner saw (created at or before
+        its `engaged_at`) are CANCELLED too and listed in `held_after_kill` (N1)."""
         report = self.recover_dead()
         if self.kill_engaged():
             ids = self.cancel_queued()
             report.cancelled_queued.extend(ids)
             self._report_cancelled(ids)
+            return report
+        with self.store.tx() as conn:
+            held = self._hold_pre_kill(conn) or []  # unreadable: `_pick` admits nothing anyway
+        report.held_after_kill.extend(held)
+        self._report_cancelled(tuple(held), note="held_after_kill")
         return report
 
     # -- introspection (tests, status) ------------------------------------------------------------

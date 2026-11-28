@@ -12,9 +12,13 @@ hardened opener replaces `_read_checked` when it lands.
 What is permanent and what is not: a verdict that cannot change (not a regular file, a hard
 link, oversize) writes a "rejected" row in the seen table; anything that may be transient
 (a file renamed during the poll, EMFILE, an `ingest` exception) only counts a bounded number of
-retries before it becomes a rejection (M2). A refused-because-full file is never marked seen
-(H1). After a `rearm` only files newer than the rearm are read (L-G35, KS-I5); older files are
-listed in `held` and need a human to re-drop them.
+retries before it becomes a rejection (M2), and so does a `create_run` error, which a
+configuration error repeats on every try (N2). A refused-because-full file is never marked seen
+(H1). Only the total and per-channel caps are backpressure: a file refused at its claimed
+sender's cap is skipped, left for later and not read again while that sender stays at its cap,
+so a spoofed sender stalls nobody else (N3). After a `rearm` only files newer than the rearm are
+read (L-G35, KS-I5), judged by the older of mtime and ctime: a writer can set mtime, not ctime
+(N4). Older files are listed in `held` and need a human to re-drop them.
 """
 
 from __future__ import annotations
@@ -78,6 +82,7 @@ class Watcher:
         self._processed_fd: int | None = None
         self._prev: dict[str, Key] = {}
         self._fails: dict[Key, int] = {}
+        self._capped: dict[Key, str] = {}  # file -> its claimed sender, refused at its cap (N3)
         self._backpressure = False
         self.held: list[str] = []  # files older than the last rearm (L-G35)
         self.reads = 0  # files whose content was opened (tests: zero under a kill)
@@ -135,8 +140,11 @@ class Watcher:
         done = 0
         candidates = 0
         held: list[str] = []
+        at_cap: dict[str, bool] = {}  # claimed sender -> still at its cap, for this pass (N3)
+        complete = True
         for name in names:
             if mgr.kill_engaged():  # a kill that lands mid-pass stops the pass (M4)
+                complete = False
                 break
             try:
                 st = os.lstat(name, dir_fd=self._dir_fd)
@@ -149,11 +157,19 @@ class Watcher:
                 if taken:  # a crash left a processed file behind: finish the rename
                     self._move_processed(name, taken)
                 continue  # (a rejected file stays in the inbox, L-G7; it does not count below)
-            if rearmed_ns is not None and st.st_mtime_ns <= rearmed_ns:
-                held.append(name)  # older than the rearm: a human must re-drop it (L-G35)
+            if rearmed_ns is not None and min(st.st_mtime_ns, st.st_ctime_ns) <= rearmed_ns:
+                held.append(name)  # older than the rearm: a human must re-drop it (L-G35, N4)
                 continue
+            sender = self._capped.get(key)
+            if sender is not None:
+                if sender not in at_cap:
+                    at_cap[sender] = mgr.sender_at_cap(sender)
+                if at_cap[sender]:
+                    continue  # its sender is still at its cap: not read, left for later (N3)
+                del self._capped[key]
             candidates += 1
             if candidates > self.max_files_per_poll:
+                complete = False
                 break
             if self._prev.get(name) != key:
                 continue  # not stable across two polls (half-written files wait)
@@ -164,11 +180,19 @@ class Watcher:
             outcome = self._submit_file(name, key)
             if outcome == "full":
                 self._enter_backpressure()
+                complete = False
                 break
-            if outcome == "ok":
+            if outcome == "sender_full":
+                at_cap[self._capped[key]] = True
+            elif outcome == "ok":
                 done += 1
                 self._backpressure = False
         self._prev = current
+        if complete or len(self._fails) + len(self._capped) > MAX_SCAN_ENTRIES:
+            # Forget files that are gone or changed (a full pass saw every file): bounded.
+            live = set(current.values()) if complete else set()
+            self._fails = {k: v for k, v in self._fails.items() if k in live}
+            self._capped = {k: v for k, v in self._capped.items() if k in live}
         if held != self.held:
             self.held = held
             if held:
@@ -211,8 +235,8 @@ class Watcher:
             self.manager.store.add_note("backpressure", "inbox reads paused: queue full")
 
     def _submit_file(self, name: str, key: Key) -> str:
-        """"ok" | "full" | "skip". The file is opened once; `ingest` gets the bytes read from
-        that descriptor."""
+        """"ok" | "full" | "sender_full" | "skip". The file is opened once; `ingest` gets the
+        bytes read from that descriptor."""
         mgr = self.manager
         try:
             data = self._read_checked(name, key)
@@ -220,21 +244,35 @@ class Watcher:
             item = self.ingest(data, name)
             result = mgr.submit(item, self.profile, self.trigger, seen_key=key)
         except _Permanent as exc:
+            self._fails.pop(key, None)
             mgr.store.add_rejection(exc.code, key)
             return "skip"
         except Exception:  # transient, or a poison file: bounded retries, then a rejection
-            self._fails[key] = self._fails.get(key, 0) + 1
-            if self._fails[key] >= MAX_TRANSIENT_RETRIES:
-                self._fails.pop(key, None)
-                mgr.store.add_rejection("ingest_failed", key)
-            return "skip"
+            return self._failed(key, "ingest_failed")
+        if result.status is SubmitStatus.ERROR:
+            # `create_run` failed; a configuration error repeats on every try. The same bounded
+            # retries, then ONE rejection: the file is not re-read on every poll (N2).
+            return self._failed(key, "create_run_failed")
         self._fails.pop(key, None)
         if result.status is SubmitStatus.REFUSED_FULL:
+            if result.refused_by == "sender" and item.claimed_sender is not None:
+                self._capped[key] = item.claimed_sender  # not backpressure (N3)
+                return "sender_full"
             return "full"
-        if result.status in (SubmitStatus.REFUSED_KILL, SubmitStatus.ERROR):
+        if result.status is SubmitStatus.REFUSED_KILL:
             return "skip"  # nothing recorded: the file is read again later
         self._move_processed(name, result.item_id)
         return "ok"
+
+    def _failed(self, key: Key, code: str) -> str:
+        """Count one failed attempt; at `MAX_TRANSIENT_RETRIES` write one rejection."""
+        count = self._fails.get(key, 0) + 1
+        if count >= MAX_TRANSIENT_RETRIES:
+            self._fails.pop(key, None)
+            self.manager.store.add_rejection(code, key)
+        else:
+            self._fails[key] = count
+        return "skip"
 
     def _read_checked(self, name: str, key: Key) -> bytes:
         """Open without following a link or blocking, check this very descriptor, and read at
