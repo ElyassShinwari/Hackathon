@@ -145,6 +145,21 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P3-14 | Report templates wired into PROPOSING and REPORTING; gated reply drafts | Person 1 | merged e19e343 (fc981b1, local; review P3-14r, Opus fix round; L228, L232) |
 | P3-16 | Local forge and renderer refuse a PR without V6; Phase 2 path removed | Person 1 | merged c1577e1 (4876f99, pushed d92ce8b) |
 | P3-INT | Integration: ingest through intake and run manager, config, kill callbacks | Person 1 (lead) | claimed 2026-11-28 04:15 UTC, local branch `p1/P3-INT` (agents do not push, L227) |
-| P3-13, P3-15 | `sentinel trap run`, `sentinel demo` | Person 1 | planned (after P3-INT) |
+| P3-13, P3-15 | `sentinel trap run`, `sentinel demo` | Person 1 | merged 9d40444, 0ae4975 (pushed 0ae4975) |
+| P3-11 | End-to-end verification | Person 1 (fresh Opus verifier) | part 1 merged 8994425 (offline and no-key checks); live and GitHub parts wait for P3-08 and H3 |
+
+**Phase 4 (from 2026-11-28 08:10 UTC, L235: G3 waits only on user items; owners by L237: Person 1's session under the D15 fallback, as in Phase 3).** Agents work on local branches and do not push (L227).
+
+| Task | What | Owner | Status |
+|---|---|---|---|
+| P4-01 | Guardrails v2 | Person 1 | claimed 08:10 UTC, local `p1/P4-01` |
+| P4-02 | Kill switch v2 | Person 1 | claimed 08:10 UTC, local `p1/P4-02` |
+| P4-03 | Live monitoring v2 | Person 1 (L237) | claimed 08:10 UTC, local `p1/P4-03` |
+| P4-04 | Audit v2 | Person 1 (L237) | claimed 08:10 UTC, local `p1/P4-04` |
+| P4-05 | Reliability | Person 1 | claimed 08:10 UTC, local `p1/P4-05` |
+| P4-06 | Reliability matrix and K-tests | Person 1 (L237) | planned (after P4-02, P4-05) |
+| P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | planned (after P4-01 to P4-04, P4-06) |
+| P4-08 | Trap Pack full run and POL-27 export gate | Person 1 (L237) | POL-27 part claimed 08:10 UTC, local `p1/P4-08`; the Trap Pack run waits for the file (user) |
+| P4-10 | Fix findings, report, G4 | Person 1 (lead) | planned |
 | P2-15b | ADV-03 browser test | Person 1 (L218) | merged 8330bb0 (ADV-03 browser test passes, L219) |
 

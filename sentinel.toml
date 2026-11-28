@@ -21,7 +21,7 @@ default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
 # `description` and `packages` (trusted triage facts, 09 §4; P3-05 request 3) stay unset for the
-# fixtures: prompts never carry the fixture's domain (09 §1 item 6). A lead decision is open.
+# fixtures until P3-08: they change what the triage model sees, so they wait for P2-20 (L238).
 
 # --- Budget (D19; 14 L194) ----------------------------------------------------------------------
 
