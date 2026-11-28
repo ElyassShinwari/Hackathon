@@ -22,7 +22,7 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sentinel.audit.chain import SYSTEM_TRACE_ID
 from sentinel.audit.writer import EventWriter
@@ -31,11 +31,13 @@ from sentinel.domain.policy import RefuseAllPermitRegistry
 from sentinel.domain.run import KillFlag
 from sentinel.policy.redactor import Redactor
 from sentinel.report import hooks as report_hooks
-from sentinel.sandbox.docker_sandbox import DockerSandbox
 from sentinel.storage.db import Database
 from sentinel.storage.index import SqliteIndex
 from sentinel.storage.layout import StorageLayout
 from sentinel.storage.state import SqliteStateStore
+
+if TYPE_CHECKING:  # the sandbox loads only when a label killer is built (P4-03r M3)
+    from sentinel.sandbox.docker_sandbox import DockerSandbox
 
 __all__ = [
     "NotBuiltError",
@@ -482,6 +484,8 @@ def make_label_killer(settings: Settings, *, kill_flag: KillFlag) -> DockerSandb
     """P2-05a's DockerSandbox with the real, empty refuse-all permit registry: the kill path may
     call only the permit-exempt `kill_by_label` (and the health check); every action method
     refuses (L18, L157). `kill_flag` is the kill switch's own process flag."""
+    from sentinel.sandbox.docker_sandbox import DockerSandbox  # lazy: see the import block
+
     return DockerSandbox(settings, permits=RefuseAllPermitRegistry(), kill_flag=kill_flag)
 
 
