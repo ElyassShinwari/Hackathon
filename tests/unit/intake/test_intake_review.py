@@ -182,7 +182,8 @@ def test_evaluation_caps_warn(tmp_path, settings) -> None:
     ],
 )
 def test_markdown_link_reference_forms(tmp_path, settings, text) -> None:
-    item = run(tmp_path, settings, "d.md", f"Claim line.\n{text}\nLast.\n")
+    # Blank lines around: in CommonMark a definition cannot interrupt a paragraph (P3-01-fix2).
+    item = run(tmp_path, settings, "d.md", f"Claim line.\n\n{text}\n\nLast.\n")
     assert _where(item) == "hidden"
     assert "example.org" not in " ".join(s.text for s in item.segments)
 

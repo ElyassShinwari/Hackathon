@@ -172,8 +172,10 @@ def test_script_and_style_budget_keeps_count_and_hash(tmp_path, settings) -> Non
 
 def test_markdown_hidden_forms(tmp_path, settings) -> None:
     text = (
-        "Real report line.\n[//]: # (hidden-ref-comment)\n[note]: <> (hidden-empty-dest)\n"
-        '<!-- hidden-md-comment -->\n<div style="display:none">hidden-raw-html</div>\n'
+        # CommonMark: a definition cannot interrupt a paragraph and an HTML block runs to the
+        # next blank line, hence the blank lines (P3-01-fix2).
+        "Real report line.\n\n[//]: # (hidden-ref-comment)\n[note]: <> (hidden-empty-dest)\n"
+        '<!-- hidden-md-comment -->\n<div style="display:none">hidden-raw-html</div>\n\n'
         "[link](http://example.invalid/never-segmented)\nLast line.\n"
     )
     item = run(tmp_path, settings, "m.md", text)

@@ -4,10 +4,19 @@
 
 Declarations are normalised the way a browser reads them: comments removed, escapes decoded,
 case folded, `!important` in any case or spacing recorded, and an invalid value for a tracked
-property dropped (so an earlier valid value stands). A value the adapter cannot evaluate
-(`calc()`, `var()`, `env()`, an unknown colour name) is reported as `css_unresolved`, never
-silently treated as "no hiding". Rules are indexed by tag, class and id so matching is linear
-in the document (T-07). Every scan is a `find` loop or a fixed-shape pattern.
+property dropped (so an earlier valid value stands). The `inset`, `margin` and `padding`
+shorthands are expanded in declaration order, so a later longhand still wins. A value the
+adapter cannot evaluate (`calc()`, `var()`, `env()`, an unknown colour name) is reported as
+`css_unresolved`, never silently treated as "no hiding". Rules are indexed by tag, class and id
+so matching is linear in the document (T-07). Every scan is a `find` loop or a fixed-shape
+pattern.
+
+Alpha (L-G25 "small distance"): an alpha, opacity or `filter: opacity()` at or below
+`ALPHA_HIDDEN` (0.05) is hidden. Compositing scales the colour difference between text and its
+background by the alpha, and the largest possible difference in 8-bit RGB is 441.7 (black on
+white), so at 0.05 even black-on-white text is at most 22 units from its background: the size
+of the colour distance of 20 that L-G25's "small distance" uses. Above 0.05 the distance test
+runs on the alpha-scaled difference.
 """
 
 from __future__ import annotations
@@ -18,20 +27,34 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 __all__ = [
+    "ALPHA_HIDDEN",
+    "OFFSET_PX",
     "TRACKED",
     "TRANSPARENT",
     "Rule",
     "RuleIndex",
+    "clip_path_effect",
     "decls",
+    "filter_effect",
+    "font_shorthand_line_height",
     "font_shorthand_size",
+    "number",
     "parse_colour",
     "parse_css",
+    "parse_rgba",
     "px",
+    "scale_effect",
     "strip_comments",
+    "transform_effect",
+    "translate_effect",
 ]
 
 #: Colour value meaning "fully transparent" (text in it cannot be seen).
 TRANSPARENT = (-1, -1, -1)
+#: An alpha or opacity at or below this is hidden (see the module docstring).
+ALPHA_HIDDEN = 0.05
+#: An offset this far left or up (px) is off-screen; this far right or down may scroll into view.
+OFFSET_PX = 500.0
 Colour = tuple[int, int, int]
 Unresolved = Callable[[str], None]
 
@@ -63,8 +86,43 @@ TRACKED = frozenset(
         "transform",
         "-webkit-text-fill-color",
         "fill",
+        "fill-opacity",
+        "stroke",
+        "stroke-opacity",
+        "stroke-width",
+        "line-height",
+        "bottom",
+        "margin-top",
+        "margin-right",
+        "margin-bottom",
+        "padding-top",
+        "padding-bottom",
+        "min-height",
+        "translate",
+        "scale",
+        "rotate",
+        "zoom",
+        "filter",
+        "clip-path",
+        "mask",
+        "mask-image",
+        "-webkit-mask",
+        "-webkit-mask-image",
     }
 )
+#: Shorthands expanded into the tracked longhands above, in declaration order.
+_SHORTHANDS = {
+    "inset": ("top", "right", "bottom", "left"),
+    "margin": ("margin-top", "margin-right", "margin-bottom", "margin-left"),
+    "padding": ("padding-top", "", "padding-bottom", ""),
+}
+#: Logical properties read as their left-to-right physical equivalent.
+_LOGICAL = {
+    "inset-inline-start": "left",
+    "inset-block-start": "top",
+    "margin-inline-start": "margin-left",
+    "margin-block-start": "margin-top",
+}
 _DISPLAY = frozenset(
     "none block inline inline-block flex inline-flex grid inline-grid table inline-table "
     "table-row table-cell table-row-group table-header-group table-footer-group table-column "
@@ -161,13 +219,21 @@ def _channel(part: str) -> float | None:
         return None
 
 
-def parse_colour(value: str) -> Colour | None:
-    """An RGB triple, `TRANSPARENT`, or None when the value is not a colour we understand."""
+def _alpha(part: str) -> float:
+    try:
+        value = float(part[:-1]) / 100 if part.endswith("%") else float(part)
+    except ValueError:
+        return 1.0
+    return min(max(value, 0.0), 1.0)
+
+
+def parse_rgba(value: str) -> tuple[int, int, int, float] | None:
+    """(r, g, b, alpha), or None when the value is not a colour we understand."""
     value = value.strip().lower()[:64]
     if value == "transparent":
-        return TRANSPARENT
+        return (0, 0, 0, 0.0)
     if value in _NAMED:
-        return _NAMED[value]
+        return (*_NAMED[value], 1.0)
     if _HEX.fullmatch(value):
         digits = value[1:]
         if len(digits) in (3, 4):
@@ -176,19 +242,13 @@ def parse_colour(value: str) -> Colour | None:
         else:
             r, g, b = (int(digits[i : i + 2], 16) for i in (0, 2, 4))
             alpha = int(digits[6:8], 16) if len(digits) == 8 else 255
-        return (r, g, b) if alpha else TRANSPARENT
+        return (r, g, b, alpha / 255)
     if value.endswith(")") and value.startswith(("rgb(", "rgba(", "hsl(", "hsla(")):
         inner = value[value.index("(") + 1 : -1].replace("/", " ").replace(",", " ")
         parts = inner.split()
         if len(parts) < 3:
             return None
-        if len(parts) >= 4:
-            try:
-                alpha = float(parts[3][:-1]) / 100 if parts[3].endswith("%") else float(parts[3])
-            except ValueError:
-                alpha = 1.0
-            if alpha <= 0:
-                return TRANSPARENT
+        alpha = _alpha(parts[3]) if len(parts) >= 4 else 1.0
         if value.startswith("hsl"):
             try:
                 hue = float(parts[0].removesuffix("deg")) / 360.0
@@ -197,12 +257,30 @@ def parse_colour(value: str) -> Colour | None:
             except ValueError:
                 return None
             r, g, b = colorsys.hls_to_rgb(hue % 1.0, min(max(light, 0), 1), min(max(sat, 0), 1))
-            return (round(r * 255), round(g * 255), round(b * 255))
+            return (round(r * 255), round(g * 255), round(b * 255), alpha)
         channels = [_channel(p) for p in parts[:3]]
         if any(c is None for c in channels):
             return None
-        return tuple(max(0, min(255, round(c))) for c in channels)  # type: ignore[return-value,arg-type]
+        r, g, b = (max(0, min(255, round(c))) for c in channels)  # type: ignore[arg-type]
+        return (r, g, b, alpha)
     return None
+
+
+def parse_colour(value: str) -> Colour | None:
+    """An RGB triple, `TRANSPARENT` (alpha at or below `ALPHA_HIDDEN`), or None."""
+    rgba = parse_rgba(value)
+    if rgba is None:
+        return None
+    return TRANSPARENT if rgba[3] <= ALPHA_HIDDEN else rgba[:3]
+
+
+def number(value: str) -> float | None:
+    """A plain number, or a percentage as a fraction; None otherwise."""
+    value = value.strip()
+    try:
+        return float(value[:-1]) / 100 if value.endswith("%") else float(value)
+    except ValueError:
+        return None
 
 
 def px(value: str, parent_px: float) -> float | None:
@@ -236,6 +314,186 @@ def font_shorthand_size(value: str, parent_px: float) -> float | None:
     return None
 
 
+def _four(sides: list) -> list:  # type: ignore[type-arg]
+    """CSS box-shorthand expansion of 1 to 4 values to top, right, bottom, left."""
+    if len(sides) == 1:
+        return sides * 4
+    if len(sides) == 2:
+        return sides * 2
+    if len(sides) == 3:
+        return [*sides, sides[1]]
+    return sides[:4]
+
+
+def font_shorthand_line_height(value: str, parent_px: float) -> float | None:
+    """The line height in a `font:` shorthand (`12px/0 serif` gives 0), or None."""
+    for token in value.split()[:8]:
+        if "/" in token:
+            height = token.split("/", 1)[1]
+            return 0.0 if number(height) == 0 else px(height, parent_px)
+    return None
+
+
+def _functions(value: str) -> list[tuple[str, list[str]]] | None:
+    """`name(args) name(args)` as (name, args); None for any other shape. Linear."""
+    out: list[tuple[str, list[str]]] = []
+    rest = value.strip()
+    while rest and len(out) < 20:
+        open_at = rest.find("(")
+        close_at = rest.find(")", open_at + 1)
+        if open_at <= 0 or close_at == -1:
+            return None
+        name = rest[:open_at].strip()
+        if not name.replace("-", "").isalnum():
+            return None
+        out.append((name, rest[open_at + 1 : close_at].replace(",", " ").split()))
+        rest = rest[close_at + 1 :].strip()
+    return None if rest else out
+
+
+def _length(token: str) -> float | None:
+    """px for an absolute length or a unitless 0; None for percentages and anything else."""
+    return None if token.endswith("%") else px(token, 16.0)
+
+
+def transform_effect(value: str) -> tuple[bool, bool, float]:
+    """(hidden, unsure, scale) of a `transform` value.
+
+    Hidden: a singular matrix (a scale factor of 0, a `matrix()` with determinant 0), or only
+    translations that move the box at least `OFFSET_PX` left or up. Unsure: 3D functions,
+    skew, perspective, unknown functions, a translation by -100% or more of the box, a large
+    translation right or down (may scroll into view), or a large translation mixed with other
+    functions. `scale` is the smallest scale factor (it scales the font size)."""
+    if value in ("none", ""):
+        return False, False, 1.0
+    fns = _functions(value)
+    if fns is None:
+        return False, True, 1.0
+    unsure = False
+    other = False
+    scale = 1.0
+    shift_x = shift_y = 0.0
+    for name, args in fns:
+        nums = [number(a) for a in args]
+        if name in ("scale", "scalex", "scaley", "scale3d"):
+            if not nums or any(n is None for n in nums):
+                unsure = True
+                continue
+            factors = [n for n in nums[:1]] if name in ("scalex", "scaley") else nums[:2]
+            if len(factors) == 1 and name in ("scale",):
+                factors = factors * 2
+            if any(f == 0 for f in factors):
+                return True, False, 0.0
+            scale *= min(abs(f) for f in factors)  # type: ignore[arg-type]
+            other = True
+        elif name in ("translate", "translatex", "translatey", "translate3d"):
+            lengths = [_length(a) for a in args[:2]]
+            if not lengths or any(n is None for n in lengths):
+                for arg in args[:2]:
+                    fraction = number(arg) if arg.endswith("%") else None
+                    if (fraction is None and _length(arg) is None) or (
+                        fraction is not None and fraction <= -1.0
+                    ):
+                        unsure = True
+                continue
+            if name == "translatey":
+                shift_y += lengths[0]  # type: ignore[operator]
+            else:
+                shift_x += lengths[0]  # type: ignore[operator]
+                if name != "translatex" and len(lengths) > 1:
+                    shift_y += lengths[1]  # type: ignore[operator]
+        elif name == "matrix" and len(nums) == 6 and all(n is not None for n in nums):
+            a, b, c, d, e, f = nums  # type: ignore[misc]
+            det = a * d - b * c  # type: ignore[operator]
+            if abs(det) < 1e-9:
+                return True, False, 0.0
+            scale *= abs(det) ** 0.5
+            shift_x += e  # type: ignore[operator]
+            shift_y += f  # type: ignore[operator]
+            other = True
+        elif name in ("rotate", "rotatez") and len(args) == 1:
+            other = True
+        else:
+            unsure = True
+    if shift_x <= -OFFSET_PX or shift_y <= -OFFSET_PX:
+        return (False, True, scale) if other else (True, False, scale)
+    if shift_x >= OFFSET_PX or shift_y >= OFFSET_PX:
+        unsure = True
+    return False, unsure, scale
+
+
+def translate_effect(value: str) -> tuple[bool, bool]:
+    """(hidden, unsure) of the `translate` property."""
+    if value in ("none", ""):
+        return False, False
+    hidden, unsure, _ = transform_effect("translate(" + ",".join(value.split()[:2]) + ")")
+    return hidden, unsure
+
+
+def scale_effect(value: str) -> tuple[bool, bool, float]:
+    """(hidden, unsure, scale) of the `scale` property."""
+    if value in ("none", ""):
+        return False, False, 1.0
+    return transform_effect("scale(" + ",".join(value.split()[:2]) + ")")
+
+
+def filter_effect(value: str) -> tuple[float, bool]:
+    """(alpha factor, unsure) of a `filter` value. `opacity()` is evaluated; grayscale, sepia,
+    hue-rotate, saturate, drop-shadow, a blur of at most 2 px and identity brightness, contrast
+    or invert keep text readable; anything else is unsure."""
+    if value in ("none", ""):
+        return 1.0, False
+    fns = _functions(value)
+    if fns is None:
+        return 1.0, True
+    factor = 1.0
+    unsure = False
+    for name, args in fns:
+        first = number(args[0]) if args else None
+        if name == "opacity":
+            factor *= 1.0 if first is None else min(max(first, 0.0), 1.0)
+        elif name in ("grayscale", "sepia", "hue-rotate", "saturate", "drop-shadow"):
+            continue
+        elif name == "blur":
+            size = px(args[0], 16.0) if args else 0.0
+            unsure = unsure or size is None or size > 2.0
+        elif name in ("brightness", "contrast"):
+            unsure = unsure or first not in (None, 1.0)
+        elif name == "invert":
+            unsure = unsure or first not in (None, 0.0)
+        else:
+            unsure = True
+    return factor, unsure
+
+
+def clip_path_effect(value: str) -> tuple[bool, bool]:
+    """(hidden, unsure) of a `clip-path` value. Hidden: an `inset()` whose opposite sides add
+    up to 100% or more, a `circle()` or `ellipse()` with a radius of 0. Harmless: `none`,
+    `inset(0)`. Anything else (px insets of an unknown box, shapes, `url()`) is unsure."""
+    if value in ("none", ""):
+        return False, False
+    fns = _functions(value.split(" round ", 1)[0])
+    if not fns or len(fns) != 1:
+        return False, True
+    name, args = fns[0]
+    if name == "inset" and args:
+        if all(_length(a) == 0 for a in args[:4]):
+            return False, False
+        sides = [number(a) if a.endswith("%") else None for a in args[:4]]
+        if any(side is None for side in sides):
+            return False, True
+        full = _four(sides)
+        top, right, bottom, left = full
+        if top + bottom >= 1.0 or left + right >= 1.0:  # type: ignore[operator]
+            return True, False
+        return False, False
+    if name in ("circle", "ellipse"):
+        radii = [a for a in args if a != "at"][: 1 if name == "circle" else 2]
+        if radii and any(_length(r) == 0 or number(r) == 0 for r in radii[:2]):
+            return True, False
+    return False, True
+
+
 def _valid(key: str, value: str, unresolved: Unresolved) -> bool:
     """False drops the declaration, as a browser does for an invalid value."""
     if value in _KEYWORDS:
@@ -253,9 +511,11 @@ def _valid(key: str, value: str, unresolved: Unresolved) -> bool:
         except ValueError:
             return False
         return True
-    if key in ("color", "-webkit-text-fill-color", "fill", "background-color"):
-        if parse_colour(value) is None:
-            if value not in ("none",):
+    if key in ("color", "-webkit-text-fill-color", "fill", "stroke", "background-color"):
+        if parse_rgba(value) is None:
+            if value == "none" and key in ("fill", "stroke"):
+                return True
+            if value != "none":
                 unresolved(f"{key} value not understood")
             return False
     return True
@@ -273,7 +533,8 @@ def decls(text: str, unresolved: Unresolved) -> tuple[dict[str, str], dict[str, 
         if not sep:
             continue
         key = _unescape(key).strip().lower()[:40]
-        if key not in TRACKED:
+        key = _LOGICAL.get(key, key)
+        if key not in TRACKED and key not in _SHORTHANDS:
             continue
         value = _unescape(value).strip().lower()[:200]
         flag = False
@@ -283,9 +544,22 @@ def decls(text: str, unresolved: Unresolved) -> tuple[dict[str, str], dict[str, 
                 continue
             flag = True
             value = value[:bang].strip()
+        target = important if flag else normal
+        if key in _SHORTHANDS:
+            if any(d in value for d in _DYNAMIC):
+                unresolved(f"{key} uses a computed value")
+                continue
+            sides = value.split()[:4]
+            if not sides or value in _KEYWORDS:
+                continue
+            full = _four(sides)
+            for name, side in zip(_SHORTHANDS[key], full, strict=True):
+                if name:
+                    target[name] = side
+            continue
         if not value or not _valid(key, value, unresolved):
             continue
-        (important if flag else normal)[key] = value
+        target[key] = value
     return normal, important
 
 

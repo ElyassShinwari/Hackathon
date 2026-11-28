@@ -49,6 +49,9 @@ CODES: Final[dict[str, str]] = {
     "attachments_limit": "more parseable attachments than the cap",
     # HTML and Markdown
     "css_unresolved": "hiding could not be evaluated (external sheet, @media, complex selector); text kept visible (L-G10)",
+    "html_unresolved": "tree construction reopened or moved elements around hidden content, or a later html/body tag restyled the page; text classified as a browser would, fact recorded (L-G10)",
+    "svg_unresolved": "SVG text position, transform or referenced content could not be evaluated; text kept visible (L-G10)",
+    "md_unresolved": "the Markdown parser failed; the text is kept visible (L-G10)",
     "html_depth_exceeded": "HTML nesting deeper than the cap; rest ignored",
     "html_nodes_exceeded": "more HTML nodes than the cap; rest ignored",
     "html_parse_failed": "the HTML parser failed; partial text",

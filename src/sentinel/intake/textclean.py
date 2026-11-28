@@ -129,7 +129,7 @@ def clean_text(
         warn("control_chars_removed", location, f"count={controls}")
     if stripped:
         total = sum(stripped.values())
-        kinds = ",".join(f"U+{cp:04X}x{n}" for cp, n in sorted(stripped.items())[:8])
+        kinds = ",".join(f"u+{cp:04x}x{n}" for cp, n in sorted(stripped.items())[:8])
         warn(
             "invisible_chars_stripped",
             location,

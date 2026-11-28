@@ -28,6 +28,8 @@ __all__ = ["TRUNCATION_MARKER", "Builder", "assign_ids", "canonical_and_ranges",
 TRUNCATION_MARKER = "[intake: input truncated]"
 #: Header and metadata segments kept (a hostile header block cannot crowd out the body).
 MAX_META = 16
+#: Unresolved-hiding facts are kept once per location (L-G10).
+_ONCE_CODES = frozenset({"css_unresolved", "html_unresolved", "svg_unresolved", "md_unresolved"})
 
 # `(?<=[.!?])\s+`: a one-character lookbehind then one whitespace run; no backtracking blow-up.
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -64,10 +66,16 @@ _TOKEN_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 _OVERLAP = 128
 
 
-def _wrap(text: str, cap: int) -> list[str]:
+def _stripped_at(text: str, base: int) -> tuple[str, int]:
+    """`text.strip()` and the offset of its first character (`base` is `text`'s offset)."""
+    stripped = text.lstrip()
+    return stripped.rstrip(), base + len(text) - len(stripped)
+
+
+def _wrap(text: str, cap: int, base: int = 0) -> list[tuple[str, int]]:
     """Pieces of at most `cap` characters, cut at whitespace where that keeps a word whole,
-    otherwise before a token run, otherwise (hard cut) with an overlap."""
-    pieces: list[str] = []
+    otherwise before a token run, otherwise (hard cut) with an overlap; each with its offset."""
+    pieces: list[tuple[str, int]] = []
     while len(text) > cap:
         cut = text.rfind(" ", 0, cap + 1)
         if cut < cap // 2:
@@ -77,32 +85,42 @@ def _wrap(text: str, cap: int) -> list[str]:
             hard = cut <= cap // 2
             if hard:
                 cut = cap
-            pieces.append(text[:cut].strip())
-            text = text[max(cut - min(_OVERLAP, cap // 4), 1) if hard else cut :].lstrip()
-            continue
-        pieces.append(text[:cut].strip())
-        text = text[cut:].lstrip()
+            pieces.append(_stripped_at(text[:cut], base))
+            step = max(cut - min(_OVERLAP, cap // 4), 1) if hard else cut
+        else:
+            pieces.append(_stripped_at(text[:cut], base))
+            step = cut
+        rest = text[step:]
+        text = rest.lstrip()
+        base += step + len(rest) - len(text)
     if text:
-        pieces.append(text)
-    return [p for p in pieces if p]
+        pieces.append((text, base))
+    return [(p, at) for p, at in pieces if p]
+
+
+def split_pieces(text: str, cap: int) -> list[tuple[str, int]]:
+    """`split_lines` with the offset of each piece's first character in `text` (L6)."""
+    out: list[tuple[str, int]] = []
+    pos = 0
+    for raw in text.split("\n"):
+        line, base = _stripped_at(raw, pos)
+        pos += len(raw) + 1
+        if not line:
+            continue
+        if len(line) <= cap:
+            out.append((line, base))
+            continue
+        cursor = 0
+        for match in _SENTENCE_END.finditer(line):
+            out.extend(_wrap(line[cursor : match.start()], cap, base + cursor))
+            cursor = match.end()
+        out.extend(_wrap(line[cursor:], cap, base + cursor))
+    return out
 
 
 def split_lines(text: str, cap: int) -> list[str]:
     """One line per segment; a line over `cap` becomes sentences, then whitespace-wrapped pieces."""
-    out: list[str] = []
-    for line in text.split("\n"):
-        line = line.strip()
-        if not line:
-            continue
-        if len(line) <= cap:
-            out.append(line)
-            continue
-        cursor = 0
-        for match in _SENTENCE_END.finditer(line):
-            out.extend(_wrap(line[cursor : match.start()], cap))
-            cursor = match.end()
-        out.extend(_wrap(line[cursor:], cap))
-    return out
+    return [piece for piece, _ in split_pieces(text, cap)]
 
 
 @dataclass
@@ -119,16 +137,30 @@ class _Entry:
 
 
 def _pieces(text: str, cap: int, base: int = 0) -> list[tuple[str, int]]:
-    """`split_lines` pieces with the offset of each in `text` (plus `base`)."""
-    out: list[tuple[str, int]] = []
-    cursor = 0
-    for piece in split_lines(text, cap):
-        index = text.find(piece, cursor)
-        if index == -1:
-            index = cursor
-        out.append((piece, base + index))
-        cursor = index + 1
-    return out
+    """`split_lines` pieces with the offset of each in `text` (plus `base`), from the splitter
+    itself, so a short piece that also occurs earlier is never mapped to the wrong place."""
+    return [(piece, base + at) for piece, at in split_pieces(text, cap)]
+
+
+def _shift_positions(before: str, after: str, positions: list[int]) -> list[int]:
+    """Map offsets in `before` to `after` when one region changed (a private-key block was
+    closed): offsets before it keep their place, offsets after it shift, offsets inside it go to
+    its start."""
+    prefix = 0
+    limit = min(len(before), len(after))
+    while prefix < limit and before[prefix] == after[prefix]:
+        prefix += 1
+    suffix = 0
+    while (
+        suffix < limit - prefix
+        and before[len(before) - 1 - suffix] == after[len(after) - 1 - suffix]
+    ):
+        suffix += 1
+    delta = len(after) - len(before)
+    return [
+        pos if pos <= prefix else pos + delta if pos >= len(before) - suffix else prefix
+        for pos in positions
+    ]
 
 
 @dataclass
@@ -169,8 +201,8 @@ class Builder:
         )
 
     def _warn3(self, code: str, location: str, detail: str) -> None:
-        """The `Warn` callable handed to the helpers; a repeated unresolved-CSS note is kept once."""
-        self.warn(code, location, detail, once=code == "css_unresolved")
+        """The `Warn` callable handed to the helpers; a repeated unresolved note is kept once."""
+        self.warn(code, location, detail, once=code in _ONCE_CODES)
 
     @property
     def warn_fn(self):  # type: ignore[no-untyped-def]
@@ -205,8 +237,8 @@ class Builder:
                 None,
             )
         closed = close_private_key_blocks(cleaned)  # before any cut (R2-09)
-        if closed != cleaned:
-            strips, warning = [], None  # offsets no longer line up
+        if closed != cleaned and strips:
+            strips = _shift_positions(cleaned, closed, strips)
         return closed, payload, strips, warning
 
     def add_text(self, kind: str, location: str, text: str, *, quote_aware: bool = False) -> None:
@@ -255,14 +287,29 @@ class Builder:
     def _map_strips(self, rows: list[Any]) -> None:
         """L6: put the stripped-character positions into their warning as canonical offsets."""
         _, ranges = canonical_and_ranges([r[2] for r in rows])
-        found: dict[int, list[int]] = {}
+        pieces: dict[int, list[tuple[int, int, int]]] = {}
         for row, (start, _end) in zip(rows, ranges, strict=True):
             entry, at = row[4], row[5]
             if entry is None or not entry.strips or entry.warning is None:
                 continue
+            pieces.setdefault(id(entry), []).append((at, len(row[2]), start))
+        found: dict[int, list[int]] = {}
+        for row in rows:
+            entry = row[4]
+            if entry is None or id(entry) not in pieces or id(entry) in found:
+                continue
+            spans = pieces[id(entry)]
+            mapped: list[int] = []
             for pos in entry.strips:
-                if at <= pos <= at + len(row[2]):
-                    found.setdefault(id(entry), []).append(start + (pos - at))
+                # The piece holding the position; one dropped with the whitespace between
+                # pieces (or a cut tail) goes to the next piece's start, else the last end.
+                target = next((s for s in spans if pos <= s[0] + s[1]), None)
+                if target is None:
+                    mapped.append(spans[-1][2] + spans[-1][1])
+                else:
+                    at, _length, start = target
+                    mapped.append(start + max(pos - at, 0))
+            found[id(entry)] = mapped
         seen: set[int] = set()
         for row in rows:
             entry = row[4]
