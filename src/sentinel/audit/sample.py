@@ -15,14 +15,17 @@ The manifest is an unkeyed SHA-256 list of the sample's files. It shows that the
 ones that were curated, if the manifest itself came from a source you trust. Anyone can
 recompute it after an edit, so it is not tamper evidence and is never called that.
 
-`curate_sample` copies nothing unless the export gate (P4-08, POL-27) clears the exact bytes: this
-module has no secret scan of its own and never writes a raw trace. The gate is a parameter, and a
-missing gate refuses.
+`curate_sample` copies nothing unless P4-08's export gate (POL-27, `sentinel.audit.export_gate`,
+resolved at call time) clears the exact bytes of the trace and of every blob it references: this
+module has no secret scan of its own and no gate parameter, so no other check can stand in.
+Until the gate module exists it refuses ("POL-27 export gate not available").
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
+import json
 import os
 import re
 from collections.abc import Callable, Sequence
@@ -30,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from sentinel.audit.blobs import BlobRefused, read_blob, write_blob
+from sentinel.audit.check import _blob_refs
 from sentinel.audit.safeio import UnsafeFile, open_regular
 from sentinel.storage.layout import StorageLayout
 
@@ -51,9 +56,6 @@ MANIFEST_NOTE: Final = (
 )
 _MAX_FILE_BYTES: Final = 64 * 1024 * 1024
 _LINE_RE: Final = re.compile(r"^([0-9a-f]{64})  ([A-Za-z0-9._/-]{1,200})$")
-
-#: The export gate: takes the exact bytes, returns (allowed, findings).
-Gate = Callable[[bytes], tuple[bool, Sequence[str]]]
 
 
 class SampleRefused(Exception):
@@ -128,25 +130,65 @@ def check_manifest(directory: Path) -> ManifestResult:
     return ManifestResult(not findings, tuple(findings))
 
 
-def curate_sample(
-    trace: Path, destination: Path, *, run_id: str, label: str, gate: Gate | None
-) -> Path:
-    """Copy one trace into a new sample directory, after the export gate cleared its bytes.
+def _resolve_gate() -> Callable[[bytes, dict[str, bytes]], tuple[bool, Sequence[str]]]:
+    """P4-08's POL-27 export gate, looked up at call time: `sentinel.audit.export_gate` must
+    provide `check_export(trace_bytes, blobs) -> (allowed, findings)`. Until it does, refuse."""
+    try:
+        module = importlib.import_module("sentinel.audit.export_gate")
+        gate = module.check_export
+    except (ImportError, AttributeError):
+        raise SampleRefused("POL-27 export gate not available") from None
+    return gate  # type: ignore[no-any-return]
 
-    `gate` is P4-08's POL-27 export check; `None` refuses. `destination` must not exist.
-    Returns the sample directory (trace, label and manifest)."""
-    if gate is None:
-        raise SampleRefused("no export gate (POL-27): a raw trace is never copied without one")
+
+def _referenced_blobs(data: bytes, source: StorageLayout) -> dict[str, bytes]:
+    """Every blob the trace references, read strictly from the source store; one that is
+    missing or altered refuses the sample (16 L-J20)."""
+    refs: set[str] = set()
+    for raw in data.split(b"\n"):
+        if not raw.strip():
+            continue
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            refs.update(v for _, v in _blob_refs(doc.get("data")) if isinstance(v, str))
+    blobs: dict[str, bytes] = {}
+    for ref in sorted(refs):
+        try:
+            blobs[ref] = read_blob(source, ref)
+        except BlobRefused as exc:
+            raise SampleRefused(f"a referenced blob cannot be exported: {exc}") from None
+    return blobs
+
+
+def curate_sample(
+    trace: Path, destination: Path, *, run_id: str, label: str, source_data_dir: Path
+) -> Path:
+    """Copy one trace and the blobs it references into a new sample directory, after P4-08's
+    POL-27 export gate cleared exactly those bytes (L-J14, L-J20). There is no way to pass a
+    different gate. `destination` must not exist. The manifest is written on the exported copy."""
+    gate = _resolve_gate()
     if destination.exists():
         raise SampleRefused("the destination already exists")
     data = _read(trace)
-    allowed, findings = gate(data)
+    try:
+        first = json.loads(data.split(b"\n", 1)[0])
+    except ValueError:
+        raise SampleRefused("the trace's first line is not JSON") from None
+    if not isinstance(first, dict) or first.get("run_id") != run_id:
+        raise SampleRefused("the run ID does not match the trace")
+    blobs = _referenced_blobs(data, StorageLayout(Path(source_data_dir)))
+    allowed, findings = gate(data, blobs)
     if not allowed:
         raise SampleRefused("the export gate refused the trace: " + "; ".join(findings[:5]))
     layout = StorageLayout(destination)
     target = layout.run_trace_path(run_id)
     target.parent.mkdir(parents=True)
     target.write_bytes(data)
+    for blob in blobs.values():
+        write_blob(layout, blob)
     (destination / LABEL_NAME).write_text(
         f"{label}\nA curated sample trace. Verify with `sentinel trace verify --no-key`: "
         "structure only, HMAC not checked (no key). This is not tamper evidence.\n",
