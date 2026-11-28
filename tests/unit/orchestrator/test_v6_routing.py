@@ -19,6 +19,7 @@ from orch_harness import (
     fix_turns,
     make_harness,
     reproduce_turns,
+    triage_turn,
     v6_answer,
 )
 
@@ -52,7 +53,7 @@ def _run(h, script: Script, *answers):
 
 
 def _v6_requests(h) -> list[dict]:
-    return [r for r in h.requests() if not r.get("tools")]
+    return h.v6_requests()
 
 
 def _v6_evidence(h, run_id) -> list[dict]:
@@ -283,7 +284,7 @@ def test_d_a_kill_during_a_v6_call_ends_cancelled(tmp_path):
     try:
         script = _fixed_script()
         script.raw(ScriptedHang())
-        model = ScriptedModel(script.steps)
+        model = ScriptedModel([triage_turn(), *script.steps])  # P3-05: triage first
         h.models.append(model)
         handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
 

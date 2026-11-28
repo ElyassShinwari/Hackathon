@@ -17,6 +17,8 @@ from orch_harness import (
     fix_turns,
     make_harness,
     reproduce_turns,
+    triage_answer,
+    triage_turn,
     v6_pass_turns,
 )
 
@@ -68,7 +70,8 @@ def test_create_run_refuses_unknown_profile_and_an_adapter_claiming_to_be_live(t
 
 def test_start_run_twice_is_refused(tmp_path):
     h = make_harness(tmp_path)
-    model = ScriptedModel(v6_pass_turns(fix_turns(reproduce_turns(Script()))).steps)
+    model = ScriptedModel([triage_turn(),
+                           *v6_pass_turns(fix_turns(reproduce_turns(Script()))).steps])
     handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
     assert h.orch.start_run(handle) is Outcome.FIXED
     with pytest.raises(ValueError):
@@ -121,16 +124,20 @@ def test_no_docker_sandbox_ends_error_st14(tmp_path):
     _no_model_call(h, run_id)
 
 
-def test_code_only_triage_without_a_visible_unflagged_claim_needs_info(tmp_path):
+def test_a_hidden_only_item_gets_the_triage_call_and_an_empty_claim_needs_info(tmp_path):
+    """P3-05 replaces L51's code-only rule: a hidden-only item still gets the triage call
+    (15 L-F24); a bug answer with an empty claim ends NEEDS_INFO ST-03 (R8)."""
     h = make_harness(tmp_path)
     text = "hidden only"
     item = h.work_item(text, segments=[Segment(
         id="h1", kind=SegmentKind.HIDDEN, location="body",
         range=CharRange(start=0, end=len(text)), text=text)])
-    run_id, outcome = h.run(reproduce_turns(Script()), work_item=item)
+    answer = triage_answer(claim_segments=[], recommendation="needs_info",
+                           stop_reason_id="ST-03", missing_information=["steps"])
+    run_id, outcome = h.run(Script(), work_item=item, triage=[triage_turn(answer)])
     assert outcome is Outcome.NEEDS_INFO
     assert h.outcome_event(run_id)["reason"] == "ST-03"
-    _no_model_call(h, run_id)
+    assert len(h.triage_requests()) == 1 and h.requests() == []
 
 
 # --- K01: a kill during an in-flight model call (L31; 05 §5) -------------------------------------
@@ -159,7 +166,7 @@ def test_k01_kill_during_an_in_flight_model_call_ends_cancelled(tmp_path):
         script.turn(("read_work_item", {"part": "excerpt"}))
         script.raw(ScriptedHang())
         script.turn(("repo_read", {"path": "roombook/core.py"}))
-        model = ScriptedModel(script.steps)
+        model = ScriptedModel([triage_turn(), *script.steps])
         h.models.append(model)
         handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
 
@@ -196,7 +203,7 @@ def test_without_a_kill_switch_a_cancelled_run_is_still_closed(tmp_path):
     script = Script()
     script.turn(("read_work_item", {"part": "excerpt"}))
     script.raw(ScriptedHang())
-    model = ScriptedModel(script.steps)
+    model = ScriptedModel([triage_turn(), *script.steps])
     h.models.append(model)
     handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
 

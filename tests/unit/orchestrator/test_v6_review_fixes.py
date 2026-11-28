@@ -281,7 +281,7 @@ def test_l7_each_v6_call_gets_a_fresh_nonce_the_fixer_never_saw(tmp_path):
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.FIXED
     run_nonce = h.table.run_nonce(run_id)
-    v6_turns = [r["messages"][0]["content"] for r in h.requests() if not r.get("tools")]
+    v6_turns = [r["messages"][0]["content"] for r in h.v6_requests()]
     nonces = {t.split('nonce="', 1)[1].split('"', 1)[0] for t in v6_turns}
     assert len(nonces) == 2 and run_nonce not in nonces
 
@@ -306,3 +306,32 @@ def test_l8_a_mode_change_is_shown_in_the_header():
 def test_fix_and_edit_constants_are_unchanged():
     # The harness fix still edits the same source line (guards the L5 line range above).
     assert FIX_OLD in "    return a_start <= b_end and b_start <= a_end\n" and FIX_NEW
+
+
+# --- Re-check LOWs (R4, R5) --------------------------------------------------------------------------
+
+
+def test_r4_a_mode_change_on_a_path_git_quotes_is_reported():
+    diff = ('diff --git "a/app/p\\303\\244th.py" "b/app/p\\303\\244th.py"\n'
+            "old mode 100644\nnew mode 100755\n")
+    assert mode_facts(diff, ("app/päth.py",)) == ("f1 100644 -> 100755",)
+
+
+def test_r4_an_evidence_path_without_a_diff_header_is_review_unavailable():
+    facts = mode_facts("diff --git a/other.py b/other.py\n", ("app/x.py",))
+    assert facts == ("f1 mode unknown (no diff header)",)
+    decision, requests, _ = _review({"app/x.py": (b"x = 1\n", b"x = 2\n")}, [],
+                                    mode_changes=facts)
+    assert decision.route is V6Route.ESCALATED and decision.reason == "review_unavailable"
+    assert requests == []
+
+
+def test_r5_a_stop_category_in_a_repeated_category_key_routes_a_high():
+    text = ('{"verdict":"block","findings":[{"severity":"high","category":"other",'
+            '"location":"f1/h1","category":"authz_weakening"}]}')
+    parsed = parse_answer(V6View.CODE, _result(text), KNOWN)
+    assert "duplicate_key" in parsed.problems
+    (finding,) = parsed.findings
+    assert finding.category is not None and finding.category.value == "authz_weakening"
+    decision, _, _ = _review({"app/x.py": (b"x = 1\n", b"x = 2\n")}, [text])
+    assert decision.route is V6Route.ESCALATED  # Q6 stop category, not FIXING

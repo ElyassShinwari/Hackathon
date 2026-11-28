@@ -1,0 +1,26 @@
+{
+  "_note": "HAND-WRITTEN from GitHub's documented REST shape. NOT recorded from GitHub. Fictional names only.",
+  "issues": [
+    {
+      "number": 7,
+      "title": "Double booking when two guests reserve the same room",
+      "body": "Booking the same room for overlapping nights succeeds twice.\nExpected: the second booking is refused.",
+      "state": "open",
+      "user": {"login": "alice-example"},
+      "author_association": "MEMBER",
+      "created_at": "2026-11-28T09:00:00Z",
+      "updated_at": "2026-11-28T10:00:00Z",
+      "labels": [{"name": "sentinel"}]
+    },
+    {
+      "number": 8,
+      "title": "A pull request that the issues endpoint also lists",
+      "body": "pr",
+      "state": "open",
+      "user": {"login": "alice-example"},
+      "author_association": "MEMBER",
+      "updated_at": "2026-11-28T10:00:00Z",
+      "pull_request": {"url": "https://api.github.com/repos/example-org/roombook-sandbox/pulls/8"}
+    }
+  ]
+}

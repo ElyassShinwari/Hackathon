@@ -32,7 +32,10 @@ Steps and the findings they emit (rule ID, action):
 | 9 | cap, with a visible marker | POL-25 stripped |
 | residue | a forbidden pattern survived the passes | POL-25 omitted |
 
-Limits, for SAFETY.md (what the sanitiser does not catch): a bare commit SHA or a bare domain
+Limits, for SAFETY.md (what the sanitiser does not catch): a key split by `_`, `,`, `/` or `:`,
+or across two slots, can pass the secret scan (N8). The layers in front are the R2-09 redaction
+before any model input, so a registered secret never reaches the model, and POL-10 at gate
+step 5 (P3-12). Also: a bare commit SHA or a bare domain
 name is left alone (GitHub links a commit SHA, with no notification); homoglyph, base64 and
 other encodings of a secret; a secret split by something wider than the separators the
 compacted scan removes; and anything outside slots (code-built text is trusted).
@@ -151,7 +154,10 @@ def _normalise(text: str) -> str | None:
     """Decode character references (to a fixpoint), NFKC, drop invisible characters. None if
     no fixpoint is reached within the bound (the caller omits the slot: fail closed, C1)."""
     for _ in range(_NORMALISE_ROUNDS):
-        after = _normalise_once(text)
+        try:
+            after = _normalise_once(text)
+        except (ValueError, OverflowError):  # a huge decimal reference (N4)
+            return None
         if after == text:
             return text
         text = after
@@ -457,10 +463,34 @@ def _hit(check: Callable[[str], bool] | None, text: str) -> bool:
 
 
 _COMPACT_DROP = frozenset(" \n|-.`*~<>()[]")
+# Only inserted separators: keeps "-", "_" and "." so hyphenated tokens (sk-ant-..., glpat-,
+# xox?-, ya29., JWT-like values) still match their pattern after a split (N1).
+_LIGHT_DROP = frozenset(" \n|`*~<>")
 
 
 def _compact(text: str) -> str:
     return "".join(c for c in text if c not in _COMPACT_DROP)
+
+
+def _light(text: str) -> str:
+    return "".join(c for c in text if c not in _LIGHT_DROP)
+
+
+def _word_forms(text: str) -> str:
+    """Per-word, pair and triple compactions, joined by line breaks into one string, so an
+    anchored provider shape (AKIA..., AIza...) is matched on a key that sits between words
+    (N7). Three forms per word, each at most three words long: linear in the text."""
+    words = text.replace("|", " ").split()
+    forms: list[str] = []
+    for i in range(len(words)):
+        for width in (1, 2, 3):
+            group = words[i : i + width]
+            if len(group) < width:
+                break
+            joined = "".join(group)
+            forms.append(_compact(joined))
+            forms.append(_light(joined))
+    return "\n".join(forms)
 
 
 _STEPS: Final = (
@@ -503,7 +533,10 @@ def sanitise(
         return SanitiseResult(OMITTED, True, tuple(findings), absent)
 
     def checked(candidate: str) -> SanitiseResult | None:
-        if _hit(hooks.secret_scan, candidate) or _hit(hooks.secret_scan, _compact(candidate)):
+        if any(
+            _hit(hooks.secret_scan, form)
+            for form in (candidate, _light(candidate), _compact(candidate), _word_forms(candidate))
+        ):
             return omit(RULE_SECRET, "7")
         if _hit(hooks.flagged_span, candidate):
             return omit(RULE_NO_ECHO, "8")

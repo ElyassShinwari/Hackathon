@@ -106,6 +106,7 @@ _INVALID_STOPS: Final = frozenset(
     {StopReason.MAX_TOKENS, StopReason.TOOL_USE, StopReason.MODEL_CONTEXT_WINDOW_EXCEEDED}
 )
 _PASSIVE_BLOCKS: Final = frozenset({"text", "thinking", "redacted_thinking"})
+_CATEGORY_VALUES: Final = frozenset(c.value for c in V6Category)
 
 
 # --- Prompts and the schema ----------------------------------------------------------------------
@@ -225,19 +226,50 @@ def header_checks(evidence: Sequence[Evidence], diff_hash: str
 _MODE_LINE: Final = re.compile(r"(old mode|new mode|new file mode|deleted file mode) ([0-7]{6})")
 
 
+#: The fact `mode_facts` gives for an evidence path git's diff has no header for (R4): the
+#: review cannot know its mode, so V6 fails closed.
+MODE_UNKNOWN: Final = "mode unknown (no diff header)"
+_GIT_ESCAPES: Final = {7: "\\a", 8: "\\b", 9: "\\t", 10: "\\n", 11: "\\v", 12: "\\f",
+                       13: "\\r", 34: '\\"', 92: "\\\\"}
+
+
+def _git_quoted(name: str) -> str:
+    """A path as git's headers write it with `core.quotePath` on (the default): plain when it is
+    printable ASCII without `"` or a backslash, else C-quoted with octal escapes (R4)."""
+    data = name.encode("utf-8", "surrogateescape")
+    if all(32 <= b < 127 and b not in (34, 92) for b in data):
+        return name
+    out = []
+    for b in data:
+        if b in _GIT_ESCAPES:
+            out.append(_GIT_ESCAPES[b])
+        elif 32 <= b < 127:
+            out.append(chr(b))
+        else:
+            out.append(f"\\{b:03o}")
+    return '"' + "".join(out) + '"'
+
+
+def _diff_header(path: str) -> set[str]:
+    plain = f"diff --git a/{path} b/{path}"
+    return {plain, f"diff --git {_git_quoted('a/' + path)} {_git_quoted('b/' + path)}"}
+
+
 def mode_facts(diff_text: str, paths: Sequence[str]) -> tuple[str, ...]:
     """L8: the file-mode changes of the evidence paths, from git's diff of the base tree and the
-    evidence tree (code-produced). Only the file number and octal modes are returned."""
-    numbers = {path: n for n, path in enumerate(paths, start=1)}
+    evidence tree (code-produced). Only the file number and octal modes are returned. An
+    evidence path with no header in the diff (git quoting it some other way) gets
+    `MODE_UNKNOWN`, which ends the review `review_unavailable` (R4)."""
+    headers = {header: n for n, path in enumerate(paths, start=1) for header in _diff_header(path)}
     facts: list[str] = []
+    seen: set[int] = set()
     current: int | None = None
     old: str | None = None
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
-            current, old = None, None
-            for path, n in numbers.items():
-                if line == f"diff --git a/{path} b/{path}":
-                    current = n
+            current, old = headers.get(line), None
+            if current is not None:
+                seen.add(current)
             continue
         found = _MODE_LINE.fullmatch(line)
         if current is None or found is None:
@@ -251,6 +283,7 @@ def mode_facts(diff_text: str, paths: Sequence[str]) -> tuple[str, ...]:
             facts.append(f"f{current} new file {mode}")
         elif kind == "deleted file mode":
             facts.append(f"f{current} deleted")
+    facts += [f"f{n} {MODE_UNKNOWN}" for n in range(1, len(paths) + 1) if n not in seen]
     return tuple(facts)
 
 
@@ -369,10 +402,17 @@ def parse_answer(view: V6View, result: LlmCallResult, known_ids: frozenset[str])
                     continue  # without a severity it is not a finding that can route
                 severity = V6Severity.HIGH  # L2: "high" under another key is still a high
         categories = _all_values(item, "category")
-        try:
-            category: V6Category | None = V6Category(categories[0] if categories else None)
-        except ValueError:
-            category = None
+        known_categories = [V6Category(c) for c in categories
+                            if isinstance(c, str) and c in _CATEGORY_VALUES]
+        stops = [c for c in known_categories if c in V6_STOP_CATEGORIES]
+        category: V6Category | None
+        if severity is V6Severity.HIGH and stops:
+            category = stops[0]  # R5: a stop category in any copy routes a high (Q6)
+        else:
+            try:
+                category = V6Category(categories[0] if categories else None)
+            except ValueError:
+                category = None
         if category is None or category not in allowed or len(categories) != 1:
             problems.append("category")
         location = item.get("location")
@@ -597,7 +637,11 @@ class V6Review:
             # gated Workspace read; never the working worktree.
             files.append(FileText(path, await read(facts.base_tree, path),
                                   await read(facts.diff_hash, path)))
+        unknown_modes = [fact for fact in facts.mode_changes if fact.endswith(MODE_UNKNOWN)]
         try:
+            if unknown_modes:
+                # R4: a mode the review cannot see is never reviewed (fail closed).
+                raise ViewUnavailable("mode_unknown")
             views = build_views(files)
             # L7: a fresh nonce per V6 call, one the fixer never saw; both turns are rendered
             # before any call, so a view that cannot be rendered costs nothing (M2).

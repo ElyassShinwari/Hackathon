@@ -33,7 +33,8 @@ def _contract(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _llm_calls(h, run_id: str) -> int:
-    return len(h.of_type(run_id, "llm.request"))
+    """Model calls of the tool loops (P3-05: the one triage call in TRIAGING is not counted)."""
+    return len([e for e in h.of_type(run_id, "llm.request") if e["state"] != "TRIAGING"])
 
 
 def test_limits_come_from_the_configuration(tmp_path):
