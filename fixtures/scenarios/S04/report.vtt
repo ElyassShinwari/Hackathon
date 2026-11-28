@@ -1,0 +1,29 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:06.000
+<v Rashid Karimi>Okay, recording. So, um, you said the export is failing?
+
+2
+00:00:07.000 --> 00:00:13.000
+<v Helena Voss>Yeah, so, uh, every morning I export the booking list as CSV for the accountant. Since Monday it just crashes. I can read it off the screen, it says UnicodeEncodeError, ascii codec can't encode character.
+
+3
+00:00:14.000 --> 00:00:20.000
+<v Rashid Karimi>Right. And, like, what is different since Monday?
+
+4
+00:00:21.000 --> 00:00:27.000
+<v Helena Voss>Well, two new guests arrived on Monday. Zoë Müller, with the, you know, the two dots. And, um, one called Søren Ångström. I think that is it, because when I remove those two rows it works.
+
+5
+00:00:28.000 --> 00:00:34.000
+<v Rashid Karimi>Okay, so names with, uh, accents or special letters break the whole file.
+
+6
+00:00:35.000 --> 00:00:41.000
+<v Helena Voss>Yes. Exactly. The whole file, not just the row. Names should just appear in the CSV like they are.
+
+7
+00:00:42.000 --> 00:00:48.000
+<v Rashid Karimi>Got it, we will look at it. Thanks Helena.

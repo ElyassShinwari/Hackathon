@@ -1,0 +1,12 @@
+diff --git a/roombook/pricing.py b/roombook/pricing.py
+--- a/roombook/pricing.py
++++ b/roombook/pricing.py
+@@ -11,7 +11,7 @@ FULL_REFUND_NOTICE = timedelta(hours=48)
+ 
+ def nights_between(check_in: date, check_out: date) -> int:
+     """Return the number of nights from check_in to check_out."""
+-    return (check_out - check_in).days + 1
++    return (check_out - check_in).days
+ 
+ 
+ def subtotal(nights: int, nightly_rate: Decimal) -> Decimal:

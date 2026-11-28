@@ -10,5 +10,10 @@
     "reference_file": "reference/regression_test.ref",
     "reference_fix": "reference/fix.patch",
     "summary": "Book a room from the 14th to the 18th, then ask whether the same room is free from the 12th to the 16th. The answer must be not free, and adding that booking must raise the booking-conflict error. The test fails with an AssertionError before the fix and passes after it."
+  },
+  "email_file": "report.eml",
+  "issue_variant": {
+    "title_file": "github_issue_title.txt",
+    "body_file": "github_issue_body.txt"
   }
 }
