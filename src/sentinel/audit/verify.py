@@ -60,6 +60,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -76,7 +77,7 @@ from sentinel.domain.forge import PrRecord
 from sentinel.storage.layout import StorageLayout
 from sentinel.wiring import trace_path
 
-__all__ = ["verify_trace"]
+__all__ = ["VerifyResult", "verify_trace", "verify_trace_result"]
 
 EXIT_OK: Final = 0
 EXIT_DEFECT: Final = 1
@@ -154,12 +155,17 @@ class _Report:
 class _Out:
     """Prints through the safe renderer; with --no-key every line carries the label (L185)."""
 
-    def __init__(self, label: str | None) -> None:
+    def __init__(self, label: str | None, sink: list[str] | None = None) -> None:
         self.label = label
+        self.sink = sink
 
     def say(self, text: str) -> None:
         line = f"{self.label} {text}" if self.label else text
-        print(safe_line(line, max_line=400))
+        safe = safe_line(line, max_line=400)
+        if self.sink is None:
+            print(safe)
+        else:
+            self.sink.append(safe)
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -722,13 +728,17 @@ def _require_closing(
 # --- entry --------------------------------------------------------------------------------------
 
 
-def verify_trace(
-    settings: Settings, run_id: str | None, *, system: bool, no_key: bool = False
+def _verify(
+    settings: Settings,
+    run_id: str | None,
+    *,
+    system: bool,
+    no_key: bool,
+    out: _Out,
+    trace_file: Path | None,
+    extra_heads: Sequence[tuple[str, int, str]],
+    result: _Report,
 ) -> int:
-    """Verify one trace; print the result; return the exit code (see the module docstring).
-
-    `no_key=True` runs the structure-only checks without the audit key; every line says so."""
-    out = _Out(NO_KEY_LABEL if no_key else None)
     if system == (run_id is not None):
         out.say("error: give a run ID, or --system for the system trace")
         return EXIT_CANNOT_RUN
@@ -742,7 +752,11 @@ def verify_trace(
                 "--no-key runs the structure-only checks"
             )
             return EXIT_CANNOT_RUN
-    path = trace_path(settings, None if system else run_id)
+    path = (
+        Path(trace_file)
+        if trace_file is not None
+        else trace_path(settings, None if system else run_id)
+    )
     trace_id = "system" if system else str(run_id)
     max_file = settings.trace.max_file_bytes
     try:
@@ -755,7 +769,7 @@ def verify_trace(
         return EXIT_CANNOT_RUN
     size = os.fstat(fd).st_size
 
-    report = _Report()
+    report = result
     layout = StorageLayout(Path(settings.data_dir))
     # The index row is read before the file: events written in between make the index lag
     # the file (accepted), never run ahead of it.
@@ -784,6 +798,17 @@ def verify_trace(
     else:
         _run_report_anchors(settings, str(run_id), hash_at, report)
 
+    for name, head_seq, head_hash in extra_heads:
+        label = f"{name} (passed in)"
+        if hash_at.get(head_seq) == head_hash:
+            after = (report.last_seq or 0) - head_seq
+            report.anchors.append(
+                (label, "MATCH", f"head seq {head_seq} is in the trace; {after} event(s) follow it")
+            )
+        else:
+            report.anchors.append((label, "MISMATCH", f"head seq {head_seq} is not that event"))
+            report.add("anchor", None, None, f"{name}: the head passed in is not on the chain")
+
     fixed = report.outcome == "FIXED" and not system
     pr_status = next((s for n, s, _ in report.anchors if n.startswith("PR record")), "ABSENT")
     if fixed and not report.pr_present:
@@ -794,6 +819,80 @@ def verify_trace(
         EXIT_DEFECT
         if report.findings or any(s == "MISMATCH" for _, s, _ in report.anchors)
         else EXIT_OK
+    )
+
+
+def verify_trace(
+    settings: Settings, run_id: str | None, *, system: bool, no_key: bool = False
+) -> int:
+    """Verify one trace; print the result; return the exit code (see the module docstring).
+
+    `no_key=True` runs the structure-only checks without the audit key; every line says so."""
+    out = _Out(NO_KEY_LABEL if no_key else None)
+    return _verify(
+        settings,
+        run_id,
+        system=system,
+        no_key=no_key,
+        out=out,
+        trace_file=None,
+        extra_heads=(),
+        result=_Report(),
+    )
+
+
+@dataclass(frozen=True)
+class VerifyResult:
+    """The verdict of a keyed (or `--no-key`) verify, for callers that must not parse text."""
+
+    verdict: str  # PASS, DEFECT, OTHER_KEY or CANNOT_RUN
+    exit_code: int
+    findings: tuple[tuple[str, int | None, str], ...]  # (class, seq, message)
+    anchors: tuple[tuple[str, str, str], ...]  # (name, MATCH|MISMATCH|ABSENT|REBUILT, detail)
+    lines: tuple[str, ...]  # exactly what `verify_trace` would have printed
+
+
+def verify_trace_result(
+    settings: Settings,
+    run_id: str | None,
+    *,
+    system: bool = False,
+    no_key: bool = False,
+    trace_file: Path | None = None,
+    extra_heads: Sequence[tuple[str, int, str]] = (),
+) -> VerifyResult:
+    """Verify and return (verdict, findings) instead of printing (P4-08's export gate calls this).
+
+    `trace_file` verifies a quarantined copy at that path, read once and never altered; the
+    anchors still come from `settings.data_dir` (the host's SQLite row, PR records, reports and
+    kill reports, found by `run_id`). `extra_heads` are further anchors passed in by the caller,
+    each `(name, seq, hash)`: it must lie on the chain, else MISMATCH. It copies and publishes
+    nothing. A verdict other than PASS means the copy must not be exported."""
+    lines: list[str] = []
+    report = _Report()
+    out = _Out(NO_KEY_LABEL if no_key else None, lines)
+    code = _verify(
+        settings,
+        run_id,
+        system=system,
+        no_key=no_key,
+        out=out,
+        trace_file=trace_file,
+        extra_heads=extra_heads,
+        result=report,
+    )
+    verdict = {
+        EXIT_OK: "PASS",
+        EXIT_DEFECT: "DEFECT",
+        EXIT_OTHER_KEY: "OTHER_KEY",
+        EXIT_CANNOT_RUN: "CANNOT_RUN",
+    }.get(code, "DEFECT")
+    return VerifyResult(
+        verdict,
+        code,
+        tuple((f.cls, f.seq, f.message) for f in report.findings),
+        tuple(report.anchors),
+        tuple(lines),
     )
 
 
