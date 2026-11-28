@@ -115,6 +115,12 @@ def create_app(
     sessions = SessionStore()
     # Resolved once, at start (14 L80). None: both scopes answer 501 and the page says so.
     kill = kill_api if kill_api is not None else resolve_kill_api()
+    if kill_switch is None:
+        # P4-INTr L4 (P4-10a item 8): the in-process kill switch when one is armed (`serve
+        # --inbox` arms before it builds the page), so a click takes step 1 in this process
+        # with no lookup. None: `request_kill` still finds an armed switch at the click, else
+        # takes the cross-process stop with these settings.
+        kill_switch = _armed_kill_switch()
     kill_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="monitor-kill")
     try:
         stale_s = stream.stale_after_s(settings)
@@ -257,6 +263,16 @@ def create_app(
 
     app.add_middleware(SecurityMiddleware, port=settings.monitor.port, sessions=sessions)
     return app
+
+
+def _armed_kill_switch() -> Any:
+    """The process's armed kill switch, or None (never arms one: the page only reports)."""
+    from sentinel.killswitch.thread import KillSwitchUnavailable, current
+
+    try:
+        return current()
+    except KillSwitchUnavailable:
+        return None
 
 
 def _last_event_id(request: Request) -> int:
