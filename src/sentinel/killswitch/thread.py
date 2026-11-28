@@ -103,6 +103,8 @@ class _Trigger:
     #: Monotonic time step 1 already ran on the requesting thread (flag or token), if it did;
     #: the kill path's close time and the pending-call window start there (L-I35).
     closed_mono_ns: int | None = None
+    #: The receipt's request ID from `request_kill` (L-I50; contract A7), for kill.requested.
+    request_id: str | None = None
 
 
 @dataclass
@@ -315,12 +317,15 @@ class KillSwitch:
         actor: Actor,
         received_at_ns: int,
         reason: str,
+        request_id: str | None = None,
     ) -> None:
         """The in-process kill entry for every channel and scope (`channels.request_kill`):
         step 1 at once, with no I/O (the flag, or the run's token), then wake the kill thread,
-        which persists the request at step 2. Never blocks."""
+        which persists the request at step 2. Never blocks. `request_id` is the receipt's,
+        written into kill.requested."""
         trigger = _Trigger(
-            channel, actor, reason, received_at_ns, f"the {channel.value} request", run_id=run_id
+            channel, actor, reason, received_at_ns, f"the {channel.value} request", run_id=run_id,
+            request_id=request_id,
         )
         if scope is KillScope.GLOBAL:
             if run_id is not None:
@@ -653,6 +658,7 @@ class KillSwitch:
                 scope=KillScope.RUN,
                 run_id=run_id,
                 containers=ContainerScope.RUN,
+                request_id=trigger.request_id,
             )
             meta.outcome = self._path.execute(
                 request,
@@ -718,6 +724,7 @@ class KillSwitch:
                 requested_at_ns=trigger.requested_at_ns,
                 time_source=trigger.time_source,
                 containers=ContainerScope.INSTANCE,
+                request_id=trigger.request_id,
             )
         path = trigger.stop_path or self._stop_file
         which = "host-level STOP file" if path == self._host_stop_file else "STOP file"

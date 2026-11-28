@@ -160,6 +160,8 @@ def request_kill(
     cross-process path returns after the whole stop (the 200 ms record bound, the label sweep
     up to its 3 s deadline and the bounded finish waits; P4-02r L12)."""
     received_ns = _check(scope, run_id, channel, actor, received_at)
+    # The receipt's ID is fixed first, so kill.requested names it (L-I50; contract A7).
+    request_id = new_ulid()
     live = switch if switch is not None else _armed_alive()
     if live is not None and not live.is_alive():
         live = None
@@ -172,7 +174,9 @@ def request_kill(
             if known is False:
                 raise _unknown(run_id, "not registered here and not in this data directory's index")
         safe_reason = _safe_reason(reason, settings, channel)
-        live.request_kill(scope, run_id, channel, actor, received_ns, safe_reason)  # step 1
+        live.request_kill(  # step 1
+            scope, run_id, channel, actor, received_ns, safe_reason, request_id=request_id
+        )
         job = call_bounded(
             lambda: live.persist_request(scope, run_id, channel, actor, received_ns, safe_reason),
             "sentinel-kill-request-persist",
@@ -190,7 +194,7 @@ def request_kill(
         if known is None:
             assert run_id is not None
             raise _unknown(run_id, "the run index could not be read; the request was persisted")
-        return KillReceipt(new_ulid(), received_at, scope, run_id, channel, True)
+        return KillReceipt(request_id, received_at, scope, run_id, channel, True)
 
     if settings is None:
         raise KillRequestFailed(
@@ -217,12 +221,12 @@ def request_kill(
             problems.append(f"unknown run {run_id}: the run index could not be read")
         report = execute_run_stop(
             run_id, safe_reason, actor, stop_file=settings.stop_file, deps=deps,
-            requested_at_ns=received_ns, channel=channel,
+            requested_at_ns=received_ns, channel=channel, request_id=request_id,
         )  # fmt: skip
     else:
         report = execute_stop(
             safe_reason, actor, ContainerScope.INSTANCE, stop_file=settings.stop_file, deps=deps,
-            requested_at_ns=received_ns, channel=channel,
+            requested_at_ns=received_ns, channel=channel, request_id=request_id,
         )  # fmt: skip
     if not report.flag_persisted:
         problems.append("not persisted")
@@ -232,4 +236,4 @@ def request_kill(
         raise KillRequestFailed(
             "the kill request failed: " + "; ".join(problems) + f". Took effect: {_took_effect(report)}"
         )
-    return KillReceipt(new_ulid(), received_at, scope, run_id, channel, False)
+    return KillReceipt(request_id, received_at, scope, run_id, channel, False)
