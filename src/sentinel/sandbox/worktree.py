@@ -99,6 +99,27 @@ _FILE_URL: Final = "file://"
 _DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 #: How long to wait for another process's mirror update.
 _MIRROR_LOCK_WAIT_S: Final = 120.0
+#: One character of `tempfile.mkdtemp`'s random name part (lower-case letters, digits, `_`).
+_MKDTEMP_PART: Final = "[a-z0-9_]"
+
+
+def _staging_prefix(repo_id: str) -> str:
+    """The staging directory of a first-time mirror clone is `.clone.<repo_id>.<random>`. A
+    repository ID never holds a `.` (REPO_ID_RE), so the name names exactly one repository.
+    No lock file (`.<repo_id>.lock`: one `.` after the first character, a staging name has
+    two) and no mirror (no leading `.`) has that shape (RT-ACT-03)."""
+    return f".clone.{repo_id}."
+
+
+def _is_own_staging(name: str, repo_id: str) -> bool:
+    """True only for a staging directory name of this repository (RT-ACT-03): the current
+    shape, or `.clone-<repo_id>-<8 random>` of earlier versions, matched with mkdtemp's exact
+    8 characters so that `.clone-app-v2-<random>` is never `app`'s. Anything else is left."""
+    rid = re.escape(repo_id)
+    return (
+        re.fullmatch(rf"\.clone\.{rid}\.{_MKDTEMP_PART}+", name, re.ASCII) is not None
+        or re.fullmatch(rf"\.clone-{rid}-{_MKDTEMP_PART}{{8}}", name, re.ASCII) is not None
+    )
 
 
 class RevisionError(WorktreeError):
@@ -233,11 +254,19 @@ class WorktreeManager:
                 except HostGitError as exc:
                     raise MirrorError("fetch_failed", "the mirror fetch failed") from exc
                 return mirror
-            # A clone interrupted earlier left only its staging directory; we hold the lock.
-            for stale in self._settings.mirrors_dir.glob(f".clone-{repo_id}-*"):
-                shutil.rmtree(stale, ignore_errors=True)
+            # A clone interrupted earlier left only its staging directory. We hold this
+            # repository's lock only, so only its own staging names are swept: another
+            # repository's clone may be staging right now (RT-ACT-03).
+            with os.scandir(self._settings.mirrors_dir) as found:
+                stale = [
+                    Path(entry.path)
+                    for entry in found
+                    if _is_own_staging(entry.name, repo_id) and entry.is_dir(follow_symlinks=False)
+                ]
+            for path in stale:
+                shutil.rmtree(path, ignore_errors=True)
             staging = Path(
-                tempfile.mkdtemp(prefix=f".clone-{repo_id}-", dir=self._settings.mirrors_dir)
+                tempfile.mkdtemp(prefix=_staging_prefix(repo_id), dir=self._settings.mirrors_dir)
             )
             try:
                 git.clone_bare(source, staging)

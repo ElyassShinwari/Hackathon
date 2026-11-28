@@ -152,7 +152,10 @@ def pr_facts_from_ledger(
       PR). This work item's own key never counts against itself.
 
     Entries of other actions are ignored. Pure; the caller (the run table, lead) passes the
-    entries of this key and of the window."""
+    entries of this key and of the window. For this key it passes the latest entry and the
+    newest entry of each status the key carried (the index's `latest_by_status`): a later
+    INTENT never hides a COMMITTED entry, and the newest COMMITTED and COMPENSATED entries
+    decide check 7 exactly (RT-ACT-20). Duplicates change nothing."""
     key = open_pr_key(work_item_id)
     since = now - window
     latest: dict[str, LedgerEntry] = {}

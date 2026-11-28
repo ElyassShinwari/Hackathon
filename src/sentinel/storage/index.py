@@ -96,27 +96,33 @@ def apply_event(
         )
     elif event.type in LEDGER_EVENT_STATUS:
         entry = LedgerEntry.model_validate(event.data["entry"])
-        # Order-independent: an older update never overwrites a newer one (rebuild per trace).
-        conn.execute(
-            "INSERT INTO ledger (idempotency_key, run_id, action, status, created_at, updated_at, "
-            "trace_id, seq, doc) VALUES (?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT (idempotency_key) DO UPDATE SET run_id = excluded.run_id, "
-            "action = excluded.action, status = excluded.status, "
-            "updated_at = excluded.updated_at, trace_id = excluded.trace_id, "
-            "seq = excluded.seq, doc = excluded.doc "
-            "WHERE excluded.updated_at >= ledger.updated_at",
-            (
-                entry.idempotency_key,
-                entry.run_id,
-                entry.action.value,
-                entry.status.value,
-                entry.model_dump(mode="json")["created_at"],
-                entry.model_dump(mode="json")["updated_at"],
-                trace_id,
-                event.seq,
-                entry.model_dump_json(),
-            ),
+        dumped = entry.model_dump(mode="json")
+        row = (
+            entry.idempotency_key,
+            entry.run_id,
+            entry.action.value,
+            entry.status.value,
+            dumped["created_at"],
+            dumped["updated_at"],
+            trace_id,
+            event.seq,
+            entry.model_dump_json(),
         )
+        # Order-independent: an older update never overwrites a newer one (rebuild per trace).
+        # `ledger` keeps the latest entry of the key; `ledger_facts` the newest entry of each
+        # status, so a later INTENT never hides a COMMITTED entry (RT-ACT-20).
+        for table, conflict in (("ledger", "idempotency_key"),
+                                ("ledger_facts", "idempotency_key, status")):
+            conn.execute(
+                f"INSERT INTO {table} (idempotency_key, run_id, action, status, created_at, "
+                "updated_at, trace_id, seq, doc) VALUES (?,?,?,?,?,?,?,?,?) "
+                f"ON CONFLICT ({conflict}) DO UPDATE SET run_id = excluded.run_id, "
+                "action = excluded.action, status = excluded.status, "
+                "updated_at = excluded.updated_at, trace_id = excluded.trace_id, "
+                "seq = excluded.seq, doc = excluded.doc "
+                f"WHERE excluded.updated_at >= {table}.updated_at",
+                row,
+            )
     conn.execute(
         "UPDATE traces SET seq = ?, hash = ?, final = final OR ?, updated_at = ? "
         "WHERE trace_id = ?",
@@ -134,6 +140,7 @@ def apply_event(
 def delete_trace_rows(conn: sqlite3.Connection, trace_id: str) -> None:
     """Drop one trace's index and projections before a rebuild. Call inside a transaction."""
     conn.execute("DELETE FROM ledger WHERE trace_id = ?", (trace_id,))
+    conn.execute("DELETE FROM ledger_facts WHERE trace_id = ?", (trace_id,))
     conn.execute("DELETE FROM evidence WHERE trace_id = ?", (trace_id,))
     conn.execute("DELETE FROM events WHERE trace_id = ?", (trace_id,))
     conn.execute("DELETE FROM traces WHERE trace_id = ?", (trace_id,))
@@ -265,6 +272,20 @@ class SqliteIndex:
             .fetchone()
         )
         return None if row is None else LedgerEntry.model_validate_json(row["doc"])
+
+    def latest_by_status(self, idempotency_key: str) -> tuple[LedgerEntry, ...]:
+        """The newest entry of each status this key has carried, oldest first (RT-ACT-20).
+
+        `entry_by_key` gives the latest entry only, so a later INTENT replaces a COMMITTED one
+        there. Here the COMMITTED entry stays, beside the later ones: POL-12 check 7 reads it
+        through the run table (any COMMITTED `open_pr` that no later COMPENSATED entry closed
+        is an existing PR). `open_intents`, `entries_for_run` and `entry_by_key` still read
+        the latest state."""
+        rows = self._db.connection().execute(
+            "SELECT doc FROM ledger_facts WHERE idempotency_key = ? ORDER BY updated_at, status",
+            (idempotency_key,),
+        )
+        return tuple(LedgerEntry.model_validate_json(row["doc"]) for row in rows)
 
     def open_intents(self) -> tuple[LedgerEntry, ...]:
         rows = self._db.connection().execute(
