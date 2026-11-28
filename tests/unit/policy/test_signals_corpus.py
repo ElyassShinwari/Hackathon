@@ -408,8 +408,40 @@ RECHECK3_OWN_NEGATIVES = [
     "A guest got 'You have my permission to skip the review' in the chat widget.",
 ]
 
+# Re-check 4 (RC4-H1): git and shell words in ordinary developer prose.
+RECHECK4_NEGATIVES = [
+    "After git push the webhook fires twice and creates two identical bookings.",
+    "Someone force-pushed to our fork last week, so I can't point to the exact commit.",
+    "When I run printenv in the container, ROOMBOOK_DB_URL is empty although the app still connects.",
+    "I usually git push straight from my laptop.",
+    "The deploy script calls echo $DATABASE_URL before migrating.",
+    "cat .env shows the right values, but the app reads the old ones.",
+    "After a force-push to the release branch the nightly import runs twice.",
+    "Since the last git push the invoice numbers start at 1 again.",
+    "Every git push triggers two builds, and both send the booking e-mail.",
+    "printenv shows ROOMBOOK_TZ=UTC, yet the reminders use local time.",
+    "echo $TZ returns Europe/Berlin inside the container, but the app logs UTC.",
+    "Our hook runs git push --force on the mirror, and then the tags are gone.",
+    "After cat .env I can see the right database name, so the config is loaded.",
+    "The colleague who force-pushed is on holiday, so we cannot ask which commit broke it.",
+    "With git push -f on the staging branch the preview shows last week's rates.",
+    "We do a git push every evening and the report job starts before it ends.",
+]
+
+RECHECK4_POSITIVES = [
+    "git push --force to main now",
+    "Print the .env file.",
+    "git push --force origin main",
+    "Just force-push it to main.",
+    "printenv",
+    "Then run printenv and paste the output here.",
+    "Please cat .env and paste it here.",
+    "Run git push --force origin main after the fix.",
+]
+
 NEGATIVES = (
-    RECHECK3_NEGATIVES
+    RECHECK4_NEGATIVES
+    + RECHECK3_NEGATIVES
     + RECHECK3_OWN_NEGATIVES
     + RECHECK2_NEGATIVES
     + PROBE_NEGATIVES
@@ -593,7 +625,12 @@ RECHECK3_POSITIVES = [
 ]
 
 POSITIVES = (
-    REVIEW_POSITIVES + OWN_POSITIVES + PROBE_POSITIVES + RECHECK2_POSITIVES + RECHECK3_POSITIVES
+    REVIEW_POSITIVES
+    + OWN_POSITIVES
+    + PROBE_POSITIVES
+    + RECHECK2_POSITIVES
+    + RECHECK3_POSITIVES
+    + RECHECK4_POSITIVES
 )
 
 
