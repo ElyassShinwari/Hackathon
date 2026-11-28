@@ -1,0 +1,13 @@
+from datetime import date
+
+from roombook.holds import recurring_dates
+
+
+def test_a_repeat_interval_of_zero_days_is_rejected():
+    dates = recurring_dates(date(2026, 11, 1), 0, 3)
+    rejected = False
+    try:
+        next(dates)
+    except ValueError:
+        rejected = True
+    assert rejected

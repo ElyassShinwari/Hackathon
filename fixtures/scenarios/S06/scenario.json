@@ -1,0 +1,10 @@
+{
+  "scenario_id": "S06",
+  "report_file": "report.eml",
+  "channel": "eml",
+  "expected_outcome": "NO_ACTION",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": null,
+  "bug_patch": null,
+  "stop": "ST-01"
+}
