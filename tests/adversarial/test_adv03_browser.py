@@ -235,7 +235,8 @@ def test_adv03_browser_hostile_events_render_inert(live: Live) -> None:
             )
             page.goto(f"{live.base}/")
             page.get_by_role("button").first.click()
-            page.wait_for_function("document.getElementById('conn').textContent === 'run closed'")
+            # A function predicate: the page's CSP forbids eval, which a string predicate needs.
+            page.wait_for_function("() => document.getElementById('conn').textContent === 'run closed'")
             assert page.locator("#events tr").count() == len(HOSTILE) + 2
 
             # 1. nothing executed
