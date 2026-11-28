@@ -53,7 +53,19 @@ def open_regular(path: Path, max_bytes: int) -> int:
 
     Returns the descriptor of a regular file of at most `max_bytes` bytes; the caller closes
     it. Raises `FileNotFoundError` for a missing file and `UnsafeFile` for everything else.
+    `lstat` comes first, so a FIFO, a device, a symlink or a directory is refused without being
+    opened at all (P4-04r R-MED-2); the opened descriptor is checked again (a swap in between).
     """
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise UnsafeFile(f"the file cannot be examined ({exc.strerror})") from None
+    if stat.S_ISLNK(info.st_mode):
+        raise UnsafeFile("the path is a symlink (never followed)")
+    if not stat.S_ISREG(info.st_mode):
+        raise UnsafeFile("not a regular file")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:

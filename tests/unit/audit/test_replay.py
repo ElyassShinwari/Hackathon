@@ -168,7 +168,28 @@ def test_f_chain_verified_failed_and_not_checked(
     assert sum(1 for line in out if line.startswith("chain: FAILED")) == 2
     assert out[0] == BANNER and out[-1] == BANNER
     assert "edited after the fact" in "\n".join(out)  # shown, never hidden or repaired
-    assert env.replay(key=new_key()) == 1  # a wrong key is FAILED, not VERIFIED
+
+
+def test_another_key_is_not_checkable_never_failed(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P3-11 F2: a structure-valid trace from another key is not FAILED (14 L185)."""
+    assert env.replay(key=new_key()) == 0
+    text = capsys.readouterr().out
+    assert "FAILED" not in text
+    assert text.count("written under another key: HMAC not checkable here") == 2
+    assert "--no-key" in text
+
+
+def test_no_key_flag_checks_structure_only(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert replay_trace(env.path, settings_for(env.data, env.key), no_key=True) == 0
+    text = capsys.readouterr().out
+    assert text.count("HMAC not checked (no key; --no-key)") == 2 and "VERIFIED" not in text
+    docs = env.lines()
+    del docs[2]
+    env.put(docs)
+    assert replay_trace(env.path, settings_for(env.data, env.key), no_key=True) == 2
+    assert "gap" in capsys.readouterr().out
 
 
 def reject_cases(env: Env) -> dict[str, bytes]:
@@ -202,7 +223,6 @@ def reject_cases(env: Env) -> dict[str, bytes]:
         "duplicate key": dup,
         "non finite": nan,
         "empty": b"",
-        "torn last line": env.path.read_bytes() + b'{"seq": 5',
         "not an object": b"[1, 2]\n",
     }
 

@@ -1435,6 +1435,51 @@ def trap_run(
 # --- demo ---------------------------------------------------------------------------------------
 
 
+@app.command("export")
+@guarded
+def export_cmd(
+    artefact: Path = typer.Argument(..., help="A file or directory to scan and copy."),
+    to: Path = typer.Option(..., "--to", help="Destination inside the repository (allowlisted)."),
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir",
+        help="The data directory of the run that wrote a trace (its anchors and blobs).",
+    ),
+    pack_committable: bool = typer.Option(
+        False, "--pack-committable", help="The Trap Pack itself may be committed (05 section 6)."
+    ),
+) -> None:
+    """POL-27 export gate: scan an artefact and copy it into the repository only if clean.
+
+    The only way a trace, drill output or Trap Pack result enters the repository. It fails
+    closed and has no force option. The H3 repository ID comes only from the configuration.
+    Operator-only; the agent has no path to it.
+    """
+    from sentinel.audit.export_gate import export_artefact
+
+    settings = _settings()
+    source_dir = None if data_dir is None else Path(os.path.abspath(data_dir))
+    verdict = export_artefact(
+        settings, artefact, to, repo_root=settings.project_root, source_data_dir=source_dir,
+        pack_committable=pack_committable,
+    )
+    if not verdict.allowed:
+        if verdict.stage != "copy":
+            _say("export DENIED; nothing was copied")
+        elif verdict.leftover:
+            _say(f"export DENIED during the copy; {len(verdict.leftover)} path(s) it wrote "
+                 "could not be removed:")
+            for path in verdict.leftover:
+                _say("  " + safe_line(str(path), max_line=400))
+        else:
+            _say("export DENIED during the copy; every file it had written was removed")
+        for finding in verdict.findings:
+            _say("  " + finding.render())
+        raise typer.Exit(int(Exit.REFUSED))
+    _say(f"export ALLOWED: {len(verdict.copied)} file(s) copied after a clean scan")
+    for path in verdict.copied:
+        _say("  " + safe_line(str(path), max_line=400))
+
+
 @app.command()
 @guarded
 def demo(
