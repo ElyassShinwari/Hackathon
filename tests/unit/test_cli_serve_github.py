@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -36,7 +37,7 @@ from typer.testing import CliRunner
 
 from sentinel import cli, wiring
 from sentinel.domain.events import EventScope, EventType
-from sentinel.domain.run import KillFlag, Outcome
+from sentinel.domain.run import KillChannel, KillFlag, Outcome
 from sentinel.forge.github_api import GithubApi
 
 runner = CliRunner()
@@ -85,12 +86,20 @@ class FakeGithub:
     list_status: int = 200
     on_list: Any = None  # called while the issue list is being answered
     on_events: Any = None  # called while an issue's events are being answered
+    #: Issue number -> how many pages its events take; the last page carries them (Link next).
+    event_pages: dict[int, int] = field(default_factory=dict)
+    #: (path, page) answered 503 once, then normally.
+    fail_once: set[tuple[str, int]] = field(default_factory=set)
     seen: list[Seen] = field(default_factory=list)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        page = int(request.url.params.get("page", "1"))
         self.seen.append(Seen(request.method, path, "authorization" in request.headers,
                               bool(self.flag is not None and self.flag.is_engaged())))
+        if (path, page) in self.fail_once:
+            self.fail_once.discard((path, page))
+            return httpx.Response(503, json={"message": "unavailable"})
         if path == f"/repos/{OWNER_REPO}/issues":
             if self.on_list is not None:
                 self.on_list()
@@ -101,7 +110,12 @@ class FakeGithub:
         if match:
             if self.on_events is not None:
                 self.on_events()
-            return httpx.Response(200, json=self.events.get(int(match.group(1)), []))
+            number = int(match.group(1))
+            pages = self.event_pages.get(number, 1)
+            if page < pages:
+                link = f'<https://api.github.com{path}?per_page=100&page={page + 1}>; rel="next"'
+                return httpx.Response(200, json=[], headers={"link": link})
+            return httpx.Response(200, json=self.events.get(number, []))
         return httpx.Response(404, json={"message": "Not Found"})
 
 
@@ -146,6 +160,7 @@ class Rig:
     token: str
     order: list[str]
     managers: list[Any]
+    state: FakeState
 
 
 def _configure(root, *, kind: str = "github", maintainers: str = '["maya-maintainer"]',
@@ -214,15 +229,44 @@ def _rig(project, monkeypatch, *, state: FakeState | None = None, **config: Any)
     monkeypatch.setattr(kill_thread, "_ARMED", switch)
     monkeypatch.setattr(cli, "GithubPoller", Probe)
     Probe.instances = []
+    store = state if state is not None else FakeState()
     fake(monkeypatch, "create_run", rec.create_run)
     fake(monkeypatch, "start_run", rec.start_run)
     fake(monkeypatch, "arm", lambda: order.append("arm"))
-    fake(monkeypatch, "open_state_store", lambda settings: state or FakeState())
+    fake(monkeypatch, "open_state_store", lambda settings: store)
     fake(monkeypatch, "make_event_sink", lambda settings: sink)
     fake(monkeypatch, "make_run_manager", _manager_factory(writer, switch, managers))
     fake(monkeypatch, "kill_switch", lambda: switch)
     fake(monkeypatch, "start_kill_handoff", lambda manager, sw: order.append("handoff"))
-    return Rig(project, gh, rec, switch, sink, writer, token, order, managers)
+    return Rig(project, gh, rec, switch, sink, writer, token, order, managers, store)
+
+
+def _restart(r: Rig, monkeypatch) -> None:
+    """A new `serve` process: a fresh kill switch whose flag is clear (KS-I5: a process never
+    clears its own flag; after `rearm` the operator starts a new one)."""
+    from sentinel.killswitch import thread as kill_thread
+
+    switch = Switch()
+    r.switch = switch
+    r.gh.flag = switch.flag
+    monkeypatch.setattr(kill_thread, "_ARMED", switch)
+    fake(monkeypatch, "kill_switch", lambda: switch)
+    fake(monkeypatch, "make_run_manager", _manager_factory(r.writer, switch, r.managers))
+
+
+#: A kill engaged before the label, and its rearm after it (hand-written times).
+KILLED_AT = datetime(2026, 11, 28, 9, 30, tzinfo=UTC)
+REARMED_AT = datetime(2026, 11, 28, 10, 30, tzinfo=UTC)
+
+
+def _engage(state: FakeState) -> None:
+    state.kill = engaged_kill().model_copy(update={"engaged_at": KILLED_AT})
+
+
+def _rearm(state: FakeState) -> None:
+    assert state.kill is not None
+    state.kill = state.kill.model_copy(
+        update={"engaged": False, "rearmed_at": REARMED_AT, "rearmed_by": KillChannel.CLI})
 
 
 def _server(until, *, deadline_s: float = 20.0):
@@ -349,7 +393,9 @@ def test_a_queue_refusal_by_the_manager_is_an_intake_refused_event(project, monk
     assert (draft.data["rule_id"], draft.data["reason"]) == ("INTAKE:not_admitted",
                                                             "refused_full_total")
     assert draft.data["issue_number"] == 7 and draft.data["sender"] == "alice-example"
-    assert _intake_rows(project) == [(7, 1)]  # the intake's queue slot is not leaked
+    # Handed back: no slot is leaked, and the issue is evaluated afresh at the next poll.
+    assert _intake_rows(project) == []
+    assert "it is evaluated again at the next poll" in result.output
 
 
 # --- the kill -------------------------------------------------------------------------------------
@@ -373,12 +419,15 @@ def test_a_kill_during_a_poll_sends_no_further_get_and_ends_the_poller(project, 
     assert "github: the kill switch is engaged; the issue poller stopped" in result.output
 
 
-def test_a_kill_after_the_last_get_admits_nothing(project, monkeypatch):
+def test_an_issue_caught_by_the_kill_is_considered_at_the_first_poll_after_the_rearm(
+    project, monkeypatch
+):
     """The gate closes while the last answer is on its way: the intake still returns the item,
-    but the manager's `submit` refuses it under the kill and nothing is created (KS-I1); its
-    intake queue slot is freed and the refusal is an `intake.refused` event."""
+    but `submit` refuses it under the kill and nothing is created (KS-I1). The item is handed
+    back, not lost: the first poll after the rearm evaluates the issue again (POL-26) and it
+    runs once."""
     r = _rig(project, monkeypatch)
-    r.gh.on_events = r.switch.flag.engage
+    r.gh.on_events = lambda: (r.switch.flag.engage(), _engage(r.state))
     fake(monkeypatch, "build_monitor_server", _server(
         lambda: bool(Probe.instances) and not Probe.instances[-1].is_alive()))
     result = _serve()
@@ -389,8 +438,80 @@ def test_a_kill_after_the_last_get_admits_nothing(project, monkeypatch):
     (draft,) = [d for d in r.sink.drafts if d.type is EventType.INTAKE_REFUSED]
     assert (draft.data["rule_id"], draft.data["reason"]) == ("INTAKE:not_admitted",
                                                             "refused_kill")
-    assert _intake_rows(project) == [(7, 1)]
+    assert _intake_rows(project) == []  # handed back, not marked seen
     assert [s.engaged for s in r.gh.seen] == [False, False]
+
+    r.gh.on_events = None
+    assert _serve().exit_code == int(cli.Exit.REFUSED)  # still killed: refused, no request
+    assert len(r.gh.seen) == 2
+    _rearm(r.state)
+    _restart(r, monkeypatch)
+    fake(monkeypatch, "build_monitor_server", _server(lambda: "start_run" in r.rec.calls))
+    after = _serve()
+    assert after.exit_code == 0, after.output
+    assert r.rec.calls == ["create_run", "start_run"]  # exactly one run
+    assert r.rec.items[0].github.issue_number == 7 and _intake_rows(project) == [(7, 1)]
+
+
+@pytest.mark.parametrize(("during_the_kill", "runs", "refused"), [
+    ("labelled_by_a_maintainer", 1, None),
+    ("labelled_by_someone_else", 0, "POL-26:label"),
+    ("label_removed", 0, None),
+])
+def test_a_label_during_the_kill_is_considered_at_the_first_poll_after_the_rearm(
+    project, monkeypatch, during_the_kill, runs, refused
+):
+    """A kill, a label while it is engaged, a rearm, then a poll: nothing is read during the
+    kill, and the first poll after the rearm evaluates the issue under POL-26. Held means not
+    lost, never admitted without POL-26."""
+    state = FakeState()
+    _engage(state)
+    r = _rig(project, monkeypatch, state=state)
+    if during_the_kill == "labelled_by_someone_else":
+        r.gh.events = {7: [{**copy.deepcopy(LABELED), "actor": {"login": "eve-example"}}]}
+    elif during_the_kill == "label_removed":
+        r.gh.issues = []  # the listing filters on the label
+    fake(monkeypatch, "build_monitor_server", _server(lambda: True))
+    killed = _serve()
+    assert killed.exit_code == int(cli.Exit.REFUSED) and r.gh.seen == [] and r.order == []
+    _rearm(state)
+    _restart(r, monkeypatch)
+    fake(monkeypatch, "build_monitor_server", _server(
+        lambda: _polled() and (runs == 0 or "start_run" in r.rec.calls)))
+    result = _serve()
+    assert result.exit_code == 0, result.output
+    assert r.rec.calls.count("start_run") == runs
+    rules = [d.data["rule_id"] for d in r.sink.drafts if d.type is EventType.INTAKE_REFUSED]
+    assert rules == ([refused] if refused else [])
+
+
+def test_a_failed_second_page_loses_nothing_and_the_next_poll_recovers(project, monkeypatch):
+    """The second page of issue 9's events answers 503 once. Issue 7, accepted before it, still
+    runs; issue 9 is refused for that pass (nothing created) and the next poll, here after a
+    restart, admits it. Each issue runs exactly once."""
+    r = _rig(project, monkeypatch)
+    r.gh.issues = [copy.deepcopy(ISSUE), {**copy.deepcopy(ISSUE), "number": 9}]
+    r.gh.events = {7: [copy.deepcopy(LABELED)], 9: [copy.deepcopy(LABELED)]}
+    r.gh.event_pages = {9: 2}
+    r.gh.fail_once = {(f"/repos/{OWNER_REPO}/issues/9/events", 2)}
+    fake(monkeypatch, "build_monitor_server",
+         _server(lambda: _polled() and "start_run" in r.rec.calls))
+    first = _serve()
+    assert first.exit_code == 0, first.output
+    assert [i.github.issue_number for i in r.rec.items] == [7]
+    assert "github: poll failed (GithubTransientError, status 503); next poll in 60 s" in (
+        first.output)
+    refused = [d.data for d in r.sink.drafts if d.type is EventType.INTAKE_REFUSED]
+    assert ("POL-26:events_incomplete", "events_read_failed", 9) in {
+        (d["rule_id"], d["reason"], d["issue_number"]) for d in refused}
+
+    fake(monkeypatch, "build_monitor_server",
+         _server(lambda: _polled() and r.rec.calls.count("start_run") == 2))
+    second = _serve()
+    assert second.exit_code == 0, second.output
+    assert [i.github.issue_number for i in r.rec.items] == [7, 9]
+    assert r.rec.calls == ["create_run", "start_run", "create_run", "start_run"]
+    assert "1 already seen" in second.output  # issue 7 is never submitted twice
 
 
 def test_a_kill_between_polls_ends_the_thread_at_once(project, monkeypatch):
@@ -452,9 +573,10 @@ def test_a_failed_poll_is_logged_without_the_token_and_retried_later(project, mo
     assert "github: poll failed (GithubTransientError, status 503); next poll in 60 s" in (
         result.output)
     assert r.token not in result.output and "unavailable" not in result.output
-    (draft,) = [d for d in r.sink.drafts if d.type is EventType.INTAKE_REFUSED]
-    assert (draft.data["rule_id"], draft.data["reason"]) == ("INTAKE:poll_failed",
-                                                            "github_transient_error")
+    refused = [(d.data["rule_id"], d.data["reason"]) for d in r.sink.drafts
+               if d.type is EventType.INTAKE_REFUSED]
+    assert refused == [("INTAKE:listing_incomplete", "issue_list_read_failed"),
+                       ("INTAKE:poll_failed", "github_transient_error")]
     (probe,) = Probe.instances
     assert probe.polls == 1 and probe.failures == 1  # one GET, then the wait: no tight loop
     assert len(r.gh.seen) == 1

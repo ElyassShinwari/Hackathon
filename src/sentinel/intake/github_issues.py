@@ -28,6 +28,14 @@ Sources: 04 POL-26; REG T-11, ID-01; 15 L-H5, L-H6, L-H7, L-H8, L-H20, L-G1, L-G
 * The WorkItem is built by `normalise_text` (P3-01, L-G26): the raw title and body, the title as
   a `meta` segment, in the same parse child as other intake. The item ID is a generated ULID,
   never derived from the issue (ID-01). `claimed_sender` is the login: a claim, not an identity.
+* Nothing accepted is lost (P5-02a). A read or a step that fails stops the pass there: the
+  items accepted before it are still returned, the failed part is a refusal that creates
+  nothing, the issues after it are left for the next poll, and `PollResult.error` carries the
+  failure for the caller's backoff. An item the caller could not submit (a kill, a full queue,
+  a failed `create_run`) is handed back with `mark_done(id, submitted=False)`. That deletes its
+  acceptance and its seen row, so the issue is evaluated afresh at the next poll (after a
+  rearm, the first one), and POL-26 decides again. Only an item the caller never submitted is
+  handed back, so no item is submitted twice; a duplicate stays NO_ACTION (ST-02).
 """
 
 from __future__ import annotations
@@ -77,7 +85,12 @@ RULE_SIZE = "INTAKE:too_large"
 RULE_SNAPSHOT = "INTAKE:snapshot_conflict"
 RULE_EMPTY = "INTAKE:empty"
 RULE_LISTING = "INTAKE:listing_incomplete"
+RULE_INGEST = "INTAKE:ingest_failed"
 MAX_TEXT_BYTES = 256 * 1024
+
+
+class _EventsUnread(Exception):  # noqa: N818 - names the state, raised from its cause
+    """One issue's events could not be read: that issue is refused for this pass."""
 
 
 class Requester(Protocol):
@@ -167,6 +180,9 @@ class PollResult:
     items: tuple[WorkItem, ...]
     refusals: tuple[Refusal, ...]
     duplicates: int = 0
+    #: The failure that stopped this pass, or None (P5-02a). `items` were accepted before it
+    #: and must still be submitted (or handed back); the rest is evaluated at the next poll.
+    error: Exception | None = None
 
 
 def _parse_ts(value: object) -> datetime | None:
@@ -235,12 +251,17 @@ class GithubIssueIntake:
                     PRIMARY KEY (repo, number, updated_at));
                 CREATE TABLE IF NOT EXISTS accepted(
                     idempotency_key TEXT PRIMARY KEY, repo TEXT, number INTEGER,
-                    sender TEXT, ts REAL, work_item_id TEXT, done INTEGER DEFAULT 0);
+                    sender TEXT, ts REAL, work_item_id TEXT, done INTEGER DEFAULT 0,
+                    updated_at TEXT);
                 CREATE TABLE IF NOT EXISTS refusal_logged(
                     repo TEXT, number INTEGER, updated_at TEXT, reason TEXT,
                     PRIMARY KEY (repo, number, updated_at, reason));
                 """
             )
+            columns = {row[1] for row in db.execute("PRAGMA table_info(accepted)")}
+            if "updated_at" not in columns:  # a data directory from before P5-02a
+                with contextlib.suppress(sqlite3.OperationalError):  # another process added it
+                    db.execute("ALTER TABLE accepted ADD COLUMN updated_at TEXT")
 
     # ------------------------------------------------------------------ small helpers
 
@@ -261,10 +282,40 @@ class GithubIssueIntake:
     def _repo(self) -> str:
         return self._api.owner_repo
 
-    def mark_done(self, work_item_id: str) -> None:
-        """The orchestrator calls this when an item leaves the queue (queue depth, L-H8)."""
+    def mark_done(self, work_item_id: str, *, submitted: bool = True) -> None:
+        """The orchestrator calls this when an item leaves the queue (queue depth, L-H8).
+
+        `submitted=False` (P5-02a): `poll_once()` returned the item, but the caller never
+        submitted it (a kill, a full queue, a failed `create_run`). Its acceptance is undone:
+        the accepted row and the seen row are deleted, so the issue is evaluated afresh at the
+        next poll (POL-26 decides again) and no transient refusal skips it for good. A row
+        already done is never deleted."""
         with self._db() as db:
-            db.execute("UPDATE accepted SET done=1 WHERE work_item_id=?", (work_item_id,))
+            if submitted:
+                db.execute("UPDATE accepted SET done=1 WHERE work_item_id=?", (work_item_id,))
+                return
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT repo, number, updated_at FROM accepted WHERE work_item_id=? AND done=0",
+                    (work_item_id,),
+                ).fetchone()
+                if row is not None:
+                    repo, number, updated_at = row
+                    db.execute(
+                        "DELETE FROM accepted WHERE work_item_id=? AND done=0", (work_item_id,)
+                    )
+                    # A row from before P5-02a has no `updated_at`: every seen row of the issue
+                    # goes, which is safe (the accepted keys still stop a duplicate).
+                    db.execute(
+                        "DELETE FROM seen WHERE repo=? AND number=? AND (updated_at=? OR ? IS NULL)",
+                        (repo, number, updated_at, updated_at),
+                    )
+                db.execute("COMMIT")
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    db.execute("ROLLBACK")
+                raise
 
     def _refuse(self, issue: Mapping[str, Any] | None, rule: str, reason: str) -> Refusal:
         number = issue.get("number") if issue else None
@@ -311,28 +362,48 @@ class GithubIssueIntake:
     # ------------------------------------------------------------------ the poll
 
     def poll_once(self) -> PollResult:
+        """One pass over the open issues with the intake label. A failure stops the pass and
+        loses nothing (P5-02a). The items accepted before it are returned. The failed part is a
+        refusal that creates nothing: `issue_list_read_failed`, `events_read_failed` or
+        `ingest_failed`. The issues after it wait for the next poll. `error` is the failure."""
         policy = self._policy
-        issues, complete = self._get_pages(
-            f"/repos/{self._repo}/issues",
-            {"state": "open", "labels": policy.label, "per_page": policy.page_size},
-            policy.max_issue_pages,
-        )
-        items: list[WorkItem] = []
         refusals: list[Refusal] = []
+        try:
+            issues, complete = self._get_pages(
+                f"/repos/{self._repo}/issues",
+                {"state": "open", "labels": policy.label, "per_page": policy.page_size},
+                policy.max_issue_pages,
+            )
+        except Exception as exc:  # nothing was evaluated yet, so nothing is lost
+            with contextlib.suppress(Exception):
+                refusals.append(self._refuse(None, RULE_LISTING, "issue_list_read_failed"))
+            return PollResult((), tuple(refusals), 0, exc)
+        items: list[WorkItem] = []
         duplicates = 0
+        error: Exception | None = None
         if not complete:
             refusals.append(self._refuse(None, RULE_LISTING, "issue_list_not_fully_read"))
         for issue in issues:
             if not isinstance(issue, dict) or "pull_request" in issue:
                 continue  # pull requests come through this endpoint too: skipped
-            outcome = self._evaluate(issue)
+            try:
+                outcome = self._evaluate(issue)
+            except Exception as exc:  # this issue: nothing created; the next poll re-reads it
+                unread = isinstance(exc, _EventsUnread)
+                cause = exc.__cause__ if unread else exc
+                error = cause if isinstance(cause, Exception) else exc
+                rule, reason = ((RULE_EVENTS, "events_read_failed") if unread
+                                else (RULE_INGEST, "ingest_failed"))
+                with contextlib.suppress(Exception):
+                    refusals.append(self._refuse(issue, rule, reason))
+                break  # stop the pass: what it accepted so far is still returned
             if isinstance(outcome, WorkItem):
                 items.append(outcome)
             elif isinstance(outcome, Refusal):
                 refusals.append(outcome)
             elif outcome == "duplicate":
                 duplicates += 1
-        return PollResult(tuple(items), tuple(refusals), duplicates)
+        return PollResult(tuple(items), tuple(refusals), duplicates, error)
 
     def _evaluate(self, issue: dict[str, Any]) -> WorkItem | Refusal | str | None:
         number = issue.get("number")
@@ -352,11 +423,14 @@ class GithubIssueIntake:
         if author is None or author not in self._authors or association not in ALLOWED_ASSOCIATIONS:
             return self._refuse(issue, RULE_AUTHOR, "author_not_allowlisted_or_association")
         # (i) label: latest labeled, not unlabeled after, applied by a maintainer.
-        events, complete = self._get_pages(
-            f"/repos/{self._repo}/issues/{number}/events",
-            {"per_page": 100},
-            self._policy.max_event_pages,
-        )
+        try:
+            events, complete = self._get_pages(
+                f"/repos/{self._repo}/issues/{number}/events",
+                {"per_page": 100},
+                self._policy.max_event_pages,
+            )
+        except Exception as exc:
+            raise _EventsUnread("the issue's events could not be read") from exc
         if not complete:
             return self._refuse(issue, RULE_EVENTS, "events_not_fully_read")
         state = self._label_state(events)
@@ -457,8 +531,9 @@ class GithubIssueIntake:
                 db.execute("COMMIT")
                 return late if isinstance(late, str) else self._refuse(issue, late[0], late[1])
             db.execute(
-                "INSERT INTO accepted VALUES (?,?,?,?,?,?,0)",
-                (idem, self._repo, number, author, self._clock(), item.id),
+                "INSERT INTO accepted (idempotency_key, repo, number, sender, ts, work_item_id, "
+                "done, updated_at) VALUES (?,?,?,?,?,?,0,?)",
+                (idem, self._repo, number, author, self._clock(), item.id, updated_raw),
             )
             db.execute(
                 "INSERT OR IGNORE INTO seen VALUES (?,?,?)", (self._repo, number, updated_raw)

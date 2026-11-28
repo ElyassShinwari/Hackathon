@@ -28,11 +28,20 @@ REPO = "example-org/roombook-sandbox"
 
 
 @dataclass
+class Partial:
+    """A pass that stopped at a failure: what it accepted before it, and the failure."""
+
+    items: tuple[Any, ...]
+    error: Exception
+
+
+@dataclass
 class FakeIntake:
-    """`poll_once()` answers from a script: an exception to raise, or items to return."""
+    """`poll_once()` answers from a script: an exception to raise, a `Partial`, or items."""
 
     script: list[Any] = field(default_factory=list)
     done: list[str] = field(default_factory=list)
+    released: list[str] = field(default_factory=list)  # handed back: `submitted=False`
     polls: int = 0
     on_poll: Any = None
 
@@ -43,10 +52,12 @@ class FakeIntake:
         step = self.script.pop(0) if self.script else ()
         if isinstance(step, BaseException):
             raise step
+        if isinstance(step, Partial):
+            return PollResult(step.items, (), 0, step.error)
         return PollResult(tuple(step), ())
 
-    def mark_done(self, work_item_id: str) -> None:
-        self.done.append(work_item_id)
+    def mark_done(self, work_item_id: str, *, submitted: bool = True) -> None:
+        (self.done if submitted else self.released).append(work_item_id)
 
 
 @dataclass
@@ -221,15 +232,51 @@ def test_a_kill_that_lands_during_the_poll_admits_nothing() -> None:
     p = poller(intake, manager, flag=flag, refusals=refusals, wait=Waits(stop_after=5))
     run_loop(p)
     assert p.queued == 0 and p.ended_by == "kill" and intake.polls == 1
-    assert intake.done == ["item-7", "item-9"]  # their intake queue slots are freed
+    # Nothing was recorded for them: handed back, evaluated again after the rearm, not lost.
+    assert intake.released == ["item-7", "item-9"] and intake.done == []
     assert [(r.rule_id, r.reason, r.issue_number) for r in refusals] == [
         ("INTAKE:not_admitted", "refused_kill", 7), ("INTAKE:not_admitted", "refused_kill", 9)]
+
+
+def test_a_pass_that_stopped_at_a_failure_still_submits_what_it_accepted() -> None:
+    manager = FakeManager(answers=[SubmitResult(SubmitStatus.QUEUED, item_id="item-7",
+                                                run_id="run-7")])
+    intake = FakeIntake([Partial((item(7),), GithubTransientError("x", status=503)), ()])
+    waits = Waits(stop_after=2)
+    p = poller(intake, manager, wait=waits)
+    run_loop(p)
+    assert [s[0] for s in manager.submitted] == ["item-7"]  # submitted, then the backoff
+    assert p.queued == 1 and p.failures == 1 and waits.delays == [60, 60]
+    assert intake.released == [] and intake.done == []  # queued: its run frees the slot later
+
+
+def test_a_run_the_kill_cancelled_after_creation_keeps_its_acceptance() -> None:
+    """`submit` created the run, then the kill cancelled it (REFUSED_KILL with a run ID): the
+    manager recorded it, so it is not handed back; a re-submit would be a duplicate (L-G2)."""
+    manager = FakeManager(answers=[SubmitResult(SubmitStatus.REFUSED_KILL, item_id="item-7",
+                                                run_id="run-7")])
+    intake = FakeIntake([(item(7),)])
+    p = poller(intake, manager)
+    assert p.poll_and_submit() == 0
+    assert intake.done == ["item-7"] and intake.released == []
+
+
+@pytest.mark.parametrize(("known", "handed_back"), [("QUEUED", False), (None, True)])
+def test_a_submit_that_raised_is_handed_back_only_if_the_manager_never_saw_it(
+    known: str | None, handed_back: bool
+) -> None:
+    manager = FakeManager(answers=[RuntimeError("database is locked")])
+    manager.state_of = lambda item_id: known  # type: ignore[attr-defined]
+    intake = FakeIntake([(item(7),)])
+    poller(intake, manager).poll_and_submit()
+    assert (intake.released, intake.done) == ((["item-7"], []) if handed_back
+                                              else ([], ["item-7"]))
 
 
 # --- what the manager does not queue --------------------------------------------------------------
 
 
-def test_items_the_manager_does_not_queue_free_their_intake_slot() -> None:
+def test_items_the_manager_recorded_nothing_for_are_handed_back() -> None:
     answers = [
         SubmitResult(SubmitStatus.QUEUED, item_id="item-1", run_id="run-1"),
         SubmitResult(SubmitStatus.DUPLICATE, item_id="item-2", run_id="run-2", dup_of="item-0"),
@@ -244,7 +291,8 @@ def test_items_the_manager_does_not_queue_free_their_intake_slot() -> None:
     p = poller(intake, manager, refusals=refusals, lines=lines)
     assert p.poll_and_submit() == 1
     assert manager.submitted == [(f"item-{n}", "judge", "github_issue") for n in range(1, 6)]
-    assert intake.done == ["item-2", "item-3", "item-4", "item-5"]  # not item-1: it runs
+    assert intake.done == ["item-2"]  # the duplicate: NO_ACTION, recorded (ST-02)
+    assert intake.released == ["item-3", "item-4", "item-5"]  # nothing recorded: handed back
     assert [(r.reason, r.issue_number, r.sender) for r in refusals] == [
         ("refused_full_sender", 3, "alice-example"), ("error", 4, "alice-example"),
         ("error", 5, "alice-example")]

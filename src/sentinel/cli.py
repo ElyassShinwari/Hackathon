@@ -1040,8 +1040,9 @@ class GithubPoller:
     intake's (P3-04b, L-H5 to L-H8, L-H20); the queue caps, the kill gate and the idempotency
     key (ST-02: a duplicate ends NO_ACTION, never a second run) are the manager's. Each refusal
     is a typed `intake.refused` SYSTEM event: the intake writes its own, and this class writes
-    `INTAKE:not_admitted` (the manager did not queue an item the intake let through; the
-    intake's queue slot is freed) and `INTAKE:poll_failed` (once per error episode).
+    `INTAKE:not_admitted` (the manager did not queue an item the intake let through; unless
+    the manager recorded it, it is handed back and evaluated afresh at the next poll) and
+    `INTAKE:poll_failed` (once per error episode).
 
     Kill (04 §7; L-G22; KS-I1): while a kill is engaged nothing is polled and nothing is
     submitted. The gate is read immediately before every poll (the in-memory flag, then the
@@ -1188,7 +1189,9 @@ class GithubPoller:
 
     def poll_and_submit(self) -> int:
         """One poll: no request at all while a stop or a kill is engaged; else `poll_once()`,
-        then each admitted WorkItem to `submit`. Returns the number of items queued."""
+        then each admitted WorkItem to `submit`. Returns the number of items queued. A pass
+        that stopped at a failure (`PollResult.error`) still returns what it accepted before
+        it; those items are handled first, then the failure is raised for the backoff."""
         if self._halt() is not None:
             return 0
         self.polls += 1
@@ -1201,13 +1204,19 @@ class GithubPoller:
         if items or refused or duplicates:
             self._tell(f"github: poll: {queued} queued, {len(items) - queued} not admitted, "
                        f"{refused} refused, {duplicates} already seen")
+        error = getattr(result, "error", None)
+        if isinstance(error, Exception):
+            raise error
         return queued
 
     def _submit(self, item: Any) -> bool:
         """Hand one admitted item to the manager; True when it was queued. An item the manager
-        did not queue never starts here: its slot in the intake's queue depth is freed, and a
-        refusal (the kill, a full queue, a failed `create_run`) is an `intake.refused` event. A
-        duplicate is the manager's NO_ACTION (ST-02), which the manager records itself."""
+        did not queue never starts here. If the manager recorded nothing for it (the kill, a
+        full queue, a failed `create_run`), it goes back to the intake, `submitted=False`, so the
+        issue is evaluated afresh at the next poll (after a rearm, the first one) and is never
+        lost. A duplicate (the manager's NO_ACTION, ST-02) or a run the kill cancelled after
+        it was created keeps its acceptance: no item is submitted twice. Each refusal is an
+        `intake.refused` event."""
         github = getattr(item, "github", None)
         number = getattr(github, "issue_number", None)
         sender = getattr(item, "claimed_sender", None)
@@ -1220,8 +1229,13 @@ class GithubPoller:
             run_id = getattr(result, "run_id", None)
             self._tell(f"github: issue {number} queued as run {run_id}")
             return True
+        if result is None:  # `submit` raised: recorded only if the manager holds the item
+            recorded = self._manager_knows(item.id)
+        else:
+            recorded = (status in _SUBMIT_DUPLICATES
+                        or getattr(result, "run_id", None) is not None)
         with contextlib.suppress(Exception):
-            self.intake.mark_done(item.id)
+            self.intake.mark_done(item.id, submitted=recorded)
         if status in _SUBMIT_DUPLICATES:
             self._tell(f"github: issue {number}: duplicate (NO_ACTION, ST-02)")
             return False
@@ -1229,8 +1243,19 @@ class GithubPoller:
         reason = f"{status}_{refused_by}" if isinstance(refused_by, str) else status
         self._refuse(RULE_NOT_ADMITTED, reason if _TOKEN_RE.fullmatch(reason) else "error",
                      number if isinstance(number, int) else None, sender)
-        self._tell(f"github: issue {number}: not admitted ({_SUBMIT_TEXT.get(status, status)})")
+        later = "" if recorded else "; it is evaluated again at the next poll"
+        self._tell(f"github: issue {number}: not admitted "
+                   f"({_SUBMIT_TEXT.get(status, status)}){later}")
         return False
+
+    def _manager_knows(self, item_id: str) -> bool:
+        """After a `submit` that raised: does the manager hold this item? An unreadable answer
+        counts as no, so the item is handed back rather than lost; ST-02 still makes a second
+        submission NO_ACTION, never a second run."""
+        try:
+            return self.manager.state_of(item_id) is not None
+        except Exception:
+            return False
 
     def _poll_failed(self, exc: BaseException, delay: float) -> None:
         """One failed poll: a code-written line (class and status only) every time, and one
