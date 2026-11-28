@@ -166,6 +166,7 @@ def check_final_diff(
     base_modes: Mapping[str, str] | None = None,
     extra_protected: Iterable[str] = (),
     extra_sensitive: Iterable[str] = (),
+    repo_root: str | None = None,
 ) -> tuple[RuleOutcome, ...]:
     """V5 on the final diff, in `FINAL_DIFF_RULES` order (02 §6; 03 §4).
 
@@ -174,10 +175,15 @@ def check_final_diff(
     - `test_dir`: the repository's configured test directory (03 §11), for POL-05;
     - `regression_test`: (path, V1 SHA-256) of the run's regression test, for POL-05;
     - `observed_entries` (and `base_modes`): the git mode of every delta path (and of the base
-      paths); given, POL-21 is the full check of `integrity.check_worktree_integrity_full`.
+      paths); given, POL-21 is the full check of `integrity.check_worktree_integrity_full`;
+    - `repo_root`: the run's worktree, whose top-level packages are the target repository's own
+      for POL-09's RT-ACT-40 words (L260; `code_patterns.own_top_packages`). None, or a worktree
+      that cannot be listed, counts every top-level name as the repository's own.
 
     A POL-05 evaluation that raises is an ERROR for POL-05, never an ALLOW (03 §1 principle
     7)."""
+    from sentinel.policy.code_patterns import own_top_packages
+
     try:
         pol05 = pol05_final_diff(final, test_dir=test_dir, regression_test=regression_test)
     except Exception as exc:  # fail closed on any evaluation failure
@@ -192,6 +198,7 @@ def check_final_diff(
             limits=limits,
             extra_protected=extra_protected,
             extra_sensitive=extra_sensitive,
+            own_packages=own_top_packages(repo_root),
         )
     )
     if observed_entries is not None:

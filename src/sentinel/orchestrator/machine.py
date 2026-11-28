@@ -1708,6 +1708,7 @@ class Orchestrator:
             base_modes=base_modes,
             extra_protected=self._config.protected_paths_extra,
             extra_sensitive=self._config.sensitive_globs_extra,
+            repo_root=worktree.path,
         )
         await self._v5_flags(run_id, cand, final)
         return outcomes

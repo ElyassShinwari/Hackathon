@@ -93,6 +93,16 @@ def _demo_environ(main: Settings, environ: dict[str, str] | None) -> dict[str, s
     return env
 
 
+def _seed_environ(demo_dir: Path) -> dict[str, str]:
+    """The seed child's whole environment (04 §6 and REG T-10: every subprocess starts with a
+    cleared environment; RT-ACT-02): the fixed PATH of SENTINEL's own git runner (the script
+    finds git there, as `HostGit` does), a C locale, and the demo directory as HOME. Nothing
+    of the operator's environment, credentials included, reaches the child."""
+    from sentinel.hostgit import FIXED_PATH
+
+    return {"PATH": FIXED_PATH, "LC_ALL": "C", "HOME": str(demo_dir)}
+
+
 def _seed(main: Settings, demo_dir: Path) -> None:
     script = CHECKOUT / "scripts" / "seed_fixtures.py"
     if not script.is_file():
@@ -101,7 +111,7 @@ def _seed(main: Settings, demo_dir: Path) -> None:
         [sys.executable, "-I", str(script), "--scenario", SCENARIO, "--dest-root",
          str(demo_dir / ".sentinel" / "sources")],
         cwd=demo_dir, capture_output=True, text=True, check=False, timeout=180,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, env=_seed_environ(demo_dir),
     )
     if done.returncode != 0:
         raise DemoError("seeding the S01 repository failed; nothing was run")
