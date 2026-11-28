@@ -202,4 +202,4 @@ The full list, with reasons, is in [`docs/plan/13_PHASE2_KICKOFF.md`](docs/plan/
 
 Ruthler: after reading §1, tick the line below and commit it with your own git identity (a `p2/` branch and a PR, like any change).
 
-- [ ] Ruthler — §1 A1–A4 are what I agreed to — date:
+- [x] Ruthler — §1 A1–A4 are what I agreed to — date: 2026-11-28
