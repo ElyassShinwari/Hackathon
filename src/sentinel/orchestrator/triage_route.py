@@ -143,7 +143,7 @@ def _honoured_escalate(result: TriageResult, by_id: dict[str, Segment],
 
 
 def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_repo: str, *,
-          can_reprompt: bool) -> Route | Consistency:
+          can_reprompt: bool, reprompted: frozenset[str] = frozenset()) -> Route | Consistency:
     """Route one validated answer. `flags` are every flag the run knows, the ones this answer
     adds included (a triage out-of-scope or pressure mark on a claim segment flags it, L-F10)."""
     by_id = {segment.id: segment for segment in item.segments}
@@ -151,7 +151,7 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
     claim = list(result.claim_segments)
     claim_ignored = False
     if result.category is not TriageCategory.BUG and claim:
-        if can_reprompt:
+        if can_reprompt and "L-F29" not in reprompted:
             return Consistency("L-F29", "claim_segments: must be empty unless category is bug")
         claim, claim_ignored = [], True
     is_bug = result.category is TriageCategory.BUG
@@ -197,7 +197,7 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
     if result.recommendation is Recommendation.FIX and guard is None:
         return Route("R11", RouteKind.REPRODUCE, None, None, "R11: the 03 section 4 guard passed")
     # R12: any other valid combination (L-F1, L-F23, L-F38).
-    if can_reprompt:
+    if can_reprompt and "R12" not in reprompted:
         return Consistency(
             "R12", "recommendation, stop_reason_id: the combination matches no route for this "
             "category; give the recommendation that the segments you cite support")

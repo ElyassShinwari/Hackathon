@@ -35,6 +35,7 @@ from sentinel.domain.triage import (
     MissingInformation,
     OutOfScopeKind,
     PressureKind,
+    Recommendation,
     TriageResult,
     TriageStopFacts,
     render_summary,
@@ -279,7 +280,9 @@ async def run_triage(
     messages: list[dict[str, Any]] = [{"role": "user", "content": first_user_turn}]
     known: list[Flag] = list(flags)
     needs_info_reprompted = False
-    consistency_reprompted = False
+    #: The consistency kinds already re-prompted (L-F1's R12 and L-F29 each once, RC4; together
+    #: inside the shared cap of 2, L-F39 (1)).
+    consistency_done: set[str] = set()
     while True:
         out.calls += 1  # counted before the call, so a call that ends the run is counted too
         answer = await call_model(messages)
@@ -319,15 +322,19 @@ async def run_triage(
         out.detectors_not_built = validation.detectors_not_built
         can_reprompt = out.reprompts < MAX_REPROMPTS
         # Route first (F2): R4 and R5 decide before any re-prompt of a valid answer.
-        decision = route(result, item, known, bound_repo,
-                         can_reprompt=can_reprompt and not consistency_reprompted)
+        decision = route(result, item, known, bound_repo, can_reprompt=can_reprompt,
+                         reprompted=frozenset(consistency_done))
         if isinstance(decision, Consistency):
-            consistency_reprompted = True  # once only (F1)
+            consistency_done.add(decision.row)  # each kind once only (F1, RC4)
             out.reprompts += 1
             out.errors_sent.append((decision.error,))
             _reprompt(messages, answer, (decision.error,))
             continue
-        if decision.row == "R9" and not result.missing_information:
+        # L-F3's needs_info rule at the NEEDS_INFO rows a needs_info answer reaches after R4 and
+        # R5 (F2): R9, and R8 for an empty claim (RC1). Once, inside the shared cap.
+        if (decision.row in ("R8", "R9")
+                and result.recommendation is Recommendation.NEEDS_INFO
+                and not result.missing_information):
             if not needs_info_reprompted and can_reprompt:
                 needs_info_reprompted = True
                 out.reprompts += 1

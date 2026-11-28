@@ -126,19 +126,20 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 
 | ID | Task | Owner now | Status |
 |---|---|---|---|
-| P3-01 | Intake adapters (eml, html, pdf, transcripts, md/txt) | Person 1 (L218) | built 8b29d5d; fresh review P3-01r: 0 critical, 7 high; fix round on `p1/P3-01` |
-| P3-02 | Injection-signal detectors (after P3-01) | Person 1 | claimed 2026-11-28 01:03 UTC, branch `p1/P3-02` (step 1: the detectors; wiring after P3-01, P3-05, P3-06b, P3-12 merge) |
-| P3-03 | Inbox watcher, run manager, POL-19 | Person 1 (L218) | built f58feec; review P3-03r: 5 high, fixed d3e0fec; re-check: 1 new high (N1, KS-I5); failed review twice, so moved up to Opus: fix round 2 on `p1/P3-03-fix2` |
-| P3-04a | GitHub forge, push mechanics, endpoint allowlist | Person 1 (L218) | built f4cf37b; askpass push folded into `hostgit.py` (b21781e); merges with P3-04b as one unit |
-| P3-04b | GitHub issue intake, POL-26 (after P3-04a) | Person 1 (L218) | claimed, branch `p1/P3-04b` (6ca2104, contains P3-04a); review P3-04r: 0 critical, 0 high, 8 medium, no token leak; fix round |
-| P3-05 | Triage step and routing | Person 1 | built 464f0df; review P3-05r: 0 critical, 2 high; fix round on `p1/P3-05` |
-| P3-06a | Security review step V6 | Person 1 | built 1dca22a; review P3-06ar: 0 critical, 1 high; fix round on `p1/P3-06a` |
-| P3-06b | Report templates, POL-25 sanitiser | Person 1 (L218) | built 301db0f; review P3-06br: 1 critical, 3 high, all 17 findings fixed cf694c3; re-check running |
+| P3-01 | Intake adapters (eml, html, pdf, transcripts, md/txt) | Person 1 (L218) | built; review 7 high fixed; re-check: 31 new hidden-text variants (4 high); failed review twice, so moved up to Opus: fix round 2 on `p1/P3-01-fix2` |
+| P3-02 | Injection-signal detectors (after P3-01) | Person 1 | claimed 2026-11-28 01:03 UTC, branch `p1/P3-02`; step 1 done d258d6f; fresh review P3-02r running; wiring after P3-01, P3-06a, P3-12 merge |
+| P3-03 | Inbox watcher, run manager, POL-19 | Person 1 (L218) | merged 167812d (a597097), pushed 7220062 (2026-11-28 02:01 UTC); review P3-03r, two fix rounds, the second moved up to Opus |
+| P3-04a | GitHub forge, push mechanics, endpoint allowlist | Person 1 (L218) | merged with P3-04b at eecd03c (822f203) |
+| P3-04b | GitHub issue intake, POL-26 (after P3-04a) | Person 1 (L218) | merged eecd03c (822f203, 01:36 UTC); idempotency follow-up failed two re-checks, so moved up to Opus on `p1/P3-04b-fix3` |
+| P3-05 | Triage step and routing | Person 1 | merged 6d869aa (70a30cd) and follow-ups 3548fc2; decisions L222, L225 |
+| P3-06a | Security review step V6 | Person 1 | built; review 1 high; re-check: H1 still open; Opus failed twice, so H1 went to Fable (`p1/P3-06a-H1`, closed); the author merges main and H1 for the final re-check |
+| P3-06b | Report templates, POL-25 sanitiser | Person 1 (L218) | merged cf694c3 (7e4c0fe) and follow-ups a4761d7 (3f0d2da); decisions L220, L221 |
 | P3-07 | Scenario suite S01–S16 | Person 1 (L218) | merged d5695a0, repositories registered 14e6f13 (2026-11-28 00:05 UTC) |
+| P3-09 | (P1) Local CI and GitHub Actions intake | Person 1 (L218) | claimed 2026-11-28 02:14 UTC, branch `p1/P3-09` (L224) |
 | P3-08 | Prompt tuning | Person 1 | blocked (waits for P2-20, L72, L215) |
 | P3-10 | Trap Pack smoke run | Person 1 (L218) | blocked (Trap Pack file, L74) |
 | P3-11 | End-to-end verification (local and GitHub) | Person 1 | planned (GitHub half needs H3, L-F19) |
-| P3-12 | Outbound guards and the D14 gate | Person 1 | built 9f2a882; review P3-12r: 0 critical, 3 high; fix round on `p1/P3-12` |
+| P3-12 | Outbound guards and the D14 gate | Person 1 | built; review P3-12r 3 high fixed 7f391ea; merging main and reconciling the claim record with P3-05 before the re-check (L223) |
 | P3-LC | Lead contract batch: 9 additive domain contracts for the Phase 3 tasks | Person 1 (lead) | merged 941ca3a (89ab1a8) |
 | P3-13, P3-14, P3-15, P3-16 | trap run, report wiring, `sentinel demo`, local forge refuses a PR without V6 | Person 1 | planned (start when their dependencies merge) |
 | P2-15b | ADV-03 browser test | Person 1 (L218) | merged 8330bb0 (ADV-03 browser test passes, L219) |
