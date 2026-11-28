@@ -95,7 +95,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     monkeypatch.setattr(cli, "load_settings", lambda: load(root, tmp_path))
-    monkeypatch.setattr(cli, "_OVERRIDES", {})
+    # P4-INT D: the runner start (lock + reconciler) is faked ok by default; its own tests
+    # (`test_runner_start.py`) drive the real one with a fake reaper.
+    monkeypatch.setattr(cli, "_OVERRIDES", {cli.RUNNER_START_SEAM: FakeRunnerStart()})
     return root
 
 
@@ -208,3 +210,42 @@ def ok_stop_report() -> StopReport:
         stop_file_written=True,
         containers=LabelKillReport(scope="instance", killed=("c1",), duration_seconds=0.1),
     )
+
+
+# --- the runner start (P4-INT D) ----------------------------------------------------------------
+
+
+@dataclass
+class FakeStartupResult:
+    errors: tuple[str, ...] = ()
+    containers_remaining: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors and not self.containers_remaining
+
+
+@dataclass
+class FakeStartupOutcome:
+    result: FakeStartupResult = field(default_factory=FakeStartupResult)
+    lock: Any = None
+
+    @property
+    def ok(self) -> bool:
+        return self.result.ok
+
+
+class FakeRunnerStart:
+    """`cli.RUNNER_START_SEAM`: records each start; `outcome` or `raises` decide the answer."""
+
+    def __init__(self, outcome: FakeStartupOutcome | None = None,
+                 raises: BaseException | None = None) -> None:
+        self.outcome = outcome if outcome is not None else FakeStartupOutcome()
+        self.raises = raises
+        self.calls: list[tuple[Any, Any]] = []
+
+    def __call__(self, settings: Any, *, manager: Any) -> FakeStartupOutcome:
+        self.calls.append((settings, manager))
+        if self.raises is not None:
+            raise self.raises
+        return self.outcome

@@ -603,6 +603,49 @@ class IngestResult:
     outcome: Outcome | None = None
 
 
+# --- The runner start (P4-INT D; 16 L-I10, L-I11, L-I39) -----------------------------------------
+
+#: The `_OVERRIDES` key of the runner start (tests only); production uses `wiring.start_runner`.
+RUNNER_START_SEAM = "runner_start"
+
+
+def _runner_start(settings: Settings, manager: Any) -> Any:
+    """The one startup sequence of a runner (`ingest`, `serve --inbox`), before any work is
+    accepted: the data directory's runner lock, then the reconciler (`wiring.start_runner`,
+    which replaces P3-03's startup recovery). Refuses, exit 3, when another runner holds the
+    data directory or unless reconciliation is ok; nothing has been submitted then. The lock is
+    held for the life of the process. Only code-written text is printed."""
+    from sentinel.killswitch import KillSwitchUnavailable
+    from sentinel.killswitch.runner_lock import RunnerLocked
+
+    start = _OVERRIDES.get(RUNNER_START_SEAM)
+    if start is None:
+        from sentinel.wiring import start_runner as start
+    try:
+        outcome = start(settings, manager=manager)
+    except (RunnerLocked, KillSwitchUnavailable) as exc:
+        raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=300)}") from None
+    if not outcome.ok:
+        raise _fail(Exit.REFUSED, "refused: " + _startup_problem(outcome.result))
+    return outcome
+
+
+def _startup_problem(result: Any) -> str:
+    """Why the startup reconciliation is not ok, from its code-written error list."""
+    errors = tuple(getattr(result, "errors", ()) or ())
+    remaining = tuple(getattr(result, "containers_remaining", ()) or ())
+    parts = [safe_line(e, max_line=160) for e in errors[:3]]
+    if len(errors) > 3:
+        parts.append(f"and {len(errors) - 3} more")
+    if remaining:
+        parts.append(f"{len(remaining)} container(s) of this instance remain after the sweep")
+    hint = ""
+    if any("InstanceIdUnavailable" in e for e in errors):
+        hint = "; run `sentinel doctor` to create this data directory's instance ID"
+    return ("the startup reconciliation did not complete (" + ("; ".join(parts) or "unknown")
+            + "); nothing was started" + hint)
+
+
 def _ingest_with(
     settings: Settings,
     file: Path,
@@ -661,11 +704,13 @@ def _ingest_with(
         raise _fail(Exit.REFUSED, f"refused: {rejected}")
 
     # The kill switch is armed before admission (P3-03): the manager admits nothing while its
-    # flag is engaged, and the run registers with it. Then the single admission path (L-G3):
-    # submit (create_run writes run.created as seq 1), print the run ID, run in the foreground.
+    # flag is engaged, and the run registers with it. Then the one startup sequence under the
+    # runner lock (P4-INT D), then the single admission path (L-G3): submit (create_run writes
+    # run.created as seq 1), print the run ID, run in the foreground.
     arm()
     manager = make_manager(settings, create_run=create_run, start_run=start_run,
                            state_store=state, **_unstarted_hooks())
+    _runner_start(settings, manager)
     result = manager.submit(work_item, profile)
     if result.run_id is not None:
         say(f"run: {result.run_id}")
@@ -846,10 +891,12 @@ def run_under_kill_switch(server: Any, switch: Any) -> int | None:
 
 
 def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str) -> Any:
-    """`serve --inbox` (P3-03; 15 L-G3, L-G28): arm the kill switch, then one watcher and one
-    dispatcher for this data directory (the runner lock refuses a second one), bound to the
-    operator's `--repo` (the trusted binding, L-F5), plus the kill switch's queued-item
-    hand-off. The watcher hands the bytes it read to the intake, never a path (H5)."""
+    """`serve --inbox` (P3-03; 15 L-G3, L-G28): arm the kill switch, then the one startup
+    sequence under the runner lock (P4-INT D: a second runner refuses), then one watcher and
+    one dispatcher for this data directory, bound to the operator's `--repo` (the trusted
+    binding, L-F5), plus the kill switch's queued-item hand-off. The watcher hands the bytes it
+    read to the intake, never a path (H5). The event page's dashboard kill reaches this
+    process's armed kill switch through `request_kill` (`killswitch.current()`)."""
     from sentinel.domain.seams import Trigger
     from sentinel.orchestrator.manager import AlreadyRunning, Dispatcher, Watcher
 
@@ -871,6 +918,9 @@ def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str
     arm()
     manager = make_manager(settings, create_run=create_run, start_run=start_run,
                            state_store=state, **_unstarted_hooks())
+    # P4-INT D: the one startup sequence under the runner lock, before the watcher reads a file
+    # or the dispatcher admits an item (it replaces the dispatcher's own startup recovery).
+    _runner_start(settings, manager)
 
     def ingest(data: bytes, name: str) -> Any:
         return ingest_bytes(data, name, repo_id=repo, settings=settings)

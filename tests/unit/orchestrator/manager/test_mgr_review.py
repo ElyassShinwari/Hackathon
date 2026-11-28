@@ -416,7 +416,17 @@ def test_m5_backstop_does_not_steal_the_ids(tmp_path):
     assert set(kit.manager.cancel_queued()) == {r.run_id for r in rs}
 
 
-def test_m5_dispatcher_start_hands_ids_to_the_callback(tmp_path):
+def test_m5_the_startup_under_a_kill_hands_ids_to_the_callback(tmp_path):
+    """P4-INT D: the startup cancel under a persisted kill is the reconciler's (L-I10, L-I39),
+    through `wiring.ManagerStartupRuns`; the dispatcher's own start no longer recovers."""
+    from sentinel import wiring
+    from sentinel.domain.sandbox import ContainerScope, LabelKillReport
+    from sentinel.killswitch.reconciler import reconcile_startup
+
+    class _Reaper:
+        def reap_startup(self):
+            return LabelKillReport(scope=ContainerScope.INSTANCE, duration_seconds=0.0)
+
     kit = make_kit(tmp_path)
     r = kit.manager.submit(make_item("q"), "judge")
     _kill(kit)
@@ -425,6 +435,12 @@ def test_m5_dispatcher_start_hands_ids_to_the_callback(tmp_path):
     disp = Dispatcher(kit.manager, poll_s=0.05)
     disp.start()
     disp.stop()
+    assert got == []  # no recovery at the dispatcher's start any more
+    result = reconcile_startup(
+        reaper=_Reaper(), ledger_reader=kit.writer.index, state_store=kit.state,
+        event_sink=kit.writer, runs=wiring.ManagerStartupRuns(kit.manager, kit.writer.index),
+        stop_file=kit.stop_file)
+    assert result.queued_cancelled == (r.run_id,)
     assert got == [r.run_id]
 
 
