@@ -177,3 +177,16 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P4-10 | Fix findings, report, G4 | Person 1 (lead) | done: P4-10a, P4-10b, P4-10c (in, act, act3, ops, orch, rec, rec2, rec3) merged after fresh reviews; decisions L256-L263; G4 report in PHASE_REPORTS.md: NOT PASSED (Trap Pack file, H3, P2-20), no tag |
 | P2-15b | ADV-03 browser test | Person 1 (L218) | merged 8330bb0 (ADV-03 browser test passes, L219) |
 
+**Phase 5 (started 2026-11-28 22:45 UTC under L-K10; G4 not passed)**
+
+| ID | Task | Owner now | Status |
+|---|---|---|---|
+| P5-01 | Measurement runs, n = 2, held-out revealed first | Person 1 | planned: waits for P2-20 and P3-08 (prompt tuning) |
+| P5-02 | Demo workflow on GitHub × 3 | Person 1's session runs it (11 rule 5, option (a)) | planned: waits for H3 and P5-02a; runbook draft on Ruthler's `p2/P5-02` |
+| P5-02a | GitHub issue trigger: a polling command over `make_github_issue_intake()` (Person 2's Q3) | Person 1 | claimed 2026-11-28 22:45 UTC, branch p1/P5-02a |
+| P5-03 | Adversarial workflow S08, S09, S10 and the monitoring check | Person 1's session runs it | planned: waits for H3; D-1 approved (L265); runbook draft on `p2/P5-03` |
+| P5-04 | Kill switch on a real run; drill × 10 | Person 1 | in progress: the G4 drill (n = 10 per channel) and the live kills are done; the push point waits for P3-08 |
+| P5-05 | Judge simulation | Person 1's session runs it (option (a)) | planned: after the README (P6-01) |
+| P5-06a | Phase 4 deferred Lows (RT-AUD-02, RT-AUD-03, K2 call sites, RT-ACT-03, RT-ACT-20, F2 `memfd_create`, the doctor's short-token warning) | Person 1 | claimed 2026-11-28 22:45 UTC, branches p1/P5-06a-* |
+
+
