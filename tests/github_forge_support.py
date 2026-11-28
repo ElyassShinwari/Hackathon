@@ -49,6 +49,8 @@ class FakeGithub:
     post_hook: Callable[[httpx.Request], httpx.Response | None] | None = None
     #: Create the PR but lose the answer (timeout): the lost-response simulation.
     lose_next_post: bool = False
+    #: Further PRs the list endpoint returns for any head (a duplicate-match simulation).
+    extra_listed: list[dict[str, Any]] = field(default_factory=list)
 
     def _branch_sha(self, branch: str) -> str | None:
         if not self.remote.is_dir():
@@ -68,7 +70,7 @@ class FakeGithub:
         if request.method == "GET" and path == pulls:
             head = query.get("head", "")
             branch = head.partition(":")[2]
-            found = [self.prs[branch]] if branch in self.prs else []
+            found = ([self.prs[branch]] if branch in self.prs else []) + list(self.extra_listed)
             return httpx.Response(200, json=found)
         if request.method == "POST" and path == pulls:
             if self.post_hook is not None:
@@ -90,7 +92,7 @@ class FakeGithub:
                 "title": body["title"],
                 "body": body["body"],
                 "head": {"ref": branch, "sha": sha, "repo": {"full_name": OWNER_REPO}},
-                "base": {"ref": body["base"]},
+                "base": {"ref": body["base"], "repo": {"full_name": OWNER_REPO}},
             }
             if self.lose_next_post:
                 self.lose_next_post = False
