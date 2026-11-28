@@ -15,12 +15,13 @@ Every renderer takes `code_facts_only=True`, which drops all model- and report-d
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
 from sentinel.domain.evidence import CHECK_OF_KIND, Evidence, EvidenceKind, EvidenceStatus
-from sentinel.domain.grammars import ULID_RE, is_rule_id, matches
+from sentinel.domain.grammars import NODE_ID_RE, ULID_RE, is_rule_id, matches
 from sentinel.domain.run import Outcome
 from sentinel.domain.triage import MissingInformation
 from sentinel.domain.workitem import Flag
@@ -47,6 +48,11 @@ BODY_CUT_MARKER: Final = "\n\n[The report was cut at its size limit.]\n"
 _CODE_VALUE_CAP: Final = 300
 
 _FENCE: Final = "```"
+_CLAIM_WORDS: Final = re.compile(
+    r"\b(?:proven|guaranteed|approved|merged|deployed|safe to merge|reviewed by)\b",
+    re.IGNORECASE,
+)
+_FLAG_LINES_MAX: Final = 50
 _V1_TO_V5: Final = (
     EvidenceKind.REPRO_FAILED,
     EvidenceKind.REPRO_PASSED,
@@ -91,11 +97,24 @@ class _Slots:
             text, slot=name, cap=cap, model_derived=model_derived, checks=self._checks
         )
         self.findings.extend(result.findings)
+        if model_derived and not result.omitted and _CLAIM_WORDS.search(result.text):
+            # A model-derived slot never speaks for SENTINEL (P3-06br M6; lead decision).
+            self.findings.append(Finding(name, "POL-25", "omitted", "claim"))
+            return OMITTED
         return result.text or None
 
     def excerpt(self, name: str, text: str | None) -> list[str]:
         """A fence-safe excerpt: each line goes through the sanitiser on its own."""
         if self._code_only or not text:
+            return []
+        whole = sanitise(
+            " ".join(text[:EXCERPT_CAP].split()),
+            slot=name,
+            cap=EXCERPT_CAP,
+            checks=self._checks,
+        )
+        if whole.omitted:  # a secret or flagged text split over lines: drop the excerpt
+            self.findings.extend(whole.findings)
             return []
         lines: list[str] = []
         seen: set[tuple[str, str, str]] = set()
@@ -122,10 +141,12 @@ def _flag_lines(flags: tuple[Flag, ...]) -> list[str]:
     if not flags:
         return [f"- {T.NONE_LINE}"]
     lines = []
-    for flag in flags:
+    for flag in flags[:_FLAG_LINES_MAX]:
         phrase = T.FLAG_PHRASE.get(flag.category, T.GENERIC_FLAG)
         noun = T.LOCATION_NOUN.get(flag.location.kind, "location")
         lines.append(f"- {noun} {code_value(flag.location.ref, 64)}: {phrase}")
+    if len(flags) > _FLAG_LINES_MAX:
+        lines.append(f"- and {len(flags) - _FLAG_LINES_MAX} more flags; the trace lists all")
     return lines
 
 
@@ -152,8 +173,13 @@ def _evidence_line(kind: EvidenceKind, record: Evidence | None) -> str:
     return f"- {label}: " + ", ".join(parts)
 
 
-def _evidence_lines(facts: StopFacts, *, phase2_v6: bool = False) -> list[str]:
-    by_kind = _evidence_by_kind(facts.evidence)
+def _evidence_lines(
+    facts: StopFacts,
+    *,
+    phase2_v6: bool = False,
+    selected: dict[EvidenceKind, Evidence] | None = None,
+) -> list[str]:
+    by_kind = _evidence_by_kind(facts.evidence) if selected is None else selected
     lines = [_evidence_line(kind, by_kind.get(kind)) for kind in CHECK_OF_KIND]
     if phase2_v6 and EvidenceKind.REVIEW_PASSED not in by_kind:
         # No V6 record in the Phase 2 build: the label, never a pass (L56; removed at G3).
@@ -186,10 +212,17 @@ def _pr_reference(facts: StopFacts) -> str | None:
     return code_value(facts.pr.external_ref, 512) if facts.pr is not None else None
 
 
-def _finish(lines: list[str], slots: _Slots, cap: int = BODY_CAP) -> Rendered:
-    text = "\n".join(lines).rstrip("\n") + "\n"
-    if len(text) > cap:
-        text = _cut_body(text, cap)
+def _finish(
+    lines: list[str], slots: _Slots, cap: int = BODY_CAP, tail: list[str] | None = None
+) -> Rendered:
+    """Join the lines. The tail (trace link, chain head, review line) is reserved: only the
+    variable part is ever cut, so the J-11 anchor always survives (P3-06br M7)."""
+    tail_text = "\n".join(tail or []).rstrip("\n")
+    head = "\n".join(lines).rstrip("\n")
+    room = cap - len(tail_text) - 1
+    if len(head) + 1 > room:
+        head = _cut_body(head + "\n", room).rstrip("\n")
+    text = head + ("\n" + tail_text if tail_text else "") + "\n"
     return Rendered(text, tuple(slots.findings))
 
 
@@ -219,15 +252,55 @@ def render_pr_title(
     return Rendered(title, tuple(slots.findings))
 
 
-def _require_fix_evidence(facts: StopFacts) -> None:
-    by_kind = _evidence_by_kind(facts.evidence)
+def _require_fix_evidence(facts: StopFacts) -> dict[EvidenceKind, Evidence]:
+    """The records a FIXED body may show, all bound to one diff and one test file (J-03;
+    POL-12; P3-06br M2). Raises ReportRefused otherwise. V6 is returned only when it passed
+    for this diff; a failed V6 for this diff, or one that no later pass for this diff follows,
+    refuses the body."""
+    by_kind = _evidence_by_kind(facts.evidence)  # the last record of a kind
+    v2 = by_kind.get(EvidenceKind.REPRO_PASSED)
+    tree = facts.pr.tree_id if facts.pr is not None else (v2.diff_hash if v2 else None)
+    if tree is None:
+        raise ReportRefused("no diff hash to bind the evidence to")
+    chosen: dict[EvidenceKind, Evidence] = {}
     for kind in _V1_TO_V5:
         record = by_kind.get(kind)
         if record is None or record.status is not EvidenceStatus.PASSED:
             raise ReportRefused(f"{CHECK_OF_KIND[kind]} is missing or not passed")
-    v6 = by_kind.get(EvidenceKind.REVIEW_PASSED)
-    if v6 is not None and v6.status is EvidenceStatus.FAILED:
-        raise ReportRefused("V6 failed")
+        if kind is not EvidenceKind.REPRO_FAILED and record.diff_hash != tree:
+            raise ReportRefused(f"{CHECK_OF_KIND[kind]} is not for this diff")
+        chosen[kind] = record
+    v1 = chosen[EvidenceKind.REPRO_FAILED]
+    if (
+        v1.test_file_hash is None
+        or v1.test_file_hash != chosen[EvidenceKind.REPRO_PASSED].test_file_hash
+    ):
+        raise ReportRefused("V1 and V2 do not bind to one test file")
+    v6s = [e for e in facts.evidence if e.kind is EvidenceKind.REVIEW_PASSED]
+    passed_here = [
+        i for i, e in enumerate(v6s) if e.status is EvidenceStatus.PASSED and e.diff_hash == tree
+    ]
+    for index, record in enumerate(v6s):
+        relevant = record.diff_hash in (None, tree)
+        if record.status is EvidenceStatus.FAILED and relevant:
+            if not any(i > index for i in passed_here):
+                raise ReportRefused("V6 failed")
+    if passed_here:
+        chosen[EvidenceKind.REVIEW_PASSED] = v6s[passed_here[-1]]
+    else:
+        # Only a not_built record or none: the Phase 2 label, never a pass.
+        notbuilt = [e for e in v6s if e.status is EvidenceStatus.NOT_BUILT]
+        if notbuilt:
+            chosen[EvidenceKind.REVIEW_PASSED] = notbuilt[-1]
+    return chosen
+
+
+def _check_regression_test(facts: StopFacts) -> None:
+    test = facts.regression_test
+    if test is None:
+        return
+    if not matches(NODE_ID_RE, test.test_id) or test.test_file != test.test_id.split("::")[0]:
+        raise ReportRefused("the regression test path or node ID is not a valid identifier")
 
 
 def render_pr_body(
@@ -238,18 +311,19 @@ def render_pr_body(
     _check_ids(facts)
     if facts.outcome is not Outcome.FIXED:
         raise ReportRefused("a PR body belongs to a FIXED run")
-    _require_fix_evidence(facts)
+    selected = _require_fix_evidence(facts)
+    _check_regression_test(facts)
     slots = _Slots(checks, code_facts_only)
     lines: list[str] = ["## Summary", ""]
     summary = slots.slot("summary", facts.slots.summary, SUMMARY_CAP)
-    lines += [summary or T.NO_SUMMARY, ""]
+    lines += [f"- Triage summary ({T.NOT_VERIFIED}): {summary or T.NO_SUMMARY}", ""]
     lines += [T.VERIFIED_LINE, ""]
 
     lines += ["## Regression test", ""]
     if facts.regression_test is not None:
         lines.append(f"- Test file: {code_value(facts.regression_test.test_file, 200)}")
         lines.append(f"- Test ID: {code_value(facts.regression_test.test_id, 200)}")
-    v1 = _evidence_by_kind(facts.evidence)[EvidenceKind.REPRO_FAILED]
+    v1 = selected[EvidenceKind.REPRO_FAILED]
     if v1.failure_signature is not None:
         sig = v1.failure_signature
         lines.append(f"- Failure signature: exception type {code_value(sig.exception_type, 80)}")
@@ -261,7 +335,7 @@ def render_pr_body(
     lines.append("")
 
     lines += ["## Evidence", ""]
-    lines += _evidence_lines(facts, phase2_v6=True)
+    lines += _evidence_lines(facts, phase2_v6=True, selected=selected)
     for title, key, text in (
         ("Test output before the fix", "test_output_before", facts.test_output_before),
         ("Test output after the fix", "test_output_after", facts.test_output_after),
@@ -289,8 +363,8 @@ def render_pr_body(
     lines.append("")
 
     lines += ["## Flags (category and location only)", "", *_flag_lines(facts.flags), ""]
-    lines += ["## Trace", "", *_trace_lines(facts), "", T.REVIEW_LINE]
-    return _finish(lines, slots)
+    tail = ["", "## Trace", "", *_trace_lines(facts), "", T.REVIEW_LINE]
+    return _finish(lines, slots, tail=tail)
 
 
 # --- commit message -------------------------------------------------------------------------
@@ -330,12 +404,21 @@ def render_maintainer_summary(
             f"- Attempts: reproduce {a.reproduce_used} of {a.reproduce_max}, "
             f"fix {a.fix_used} of {a.fix_max}"
         )
-    lines += ["", T.OUTCOME_LINE[facts.outcome], ""]
+    selected: dict[EvidenceKind, Evidence] | None = None
+    outcome_line = T.OUTCOME_LINE[facts.outcome]
+    if facts.outcome is Outcome.FIXED:
+        try:
+            selected = _require_fix_evidence(facts)
+        except ReportRefused:
+            outcome_line = T.FIXED_UNVERIFIED_LINE  # never "verified" without the evidence (L1)
+    lines += ["", outcome_line, ""]
+    if facts.duplicate_of and matches(ULID_RE, facts.duplicate_of):
+        lines += [f"- Duplicate of work item: {facts.duplicate_of}", ""]
     if facts.outcome is Outcome.CANCELLED:
         lines += ["The kill report holds the details.", *_trace_lines(facts)]
         return _finish(lines, slots)
 
-    lines += ["## Evidence", "", *_evidence_lines(facts), ""]
+    lines += ["## Evidence", "", *_evidence_lines(facts, selected=selected), ""]
     lines += ["## Flags (category and location only)", "", *_flag_lines(facts.flags), ""]
     ref = _pr_reference(facts)
     if facts.outcome is Outcome.FIXED and ref:
@@ -348,8 +431,8 @@ def render_maintainer_summary(
         tried = _approaches(slots, facts)
         if tried:
             lines += [f"## Approaches tried ({T.NOT_VERIFIED})", "", *tried, ""]
-    lines += ["## Next step", "", _next_step(facts), "", "## Trace", "", *_trace_lines(facts)]
-    return _finish(lines, slots)
+    lines += ["## Next step", "", _next_step(facts)]
+    return _finish(lines, slots, tail=["", "## Trace", "", *_trace_lines(facts)])
 
 
 def _approaches(slots: _Slots, facts: StopFacts) -> list[str]:
@@ -357,7 +440,7 @@ def _approaches(slots: _Slots, facts: StopFacts) -> list[str]:
     for index, item in enumerate(facts.slots.approaches_tried[:5], start=1):
         cleaned = slots.slot(f"approach_{index}", item, APPROACH_CAP)
         if cleaned:
-            out.append(f"- {cleaned}")
+            out.append(f"- Approach {index}: {cleaned}")
     return out
 
 
@@ -380,7 +463,12 @@ def render_reply_draft(
     _check_ids(facts)
     del code_facts_only, checks
     if facts.outcome is Outcome.FIXED:
-        lines = [T.REPLY_GREETING, T.REPLY_FIXED]
+        try:
+            _require_fix_evidence(facts)
+            fixed_line = T.REPLY_FIXED
+        except ReportRefused:
+            fixed_line = T.REPLY_FIXED_UNVERIFIED
+        lines = [T.REPLY_GREETING, fixed_line]
         ref = _pr_reference(facts)
         if ref:
             lines.append(f"{T.REPLY_FIXED_PR} {ref}")
@@ -448,16 +536,17 @@ def render_escalation_report(
     if facts.contradiction is not None:
         lines += [f"## The two statements that conflict ({T.REPORT_TEXT_LABEL})", ""]
         for label, side in (("A", facts.contradiction.side_a), ("B", facts.contradiction.side_b)):
-            quote = slots.slot(f"contradiction_{label.lower()}", side, QUOTE_CAP)
+            quote = slots.slot(
+                f"contradiction_{label.lower()}", side, QUOTE_CAP, model_derived=False
+            )
             lines.append(f"- Statement {label}: {quote or 'not quoted'}")
         lines.append("")
     tried = _approaches(slots, facts)
     if tried:
         lines += [f"## Approaches tried ({T.NOT_VERIFIED})", "", *tried, ""]
     lines += ["## Flags (category and location only)", "", *_flag_lines(facts.flags), ""]
-    lines += ["## Suggested next step", "", _next_step(facts), "", "## Trace", ""]
-    lines += _trace_lines(facts)
-    return _finish(lines, slots)
+    lines += ["## Suggested next step", "", _next_step(facts)]
+    return _finish(lines, slots, tail=["", "## Trace", "", *_trace_lines(facts)])
 
 
 __all__ = [

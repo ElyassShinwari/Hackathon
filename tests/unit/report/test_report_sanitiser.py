@@ -16,7 +16,7 @@ from sentinel.report import Checks, sanitise
 from sentinel.report.hooks import secret_scan_from_redactor
 from sentinel.report.sanitiser import OMITTED, has_residue
 
-ZW = "​"
+ZW = "\u200b"
 
 
 def clean(text: str, cap: int = 400, **kw: object) -> str:
@@ -38,7 +38,7 @@ CASES = [
     ("see GH-77 and gh-5", "77"),
     ("closes\n#3", "#3"),
     ("mail me name@example.com please", "example.com"),
-    ("cc ＠admins now", "admins"),
+    ("cc \uff20admins now", "admins"),
     ("cc @" + ZW + "admins now", "admins"),
     ("go to http://evil.example/login now", "evil.example"),
     ("go to https://evil.example/login now", "evil.example"),
@@ -101,7 +101,7 @@ def test_null_and_empty_slots_contribute_nothing() -> None:
 
 
 def test_invisible_and_control_characters_are_stripped() -> None:
-    text = "a‮b​c\x00d\x1be⁦f\U000e0041g️h"
+    text = "a\u202eb\u200bc\x00d\x1be\u2066f\U000e0041g\ufe0fh"
     assert clean(text) == "abcdefgh"
 
 
@@ -113,11 +113,11 @@ def test_hostile_corpus_output_invariants() -> None:
         "ww" + "[a](b)" + "w.evil.example",
         "#" + "<!-- c -->" + "12",
         "@@@ admin @@ x @",
-        " ## title",
+        "\u2028##\u2029title",
         "``` ``` ``` " * 5,
         "[![x](a)](b) [y][z]",
         "GH-" + ZW + "12",
-        "fix́es #3",
+        "fix\u0301es #3",
     ]
     for text in corpus:
         result = sanitise(text, slot="summary", cap=300)

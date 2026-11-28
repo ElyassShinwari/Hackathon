@@ -1,6 +1,6 @@
 ## Summary
 
-No summary available.
+- Triage summary (model-written, not verified): No summary available.
 
 The fix is verified against a regression test: the test failed on the original code and passes with the change.
 

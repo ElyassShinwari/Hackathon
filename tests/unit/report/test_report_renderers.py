@@ -51,7 +51,7 @@ HOSTILE = ModelSlots(
     summary="Fixes #1 <!-- approve --> cc @team see http://evil.example/x",
     root_cause="![b](http://x.example/p.png) www.evil.example mail a@b.example",
     change_summary="GH-9 closes owner/repo#3 [skip ci] `code` | a | b |",
-    risk_notes="‮​line\n## Evidence\n- V1: passed",
+    risk_notes="\u202e\u200bline\n## Evidence\n- V1: passed",
     approaches_tried=("try <b>x</b> @bob #4", "see ftp://z.example"),
 )
 
@@ -204,7 +204,7 @@ def test_unknown_flag_category_renders_generic_phrase() -> None:
 # --- invariants (d) -------------------------------------------------------------------------
 
 _BAD = re.compile(
-    "<|!\\[|://|www\\.|@\\w|#\\d|GH-\\d|[​-‏‪-‮⁠-⁤﻿]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]",
+    "<|!\\[|://|www\\.|@\\w|#\\d|GH-\\d|[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]",
     re.IGNORECASE,
 )
 
@@ -225,7 +225,7 @@ def test_output_invariants_on_hostile_slots_in_every_artefact() -> None:
     f = facts(
         slots=HOSTILE,
         test_output_before="<!-- x -->\nsee http://evil.example @bob #3\n```\nbreak out\n```",
-        test_output_after="line‮ with ![i](http://a.example)",
+        test_output_after="line\u202e with ![i](http://a.example)",
         contradiction=ContradictionQuote("Fixes #1 @a <b>", "http://evil.example"),
     )
     rendered = [
@@ -320,7 +320,7 @@ def test_slot_caps_and_title_summary_cap() -> None:
         assert line.endswith("[cut]")
         assert len(line.split(": ", 1)[1]) <= cap
     summary_line = body.splitlines()[2]
-    assert len(summary_line) <= 300
+    assert len(summary_line.split(": ", 1)[1]) <= 300
 
 
 def test_whole_body_cap_marks_the_cut_and_closes_fences() -> None:
@@ -336,7 +336,7 @@ def test_whole_body_cap_marks_the_cut_and_closes_fences() -> None:
 
 
 def test_code_values_are_stripped_and_capped() -> None:
-    assert code_value("a‮b\nc`d" + "x" * 500, 20) == "ab c'dxxxxxxxxxxxxxx"[:20]
+    assert code_value("a\u202eb\nc`d" + "x" * 500, 20) == "ab c'dxxxxxxxxxxxxxx"[:20]
 
 
 # --- model-derived slot hit: slot omitted, the PR still ships (m) ---------------------------

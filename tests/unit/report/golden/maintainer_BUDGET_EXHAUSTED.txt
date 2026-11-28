@@ -25,8 +25,8 @@ The budget ran out; the result is partial.
 
 ## Approaches tried (model-written, not verified)
 
-- tried a bounds check
-- tried a cast
+- Approach 1: tried a bounds check
+- Approach 2: tried a cast
 
 ## Next step
 

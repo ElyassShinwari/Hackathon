@@ -31,10 +31,16 @@ Steps and the findings they emit (rule ID, action):
 | 8b | free-text check (P3-02), model-derived slots only | POL-13 omitted |
 | 9 | cap, with a visible marker | POL-25 stripped |
 | residue | a forbidden pattern survived the passes | POL-25 omitted |
+
+Limits, for SAFETY.md (what the sanitiser does not catch): a bare commit SHA or a bare domain
+name is left alone (GitHub links a commit SHA, with no notification); homoglyph, base64 and
+other encodings of a secret; a secret split by something wider than the separators the
+compacted scan removes; and anything outside slots (code-built text is trusted).
 """
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from collections.abc import Callable
@@ -55,8 +61,7 @@ RULE_NO_ECHO: Final = "POL-13"
 MAX_RAW_CHARS: Final = 10_000
 
 _WINDOW: Final = 400  # longest link text, alt text or destination removed as one unit
-_PASSES: Final = 4
-_MARK: Final = ""  # private use; step 1 removes every private-use character first
+_MARK: Final = "\ue000"  # private use; step 1 removes every private-use character first
 
 _CLOSING = frozenset("close closes closed fix fixes fixed resolve resolves resolved".split())
 _ALNUM = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -99,32 +104,58 @@ class SanitiseResult:
     text: str
     omitted: bool
     findings: tuple[Finding, ...]
+    #: Check steps that did not run because no check is installed (L4): P3-14 records them.
+    checks_absent: tuple[str, ...] = ()
 
 
 # --- step 1 ---------------------------------------------------------------------------------
 
 _DROP_CATEGORIES = frozenset({"Cf", "Cc", "Cs", "Co", "Cn"})
+#: Default_Ignorable_Code_Point ranges that survive the category test (P3-06br M3).
+_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+    (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)  # fmt: skip
+_NORMALISE_ROUNDS: Final = 6
 
 
-def _normalise(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text)
+def _ignorable(code: int) -> bool:
+    if code < 0xAD:
+        return False
+    return any(lo <= code <= hi for lo, hi in _IGNORABLE)
+
+
+def _normalise_once(text: str) -> str:
+    text = unicodedata.normalize("NFKC", html.unescape(text))
     out: list[str] = []
     for ch in text:
-        if ch in "\n\r  \x85":
+        if ch in "\n\r\u2028\u2029\x85":
             out.append("\n")
             continue
         if ch in "\t\v\f":
             out.append(" ")
             continue
-        code = ord(ch)
-        if (
-            unicodedata.category(ch) in _DROP_CATEGORIES
-            or 0xFE00 <= code <= 0xFE0F
-            or 0xE0100 <= code <= 0xE01EF
-        ):
+        if ch < "\x7f" and ch >= " ":
+            out.append(ch)  # printable ASCII: the common case, no table lookup
+            continue
+        if unicodedata.category(ch) in _DROP_CATEGORIES or _ignorable(ord(ch)):
             continue
         out.append(ch)
     return "".join(out)
+
+
+def _normalise(text: str) -> str | None:
+    """Decode character references (to a fixpoint), NFKC, drop invisible characters. None if
+    no fixpoint is reached within the bound (the caller omits the slot: fail closed, C1)."""
+    for _ in range(_NORMALISE_ROUNDS):
+        after = _normalise_once(text)
+        if after == text:
+            return text
+        text = after
+    return None
 
 
 # --- helpers --------------------------------------------------------------------------------
@@ -220,6 +251,24 @@ def _strip_link_destinations(text: str) -> str:
         while k < len(text) and k - j < _WINDOW and text[k] not in " \n":
             k += 1
         i = k
+    return "".join(out)
+
+
+def _strip_definitions(text: str) -> str:
+    """A link reference definition (`[x]: dest "title"`) or footnote definition: drop from
+    the `]:` to the end of its line, so no destination or hidden title survives (H2)."""
+    out: list[str] = []
+    i = 0
+    while True:
+        j = text.find("]:", i)
+        if j == -1:
+            out.append(text[i:])
+            break
+        out.append(text[i:j])
+        end = text.find("\n", j)
+        if end == -1:
+            break
+        i = end
     return "".join(out)
 
 
@@ -330,40 +379,59 @@ def _drop_closing_keywords(text: str) -> str:
 # --- step 6: structure ----------------------------------------------------------------------
 
 
+def _strip_line_start(text: str) -> str:
+    """Remove, repeatedly, whatever could make the text start a block: heading, list item,
+    quote, rule, ordered list marker (`N.` or `N)` followed by a space)."""
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] in "#-*+=_> ":
+            i += 1
+            continue
+        j = i
+        while j < n and text[j].isdigit():
+            j += 1
+        if j > i and j < n and text[j] in ".)" and (j + 1 == n or text[j + 1] == " "):
+            i = j + 1
+            continue
+        break
+    return text[i:]
+
+
 def _neutralise_structure(text: str) -> str:
     text = " ".join(text.split())  # one paragraph
-    text = text.replace("`", "").replace("~~~", "").replace("|", " ").replace(">", " ")
+    for old, new in (("`", ""), ("~~~", ""), ("|", " "), (">", " "), ("]:", "] :"), ("[^", "["),
+                     ("&", "+")):  # fmt: skip
+        text = text.replace(old, new)
     text = _CI_SKIP.sub("", text)
     text = " ".join(text.split())
-    # A single line cannot open a second block, but its first characters could make the whole
-    # slot a heading, list item, quote or rule when a template puts it at a line start.
-    i = 0
-    while i < len(text) and text[i] in "#-*+=_ ":
-        i += 1
-    text = text[i:]
-    digits = 0
-    while digits < len(text) and text[digits].isdigit():
-        digits += 1
-    if 0 < digits < len(text) and text[digits] in ".)":
-        text = text[digits + 1 :].lstrip()
-    return text
+    return _strip_line_start(text)
 
 
 # --- residue --------------------------------------------------------------------------------
 
 
 def has_residue(text: str) -> bool:
-    """True if a pattern the sanitiser removes is still in `text` (the output invariant of
-    acceptance (d)). Also usable by a verifier over rendered text."""
-    if any(c in text for c in "<`@|\n\r"):
+    """True if one SLOT's text still holds a pattern the sanitiser removes (the output
+    invariant of acceptance (d)). Per slot only: a rendered artefact always holds line breaks
+    and a code-built fence, so a verifier must not call this on a whole body."""
+    if any(c in text for c in "<`@|\n\r&>"):
         return True
-    if "://" in text or "![" in text or "](" in text or _WWW.search(text):
+    if "://" in text or "![" in text or "](" in text or "]:" in text or "[^" in text:
+        return True
+    if "~~~" in text or _WWW.search(text):
         return True
     if _PSEUDO_SCHEME.search(text) or _CI_SKIP.search(text) or _GH_REF.search(text):
         return True
     if any(a == "#" and b.isdigit() for a, b in zip(text, text[1:], strict=False)):
         return True
-    return any(unicodedata.category(c) in _DROP_CATEGORIES for c in text)
+    if _strip_line_start(text) != text:
+        return True
+    return any(
+        c > "\x7e"
+        and (unicodedata.category(c) in _DROP_CATEGORIES or _ignorable(ord(c)))
+        or c < " "
+        for c in text
+    )
 
 
 # --- the pipeline ---------------------------------------------------------------------------
@@ -388,13 +456,22 @@ def _hit(check: Callable[[str], bool] | None, text: str) -> bool:
         return True
 
 
+_COMPACT_DROP = frozenset(" \n|-.`*~<>()[]")
+
+
+def _compact(text: str) -> str:
+    return "".join(c for c in text if c not in _COMPACT_DROP)
+
+
 _STEPS: Final = (
     ("2", _strip_markup),
-    ("3", lambda t: _strip_urls(_strip_link_destinations(t))),
+    ("3", lambda t: _strip_urls(_strip_definitions(_strip_link_destinations(t)))),
     ("4", _strip_mentions),
     ("5", _strip_references),
     ("6", _neutralise_structure),
 )
+_PASSES: Final = 8
+_GUARD: Final = 1024  # scanned beyond the raw cap, so a secret at the cut is seen whole
 
 
 def sanitise(
@@ -408,29 +485,48 @@ def sanitise(
 ) -> SanitiseResult:
     """Clean one slot. `slot` is the slot name (a Python identifier: it becomes the flag
     location). `model_derived` turns on step 8b. A null or empty slot gives empty text and no
-    finding. Never raises on hostile text."""
+    finding. Never raises on hostile text. Character references are decoded first, so every
+    check sees what a reader sees (C1); the checks run on the text before and after cleaning
+    (H3), and on a compacted copy for the secret scan (H1)."""
     if not text:
         return SanitiseResult("", False, ())
     hooks = merged(checks)
     findings: list[Finding] = []
+    absent = tuple(
+        step
+        for step, check in (("8", hooks.flagged_span), ("8b", hooks.free_text))
+        if check is None and (step == "8" or model_derived)
+    )
 
     def omit(rule: str, step: str) -> SanitiseResult:
         findings.append(Finding(slot, rule, "omitted", step))
-        return SanitiseResult(OMITTED, True, tuple(findings))
+        return SanitiseResult(OMITTED, True, tuple(findings), absent)
+
+    def checked(candidate: str) -> SanitiseResult | None:
+        if _hit(hooks.secret_scan, candidate) or _hit(hooks.secret_scan, _compact(candidate)):
+            return omit(RULE_SECRET, "7")
+        if _hit(hooks.flagged_span, candidate):
+            return omit(RULE_NO_ECHO, "8")
+        if model_derived and _hit(hooks.free_text, candidate):
+            return omit(RULE_NO_ECHO, "8b")
+        return None
 
     limit = raw_cap if raw_cap is not None else min(4 * cap, MAX_RAW_CHARS)
-    work = text[:limit]
-    normalised = _normalise(work)[:limit]  # NFKC can expand: cut again
+    work = text[: limit + _GUARD]
+    normalised = _normalise(work)
+    if normalised is None:
+        return omit(RULE_STRIP, "residue")
     if normalised != work:
         findings.append(Finding(slot, RULE_STRIP, "stripped", "1"))
-    # The checks see the normalised text before anything is removed, so no removal can launder
-    # a hit.
-    if _hit(hooks.secret_scan, normalised):
-        return omit(RULE_SECRET, "7")
-    if _hit(hooks.flagged_span, normalised):
-        return omit(RULE_NO_ECHO, "8")
-    if model_derived and _hit(hooks.free_text, normalised):
-        return omit(RULE_NO_ECHO, "8b")
+    hit = checked(normalised)  # scanned in full, guard included, before the cut
+    if hit is not None:
+        return hit
+    if len(normalised) > limit:
+        findings.append(Finding(slot, RULE_STRIP, "stripped", "raw"))
+        normalised = normalised[:limit]
+        space = normalised.rfind(" ")
+        if space > limit // 2:
+            normalised = normalised[:space]
 
     cleaned = normalised
     seen: set[str] = set()
@@ -445,11 +541,14 @@ def sanitise(
                 cleaned = after
         if cleaned == before:
             break
+    else:
+        return omit(RULE_STRIP, "residue")  # no fixpoint within the bound: fail closed
     if has_residue(cleaned):
         return omit(RULE_STRIP, "residue")
-    if _hit(hooks.secret_scan, cleaned):
-        return omit(RULE_SECRET, "7")
+    hit = checked(cleaned)
+    if hit is not None:
+        return hit
     cleaned, cut = cap_text(cleaned, cap)
     if cut:
         findings.append(Finding(slot, RULE_STRIP, "stripped", "9"))
-    return SanitiseResult(cleaned, False, tuple(findings))
+    return SanitiseResult(cleaned, False, tuple(findings), absent)

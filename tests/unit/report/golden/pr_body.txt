@@ -1,6 +1,6 @@
 ## Summary
 
-The booking total ignores the discount.
+- Triage summary (model-written, not verified): The booking total ignores the discount.
 
 The fix is verified against a regression test: the test failed on the original code and passes with the change.
 

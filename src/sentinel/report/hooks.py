@@ -49,10 +49,12 @@ def fallback_secret_scan(text: str) -> bool:
     return _FALLBACK_REDACTOR.scan(text).secret_found
 
 
-def install(checks: Checks) -> None:
-    """Install the process-wide defaults (P3-14 at wiring; P3-02 for its two checks)."""
+def install(checks: Checks) -> Checks:
+    """Install the process-wide defaults (P3-14 at wiring; P3-02 for its two checks).
+    Returns the previous value, so a test can restore it."""
     global _default
-    _default = checks
+    previous, _default = _default, checks
+    return previous
 
 
 def current() -> Checks:

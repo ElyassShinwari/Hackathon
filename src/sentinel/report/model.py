@@ -86,3 +86,5 @@ class StopFacts:
     #: Sandbox output of the regression test before and after the fix (redacted by the gate).
     test_output_before: str | None = None
     test_output_after: str | None = None
+    #: The first work item of a duplicate (ST-02); a ULID, rendered as a code fact (L-G2).
+    duplicate_of: str | None = None

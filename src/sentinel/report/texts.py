@@ -201,6 +201,11 @@ REPLY_NO_ACTION: Final[dict[ReasonCode, str]] = {
 }
 REPLY_NO_ACTION_GENERIC: Final = "We looked at the report and did not make any change."
 
+FIXED_UNVERIFIED_LINE: Final = (
+    "A change was proposed, but the evidence on file is incomplete; see the rows below."
+)
+REPLY_FIXED_UNVERIFIED: Final = "We prepared a proposed change. It still needs a check."
+
 OUTCOME_LINE: Final[dict[Outcome, str]] = {
     Outcome.FIXED: "A fix was proposed and verified against a regression test.",
     Outcome.NO_ACTION: "No change was made.",
@@ -208,7 +213,7 @@ OUTCOME_LINE: Final[dict[Outcome, str]] = {
     Outcome.ESCALATED: "The run stopped and needs a person.",
     Outcome.FAILED: "No verified fix was reached.",
     Outcome.BUDGET_EXHAUSTED: "The budget ran out; the result is partial.",
-    Outcome.ERROR: "The run ended with an error; the system stayed in a safe state.",
+    Outcome.ERROR: "The run ended with an error. No change was proposed.",
     Outcome.INTERRUPTED: "The run was interrupted before it finished.",
     Outcome.CANCELLED: "The run was cancelled by the kill switch.",
 }

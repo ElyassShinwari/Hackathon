@@ -8,7 +8,7 @@
 - Risk level: low
 - Attempts: reproduce 1 of 2, fix 1 of 3
 
-The run ended with an error; the system stayed in a safe state.
+The run ended with an error. No change was proposed.
 
 ## Evidence
 
