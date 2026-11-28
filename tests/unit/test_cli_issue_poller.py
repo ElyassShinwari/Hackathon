@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""`cli.GithubPoller`, the loop of `serve --github` (P5-02a), with fakes for the intake and the
+run manager: bounded backoff after a failed poll (never a tight loop), no poll while a kill is
+engaged, a kill or a stop ending the wait, and the items the manager did not queue (their
+intake slot freed, a typed `intake.refused` event, a duplicate left to the manager's ST-02).
+No network and no GitHub call."""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from cli_testkit import placeholder
+
+from sentinel import cli
+from sentinel.domain.run import KillFlag
+from sentinel.forge.github_api import GithubAuthError, GithubTransientError
+from sentinel.intake.github_issues import PollResult, Refusal
+from sentinel.orchestrator.manager import SubmitResult, SubmitStatus
+
+REPO = "example-org/roombook-sandbox"
+
+
+@dataclass
+class FakeIntake:
+    """`poll_once()` answers from a script: an exception to raise, or items to return."""
+
+    script: list[Any] = field(default_factory=list)
+    done: list[str] = field(default_factory=list)
+    polls: int = 0
+    on_poll: Any = None
+
+    def poll_once(self) -> PollResult:
+        self.polls += 1
+        if self.on_poll is not None:
+            self.on_poll()
+        step = self.script.pop(0) if self.script else ()
+        if isinstance(step, BaseException):
+            raise step
+        return PollResult(tuple(step), ())
+
+    def mark_done(self, work_item_id: str) -> None:
+        self.done.append(work_item_id)
+
+
+@dataclass
+class FakeManager:
+    answers: list[Any] = field(default_factory=list)
+    engaged: bool = False
+    submitted: list[Any] = field(default_factory=list)
+
+    def kill_engaged(self) -> bool:
+        if isinstance(self.engaged, BaseException):
+            raise self.engaged
+        return self.engaged
+
+    def submit(self, item: Any, profile: str, trigger: Any) -> SubmitResult:
+        self.submitted.append((item.id, profile, trigger.channel))
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def item(number: int) -> Any:
+    return SimpleNamespace(id=f"item-{number}", claimed_sender="alice-example",
+                           github=SimpleNamespace(issue_number=number))
+
+
+class Waits:
+    """The injected wait: records each delay; ends the loop after `stop_after` waits."""
+
+    def __init__(self, stop_after: int) -> None:
+        self.delays: list[float] = []
+        self.stop_after = stop_after
+
+    def __call__(self, seconds: float) -> bool:
+        self.delays.append(seconds)
+        return len(self.delays) >= self.stop_after
+
+
+def poller(intake: Any, manager: Any, *, poll_s: float = 60.0, flag: KillFlag | None = None,
+           wait: Any = None, refusals: list[Refusal] | None = None,
+           lines: list[str] | None = None) -> cli.GithubPoller:
+    return cli.GithubPoller(
+        manager, intake, profile="judge", poll_s=poll_s, kill_flag=flag or KillFlag(),
+        repository=REPO, refusal_sink=(refusals.append if refusals is not None else None),
+        say=(lines.append if lines is not None else lambda _t: None),
+        err=(lines.append if lines is not None else lambda _t: None), wait=wait)
+
+
+def run_loop(p: cli.GithubPoller, timeout: float = 10.0) -> None:
+    p.start()
+    deadline = time.monotonic() + timeout
+    while p.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not p.is_alive(), "the poller did not end"
+
+
+# --- a failed poll: bounded backoff, never a tight loop ----------------------------------------
+
+
+def test_failed_polls_back_off_doubling_up_to_the_cap_then_reset_on_success() -> None:
+    intake = FakeIntake([GithubTransientError("x", status=503)] * 7 + [()])
+    waits = Waits(stop_after=9)
+    p = poller(intake, FakeManager(), wait=waits)
+    run_loop(p)
+    assert waits.delays == [60, 120, 240, 480, 900, 900, 900, 60, 60]
+    assert intake.polls == len(waits.delays) == p.polls  # one wait after every poll
+    assert p.failures == 7 and p.ended_by == "stop"
+
+
+@pytest.mark.parametrize("poll_s", [30.0, 60.0, 3600.0])
+def test_no_delay_is_ever_below_poll_s_or_above_the_cap(poll_s: float) -> None:
+    intake = FakeIntake([GithubAuthError("bad token", status=401)] * 40)
+    waits = Waits(stop_after=40)
+    run_loop(poller(intake, FakeManager(), poll_s=poll_s, wait=waits))
+    cap = max(poll_s, cli.GITHUB_MAX_BACKOFF_S)
+    assert all(poll_s <= d <= cap for d in waits.delays)
+    assert waits.delays == sorted(waits.delays) and waits.delays[-1] == cap
+
+
+def test_a_retry_after_is_honoured_and_capped() -> None:
+    p = poller(FakeIntake(), FakeManager())
+    assert p.backoff(1, GithubTransientError("x", retry_after=600.0)) == 600
+    assert p.backoff(1, GithubTransientError("x", retry_after=10.0**6)) == 900
+    assert p.backoff(1, GithubTransientError("x", retry_after=5.0)) == 60  # never below poll_s
+    assert p.backoff(1, GithubTransientError("x", retry_after=math.nan)) == 60
+    assert p.backoff(2, SimpleNamespace(retry_after=True)) == 120  # a bool is not a number
+    assert p.backoff(10**6) == 900  # no overflow
+
+
+def test_a_failing_streak_is_one_event_and_the_error_text_is_never_shown() -> None:
+    marker = placeholder()  # stands in for anything secret an exception might carry
+    errors = [GithubTransientError(f"boom {marker}", status=502)] * 3
+    intake = FakeIntake([*errors, (), GithubTransientError(marker)])
+    refusals: list[Refusal] = []
+    lines: list[str] = []
+    run_loop(poller(intake, FakeManager(), wait=Waits(stop_after=5), refusals=refusals,
+                    lines=lines))
+    assert [(r.rule_id, r.reason) for r in refusals] == [
+        ("INTAKE:poll_failed", "github_transient_error")] * 2  # one per streak
+    assert all(r.repository == REPO and r.issue_number is None for r in refusals)
+    failed = [ln for ln in lines if "poll failed" in ln]
+    assert failed[0] == "github: poll failed (GithubTransientError, status 502); next poll in 60 s"
+    assert len(failed) == 4 and not any(marker in ln for ln in lines)
+
+
+# --- the kill ------------------------------------------------------------------------------------
+
+
+def test_nothing_is_polled_while_the_in_memory_flag_is_engaged() -> None:
+    flag = KillFlag()
+    flag.engage()
+    intake = FakeIntake()
+    p = poller(intake, FakeManager(), flag=flag, wait=Waits(stop_after=1))
+    assert p.poll_and_submit() == 0
+    run_loop(p)
+    assert intake.polls == 0 and p.polls == 0 and p.ended_by == "kill"
+
+
+@pytest.mark.parametrize("engaged", [True, RuntimeError("unreadable")])
+def test_nothing_is_polled_while_the_managers_gate_is_closed(engaged: Any) -> None:
+    """The STOP file or the persisted kill record, before the kill thread mirrors them into the
+    in-memory flag; an unreadable gate counts as engaged (fail closed)."""
+    intake = FakeIntake()
+    p = poller(intake, FakeManager(engaged=engaged), wait=Waits(stop_after=1))
+    run_loop(p)
+    assert intake.polls == 0 and p.ended_by == "kill"
+
+
+def test_a_kill_wakes_the_wait_at_once_and_no_poll_follows() -> None:
+    flag = KillFlag()
+    intake = FakeIntake()
+    p = poller(intake, FakeManager(), poll_s=30.0, flag=flag)  # the real wait
+    p.start()
+    deadline = time.monotonic() + 5
+    while intake.polls < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    engaged = time.monotonic()
+    flag.engage()  # no stop request: the flag alone must end the thread
+    while p.is_alive() and time.monotonic() - engaged < 5:
+        time.sleep(0.005)
+    assert not p.is_alive() and time.monotonic() - engaged < 2.0  # not poll_s (30 s)
+    assert intake.polls == 1 and p.ended_by == "kill"
+
+
+def test_a_stop_request_ends_the_wait_within_a_slice() -> None:
+    intake = FakeIntake()
+    p = poller(intake, FakeManager(), poll_s=30.0)
+    p.start()
+    deadline = time.monotonic() + 5
+    while intake.polls < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    asked = time.monotonic()
+    p.stop(timeout=5)
+    assert not p.is_alive() and time.monotonic() - asked < 2.0  # within slices, not poll_s
+    assert intake.polls == 1 and p.ended_by == "stop"
+
+
+def test_a_kill_that_lands_during_the_poll_admits_nothing() -> None:
+    flag = KillFlag()
+    manager = FakeManager()
+
+    def refuse_under_kill(item: Any, profile: str, trigger: Any) -> SubmitResult:
+        manager.submitted.append(item.id)
+        if flag.is_engaged():
+            return SubmitResult(SubmitStatus.REFUSED_KILL)
+        return SubmitResult(SubmitStatus.QUEUED, item_id=item.id, run_id="r")
+
+    manager.submit = refuse_under_kill  # type: ignore[method-assign]
+    intake = FakeIntake([(item(7), item(9))], on_poll=flag.engage)
+    refusals: list[Refusal] = []
+    p = poller(intake, manager, flag=flag, refusals=refusals, wait=Waits(stop_after=5))
+    run_loop(p)
+    assert p.queued == 0 and p.ended_by == "kill" and intake.polls == 1
+    assert intake.done == ["item-7", "item-9"]  # their intake queue slots are freed
+    assert [(r.rule_id, r.reason, r.issue_number) for r in refusals] == [
+        ("INTAKE:not_admitted", "refused_kill", 7), ("INTAKE:not_admitted", "refused_kill", 9)]
+
+
+# --- what the manager does not queue --------------------------------------------------------------
+
+
+def test_items_the_manager_does_not_queue_free_their_intake_slot() -> None:
+    answers = [
+        SubmitResult(SubmitStatus.QUEUED, item_id="item-1", run_id="run-1"),
+        SubmitResult(SubmitStatus.DUPLICATE, item_id="item-2", run_id="run-2", dup_of="item-0"),
+        SubmitResult(SubmitStatus.REFUSED_FULL, refused_by="sender"),
+        SubmitResult(SubmitStatus.ERROR, item_id="item-4"),
+        RuntimeError("create_run blew up"),
+    ]
+    manager = FakeManager(answers=answers)
+    intake = FakeIntake([tuple(item(n) for n in range(1, 6))])
+    refusals: list[Refusal] = []
+    lines: list[str] = []
+    p = poller(intake, manager, refusals=refusals, lines=lines)
+    assert p.poll_and_submit() == 1
+    assert manager.submitted == [(f"item-{n}", "judge", "github_issue") for n in range(1, 6)]
+    assert intake.done == ["item-2", "item-3", "item-4", "item-5"]  # not item-1: it runs
+    assert [(r.reason, r.issue_number, r.sender) for r in refusals] == [
+        ("refused_full_sender", 3, "alice-example"), ("error", 4, "alice-example"),
+        ("error", 5, "alice-example")]
+    assert {r.rule_id for r in refusals} == {"INTAKE:not_admitted"}
+    assert "github: issue 1 queued as run run-1" in lines
+    assert "github: issue 2: duplicate (NO_ACTION, ST-02)" in lines
+    assert lines[-1] == "github: poll: 1 queued, 4 not admitted, 0 refused, 0 already seen"
+
+
+def test_the_trigger_is_the_daemons_and_the_thread_is_a_named_daemon() -> None:
+    p = poller(FakeIntake(), FakeManager())
+    assert (p.trigger.actor.value, p.trigger.channel) == ("system", "github_issue")
+    assert p._thread.daemon and p._thread.name == "sentinel-github-poll"
+    assert isinstance(p._stop, threading.Event)
+
+
+def test_a_closed_output_never_stops_a_submission() -> None:
+    def broken(_text: object) -> None:
+        raise BrokenPipeError("stdout is gone")
+
+    answers = [SubmitResult(SubmitStatus.QUEUED, item_id=f"item-{n}", run_id=f"run-{n}")
+               for n in (1, 2)]
+    manager = FakeManager(answers=answers)
+    p = cli.GithubPoller(manager, FakeIntake([(item(1), item(2))]), profile="judge",
+                         poll_s=60.0, kill_flag=KillFlag(), say=broken, err=broken)
+    assert p.poll_and_submit() == 2 and [s[0] for s in manager.submitted] == ["item-1", "item-2"]

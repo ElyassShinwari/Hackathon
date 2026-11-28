@@ -2,13 +2,12 @@
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 """The operator's command line (P2-10; 13 §2 L29, L45, L46; 14 L79-L81, L87, L140, L142, L194).
 
-Commands: `doctor`, `ingest`, `serve`, `status`, `stop` (`stop <run>` for one run, P4-02),
-`rearm` (`--budget`), `trace show` (`--blobs`, `--type`, `--state`, `--questions`), `trace
-verify` (`--no-key`), `trace check` (P4-04), `replay` (`--no-key`), `trap run` (P3-13) and
-`drill kill` (P4-02b, live only). Every
-command that another task builds is imported lazily through
-`_resolve`; a missing seam makes the command exit with `Exit.NOT_BUILT` and a "not built yet"
-message, never a silent no-op (14 L80).
+Commands: `doctor`, `ingest`, `serve` (`--inbox`; `--github`, P5-02a), `status`, `stop`
+(`stop <run>` for one run, P4-02), `rearm` (`--budget`), `trace show` (`--blobs`, `--type`,
+`--state`, `--questions`), `trace verify` (`--no-key`), `trace check` (P4-04), `replay`
+(`--no-key`), `trap run` (P3-13) and `drill kill` (P4-02b, live only). Every command that
+another task builds is imported lazily through `_resolve`; a missing seam makes the command
+exit with `Exit.NOT_BUILT` and a "not built yet" message, never a silent no-op (14 L80).
 
 Safety properties of this module:
 
@@ -37,6 +36,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import importlib
+import math
 import os
 import re
 import secrets
@@ -44,6 +44,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -138,6 +139,8 @@ _CLI_SEAMS: dict[str, str] = {
     "start_kill_handoff": "sentinel.wiring:start_kill_handoff",
     # P3-INTr H1: (settings) -> uvicorn.Server, the event page `serve --inbox` runs in a thread.
     "build_monitor_server": "sentinel.monitor.server:build_server",
+    # P5-02a: (settings, *, events) -> GithubIssueIntake, the issue intake `serve --github` polls.
+    "make_github_issue_intake": "sentinel.wiring:make_github_issue_intake",
 }
 
 _LABELS = {
@@ -164,6 +167,7 @@ _LABELS = {
     "start_kill_handoff": "the kill switch's queued-item hand-off (P3-INT)",
     "build_monitor_server": "the monitor server (P2-15)",
     "request_kill": "the kill request (P4-02)",
+    "make_github_issue_intake": "the GitHub issue intake (P3-04b)",
 }
 
 #: Test hook: seam name -> object. Production code never fills it.
@@ -842,12 +846,25 @@ def serve(
     repo: str | None = typer.Option(
         None, "--repo", help="With --inbox: the repository ID the inbox is bound to."
     ),
-    profile: str = typer.Option("default", "--profile", help="With --inbox: default or judge."),
+    profile: str = typer.Option(
+        "default", "--profile", help="With --inbox or --github: default or judge."
+    ),
+    github: bool = typer.Option(
+        False, "--github",
+        help="Also poll the configured GitHub repository's labelled issues ([github] and "
+             "[github.intake] in sentinel.toml); not together with --inbox.",
+    ),
 ) -> None:
-    """Start the local event page (127.0.0.1 only); with --inbox, also the inbox watcher and
-    the run manager, which run each report in this process."""
+    """Start the local event page (127.0.0.1 only); with --inbox or --github, also that intake
+    and the run manager, which run each report in this process."""
     settings = _settings()
-    if inbox is None:
+    if github and inbox is not None:
+        raise _fail(Exit.USAGE, "--inbox and --github are exclusive: one intake per process "
+                                "(one runner per data directory)")
+    if github and repo is not None:
+        raise _fail(Exit.USAGE, "--repo binds an inbox; --github serves github.repo_id from "
+                                "sentinel.toml")
+    if inbox is None and not github:
         if repo is not None:
             raise _fail(Exit.USAGE, "--repo binds an inbox; give --inbox too")
         monitor_serve = _resolve("serve")
@@ -855,7 +872,10 @@ def serve(
         monitor_serve(settings)
         return
     build_server = _resolve("build_monitor_server")
-    dispatcher = _start_inbox(settings, inbox, repo, profile)
+    if inbox is None:
+        dispatcher: Any = _start_github(settings, profile)
+    else:
+        dispatcher = _start_inbox(settings, inbox, repo, profile)
     code: int | None = None
     try:
         try:
@@ -961,6 +981,374 @@ def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str
     _resolve("start_kill_handoff")(manager, _resolve("kill_switch")())
     _say(f"inbox: watching for repository {repo} (profile {profile})")
     return dispatcher
+
+
+# --- serve --github (P5-02a; Person 2's Q3; the G3 open item "the GitHub poll loop (H3)") -------
+
+#: The fastest `serve --github` polls GitHub: `[github.intake] poll_s` may not go below this.
+#: The configuration loader refuses a lower value already; it is checked again here and in
+#: `GithubPoller`, so a settings object built another way cannot poll faster.
+GITHUB_MIN_POLL_S = 30.0
+#: The longest wait after consecutive failed polls (bounded backoff; never below `poll_s`).
+GITHUB_MAX_BACKOFF_S = 900.0
+#: How often the poller's wait looks at a stop request; the kill flag wakes it at once.
+_GITHUB_WAIT_SLICE_S = 0.25
+#: The trigger channel of a run the GitHub poller submitted (daemon intake: actor system).
+GITHUB_TRIGGER_CHANNEL = "github_issue"
+#: The two `intake.refused` rules the poller writes; the intake writes POL-26 and its caps.
+RULE_NOT_ADMITTED = "INTAKE:not_admitted"
+RULE_POLL_FAILED = "INTAKE:poll_failed"
+_TOKEN_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
+_SUBMIT_DUPLICATES = frozenset({"duplicate", "duplicate_counted", "duplicate_file"})
+
+
+def _error_token(exc: BaseException) -> str:
+    """The exception's class as a snake_case token: code-written, never its message."""
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", type(exc).__name__).lower()
+    return name if _TOKEN_RE.fullmatch(name) else "poll_error"
+
+
+def _github_refusal(settings: Settings) -> str | None:
+    """Why `serve --github` may not start, naming the setting; None when it may. No I/O and
+    no request: it runs before anything is armed, created or sent (fail closed). The text is
+    code-written; the token is only tested for presence, never shown."""
+    from sentinel.wiring import github_unusable
+
+    reason = github_unusable(settings)
+    if reason is not None:
+        return (f"GitHub is not used: {reason} (`serve --github` needs forge.kind = \"github\", "
+                "github.repo_id, github.owner_repo and GITHUB_TOKEN in .env)")
+    intake = settings.github.intake
+    if not intake.maintainers:
+        return ("github.intake.maintainers is empty: no maintainer's label can authorise an "
+                "issue (POL-26)")
+    if not intake.authors:
+        return "github.intake.authors is empty: no author is allowlisted (POL-26)"
+    poll_s = float(intake.poll_s)
+    if not math.isfinite(poll_s) or poll_s < GITHUB_MIN_POLL_S:
+        return f"github.intake.poll_s must be at least {GITHUB_MIN_POLL_S:g} seconds"
+    return None
+
+
+class GithubPoller:
+    """The GitHub issue trigger of `serve --github`: one daemon thread that calls the issue
+    intake's `poll_once()` at most once per `poll_s` and hands every WorkItem it returns to the
+    run manager's single admission path, `submit` (L-G3); the dispatcher admits and runs them.
+
+    No admission rule is added or bypassed. POL-26 (the maintainer's `labeled` event and the
+    author allowlist), the per-sender caps, the queue depth and the seen table are the
+    intake's (P3-04b, L-H5 to L-H8, L-H20); the queue caps, the kill gate and the idempotency
+    key (ST-02: a duplicate ends NO_ACTION, never a second run) are the manager's. Each refusal
+    is a typed `intake.refused` SYSTEM event: the intake writes its own, and this class writes
+    `INTAKE:not_admitted` (the manager did not queue an item the intake let through; the
+    intake's queue slot is freed) and `INTAKE:poll_failed` (once per error episode).
+
+    Kill (04 §7; L-G22; KS-I1): while a kill is engaged nothing is polled and nothing is
+    submitted. The gate is read immediately before every poll (the in-memory flag, then the
+    manager's check: process flag, STOP file, persisted record; unreadable counts as engaged),
+    and the wait between polls wakes at once when the flag engages, so the thread ends at kill
+    step 1. A request already in flight is the kill path's: step 4 aborts it, and `GithubApi`
+    sends nothing once the armed flag is set. A failed poll is logged and retried at the next
+    interval with bounded backoff (never below `poll_s`, at most `max_backoff_s`): never a
+    tight loop. Output is code-written; an error shows its class and status only, never its
+    text, so no token or header can reach it."""
+
+    def __init__(
+        self,
+        manager: Any,
+        intake: Any,
+        *,
+        profile: str,
+        poll_s: float,
+        kill_flag: Any,
+        repository: str | None = None,
+        refusal_sink: Callable[[Any], None] | None = None,
+        trigger: Any = None,
+        max_backoff_s: float = GITHUB_MAX_BACKOFF_S,
+        say: Callable[[object], None] = _say,
+        err: Callable[[object], None] = _err,
+        wait: Callable[[float], bool] | None = None,
+    ) -> None:
+        from sentinel.domain.seams import Trigger
+
+        poll_s = float(poll_s)
+        if not math.isfinite(poll_s) or poll_s < GITHUB_MIN_POLL_S:
+            raise ValueError(f"github.intake.poll_s must be at least {GITHUB_MIN_POLL_S:g} s")
+        self.manager = manager
+        self.intake = intake
+        self.profile = profile
+        self.poll_s = poll_s
+        self.max_backoff_s = max(poll_s, float(max_backoff_s))
+        self.trigger = trigger if trigger is not None else Trigger(
+            actor=Actor.SYSTEM, channel=GITHUB_TRIGGER_CHANNEL)
+        self._flag = kill_flag
+        self._repository = repository
+        self._sink = refusal_sink
+        self._say = say
+        self._err = err
+        self._wait = wait if wait is not None else self._sleep
+        self._stop = threading.Event()
+        self._episode: str | None = None  # the error class of the current failing streak
+        self._thread = threading.Thread(target=self._loop, name="sentinel-github-poll",
+                                        daemon=True)
+        #: Polls started (each `poll_once()` sends at least one GET), items queued, failed polls.
+        self.polls = 0
+        self.queued = 0
+        self.failures = 0
+        #: Why the thread ended: "kill" or "stop"; None while it runs.
+        self.ended_by: str | None = None
+
+    # -- lifecycle --------------------------------------------------------------------------
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Ask the thread to end and wait for it, bounded (a poll in flight ends by its own
+        request timeout; the thread is a daemon)."""
+        self._stop.set()
+        if self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    # -- the gate ---------------------------------------------------------------------------
+
+    def kill_engaged(self) -> bool:
+        """The in-memory flag first (no I/O), then the manager's check. Unreadable = engaged."""
+        try:
+            return bool(self._flag.is_engaged() or self.manager.kill_engaged())
+        except Exception:
+            return True
+
+    def _halt(self) -> str | None:
+        if self.kill_engaged():
+            return "kill"
+        return "stop" if self._stop.is_set() else None
+
+    def _sleep(self, seconds: float) -> bool:
+        """Wait up to `seconds`; True as soon as the poller must end. The kill flag's own wait
+        wakes at once when the gate closes; a stop request is seen within one slice."""
+        deadline = time.monotonic() + max(0.0, seconds)
+        while not self._stop.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                if self._flag.wait(min(remaining, _GITHUB_WAIT_SLICE_S)):
+                    return True
+            except Exception:
+                return True  # an unreadable flag ends the poller (fail closed)
+        return True
+
+    # -- the loop ---------------------------------------------------------------------------
+
+    def _loop(self) -> None:
+        failures = 0
+        while True:
+            reason = self._halt()
+            if reason is not None:
+                return self._end(reason)
+            try:
+                self.poll_and_submit()
+            except Exception as exc:  # a failed poll never ends the loop; it backs off
+                if self.kill_engaged():  # stopped by the kill itself: not a poll failure
+                    return self._end("kill")
+                failures += 1
+                delay = self.backoff(failures, exc)
+                self._poll_failed(exc, delay)
+            else:
+                failures = 0
+                self._episode = None
+                delay = self.poll_s
+            if self._wait(delay):
+                return self._end(self._halt() or "stop")
+
+    def _end(self, reason: str) -> None:
+        self.ended_by = reason
+        if reason == "kill":
+            self._tell("github: the kill switch is engaged; the issue poller stopped")
+
+    def _tell(self, text: str, *, error: bool = False) -> None:
+        """Print one code-written line; a closed output never stops a submission."""
+        with contextlib.suppress(Exception):
+            (self._err if error else self._say)(text)
+
+    def backoff(self, failures: int, exc: BaseException | None = None) -> float:
+        """The wait after the n-th failed poll in a row: `poll_s`, then doubled per further
+        failure, at least a retry-after GitHub sent, at most `max_backoff_s`; never below
+        `poll_s`."""
+        delay = self.poll_s * 2.0 ** min(max(failures, 1) - 1, 16)
+        retry_after = getattr(exc, "retry_after", None)
+        if (isinstance(retry_after, int | float) and not isinstance(retry_after, bool)
+                and math.isfinite(retry_after)):
+            delay = max(delay, float(retry_after))
+        return min(max(delay, self.poll_s), self.max_backoff_s)
+
+    def poll_and_submit(self) -> int:
+        """One poll: no request at all while a stop or a kill is engaged; else `poll_once()`,
+        then each admitted WorkItem to `submit`. Returns the number of items queued."""
+        if self._halt() is not None:
+            return 0
+        self.polls += 1
+        result = self.intake.poll_once()
+        items = tuple(getattr(result, "items", ()) or ())
+        queued = sum(1 for item in items if self._submit(item))
+        self.queued += queued
+        refused = len(getattr(result, "refusals", ()) or ())
+        duplicates = int(getattr(result, "duplicates", 0) or 0)
+        if items or refused or duplicates:
+            self._tell(f"github: poll: {queued} queued, {len(items) - queued} not admitted, "
+                       f"{refused} refused, {duplicates} already seen")
+        return queued
+
+    def _submit(self, item: Any) -> bool:
+        """Hand one admitted item to the manager; True when it was queued. An item the manager
+        did not queue never starts here: its slot in the intake's queue depth is freed, and a
+        refusal (the kill, a full queue, a failed `create_run`) is an `intake.refused` event. A
+        duplicate is the manager's NO_ACTION (ST-02), which the manager records itself."""
+        github = getattr(item, "github", None)
+        number = getattr(github, "issue_number", None)
+        sender = getattr(item, "claimed_sender", None)
+        try:
+            result = self.manager.submit(item, self.profile, self.trigger)
+            status = str(getattr(result.status, "value", result.status))
+        except Exception:
+            result, status = None, "error"
+        if status == "queued":
+            run_id = getattr(result, "run_id", None)
+            self._tell(f"github: issue {number} queued as run {run_id}")
+            return True
+        with contextlib.suppress(Exception):
+            self.intake.mark_done(item.id)
+        if status in _SUBMIT_DUPLICATES:
+            self._tell(f"github: issue {number}: duplicate (NO_ACTION, ST-02)")
+            return False
+        refused_by = getattr(result, "refused_by", None)
+        reason = f"{status}_{refused_by}" if isinstance(refused_by, str) else status
+        self._refuse(RULE_NOT_ADMITTED, reason if _TOKEN_RE.fullmatch(reason) else "error",
+                     number if isinstance(number, int) else None, sender)
+        self._tell(f"github: issue {number}: not admitted ({_SUBMIT_TEXT.get(status, status)})")
+        return False
+
+    def _poll_failed(self, exc: BaseException, delay: float) -> None:
+        """One failed poll: a code-written line (class and status only) every time, and one
+        `intake.refused` SYSTEM event per failing streak and error class. Never raises."""
+        self.failures += 1
+        status = getattr(exc, "status", None)
+        shown = type(exc).__name__
+        if isinstance(status, int) and not isinstance(status, bool):
+            shown += f", status {status}"
+        self._tell(f"github: poll failed ({shown}); next poll in {delay:g} s", error=True)
+        token = _error_token(exc)
+        if token != self._episode:
+            self._episode = token
+            self._refuse(RULE_POLL_FAILED, token, None, None)
+
+    def _refuse(self, rule_id: str, reason: str, number: int | None, sender: Any) -> None:
+        """One `intake.refused` SYSTEM event through the intake's typed sink. Never raises: the
+        refusal stands whether or not it was written (as the intake's own refusals)."""
+        if self._sink is None or self._repository is None:
+            return
+        from sentinel.intake.github_issues import Refusal
+
+        with contextlib.suppress(Exception):
+            self._sink(Refusal(rule_id=rule_id, reason=reason, repository=self._repository,
+                               issue_number=number, updated_at=None,
+                               sender=sender if isinstance(sender, str) else None))
+
+
+class _GithubServing:
+    """What `serve --github` stops when the event page ends: the poller, then the dispatcher
+    (which releases the runner lock)."""
+
+    def __init__(self, poller: GithubPoller, dispatcher: Any) -> None:
+        self.poller = poller
+        self.dispatcher = dispatcher
+
+    def stop(self) -> None:
+        try:
+            self.poller.stop()
+        finally:
+            self.dispatcher.stop()
+
+
+def _start_github(settings: Settings, profile: str) -> _GithubServing:
+    """`serve --github` (P5-02a): `serve --inbox`'s startup with the GitHub issue poller in
+    place of the inbox watcher. It refuses, exit 3 and naming the setting, before anything is
+    armed, created or sent, when GitHub is not usable (`wiring.github_unusable`), the
+    maintainer or author list is empty, or `github.intake.poll_s` is below 30 s. Then the kill
+    refusal (STOP file, persisted kill or budget stop), the intake
+    (`wiring.make_github_issue_intake`: the GET-only reader, POL-26 from `[github.intake]`,
+    refusals as `intake.refused` SYSTEM events), `arm()`, the run manager (the intake's
+    `mark_done` once an item leaves the queue), the one startup sequence under the runner lock
+    (a second runner refuses), the dispatcher, the kill switch's queued-item hand-off, and last
+    the poller. Every item's repository is the configured `github.repo_id`, the trusted
+    binding (L-F5), never taken from an issue."""
+    from sentinel.audit.chain import ChainKeyError
+    from sentinel.domain.seams import Trigger
+    from sentinel.intake.github_issues import system_event_sink
+    from sentinel.orchestrator.manager import AlreadyRunning, Dispatcher
+
+    if profile not in settings.profiles:
+        raise _fail(Exit.USAGE, f"unknown profile {safe_line(profile, max_line=40)!r}; "
+                                f"profiles are: {', '.join(sorted(settings.profiles))}")
+    problem = _github_refusal(settings)
+    if problem is not None:
+        raise _fail(Exit.REFUSED, f"refused: {problem}")
+    create_run = _resolve("create_run")
+    start_run = _resolve("start_run")
+    arm = _resolve("arm")
+    make_events = _resolve("make_event_sink")
+    make_intake = _resolve("make_github_issue_intake")
+    make_manager = _resolve("make_run_manager")
+    kill_switch = _resolve("kill_switch")
+    start_kill_handoff = _resolve("start_kill_handoff")
+    state = _resolve("open_state_store")(settings)
+    refusal = _kill_refusal(settings, state)
+    if refusal is not None:
+        raise _fail(Exit.REFUSED, f"refused: {refusal}")
+    try:
+        events = make_events(settings)
+    except ChainKeyError:
+        raise _fail(Exit.REFUSED, "refused: the audit key is missing or too short; run "
+                                  "`sentinel doctor`") from None
+    try:
+        intake = make_intake(settings, events=events)
+    except Exception as exc:  # the factory's own refusal (`wiring.WiringRefused`): exit 3
+        if type(exc).__name__ == "WiringRefused":
+            raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None
+        raise
+    arm()
+    manager = make_manager(settings, create_run=create_run, start_run=start_run,
+                           state_store=state, events=events, on_finished=(intake.mark_done,),
+                           **_unstarted_hooks())
+    # P4-INT D: the one startup sequence under the runner lock, before the first poll or the
+    # first admission (a second runner on this data directory refuses here).
+    _runner_start(settings, manager)
+    switch = kill_switch()
+    dispatcher = Dispatcher(manager, poll_s=settings.manager.poll_s)
+    try:
+        dispatcher.start()
+    except AlreadyRunning:
+        raise _fail(Exit.REFUSED, "refused: another runner's dispatcher runs on this data "
+                                  "directory") from None
+    owner_repo = settings.github.owner_repo or ""
+    poll_s = float(settings.github.intake.poll_s)
+    poller = GithubPoller(manager, intake, profile=profile, poll_s=poll_s, kill_flag=switch.flag,
+                          repository=owner_repo, refusal_sink=system_event_sink(events),
+                          trigger=Trigger(actor=Actor.SYSTEM, channel=GITHUB_TRIGGER_CHANNEL))
+    serving = _GithubServing(poller, dispatcher)
+    try:
+        start_kill_handoff(manager, switch)
+        poller.start()
+    except BaseException:
+        serving.stop()
+        raise
+    _say(f"github: polling {owner_repo} every {poll_s:g} s for repository "
+         f"{settings.github.repo_id} (profile {profile})")
+    return serving
 
 
 # --- status -------------------------------------------------------------------------------------
