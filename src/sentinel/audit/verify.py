@@ -103,7 +103,7 @@ ROLLBACK_LIMIT: Final = (
     "trace cut back to it is not detected on this host"
 )
 OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
-NO_KEY_LABEL: Final = "NO-KEY (structure only, HMAC not checked):"
+NO_KEY_LABEL: Final = "HMAC not checked (no key), structure only:"
 
 #: The line P2-16 writes into every kill report (kill_path.render_report).
 REPORT_HEAD_RE: Final = re.compile(
@@ -625,12 +625,20 @@ def _run_report_anchors(
     for path in paths[:20]:
         data = _read_small(path, _MAX_REPORT_BYTES)
         if data is None:
+            label = f"{name} ({safe_line(path.name, max_line=60)})"
+            report.anchors.append((label, "MISMATCH", "the report cannot be read safely"))
+            report.add("anchor", None, None, "a run report cannot be read (symlink or too large)")
             continue
-        match = RUN_REPORT_HEAD_RE.search(data.decode("utf-8", errors="replace"))
-        if match is None:
+        matches = RUN_REPORT_HEAD_RE.findall(data.decode("utf-8", errors="replace"))
+        if not matches:
             continue
         headed += 1
-        seq, head_hash = int(match.group(1)), match.group(2)
+        if len(matches) > 1:
+            label = f"{name} ({safe_line(path.name, max_line=60)})"
+            report.anchors.append((label, "MISMATCH", "more than one chain head line"))
+            report.add("anchor", None, None, "a run report carries more than one chain head line")
+            continue
+        seq, head_hash = int(matches[0][0]), matches[0][1]
         label = f"{name} ({safe_line(path.name, max_line=60)})"
         if hash_at.get(seq) == head_hash:
             after = (report.last_seq or 0) - seq

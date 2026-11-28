@@ -228,7 +228,7 @@ def _chain_status(settings: Settings, trace: _Trace, *, no_key: bool = False) ->
         return f"FAILED ({problem})"
     if chain is None:
         reason = "--no-key" if no_key else "no audit key configured"
-        return f"{NOT_CHECKED}: structure intact, HMAC not checked ({reason})"
+        return f"{NOT_CHECKED}: structure intact, HMAC not checked (no key; {reason})"
     first = trace.events[0]
     trace_id = "system" if first.scope is EventScope.SYSTEM else str(first.run_id)
     try:

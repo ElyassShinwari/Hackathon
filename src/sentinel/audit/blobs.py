@@ -59,14 +59,18 @@ class BlobRefused(ValueError):
     """A blob reference or file that is not acceptable (14 L186); the message is safe to print."""
 
 
-def read_blob(layout: StorageLayout, sha256: str, *, max_bytes: int = 256 * 1024 * 1024) -> bytes:
+def read_blob(layout: StorageLayout, sha256: str, *, max_bytes: int = 64 * 1024 * 1024) -> bytes:
     """Read a blob back and check its hash. The reference must fully match 64 lowercase hex
     characters; the file is opened inside the blob store with O_NOFOLLOW (no symlink, regular
     file only), and a mismatch of hash means the file was altered (14 L186; AUD-04)."""
     if not isinstance(sha256, str) or BLOB_REF_RE.fullmatch(sha256) is None:
         raise BlobRefused("a blob reference is not 64 lowercase hex characters")
     path = layout.blob_path(sha256)
-    if path.parent.parent != layout.blobs_dir or path.parent.is_symlink():
+    if (
+        path.parent.parent != layout.blobs_dir
+        or path.parent.is_symlink()
+        or layout.blobs_dir.is_symlink()
+    ):
         raise BlobRefused("the blob path leaves the blob store")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
@@ -76,13 +80,25 @@ def read_blob(layout: StorageLayout, sha256: str, *, max_bytes: int = 256 * 1024
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
             raise BlobRefused("the blob is not a regular file, or is over the size cap")
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            data = handle.read(max_bytes + 1)
+        digest = hashlib.sha256()
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise BlobRefused("the blob is over the size cap")
+            digest.update(chunk)
+            chunks.append(chunk)
+    except OSError as exc:
+        raise BlobRefused("the blob cannot be read") from exc
     finally:
         os.close(fd)
-    if hashlib.sha256(data).hexdigest() != sha256:
+    if digest.hexdigest() != sha256:
         raise BlobRefused("blob content does not match its hash")
-    return data
+    return b"".join(chunks)
 
 
 def blob_refs(value: object, depth: int = 0) -> list[tuple[str, object]]:

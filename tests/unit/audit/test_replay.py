@@ -184,7 +184,7 @@ def test_another_key_is_not_checkable_never_failed(
 def test_no_key_flag_checks_structure_only(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
     assert replay_trace(env.path, settings_for(env.data, env.key), no_key=True) == 0
     text = capsys.readouterr().out
-    assert text.count("HMAC not checked (--no-key)") == 2 and "VERIFIED" not in text
+    assert text.count("HMAC not checked (no key; --no-key)") == 2 and "VERIFIED" not in text
     docs = env.lines()
     del docs[2]
     env.put(docs)

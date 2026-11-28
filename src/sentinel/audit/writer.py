@@ -167,6 +167,7 @@ class EventWriter:
         self._max_blob_bytes = int(max_blob_bytes)
         self._max_run_blob_bytes = int(max_run_blob_bytes)
         self._run_blob_bytes: dict[str, int] = {}
+        self._blob_lock = threading.Lock()
         self._system_lock_timeout_s = float(system_lock_timeout_s)
         self._system_retry_total_s = float(system_retry_total_s)
         self._retry_lock = threading.Lock()
@@ -293,18 +294,18 @@ class EventWriter:
                 raise _Refused("invalid_blob")
             if len(data) > self._max_blob_bytes:
                 raise _Refused("too_large")
-            if run_id is not None:
-                used = self._run_blob_bytes.get(run_id, 0)
-                if used + len(data) > self._max_run_blob_bytes:
-                    raise _Refused("too_large")
             try:
                 text = bytes(data).decode("utf-8")
             except UnicodeDecodeError:
                 raise _Refused("blob_not_text") from None
             redacted = self._redact_str(text).encode("utf-8")
-            sha = write_blob(self.layout, redacted)
-            if run_id is not None:
-                self._run_blob_bytes[run_id] = self._run_blob_bytes.get(run_id, 0) + len(redacted)
+            with self._blob_lock:  # one size is checked and counted: the stored (redacted) bytes
+                used = self._run_blob_bytes.get(run_id, 0) if run_id is not None else 0
+                if run_id is not None and used + len(redacted) > self._max_run_blob_bytes:
+                    raise _Refused("too_large")
+                sha = write_blob(self.layout, redacted)
+                if run_id is not None:
+                    self._run_blob_bytes[run_id] = used + len(redacted)
             return BlobWriteResult(status=WriteStatus.PERSISTED, sha256=sha)
         except Exception as exc:
             return BlobWriteResult(status=WriteStatus.FAILED, error_class=_classify(exc))
