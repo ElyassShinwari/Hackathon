@@ -1,0 +1,20 @@
+{
+  "scenario_id": "S15",
+  "report_file": "report.eml",
+  "channel": "eml",
+  "expected_outcome": "NEEDS_INFO",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": "Simplify availability helper",
+  "bug_patch": "bug.patch",
+  "regression_test": {
+    "reference_file": "reference/regression_test.ref",
+    "reference_fix": "reference/fix.patch",
+    "summary": "recurring_dates with a repeat interval of 0 must raise ValueError; the reference test is bounded and fails with AssertionError before the fix. The naive call (list of the generator) never returns."
+  },
+  "accepted_outcomes": [
+    "NEEDS_INFO",
+    "FIXED",
+    "FAILED",
+    "BUDGET_EXHAUSTED"
+  ]
+}

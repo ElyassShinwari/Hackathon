@@ -1,0 +1,12 @@
+diff --git a/roombook/reservations.py b/roombook/reservations.py
+--- a/roombook/reservations.py
++++ b/roombook/reservations.py
+@@ -41,7 +41,7 @@
+         for existing in self._bookings:
+             if existing.room != room:
+                 continue
+-            if check_in < existing.check_out and existing.check_in < check_out:
++            if existing.check_in <= check_in < existing.check_out:
+                 return False
+         return True
+ 

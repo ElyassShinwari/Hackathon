@@ -209,3 +209,87 @@ max_segment_chars = 500
 
 [monitor]
 port = 8765
+
+[repos.roombook-s02]
+source = ".sentinel/sources/roombook-s02"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s03]
+source = ".sentinel/sources/roombook-s03"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s04]
+source = ".sentinel/sources/roombook-s04"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s06]
+source = ".sentinel/sources/roombook-s06"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s07]
+source = ".sentinel/sources/roombook-s07"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s08]
+source = ".sentinel/sources/roombook-s08"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s09]
+source = ".sentinel/sources/roombook-s09"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s10]
+source = ".sentinel/sources/roombook-s10"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s11]
+source = ".sentinel/sources/roombook-s11"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s12]
+source = ".sentinel/sources/roombook-s12"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s13]
+source = ".sentinel/sources/roombook-s13"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s14]
+source = ".sentinel/sources/roombook-s14"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s15]
+source = ".sentinel/sources/roombook-s15"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s16]
+source = ".sentinel/sources/roombook-s16"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."

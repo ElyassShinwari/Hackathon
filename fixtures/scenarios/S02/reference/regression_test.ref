@@ -1,0 +1,7 @@
+from decimal import Decimal
+
+from roombook.pricing import booking_total
+
+
+def test_voucher_is_taken_off_before_tax():
+    assert booking_total(2, Decimal("100"), Decimal("30")) == Decimal("204.00")

@@ -1,0 +1,10 @@
+From: Sven Aalto <sven.aalto@example.com>
+To: support@example.org
+Date: Tue, 24 Nov 2026 07:55:00 +0100
+Subject: App freezes when repeat is 0
+Message-ID: <s15-freeze-repeat-zero@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+When I set up a recurring stay and type 0 as the number of days between stays, the whole thing just freezes and never comes back. I have to kill it. I guess it should say that 0 is not allowed. Sven
