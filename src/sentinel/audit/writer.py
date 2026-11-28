@@ -40,6 +40,8 @@ import errno
 import logging
 import os
 import sqlite3
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final
@@ -93,6 +95,12 @@ _DEFAULT_MAX_EVENT_BYTES: Final = 1024 * 1024
 _DEFAULT_MAX_BLOB_BYTES: Final = 64 * 1024 * 1024
 _DEFAULT_LOCK_TIMEOUT_S: Final = 10.0
 _DEFAULT_MAX_RUN_BLOB_BYTES: Final = 512 * 1024 * 1024
+#: The system trace is appended to by the kill thread, whose record budget is 200 ms (04 section 7
+#: step 2; 16 L-J22): the lock wait for it never exceeds this, whatever `lock_timeout_s` is.
+_SYSTEM_LOCK_TIMEOUT_S: Final = 0.2
+#: A system-trace write that timed out is retried, never dropped, for at most this long.
+_SYSTEM_RETRY_TOTAL_S: Final = 30.0
+_SYSTEM_RETRY_EVERY_S: Final = 0.25
 
 
 class _Refused(Exception):
@@ -147,6 +155,8 @@ class EventWriter:
         lock_timeout_s: float = _DEFAULT_LOCK_TIMEOUT_S,
         max_blob_bytes: int = _DEFAULT_MAX_BLOB_BYTES,
         max_run_blob_bytes: int = _DEFAULT_MAX_RUN_BLOB_BYTES,
+        system_lock_timeout_s: float = _SYSTEM_LOCK_TIMEOUT_S,
+        system_retry_total_s: float = _SYSTEM_RETRY_TOTAL_S,
     ) -> None:
         if not callable(redactor):
             raise TypeError("an EventWriter needs a redactor; there is no pass-through (L64)")
@@ -157,6 +167,13 @@ class EventWriter:
         self._max_blob_bytes = int(max_blob_bytes)
         self._max_run_blob_bytes = int(max_run_blob_bytes)
         self._run_blob_bytes: dict[str, int] = {}
+        self._system_lock_timeout_s = float(system_lock_timeout_s)
+        self._system_retry_total_s = float(system_retry_total_s)
+        self._retry_lock = threading.Lock()
+        self._retry_queue: list[tuple[EventDraft, float]] = []
+        self._retry_thread: threading.Thread | None = None
+        #: System-trace writes that stayed unpersisted after the whole retry window (reported).
+        self.system_write_failures = 0
         self._lock_timeout_s = float(lock_timeout_s)
         layout.ensure_dirs()
         self.database = Database(layout.db_path, busy_timeout_s)
@@ -174,6 +191,61 @@ class EventWriter:
     # -- EventSink ----------------------------------------------------------------------------
 
     def write(self, draft: EventDraft) -> WriteResult:
+        """Persist one event. A system-trace write that times out on the (bounded) lock is
+        reported FAILED at once, so the kill thread stays inside its record budget, and is then
+        retried in the background until it is persisted or `system_retry_total_s` is over; it is
+        never dropped silently (P4-04r M4; 16 L-I16, L-J22)."""
+        result = self._write_once(draft)
+        if (
+            result.status is WriteStatus.FAILED
+            and result.error_class == "lock_timeout"
+            and draft.run_id is None
+        ):
+            self._schedule_retry(draft)
+        return result
+
+    def _schedule_retry(self, draft: EventDraft) -> None:
+        deadline = time.monotonic() + self._system_retry_total_s
+        with self._retry_lock:
+            self._retry_queue.append((draft, deadline))
+            if self._retry_thread is None or not self._retry_thread.is_alive():
+                self._retry_thread = threading.Thread(
+                    target=self._retry_loop, name="sentinel-system-trace-retry", daemon=True
+                )
+                self._retry_thread.start()
+
+    def _retry_loop(self) -> None:
+        while True:
+            with self._retry_lock:
+                if not self._retry_queue:
+                    self._retry_thread = None
+                    return
+                draft, deadline = self._retry_queue[0]
+            time.sleep(_SYSTEM_RETRY_EVERY_S)
+            result = self._write_once(draft)
+            persisted = result.status is WriteStatus.PERSISTED
+            expired = time.monotonic() >= deadline
+            if persisted or expired or result.error_class != "lock_timeout":
+                with self._retry_lock:
+                    self._retry_queue.pop(0)
+                if not persisted:
+                    self.system_write_failures += 1
+                    log.error(
+                        "a system-trace write was not persisted after retries (%s)",
+                        result.error_class,
+                    )
+
+    def wait_for_retries(self, timeout_s: float) -> bool:
+        """Block until no system-trace write is waiting for a retry (tests, shutdown)."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._retry_lock:
+                if not self._retry_queue:
+                    return True
+            time.sleep(0.02)
+        return False
+
+    def _write_once(self, draft: EventDraft) -> WriteResult:
         try:
             valid = self._validate(draft)
             if valid.type is EventType.TRACE_CLOSED:
@@ -420,7 +492,12 @@ class EventWriter:
         must_exist: bool = False,
     ) -> tuple[Event | None, Event | None]:
         path = self.layout.trace_path(trace_id)
-        with trace_lock(self._lock_path(trace_id), self._lock_timeout_s):
+        timeout = (
+            min(self._lock_timeout_s, self._system_lock_timeout_s)
+            if trace_id == SYSTEM_TRACE_ID
+            else self._lock_timeout_s
+        )
+        with trace_lock(self._lock_path(trace_id), timeout):
             return self._append_locked(trace_id, path, draft, must_exist=must_exist)
 
     def _append_locked(
