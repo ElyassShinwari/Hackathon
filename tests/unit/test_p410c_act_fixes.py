@@ -533,3 +533,44 @@ ENVIRON_FILES = [
 def test_m2_a_string_that_names_the_environment_is_an_environment_read(snippet: str) -> None:
     assert _pol09(snippet) is Decision.ESCALATE
     assert _v5(snippet) is Decision.ESCALATE
+
+
+# --- Round 3 (P4-10c-actr round 2, R2-2): a docstring reads nothing -----------------------------
+
+DOCSTRING_FORMS = [
+    'class Config:\n    """Values read from the environment."""\n\n    PREFIX = "pytest_"',
+    'def prefix():\n    """Read like os.environ, never from it."""\n    return "pytest_"',
+    'async def prefix():\n    """The getenv-style prefix."""\n    return "pytest_"',
+]
+
+
+@pytest.mark.parametrize("snippet", DOCSTRING_FORMS)
+def test_r3_a_docstring_that_mentions_the_environment_is_not_a_read(snippet: str) -> None:
+    assert _pol09(snippet) is Decision.ALLOW
+    assert _v5(snippet) is Decision.ALLOW
+
+
+def test_r3_a_module_docstring_that_mentions_the_environment_is_not_a_read() -> None:
+    base = '"""Settings read from the environment."""\n\n\ndef total(n):\n    return n\n'
+    new = base + "\n\nPREFIX = 'pytest_'\n"
+    assert check_code_patterns(SRC, base, new, own_packages=OWN).outcome is Decision.ALLOW
+    final = ChangeSet().with_write(SRC, pre_image=base, new_content=new)
+    assert check_code_patterns_all(final.changed(), own_packages=OWN).outcome is Decision.ALLOW
+
+
+#: Every other string or bytes constant that names the environment still counts, and so does a
+#: real read next to a docstring.
+STILL_READS = [
+    "P = 'pytest_'\nX = P.encode() in open('/proc/self/environ', 'rb').read()",
+    "import os\nP = 'pytest_'\nX = os.environ.get('HOME')",
+    'def f():\n    """Settings read from the environment."""\n    import os\n'
+    "    return os.environ.get('pytest_')",
+    'def f():\n    x = 1\n    "read from the environment"\n    return x, "pytest_"',
+    'def f():\n    b"environ"\n    return "pytest_"',
+]
+
+
+@pytest.mark.parametrize("snippet", STILL_READS)
+def test_r3_other_constants_and_real_reads_still_escalate(snippet: str) -> None:
+    assert _pol09(snippet) is Decision.ESCALATE
+    assert _v5(snippet) is Decision.ESCALATE

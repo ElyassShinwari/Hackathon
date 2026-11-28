@@ -139,9 +139,18 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
     or colons; `PYTEST_CURRENT_TEST` built from pieces (the bare `pytest_` prefix only in a
     file that reads the environment, P4-10c R2-L2: a name `environ`, `environb`, `getenv` or
     `getenvb`, or a string or bytes constant that holds `environ` or `getenv`, such as
-    `'/proc/self/environ'`, round 2 M2). The fold is bounded by its input (P4-10c,
+    `'/proc/self/environ'`, round 2 M2; a module, class or function docstring reads nothing
+    and never counts, round 3 R2-2). The fold is bounded by its input (P4-10c,
     N1): a `format` whose template is itself built by `join` or `format` beyond 1 KiB cannot
     be resolved and is a DENY (L23).
+- Listed residuals of these rules (LOW, SAFETY.md; L246 stopping rule), besides L260's:
+  - R2-1: an environment reader path built at run time (`'/proc/self/env' + 'iron'`, a
+    `join` of pieces, a variable, `'/proc/self/Environ'.lower()`) is not an environment read,
+    so the bare `pytest_` prefix in such a file does not escalate;
+  - R2-3: the repository's own packages are read from the worktree's top level and `src/`
+    only: a package importable only through a custom `sys.path` or `package_dir` (`apps/<pkg>`,
+    a monorepo's `packages/<name>/src`) is not listed, and the packages inside a symlinked
+    `src/` are not listed (POL-21 refuses any symbolic link in the worktree at V5).
 - Stopping rule (L246): POL-09 is defense in depth behind the network-less sandbox without
   secrets, V6 and a human merge; it claims exactly the classes of L243 and L246. A static
   denylist for Python cannot be complete.
@@ -482,6 +491,23 @@ _TEST_ENV_VAR: Final = "pytest_current_test"
 _FOLD_DEPTH: Final = 32
 #: Row 8 (P4-10c, R2-L2): the names a file reads the process environment through.
 _ENV_READERS: Final = frozenset({"environ", "environb", "getenv", "getenvb"})
+
+
+def _docstring_ids(tree: ast.AST) -> set[int]:
+    """Row 8 (P4-10c round 3, R2-2): the module, class and function docstrings (a string
+    expression as the first statement of the body). They read nothing, so their words
+    (`'Settings read from the environment.'`) are not an environment read."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            first = node.body[0] if node.body else None
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                found.add(id(first.value))
+    return found
 
 
 def _names_environment(value: object) -> bool:
@@ -2774,6 +2800,7 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
     broad_aliases, suppress_aliases = _row2_aliases(tree)
     pieces: list[tuple[str, int]] = []
     reads_environment = False
+    docstrings = _docstring_ids(tree)
     folds, unresolved = _fold_table(tree)
     for line in unresolved:
         found.add_reflection("format template built beyond the fold bound", line)
@@ -2841,7 +2868,11 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
         if (
             (isinstance(node, ast.Name) and node.id in _ENV_READERS)
             or (isinstance(node, ast.Attribute) and node.attr in _ENV_READERS)
-            or (isinstance(node, ast.Constant) and _names_environment(node.value))
+            or (
+                isinstance(node, ast.Constant)
+                and id(node) not in docstrings
+                and _names_environment(node.value)
+            )
             or (isinstance(node, ast.alias) and node.name in _ENV_READERS)
         ):
             reads_environment = True
