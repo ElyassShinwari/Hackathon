@@ -35,7 +35,12 @@ from typing import Any, Final
 from sentinel.domain.common import Actor, is_ulid, new_ulid
 from sentinel.domain.run import KillChannel, KillFlag, KillScope
 from sentinel.domain.sandbox import ContainerScope
-from sentinel.killswitch.kill_path import call_bounded, datetime_to_ns, load_dependencies
+from sentinel.killswitch.kill_path import (
+    call_bounded,
+    container_counts,
+    datetime_to_ns,
+    load_dependencies,
+)
 from sentinel.killswitch.stop_request import (
     StopFileContent,
     execute_run_stop,
@@ -132,9 +137,9 @@ def _took_effect(report: Any) -> str:
         parts.append("the STOP file or per-run request was written")
     if report.flag_persisted:
         parts.append("the request was persisted")
-    killed = len(report.containers.killed)
-    if killed:
-        parts.append(f"{killed} container(s) killed")
+    # RT-AUD-03: this stop's own kills, and apart from them what another kill path removed.
+    if report.containers.killed or report.containers.already_gone:
+        parts.append(container_counts(report.containers))
     return "; ".join(parts) or "nothing"
 
 

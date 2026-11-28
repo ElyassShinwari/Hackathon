@@ -132,6 +132,10 @@ STEP_NAMES: Final = (
 _REASON_MAX = 500
 _DETAIL_MAX = 300
 _MEASURED_HOW_MAX = 300
+_SUMMARY_MAX = 300
+
+#: How a kill names the containers another kill path removed first (RT-AUD-03; KS-I6).
+ALREADY_GONE: Final = "already gone (removed by another kill path)"
 
 T = TypeVar("T")
 
@@ -156,6 +160,36 @@ def datetime_to_ns(value: datetime) -> int:
     value = value.astimezone(UTC)
     whole = int(value.replace(microsecond=0).timestamp())
     return whole * 1_000_000_000 + value.microsecond * 1000
+
+
+def container_counts(containers: LabelKillReport | None, *, short: bool = False) -> str:
+    """The KS-I6 count: "N container(s) killed", plus "; M already gone (removed by another
+    kill path)" when another kill path removed M of the containers this one listed (RT-AUD-03).
+    Each container is counted once across the kill paths, by the path whose `rm` removed it.
+    `short` drops the parenthesis, for a line that must keep room for its failed steps."""
+    killed = len(containers.killed) if containers is not None else 0
+    gone = len(containers.already_gone) if containers is not None else 0
+    text = f"{killed} container(s) killed"
+    if gone:
+        text += f"; {gone} " + ("already gone" if short else ALREADY_GONE)
+    return text
+
+
+def merge_sweeps(earlier: LabelKillReport | None, later: LabelKillReport) -> LabelKillReport:
+    """One kill's retried label sweeps as one report (RT-AUD-03): what any of its sweeps
+    killed, what another kill path removed first, and what the last sweep still lists (the
+    remaining-containers check reads the last sweep, as before). A container that one sweep of
+    this kill removed is never `already_gone`. A non-report answer still crashes the caller."""
+    if earlier is None:
+        return later
+    killed = set(earlier.killed) | set(later.killed)
+    return LabelKillReport(
+        scope=later.scope,
+        killed=tuple(sorted(killed)),
+        remaining=later.remaining,
+        duration_seconds=earlier.duration_seconds + later.duration_seconds,
+        already_gone=tuple(sorted((set(earlier.already_gone) | set(later.already_gone)) - killed)),
+    )
 
 
 # --- Interfaces the kill path uses ----------------------------------------------------------------
@@ -615,23 +649,30 @@ def kill_completed_draft(
         instance_id=instance_id if instance_id else None,
     )
     failed = [s.step for s in steps if not s.ok]
+
     # KS-I6: channel, scope, instance and the number killed, in the one line the contract has
     # room for until `KillCompletedData` carries them as fields (requested from the lead).
-    facts = ""
-    if request is not None:
-        killed = len(containers.killed) if containers else 0
-        facts = (
-            f"; via {request.channel.value}; scope {scope_label(request)}; "
-            f"instance {instance_id or 'unknown'}; {killed} container(s) killed"
+    # RT-AUD-03: only this path's kills are counted (and named in `containers_killed`); the
+    # containers another kill path removed first are counted as already gone.
+    def line(short: bool) -> str:
+        facts = ""
+        if request is not None:
+            facts = (
+                f"; via {request.channel.value}; scope {scope_label(request)}; "
+                f"instance {instance_id or 'unknown'}; {container_counts(containers, short=short)}"
+            )
+        return f"kill completed ({origin}){facts}" + (
+            f"; failed steps: {', '.join(failed)}" if failed else ""
         )
-    summary = f"kill completed ({origin}){facts}" + (
-        f"; failed steps: {', '.join(failed)}" if failed else ""
-    )
+
+    summary = line(short=False)
+    if len(summary) > _SUMMARY_MAX:
+        summary = line(short=True)  # every failed step stays in the line
     return EventDraft(
         scope=EventScope.SYSTEM,
         type=EventType.KILL_COMPLETED,
         actor=Actor.SYSTEM,
-        summary=clean_text(summary, 300),
+        summary=clean_text(summary, _SUMMARY_MAX),
         data=payload.model_dump(mode="json"),
     )
 
@@ -1013,14 +1054,16 @@ class KillPath:
             sweeps += 1
             try:
                 if request.is_run_kill:  # `sentinel.run=<id>` only (L-I28)
-                    report = self._label_killer.kill_by_label(ContainerScope.RUN, request.run_id)
+                    swept = self._label_killer.kill_by_label(ContainerScope.RUN, request.run_id)
                 else:
-                    report = self._label_killer.kill_by_label(request.containers)
+                    swept = self._label_killer.kill_by_label(request.containers)
                 error = ""
             except Exception as exc:
                 error = f"label kill failed: {type(exc).__name__}"
             else:
                 # A non-report answer crashes the step on purpose (reported as "step crashed").
+                # Every sweep's kills are kept (RT-AUD-03); `remaining` is the last sweep's.
+                report = merge_sweeps(report, swept)
                 if not report.remaining:
                     break
             if sweeps >= LABEL_KILL_ATTEMPTS and time.monotonic() >= deadline:
@@ -1031,7 +1074,7 @@ class KillPath:
         ok = report is not None and not report.remaining and not error and not host_error
         if ok and report is not None:
             detail = (
-                f"killed {len(report.killed)}, remaining 0 ({report.scope.value}); "
+                f"{container_counts(report)}; remaining 0 ({report.scope.value}); "
                 f"parse process groups killed {len(outcome.children_killed)}; "
                 f"host processes and requests stopped {len(outcome.host_killed)}"
             )
@@ -1403,8 +1446,15 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
     containers = outcome.containers
     lines += [
         "",
+        f"containers: {container_counts(containers)}"
+        if containers is not None
+        else "containers: unknown (label kill failed)",
         "containers killed: "
         + (", ".join(containers.killed) if containers and containers.killed else "none"),
+        f"containers {ALREADY_GONE}: "
+        + (
+            ", ".join(containers.already_gone) if containers and containers.already_gone else "none"
+        ),
         "containers remaining: "
         + (
             ", ".join(containers.remaining)

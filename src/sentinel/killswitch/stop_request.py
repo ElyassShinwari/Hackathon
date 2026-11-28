@@ -61,11 +61,13 @@ from sentinel.killswitch.kill_path import (
     KillRequest,
     OrderedWriter,
     clean_text,
+    container_counts,
     kill_acknowledged_draft,
     kill_completed_draft,
     kill_record_for,
     kill_requested_draft,
     load_dependencies,
+    merge_sweeps,
     ns_to_datetime,
     write_event,
     write_status,
@@ -561,7 +563,7 @@ def execute_stop(
             at_ms=ms(containers_mono) if swept else None,
             ok=swept,
             detail=(
-                f"killed {len(containers.killed)}, remaining {len(containers.remaining)} "
+                f"{container_counts(containers)}; remaining {len(containers.remaining)} "
                 f"({scope.value})"
                 if containers is not None
                 else "label kill not performed"
@@ -729,7 +731,7 @@ def execute_run_stop(
             at_ms=ms(containers_mono) if swept else None,
             ok=swept,
             detail=(
-                f"killed {len(containers.killed)}, remaining {len(containers.remaining)} (run)"
+                f"{container_counts(containers)}; remaining {len(containers.remaining)} (run)"
                 if containers is not None
                 else "label kill not performed"
             ),
@@ -819,13 +821,15 @@ def _sweep(
         sweeps += 1
         try:
             if run_id is None:
-                report = deps.label_killer.kill_by_label(scope)
+                swept = deps.label_killer.kill_by_label(scope)
             else:
-                report = deps.label_killer.kill_by_label(scope, run_id)
+                swept = deps.label_killer.kill_by_label(scope, run_id)
         except Exception as exc:
             last_error = f"label kill failed: {type(exc).__name__}"
         else:
             last_error = ""
+            # Every sweep's kills are kept (RT-AUD-03); `remaining` is the last sweep's.
+            report = merge_sweeps(report, swept)
             if not report.remaining:
                 return report
         if sweeps >= LABEL_KILL_ATTEMPTS and time.monotonic() >= deadline:

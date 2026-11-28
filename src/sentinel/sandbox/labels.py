@@ -95,10 +95,19 @@ class LabelSweeper:
     ) -> LabelKillReport:
         """Kill and remove every matching container, then confirm. Raises ReapUnconfirmed when
         the daemon does not answer; returns `remaining` non-empty when containers are still
-        listed at the deadline."""
+        listed at the deadline.
+
+        `killed` names only the containers this sweep's own `rm --force` removed (RT-AUD-03):
+        Docker prints each container it removed, and only one `rm` can remove a container, so
+        two kill paths that list the same container never both count it. A listed container
+        that is gone by the end, although this sweep's `rm` answered without removing it
+        ("already in progress", "no such container"), was removed by another kill path:
+        `already_gone`. Every listed container is still removed or reported `remaining`
+        (KS-I2); only the attribution changed."""
         started = time.monotonic()
         deadline = started + (deadline_s if deadline_s is not None else 3 * self._timeout)
         seen: dict[str, str] = {}
+        removed_here: set[str] = set()
         current = self.list(filters)
         if current is None:
             raise ReapUnconfirmed(
@@ -108,9 +117,7 @@ class LabelSweeper:
             )
         while current:
             seen.update(current)
-            # `rm -f` kills (SIGKILL) and removes; a container already gone or already being
-            # removed makes it exit non-zero, which the next listing settles.
-            self._runner.call(["rm", "--force", *sorted(current)], timeout=self._timeout)
+            removed_here |= self._remove(sorted(current))
             if time.monotonic() < deadline:
                 time.sleep(_POLL_SECONDS)
             current = self.list(filters)
@@ -118,16 +125,29 @@ class LabelSweeper:
                 raise ReapUnconfirmed(
                     "the Docker daemon stopped answering during the sweep",
                     scope=scope,
-                    killed=tuple(sorted(seen.values())),
+                    killed=tuple(sorted(seen[cid] for cid in removed_here)),
                     duration_seconds=time.monotonic() - started,
                 )
             if time.monotonic() >= deadline:
                 break
         remaining = current
-        killed = tuple(sorted(name for cid, name in seen.items() if cid not in remaining))
+        gone = [cid for cid in seen if cid not in remaining]
         return LabelKillReport(
             scope=scope,
-            killed=killed,
+            killed=tuple(sorted(seen[cid] for cid in gone if cid in removed_here)),
             remaining=tuple(sorted(remaining.values())),
             duration_seconds=time.monotonic() - started,
+            already_gone=tuple(sorted(seen[cid] for cid in gone if cid not in removed_here)),
         )
+
+    def _remove(self, container_ids: list[str]) -> set[str]:
+        """`docker rm --force` (SIGKILL, then remove) and the IDs this call removed. Docker
+        prints each container it removed, as named, on stdout; one already gone or already
+        being removed is an error on stderr, which the next listing settles. A call that gave
+        no answer (a timeout: the runner killed the CLI) may still have removed any of them,
+        so each counts as removed here: never "another kill path" without that evidence."""
+        result = self._runner.call(["rm", "--force", *container_ids], timeout=self._timeout)
+        if result.returncode is None or result.timed_out:
+            return set(container_ids)
+        printed = result.stdout.decode("utf-8", errors="replace").splitlines()
+        return {line.strip() for line in printed} & set(container_ids)

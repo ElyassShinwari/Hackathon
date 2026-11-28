@@ -223,9 +223,14 @@ class LabelKillReport(ContractModel):
     """What a label sweep killed, what remains, and how long it took (04 §7 steps 4 and 7)."""
 
     scope: ContainerScope
+    #: The containers this sweep removed: its own `docker rm --force` confirmed each one
+    #: (RT-AUD-03). Two kill paths never both list one container here.
     killed: tuple[str, ...] = ()
     remaining: tuple[str, ...] = ()
     duration_seconds: float = Field(ge=0)
+    #: Listed by this sweep, gone by its end, but removed by another kill path: this sweep's
+    #: `rm --force` answered for them without removing them (RT-AUD-03; lead, P5-06a).
+    already_gone: tuple[str, ...] = ()
 
 
 class Sandbox(Protocol):
