@@ -140,6 +140,23 @@ async def _sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
+
+async def _wait_out_cancels(future: asyncio.Future[Any]) -> Any:
+    """Await `future` (already running in its own task or thread) to its end, whatever cancels
+    reach this task meanwhile (P4-05r L-a, L-b): its result, or None if it raised. The caller
+    re-raises its own cancel afterwards, so the task still ends cancelled."""
+    while True:
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            if future.done():
+                break
+        except Exception:
+            return None
+    if future.cancelled() or future.exception() is not None:
+        return None
+    return future.result()
+
 class ModelClient:
     """`LlmClient` bound to one run's profile (13 §4 P2-04 item 5)."""
 
@@ -298,20 +315,26 @@ class ModelClient:
         except asyncio.CancelledError:
             # Cancelled while the gate was admitting: a reservation it made is settled in full
             # and logged, as a cancel during the send would be (L36), then the cancel goes on.
-            with contextlib.suppress(BaseException):
-                admitted = await asyncio.shield(admit)
-                if (admitted.decision.decision is Decision.ALLOW
-                        and admitted.reservation is not None):
-                    await asyncio.shield(
-                        asyncio.to_thread(
-                            self._settle_cancelled,
-                            request,
-                            admitted.reservation,
-                            shown,
-                            attempt,
-                            state,
-                        )
+            # P4-05r L-a: a further cancel never skips that settle. The wait goes on until the
+            # admission has ended (bounded by the gate's own lock and busy timeouts), and the
+            # settle and its event run in one shielded thread call that is awaited to its end.
+            admitted = await _wait_out_cancels(admit)
+            if (
+                admitted is not None
+                and admitted.decision.decision is Decision.ALLOW
+                and admitted.reservation is not None
+            ):
+                settle = asyncio.ensure_future(
+                    asyncio.to_thread(
+                        self._settle_cancelled,
+                        request,
+                        admitted.reservation,
+                        shown,
+                        attempt,
+                        state,
                     )
+                )
+                await _wait_out_cancels(settle)
             raise
         except Exception:
             # The gate failed: nothing is sent (fail closed).
@@ -459,7 +482,32 @@ class ModelClient:
                 request_id=request_id,
                 error=ClassifiedError(ErrorClass.PERMANENT, request_id=request_id),
             )
-        usd = await asyncio.to_thread(self._settle, request, reservation, usd)
+        settle = asyncio.ensure_future(asyncio.to_thread(self._settle, request, reservation, usd))
+        try:
+            usd = await asyncio.shield(settle)
+        except asyncio.CancelledError:
+            # P4-05r L-b: cancelled while the answer's settle runs. The settle finishes in its
+            # thread, and the billed attempt still gets its `llm.attempt` event (L36; R2-05),
+            # in one shielded thread call that a further cancel cannot skip; the answer itself
+            # is discarded and the cancel goes on.
+            paid = await _wait_out_cancels(settle)
+            log = asyncio.ensure_future(
+                asyncio.to_thread(
+                    self._write_attempt,
+                    request,
+                    shown,
+                    attempt,
+                    state,
+                    "cancelled",
+                    ErrorClass.CANCELLED,
+                    None,
+                    request_id,
+                    paid if isinstance(paid, Decimal) else usd,
+                    settled_at_reservation=False,
+                )
+            )
+            await _wait_out_cancels(log)
+            raise
         turn = self._tracker.record(key, params, counts.prompt_tokens)
 
         # The label check (05 §1 rule 3): a scripted answer never carries an Anthropic ID.
