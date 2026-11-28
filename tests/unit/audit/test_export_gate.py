@@ -47,12 +47,15 @@ from sentinel.domain.events import (
     EventScope,
     EventType,
     EvidenceRecordedData,
+    ManagerAdmittedData,
+    ManagerQueuedData,
     RunOutcomeData,
     ToolResultData,
 )
 from sentinel.domain.evidence import Evidence, EvidenceKind, EvidenceStatus
 from sentinel.domain.forge import ForgeKind, PrRecord
 from sentinel.domain.run import Outcome, RunState
+from sentinel.domain.workitem import Channel
 from sentinel.storage.layout import StorageLayout
 from sink_support import heartbeat, make_writer, new_key, run_created, system_event
 
@@ -462,7 +465,7 @@ def test_c1_binary_compressed_archives_pdf_utf16_and_svg_are_refused(world: Worl
             "content:not-utf8-text", "content:control-character", "content:bom",
             "content:binary-or-document-signature", "content:svg",
         }, (name, rules(verdict))
-    for name in ("x.pdf", "x.docx", "x.svg", "x.zip", "x.gz", "x.txt"):
+    for name in ("x.pdf", "x.docx", "x.svg", "x.zip", "x.gz", "x.py"):
         verdict = world.export(world.file("plain\n", name), f"traces/{name}")
         assert rules(verdict) == {"name:extension"}, name
     assert nothing_new(world)
@@ -832,3 +835,100 @@ def test_cli_export_exit_code_and_output(world: World, monkeypatch: pytest.Monke
     assert result.exit_code == 0 and "export ALLOWED: 1 file(s)" in result.output
     help_text = runner.invoke(cli.app, ["export", "--help"]).output
     assert "--h3-repo" not in help_text and "--force" not in help_text
+
+
+# --- L247: the manager idempotency key, and .txt drill output ------------------------------------
+
+
+def manager_events(key: str) -> Any:
+    def make(run_id: str) -> list[EventDraft]:
+        queued = ManagerQueuedData(repo_id="roombook-s01", channel=Channel.TEXT,
+                                   idempotency_key=key)
+        admitted = ManagerAdmittedData(repo_id="roombook-s01", active_runs=1,
+                                       concurrency_limit=1)
+        return [
+            EventDraft(scope=EventScope.RUN, run_id=run_id, type=EventType.MANAGER_QUEUED,
+                       state=RunState.QUEUED, actor=Actor.SYSTEM, summary="queued",
+                       data=queued.model_dump(mode="json")),
+            EventDraft(scope=EventScope.RUN, run_id=run_id, type=EventType.MANAGER_ADMITTED,
+                       state=RunState.QUEUED, actor=Actor.SYSTEM, summary="admitted",
+                       data=admitted.model_dump(mode="json")),
+        ]
+
+    return make
+
+
+def fixed_trace_with_manager_events(world: World, key: str) -> tuple[Path, str]:
+    outcome = EventDraft(scope=EventScope.RUN, run_id=new_ulid(), type=EventType.RUN_OUTCOME,
+                         state=RunState.ENDED, actor=Actor.SYSTEM, summary="outcome",
+                         data=RunOutcomeData(outcome=Outcome.FIXED).model_dump(mode="json"))
+    manager = manager_events(key)
+
+    def events(run_id: str) -> list[EventDraft]:
+        return [*manager(run_id), outcome]
+
+    path, run_id, writer = world.trace(extra_for=events, close=Outcome.FIXED)
+    head = writer.head(EventScope.RUN, run_id)
+    work_item = new_ulid()
+    record = PrRecord(forge=ForgeKind.LOCAL, work_item_id=work_item, run_id=run_id,
+                      repo_id="roombook-s01", branch=branch_name(work_item), base_branch="main",
+                      commit_id="a" * 40, tree_id="b" * 40, chain_head=head,
+                      evidence_summary=(), external_ref="prs/x.json", created_at=utc_now())
+    folder = world.data / "prs" / "roombook-s01"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{work_item}.json").write_text(record.model_dump_json())
+    return path, run_id
+
+
+#: A 64-hex key from a fixed seed; the scanner's generic rule flags it under this name.
+IDEMPOTENCY = Fakes(20).hexs(64)
+
+
+def test_l247_a_fixed_run_with_manager_events_now_exports(world: World) -> None:
+    path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY)
+    assert IDEMPOTENCY.encode() in path.read_bytes()
+    verdict = world.export(path, f"traces/{run_id}.jsonl")
+    assert verdict.allowed, verdict.findings
+    assert (world.repo / f"traces/{run_id}.jsonl").read_bytes() == path.read_bytes()
+
+
+def test_l247_the_same_hex_in_any_other_field_or_event_type_is_refused(world: World) -> None:
+    for data in (
+        {"idempotency_key": IDEMPOTENCY},  # another event type (heartbeat)
+        {"nested": {"idempotency_key": IDEMPOTENCY}},  # not top-level data
+        {"request_key": IDEMPOTENCY},  # another field
+    ):
+        path, run_id, _ = world.trace(data)
+        verdict = world.export(path, f"traces/{run_id}.jsonl")
+        assert "gitleaks:generic-api-key" in rules(verdict), data
+        allowed, findings = check_export(path.read_bytes(), {}, settings=world.settings)
+        assert not allowed and "gitleaks:generic-api-key" in {f.rule for f in findings}, data
+    assert nothing_new(world)
+
+
+def test_l247_no_masking_without_a_passing_keyed_verify(world: World) -> None:
+    path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY)
+    data = path.read_bytes()
+    # Under another key the chain does not verify: the key is scanned as it is, and flagged.
+    other = settings_for(world.data, new_key())
+    allowed, findings = check_export(data, {}, settings=other)
+    assert not allowed and "gitleaks:generic-api-key" in {f.rule for f in findings}
+    # A provider token planted in idempotency_key breaks the HMAC: refused, and scanned.
+    token = Fakes(21).provider()
+    planted = world.file(data.replace(IDEMPOTENCY.encode(), token.encode()), "planted.jsonl")
+    verdict = world.export(planted, f"traces/{run_id}.jsonl")
+    assert not verdict.allowed and rules(verdict) == {"trace:keyed-verify-failed"}
+    allowed, findings = check_export(planted.read_bytes(), {}, settings=world.settings)
+    assert not allowed and "provider:github_token" in {f.rule for f in findings}
+    assert token not in " ".join(findings)
+    assert nothing_new(world)
+
+
+def test_l247_txt_is_a_destination_only_under_traces(world: World) -> None:
+    drill = world.file("drill step 1 ok\nkill latency recorded\n", "drill.txt")
+    verdict = world.export(drill, "traces/drill/out.txt")
+    assert verdict.allowed, verdict.findings
+    assert (world.repo / "traces/drill/out.txt").read_bytes() == drill.read_bytes()
+    assert rules(world.export(drill, "tests/trap_pack/out.txt")) == {"dest:not-allowlisted"}
+    leak = world.file("token " + Fakes(22).provider() + "\n", "leak.txt")
+    assert "provider:github_token" in rules(world.export(leak, "traces/drill/leak.txt"))

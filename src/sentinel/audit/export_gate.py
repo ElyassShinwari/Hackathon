@@ -10,9 +10,10 @@ same scanners on a trace and its blobs held in memory (P4-04's curated samples).
 closed: any scanner failure, a missing or wrong-version binary and a timeout are DENY. There is
 no force option.
 
-Destinations (L242 H6): `traces/` (`.jsonl`, `.json`, `.md` and `blobs/<aa>/<sha256>`) and
-exactly `tests/trap_pack/RESULTS.md` and `tests/trap_pack/results.json` (L-J1). Nothing else,
-so no code, test configuration or dotfile can reach the tree.
+Destinations (L242 H6; L247): `traces/` (`.jsonl`, `.json`, `.md`, `.txt` for drill output and
+`blobs/<aa>/<sha256>`) and exactly `tests/trap_pack/RESULTS.md` and
+`tests/trap_pack/results.json` (L-J1). Nothing else, so no code, test configuration or dotfile
+can reach the tree.
 
 Content policy (L242 C1, H1, H4). Strict UTF-8 text only (no BOM, no control character other
 than tab, newline and carriage return, no PDF, RTF, PostScript or SVG signature), with an allowed
@@ -39,9 +40,10 @@ Scans, both over the FULL content, both always (L242 C1):
 Proven-derived values only (L242 H2). Before scanning, a trace's values that the gate has proven
 are derived get a same-shape placeholder: the top-level `hash` and `prev_hash` of each event
 after the keyed chain check passed; `data.key_fingerprint` of `run.created` when it equals this
-key's fingerprint; and a blob reference at its schema position when it is the sha256 of an
-exported blob. Only on a line that is exactly the writer's canonical JSON; nothing nested or
-unknown is touched. Anything a scanner still flags refuses the export.
+key's fingerprint; a blob reference at its schema position when it is the sha256 of an
+exported blob; and, after the keyed chain check passed, `data.idempotency_key` of a `manager.*`
+event (a sha256 by construction, L247). Only on a line that is exactly the writer's canonical
+JSON; nothing nested or unknown is touched. Anything a scanner still flags refuses the export.
 
 Traces (L48; L-J14; L-J20; L242 H5): every `.jsonl` is a trace, and so is any file with an event
 line (which must then be `.jsonl`). The run ID comes from the content. The gate runs the keyed
@@ -62,8 +64,8 @@ an ALLOW is logged before the copy, and the copy does not start if that write fa
 
 Known limits: a hex-only or letters-only secret that is not registered and has no provider
 shape is caught only by gitleaks' generic rule, which misses about 2 % of random generic values
-(stopwords, letters-only values); gitleaks flags 64-hex values named `idempotency_key` (299 of
-300 measured), so traces with `manager.*` events are refused until the lead decides on them.
+(stopwords, letters-only values). gitleaks flags a 64-hex value named `idempotency_key` 299 of
+300 times; outside the masked `manager.*` position such a value refuses the export.
 """
 
 from __future__ import annotations
@@ -117,7 +119,8 @@ ALLOWED_FILES: Final[tuple[str, ...]] = (
     "tests/trap_pack/results.json",
 )
 TEXT_SUFFIXES: Final = frozenset({".jsonl", ".json", ".md", ".txt"})
-TRACES_SUFFIXES: Final = frozenset({".jsonl", ".json", ".md"})
+#: Under `traces/` only; `.txt` is drill output (L247). The two results files are exact names.
+TRACES_SUFFIXES: Final = frozenset({".jsonl", ".json", ".md", ".txt"})
 SCRIPTED_DIR: Final = "traces/scripted"
 TRAP_DIR: Final = "traces/trap"
 DEFAULT_MAX_BYTES: Final = 8 * 1024 * 1024
@@ -500,6 +503,16 @@ def _placeholder_text(item: _Item, proofs: _Proofs) -> str:
                     value = holder.get(path[-1])
                     if isinstance(value, str) and _HEX64.fullmatch(value) and value in proofs.blobs:
                         holder[path[-1]] = "0" * 64
+                # L247: our code computes a `manager.*` event's idempotency key as a sha256, so
+                # after the keyed chain verify passed it is proven derived. Top-level `data` only.
+                key = data.get("idempotency_key")
+                if (
+                    proofs.chain_ok
+                    and kind.startswith("manager.")
+                    and isinstance(key, str)
+                    and _HEX64.fullmatch(key)
+                ):
+                    data["idempotency_key"] = "0" * 64
                 new["data"] = data
             out.append(canonical_json_bytes(new).decode("utf-8"))
         except (ValueError, TypeError):
