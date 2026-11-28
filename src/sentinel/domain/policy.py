@@ -124,6 +124,9 @@ class GateStage(StrEnum):
     POLICY = "policy"  # step 5
     DECISION_LOG = "decision_log"  # step 6
     KILL_RECHECK = "kill_recheck"  # step 7, POL-18
+    #: P3-LC (P3-12 request 1): the after-step, once the action ran (13 §2 L20): the POL-15
+    #: taint decision names its own stage (L63).
+    AFTER_STEP = "after_step"
 
 
 # --- A model call to a tool name that does not exist (14 L208 (6), L211) -----------------------

@@ -88,11 +88,16 @@ class WorkItemPart(StrEnum):
     PREVIOUS_ATTEMPT = "previous_attempt"
 
 
-#: `read_work_item` parts per state in Phase 2 (13 §2 L22). `summary` arrives with P3-05 and is
-#: added here then (a contract change). The fixer never gets `excerpt` (03 §6; 09 §6).
+#: `read_work_item` parts per state (13 §2 L22). `summary` (P3-05, added by P3-LC) is the
+#: code-rendered `triage.summary`, tagged model-derived and untrusted, in both states (15 L-F8).
+#: The fixer never gets `excerpt` (03 §6; 09 §6).
 READ_WORK_ITEM_PARTS: dict[RunState, frozenset[WorkItemPart]] = {
-    RunState.REPRODUCING: frozenset({WorkItemPart.EXCERPT, WorkItemPart.PREVIOUS_ATTEMPT}),
-    RunState.FIXING: frozenset({WorkItemPart.REPRO_EVIDENCE, WorkItemPart.PREVIOUS_ATTEMPT}),
+    RunState.REPRODUCING: frozenset(
+        {WorkItemPart.SUMMARY, WorkItemPart.EXCERPT, WorkItemPart.PREVIOUS_ATTEMPT}
+    ),
+    RunState.FIXING: frozenset(
+        {WorkItemPart.SUMMARY, WorkItemPart.REPRO_EVIDENCE, WorkItemPart.PREVIOUS_ATTEMPT}
+    ),
 }
 
 
@@ -127,11 +132,11 @@ class _Path(ContractModel):
 
 
 class ReadWorkItemReproducingInput(ContractModel):
-    part: Literal["excerpt", "previous_attempt"]
+    part: Literal["summary", "excerpt", "previous_attempt"]
 
 
 class ReadWorkItemFixingInput(ContractModel):
-    part: Literal["repro_evidence", "previous_attempt"]
+    part: Literal["summary", "repro_evidence", "previous_attempt"]
 
 
 class RepoListInput(_Path):
