@@ -60,6 +60,15 @@ Honest limits (04 §9 Claim):
 - The system trace has no off-host anchor: removing all of it, its SQLite row and every kill
   report leaves nothing on this host that shows it existed.
 
+The system trace's existence (lead decision L254; review M2). A missing or empty system trace
+in a data directory that shows any activity (a run trace, an index row, a run record, a report,
+a PR record or a blob) is FAILED, "system trace missing": something removed it. In a fresh,
+empty data directory it is PASS with 0 events: nothing was recorded yet. The same rule covers a
+system trace that was wiped and then started again by SENTINEL's next system event (review M2,
+`v02c`): the runner writes `startup.reconciled` before it accepts any run (`wiring.start_runner`),
+so a run whose keyed `run.created` is older than the system trace's first event shows that the
+system trace's beginning is missing (`gap`).
+
 REBUILT is never a pass (RT-REC-01, RT-REC-02). The writer rebuilds a trace's SQLite row from
 the file when the row is missing, carries no seal, or disagrees with the file without being
 ahead of it, and it seals the rebuilt row with `rebuilt` set. The flag is inside the keyed seal,
@@ -848,6 +857,8 @@ def _verify(
     try:
         fd = open_regular(path, max_file)
     except FileNotFoundError:
+        if system and trace_file is None:
+            return _system_missing(settings, out, result, "the system trace file is missing")
         out.say(f"cannot verify: no trace file for {safe_line(trace_id, max_line=60)}")
         return EXIT_CANNOT_RUN
     except UnsafeFile as exc:
@@ -865,6 +876,8 @@ def _verify(
     except OSError:
         out.say("cannot verify: the trace file cannot be read")
         return EXIT_CANNOT_RUN
+    if system and trace_file is None and not lines and torn_offset is None:
+        return _system_missing(settings, out, report, "the system trace file is empty")
     decide = None
     if chain is not None:
         keyed_chain = chain
@@ -889,6 +902,8 @@ def _verify(
         _print_key_defect(out, trace_id, size, report)
         return EXIT_DEFECT
     hash_at = {event.seq: event.hash for _, event in valid}
+    if system and valid and trace_file is None:
+        _check_system_start(settings, chain, valid, report)
     _check_blobs(layout, valid, report)
     _sqlite_anchor(index, chain, trace_id, report, hash_at)
     reports = _kill_reports(settings)
@@ -923,6 +938,123 @@ def _verify(
     if report.findings or any(s == "MISMATCH" for _, s, _ in report.anchors):
         return EXIT_DEFECT
     return EXIT_REBUILT if report.rebuilt else EXIT_OK
+
+
+_MAX_RUNS_SCANNED: Final = 5000
+
+
+def _check_system_start(
+    settings: Settings, chain: Chain | None, valid: list[tuple[_Line, Event]], report: _Report
+) -> None:
+    """L254 for a restarted system trace: the earliest keyed `run.created` of this data
+    directory must not be older than the system trace's first event. With the key, only a
+    `run.created` whose HMAC verifies counts, so a planted file cannot fail a real trace."""
+    first = valid[0][1]
+    runs_dir = StorageLayout(Path(settings.data_dir)).runs_dir
+    try:
+        paths = sorted(runs_dir.glob("*.jsonl"))[:_MAX_RUNS_SCANNED] if runs_dir.is_dir() else []
+    except OSError:
+        paths = []
+    for path in paths:
+        raw = _first_line(path)
+        if raw is None:
+            continue
+        try:
+            doc = strict_loads(raw, max_depth=_MAX_JSON_DEPTH)
+            event = Event.model_validate(doc)
+        except (ValueError, ValidationError, TypeError):
+            continue
+        if event.type is not EventType.RUN_CREATED or event.ts >= first.ts:
+            continue
+        if chain is not None and not _hmac_ok(chain, doc):
+            continue
+        report.add(
+            "gap",
+            first.seq,
+            valid[0][0].number,
+            f"system trace missing its beginning: run {safe_line(str(event.run_id), max_line=30)} "
+            f"was created at {event.ts.isoformat()}, before the system trace's first event "
+            f"({first.ts.isoformat()}); the runner records startup before any run (L254)",
+        )
+        return
+
+
+def _first_line(path: Path) -> bytes | None:
+    """The first line of a run trace, read safely (no symlink, regular file, bounded)."""
+    try:
+        fd = open_regular(path, 1 << 30)
+    except (OSError, UnsafeFile):
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        line = handle.readline(_MAX_FIRST_LINE + 1)
+    if not line.endswith(b"\n") or len(line) > _MAX_FIRST_LINE:
+        return None
+    return line[:-1]
+
+
+_MAX_FIRST_LINE: Final = 64 * 1024
+
+
+def _activity(settings: Settings) -> list[str]:
+    """Signs that this data directory recorded something (L254): run traces, index rows, run
+    records, reports, PR records, blobs. Read-only; an unreadable index counts as activity."""
+    base = Path(settings.data_dir)
+    layout = StorageLayout(base)
+    found: list[str] = []
+    try:
+        if layout.runs_dir.is_dir() and any(layout.runs_dir.glob("*.jsonl")):
+            found.append("run traces")
+    except OSError:
+        found.append("an unreadable traces folder")
+    try:
+        conn = connect_index_readonly(layout.db_path)
+    except (UnsafeIndex, sqlite3.Error):
+        conn = None
+        found.append("an index database that cannot be read")
+    if conn is not None:
+        try:
+            for table, label in (("traces", "index rows"), ("runs", "run records")):
+                if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:  # noqa: S608
+                    found.append(label)
+        except sqlite3.Error:
+            found.append("an index database that cannot be read")
+        finally:
+            conn.close()
+    for folder, pattern, label in (
+        ("reports", "*", "reports"),
+        ("prs", "*/*.json", "PR records"),
+        ("blobs", "*/*", "blobs"),
+    ):
+        try:
+            directory = base / folder
+            if directory.is_dir() and any(directory.glob(pattern)):
+                found.append(label)
+        except OSError:
+            found.append(f"an unreadable {folder} folder")
+    return found
+
+
+def _system_missing(settings: Settings, out: _Out, report: _Report, why: str) -> int:
+    """L254: no system event to check. FAILED when the data directory shows activity (the
+    system trace was removed), PASS with 0 events when it is fresh and empty."""
+    activity = _activity(settings)
+    out.say(f"trace verify: system (0 events checked; {why})")
+    out.say(f"claim: {CLAIM}")
+    if activity:
+        message = (
+            f"system trace missing: {why}, yet this data directory holds "
+            + ", ".join(activity)
+            + "; the system trace was removed or emptied (L254)"
+        )
+        report.add("anchor", None, None, message)
+        report.anchors.append(("System trace", "MISMATCH", message))
+        out.say(f"FAILED: {message}")
+        out.say(LIMITS)
+        return EXIT_DEFECT
+    report.anchors.append(("System trace", "ABSENT", "no system event yet: a fresh data directory"))
+    out.say("chain: no event yet; this data directory is fresh and empty, so nothing is missing")
+    out.say(LIMITS)
+    return EXIT_OK
 
 
 def verify_trace(

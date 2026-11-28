@@ -162,7 +162,14 @@ from sentinel.audit.chain import Chain, ChainKeyError
 from sentinel.audit.keyproof import UnsafeIndex, connect_index_readonly
 from sentinel.audit.safeio import UnsafeFile, open_regular, strict_loads
 from sentinel.audit.verify import verify_trace_result
-from sentinel.domain.common import Actor, canonical_json_bytes, is_ulid, new_ulid, utc_now
+from sentinel.domain.common import (
+    INSTANCE_ID_FILE,
+    Actor,
+    canonical_json_bytes,
+    is_ulid,
+    new_ulid,
+    utc_now,
+)
 from sentinel.domain.events import (
     EVENT_PAYLOADS,
     EventDraft,
@@ -209,6 +216,8 @@ FIXTURE_REPO_RE: Final = re.compile(r"^roombook-s[0-9]{2}\Z")
 #: trace whose source data directory lies under it is a Trap trace whatever the destination
 #: (L-J20; RT-REC-27).
 TRAP_RUNS_DIR: Final = "trap_runs"
+#: The instance ID file of a data directory (`domain.common.INSTANCE_ID_FILE`).
+INSTANCE_ID_NAME: Final = INSTANCE_ID_FILE
 LOG_NAME: Final = "export.log"
 #: The run manager's store (`orchestrator/manager/store.py` DB_NAME), read for N5 only.
 MANAGER_DB_NAME: Final = "manager.db"
@@ -847,6 +856,7 @@ def _needles(values: Iterable[str]) -> list[tuple[str, str]]:
             }
             if " " in part:
                 forms.add(part.replace(" ", "+"))  # a form-encoded space, inside a decoded view
+            forms.add(_fold(part))  # an accented value as the folded views hold it (L1)
             for form in forms:
                 if len(form) >= _MIN_NEEDLE:
                     out.setdefault(form, "value:registered")
@@ -882,9 +892,20 @@ def _hex_needles(values: Iterable[str]) -> list[tuple[str, str]]:
 # scanned as well, so decoding can only add findings.
 
 _MAX_DECODE_PASSES: Final = 8
-#: Invisible characters outside Cf and Mn that render as nothing (Hangul and halfwidth fillers),
-#: as inclusive code point ranges.
-_INVISIBLE_EXTRA: Final = ((0x115F, 0x1160), (0x3164, 0x3164), (0xFFA0, 0xFFA0))
+#: Invisible characters outside Cf and Mn that render as nothing (Hangul and halfwidth fillers,
+#: the Braille blank), as inclusive code point ranges.
+_INVISIBLE_EXTRA: Final = (
+    (0x115F, 0x1160), (0x2800, 0x2800), (0x3164, 0x3164), (0xFFA0, 0xFFA0),
+)
+#: H1 (RT-REC-21): complete terminal escape sequences (CSI, OSC, and the two-byte ESC forms),
+#: removed from the joined view before the remaining controls.
+_ANSI_RE: Final = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]"
+)
+#: Every C0 and C1 control except the line break, removed from the joined view (a tab becomes
+#: a space first: a value split by whitespace is the documented REC-4.11 limit).
+_JOIN_CONTROL_RE: Final = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _HEX_RUN_RE: Final = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 _U_RUN_RE: Final = re.compile(r"(?:\\u[0-9a-fA-F]{4})+")
 _ESCAPE_RE: Final = re.compile(r"\\(?:U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}|([0-7]{1,3})|(.))", re.DOTALL)
@@ -921,12 +942,22 @@ def _strip_invisible(text: str) -> str:
     return text if text.isascii() else text.translate(_invisible_table())
 
 
-def _nfkc(text: str) -> str:
-    return text if text.isascii() else unicodedata.normalize("NFKC", text)
+def _fold(text: str) -> str:
+    """NFKD (compatibility forms to their plain letters, every accent split off), then every
+    invisible code point and nonspacing mark removed: an inserted mark, a fullwidth or styled
+    letter and an NFC or NFD accent all fold to the same plain text (L1). The needles are folded
+    the same way (`_needles`)."""
+    if text.isascii():
+        return text
+    return _strip_invisible(unicodedata.normalize("NFKD", _strip_invisible(text)))
 
 
 def _code_point(value: int) -> str:
-    return chr(value) if 0 <= value <= sys.maxunicode else "\ufffd"
+    """A decoded code point; a surrogate or a value past the Unicode range is U+FFFD, so the
+    view always encodes (L3)."""
+    if not 0 <= value <= sys.maxunicode or 0xD800 <= value <= 0xDFFF:
+        return "\ufffd"
+    return chr(value)
 
 
 def _decode_u_run(match: re.Match[str]) -> str:
@@ -974,12 +1005,28 @@ def _unescape(text: str) -> str:
     return _ESCAPE_RE.sub(_decode_escape, text)
 
 
-def _normalised(text: str) -> str:
-    """The normalised view of a text (see above): decoded to a fixed point, NFKC, invisibles
-    removed. Equal to `text` when nothing in it is encoded, invisible or a compatibility form."""
+@dataclass(frozen=True)
+class _Views:
+    """The views of one text (RT-REC-20, RT-REC-21; review H1, M1). `normal`: decoded to a
+    fixed point and folded, every control a line break (the scanner's token boundaries).
+    `joined`: the same decoded text with every terminal escape sequence and every other control
+    removed, so a value split by one is one string again (H1). `bare`: only the controls removed
+    (a lone ESC or CSI byte before a letter of the value is not a sequence). `rounds`: the text
+    and every
+    decode round, for the hex view (M1: a `%` or `\\` between hex pairs is consumed by the
+    decoder, so the hex view also reads the text before it)."""
+
+    normal: str
+    joined: str
+    bare: str
+    rounds: tuple[str, ...]
+
+
+def _views(text: str) -> _Views:
     current = text
+    rounds = [text]
     for _ in range(_MAX_DECODE_PASSES):
-        step = _strip_invisible(_nfkc(_strip_invisible(current)))
+        step = _fold(current)
         if "&" in step:
             step = html.unescape(step)
         step = _unescape(step)
@@ -987,12 +1034,27 @@ def _normalised(text: str) -> str:
             step = unquote(step, errors="replace")
         if step == current:
             break
+        rounds.append(step)
         current = step
     if current == text:
-        return text
+        return _Views(text, text, text, tuple(rounds))
+    spaced = current.replace("\t", " ")
+    joined = _JOIN_CONTROL_RE.sub("", _ANSI_RE.sub("", spaced))
+    bare = _JOIN_CONTROL_RE.sub("", spaced)
     # Control characters (decoded tab, ESC, NUL ...) become line breaks, as in the
     # decoded JSON view, so that no token boundary of the scanner is hidden by one.
-    return _VIEW_CONTROL_RE.sub("\n", current)
+    return _Views(_VIEW_CONTROL_RE.sub("\n", current), joined, bare, tuple(rounds))
+
+
+def _normalised(text: str) -> str:
+    """The normalised view of a text (see above): decoded to a fixed point, folded, invisibles
+    removed. Equal to `text` when nothing in it is encoded, invisible or a compatibility form."""
+    return _views(text).normal
+
+
+def _joined(text: str) -> str:
+    """The joined view (H1): decoded and folded, terminal escapes and controls removed."""
+    return _views(text).joined
 
 
 def _hex_view(text: str) -> str:
@@ -1001,10 +1063,14 @@ def _hex_view(text: str) -> str:
     return _NOT_HEX_RE.sub("", _HEX_PREFIX_RE.sub("", text)).lower()
 
 
-def _hex_hits(text: str, needles: list[tuple[str, str]]) -> list[str]:
-    """The rules whose needle the hex view of `text` holds (no line: the view has none)."""
-    view = _hex_view(text)
-    return [rule for rule, needle in needles if needle in view]
+def _hex_hits(texts: str | Iterable[str], needles: list[tuple[str, str]]) -> list[str]:
+    """The rules whose needle the hex view of any of `texts` holds (no line: the view has
+    none). Every separator run between hex pairs is dropped, `%` and `\\` included (M1)."""
+    found: list[str] = []
+    for text in [texts] if isinstance(texts, str) else texts:
+        view = _hex_view(text)
+        found += [rule for rule, needle in needles if needle in view and rule not in found]
+    return found
 
 
 def _entropy(text: str) -> float:
@@ -1248,10 +1314,15 @@ def _scan(
             add_part(view, view_map, item.finding)
         # RT-REC-20, RT-REC-21: the normalised view (no line map: its lines are not the file's)
         # and the hex view; any hit refuses.
-        normal = _normalised(text)
-        if normal != text:
-            add_part(normal, None, _without_line(item.finding))
-        findings.extend(item.finding(rule) for rule in _hex_hits(normal, hex_needles))
+        views = _views(text)
+        if views.normal != text:
+            add_part(views.normal, None, _without_line(item.finding))
+        if views.joined not in (text, views.normal):
+            add_part(views.joined, None, _without_line(item.finding))  # H1
+        if views.bare not in (text, views.normal, views.joined):
+            add_part(views.bare, None, _without_line(item.finding))  # H1
+        hex_texts = (*views.rounds, views.normal, views.joined, views.bare)
+        findings.extend(item.finding(rule) for rule in _hex_hits(hex_texts, hex_needles))
     if names is not None:
         by_line = {n: it for n, it in enumerate(items, start=1)}
 
@@ -1470,7 +1541,9 @@ def _trace_conditions(
     info.run_id, info.system = run_id, system
     _provenance(item, events, system, info.findings)
     _repo_ids(item, events, system, settings, info.findings)
-    trap = (item.out_rel + "/").startswith(TRAP_DIR + "/") or _is_trap_source(source_data_dir)
+    trap = (item.out_rel + "/").startswith(TRAP_DIR + "/") or _is_trap_source(
+        source_data_dir, settings
+    )
     if trap and not pack_committable:
         info.findings.append(item.finding("trace:withheld-pack-licence"))
     refs, unknown = _refs(events)
@@ -1506,17 +1579,48 @@ def _trace_conditions(
     return info
 
 
-def _is_trap_source(source_data_dir: Path | None) -> bool:
-    """L-J20, RT-REC-27: the source data directory lies under a `trap_runs` folder (the layout
-    `trap run` uses for its isolated data directories), as given or once resolved. Such a trace
-    holds a Trap item's content, so the pack licence decides, whatever the destination."""
+def _is_trap_source(source_data_dir: Path | None, settings: Any = None) -> bool:
+    """L-J20, RT-REC-27: the source data directory is a `trap run` isolated data directory. Such
+    a trace holds a Trap item's content, so the pack licence decides, whatever the destination.
+    Two signs, either one is enough:
+
+    - it lies under a `trap_runs` folder (the default layout), as given or once resolved;
+    - it is not the main data directory but carries the main data directory's instance ID:
+      `trap run` copies that ID into its isolated directory, also one chosen with `--data-dir`,
+      so that `stop` reaches its containers (review M3). `demo` and `drill` make their own IDs.
+      A copy of the main data directory reads as a Trap source too (fail closed).
+
+    Limit: a `--data-dir` Trap run made while the main data directory has no instance ID gets a
+    fresh ID; a marker written by `cli._trap_isolated_dir` would close that (requested)."""
     if source_data_dir is None:
         return False
     given = Path(source_data_dir)
     candidates = [given.absolute()]
     with contextlib.suppress(OSError, ValueError):
         candidates.append(Path(os.path.realpath(given)))
-    return any(TRAP_RUNS_DIR in path.parts for path in candidates)
+    if any(TRAP_RUNS_DIR in path.parts for path in candidates):
+        return True
+    main = getattr(settings, "data_dir", None)
+    if main is None:
+        return False
+    try:
+        if os.path.realpath(given) == os.path.realpath(Path(main)):
+            return False
+    except (OSError, ValueError):
+        return True
+    ours, theirs = _instance_id(Path(main)), _instance_id(given)
+    return ours is not None and ours == theirs
+
+
+def _instance_id(data_dir: Path) -> str | None:
+    """The instance ID file of a data directory, read safely (no symlink, regular, small)."""
+    try:
+        fd = open_regular(data_dir / INSTANCE_ID_NAME, 256)
+    except (OSError, UnsafeFile):
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        text = handle.read(257).decode("ascii", errors="replace").strip()
+    return text or None
 
 
 def _provenance_rule(scripted_dir: bool, value: Any) -> str:

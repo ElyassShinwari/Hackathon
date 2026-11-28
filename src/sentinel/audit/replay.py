@@ -486,7 +486,13 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
         if len(rendered) > MAX_LINES_PER_EVENT:
             _say(f"    ... truncated: {len(rendered) - MAX_LINES_PER_EVENT} more line(s)")
     if trace.torn_offset is not None:
-        cause = "the chain FAILED, see above" if failed_chain else "a crash left it"
+        cause = (
+            "the chain FAILED, see above"
+            if failed_chain
+            else "cause unknown (the SQLite anchor is REBUILT)"
+            if chain.startswith(REBUILT_TEXT)
+            else "a crash left it"
+        )
         _say(
             f"=== TORN LINE at byte {trace.torn_offset}: {cause}; nothing from it on is shown ==="
         )
