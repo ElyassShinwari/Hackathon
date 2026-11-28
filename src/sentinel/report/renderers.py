@@ -20,7 +20,13 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
-from sentinel.domain.evidence import CHECK_OF_KIND, Evidence, EvidenceKind, EvidenceStatus
+from sentinel.domain.evidence import (
+    CHECK_OF_KIND,
+    Evidence,
+    EvidenceKind,
+    EvidenceStatus,
+    V6OutcomeStatus,
+)
 from sentinel.domain.grammars import NODE_ID_RE, ULID_RE, is_rule_id, matches
 from sentinel.domain.run import Outcome
 from sentinel.domain.triage import MissingInformation
@@ -48,6 +54,9 @@ BODY_CUT_MARKER: Final = "\n\n[The report was cut at its size limit.]\n"
 _CODE_VALUE_CAP: Final = 300
 
 _FENCE: Final = "```"
+# Lead decision L220: a model-derived slot holding one of these words is omitted with a flag
+# (the PR still ships): proven, guaranteed, approved, merged, deployed, safe to merge,
+# reviewed by.
 _CLAIM_WORDS: Final = re.compile(
     r"\b(?:proven|guaranteed|approved|merged|deployed|safe to merge|reviewed by)\b",
     re.IGNORECASE,
@@ -66,6 +75,9 @@ _V1_TO_V5: Final = (
 class Rendered:
     text: str
     findings: tuple[Finding, ...] = ()
+    #: Check steps that did not run because no check is installed (8, 8b); P3-14 records
+    #: `detectors: not_built` from this (N5; L-G36).
+    checks_absent: tuple[str, ...] = ()
 
 
 # --- helpers --------------------------------------------------------------------------------
@@ -84,6 +96,7 @@ class _Slots:
 
     def __init__(self, checks: Checks | None, code_only: bool) -> None:
         self.findings: list[Finding] = []
+        self._absent: set[str] = set()
         self._checks = checks
         self._code_only = code_only
 
@@ -97,11 +110,15 @@ class _Slots:
             text, slot=name, cap=cap, model_derived=model_derived, checks=self._checks
         )
         self.findings.extend(result.findings)
+        self._absent.update(result.checks_absent)
         if model_derived and not result.omitted and _CLAIM_WORDS.search(result.text):
             # A model-derived slot never speaks for SENTINEL (P3-06br M6; lead decision).
             self.findings.append(Finding(name, "POL-25", "omitted", "claim"))
             return OMITTED
         return result.text or None
+
+    def absent(self) -> tuple[str, ...]:
+        return tuple(sorted(self._absent))
 
     def excerpt(self, name: str, text: str | None) -> list[str]:
         """A fence-safe excerpt: each line goes through the sanitiser on its own."""
@@ -223,7 +240,7 @@ def _finish(
     if len(head) + 1 > room:
         head = _cut_body(head + "\n", room).rstrip("\n")
     text = head + ("\n" + tail_text if tail_text else "") + "\n"
-    return Rendered(text, tuple(slots.findings))
+    return Rendered(text, tuple(slots.findings), slots.absent())
 
 
 def _cut_body(text: str, cap: int) -> str:
@@ -249,7 +266,7 @@ def render_pr_title(
     title = f"{T.PR_TITLE_PREFIX} {facts.work_item_id}"
     if summary and summary != OMITTED:
         title += f": {summary}"
-    return Rendered(title, tuple(slots.findings))
+    return Rendered(title, tuple(slots.findings), slots.absent())
 
 
 def _require_fix_evidence(facts: StopFacts) -> dict[EvidenceKind, Evidence]:
@@ -283,6 +300,8 @@ def _require_fix_evidence(facts: StopFacts) -> dict[EvidenceKind, Evidence]:
     for index, record in enumerate(v6s):
         relevant = record.diff_hash in (None, tree)
         if record.status is EvidenceStatus.FAILED and relevant:
+            if record.v6_status is V6OutcomeStatus.BLOCKED:
+                raise ReportRefused("V6 blocked this diff")  # a block sticks (N3)
             if not any(i > index for i in passed_here):
                 raise ReportRefused("V6 failed")
     if passed_here:
