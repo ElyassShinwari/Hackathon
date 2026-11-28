@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
-"""The run state machine: bounded tool loops, evidence-bound guards and V1-V5 (P2-08).
+"""The run state machine: bounded tool loops, evidence-bound guards and V1-V6 (P2-08; V6 P3-06a).
 
 Sources: 03 §3.1, §3.2, §4, §5, §6, §9; 04 §4, §7; 09 §1-§3, §5, §6, §9; 02 §6, §7; 05 §4;
 REG J-03, J-10, Q2, Q4, Q6, Q7, Q11, §7a O1, O3, M1, P1; 13 §2 L12-L29, L33-L43, L46-L59,
@@ -172,6 +172,7 @@ from sentinel.orchestrator.report import (
 )
 from sentinel.orchestrator.table import RunTable
 from sentinel.orchestrator.triage_route import RouteKind
+from sentinel.orchestrator.v6 import V6Facts, V6Review, V6Route, header_checks, mode_facts
 from sentinel.policy import rules
 from sentinel.policy.outbound import slot_flag
 from sentinel.policy.write_rules import (
@@ -271,7 +272,8 @@ class OrchestratorConfig:
     diff_limits: DiffLimits
     stop_file: Path
     report_dir: Path
-    #: The forge is the local one (`forge.kind`); only it may take a V6 `not_built` PR (L56).
+    #: The forge is the local one (`forge.kind`). Since P3-06a no forge takes a V6 `not_built`
+    #: record (15 L-E11); the local forge's own acceptance goes with P3-16 (L-E31).
     forge_is_local: bool
     heartbeat_seconds: float = HEARTBEAT_SECONDS
     kill_wait_seconds: float = KILL_WAIT_SECONDS
@@ -360,6 +362,8 @@ class _RunMemory:
     llm: LlmClient | None = None
     #: Set under the terminal lock when the kill thread claimed the run at its step 6.
     claimed_by_kill: bool = False
+    #: V6 refusal entries (`v6a:cyber`), for the run's outcome event (P3-06ar M6).
+    v6_refusals: list[str] = field(default_factory=list)
     #: The validated triage answer that sent the run to REPRODUCING (P3-05), or None.
     triage: TriageResult | None = None
     #: The stop facts of a triage stop (L-F8), the one input of the REPORTING templates.
@@ -418,6 +422,9 @@ class Orchestrator:
         self._kill_switch = kill_switch
         self._memory: dict[str, _RunMemory] = {}
         self._terminal_lock = threading.Lock()
+        #: V6 and its per-run result cache (P3-06a; 15 L-E28). Pure: every read and model call
+        #: it makes goes through this orchestrator's gated paths.
+        self._v6_review = V6Review()
 
     @classmethod
     def creator(
@@ -637,7 +644,8 @@ class Orchestrator:
             repro = await self._reproducing(run_id)
             pr = await self._fix_and_verify(run_id, repro)
             await self._reporting(run_id, pr)
-            return _End(Outcome.FIXED, None, (), "verified against a regression test (V1-V5)")
+            return _End(Outcome.FIXED, None, (),
+                        "verified against a regression test (V1-V5); V6 review passed")
         except _RunEnded as ended:
             return ended.end
         except asyncio.CancelledError:
@@ -1224,9 +1232,9 @@ class Orchestrator:
 
     async def _verify(self, run_id: str, repro: _Repro, cand: _Candidate) -> str | None:
         """VERIFYING in the order of 03 §4: V1 evidence for the test hash and V5 first, then V2,
-        V3 and V4 in the sandbox on a fresh worktree built from the evidence tree (L66), then
-        the V6 `not_built` record (L56). Returns None when all pass, else the code-written
-        feedback for the fixer. A policy ESCALATE ends the run ESCALATED."""
+        V3 and V4 in the sandbox on a fresh worktree built from the evidence tree (L66), then V6
+        (P3-06a), only when V1-V5 and POL-21 passed. Returns None when all pass, else the
+        code-written feedback for the fixer. A policy ESCALATE ends the run ESCALATED."""
         memory = self._memory[run_id]
         worktree = memory.worktree
         assert worktree is not None
@@ -1330,9 +1338,64 @@ class Orchestrator:
         finally:
             if not released:
                 await self._release(run_id, state, handle, failed=False)
-        # V6 at G2: recorded as not built (L56); the path lives in `checks`, removed at G3.
-        self._record_evidence(run_id, state, checks.v6_not_built(run_id, cand.tree_id))
-        return None
+        # V6 (P3-06a): only now, after V1-V5 and POL-21 passed for this diff hash (09 §7). The
+        # Phase 2 `not_built` record is gone (15 L-E11).
+        return await self._v6(run_id, cand)
+
+    async def _v6(self, run_id: str, cand: _Candidate) -> str | None:
+        """V6a and V6b on the evidence tree (P3-06a; 09 §7). Returns None after `review_passed`,
+        else the code-written FIXING feedback (category and hunk ID only); every other result
+        ends the run. Files are read only through the gated Workspace read (L-E24); each model
+        attempt passes the gate's kill and budget steps in the client (L28, L36)."""
+        memory = self._memory[run_id]
+        worktree = memory.worktree
+        llm = memory.llm
+        assert worktree is not None and llm is not None
+        state = RunState.VERIFYING
+        ctx = self._ctx(run_id, state)
+        run = self._table.run(run_id)
+        token = self._table.cancellation_token(run_id)
+
+        async def read(tree_id: str, path: str) -> bytes | None:
+            return await self._read_at_tree(run_id, ctx, tree_id, path)
+
+        async def call(request: LlmCallRequest) -> LlmCallResult:
+            result = await llm.call(request, cancel=token)
+            self._table.record_call(run_id, result.usage, result.usd)
+            self._sync_usage(run_id)
+            return result
+
+        facts = V6Facts(
+            run_id=run_id, repo_id=run.repo_id, diff_hash=cand.tree_id,
+            base_tree=worktree.base_tree, paths=cand.evidence_paths,
+            test_dir=self._config.repos[run.repo_id].test_dir,
+            checks=header_checks(memory.evidence, cand.tree_id),
+            # L8: file-mode changes, from git's own diff of the two trees (code facts).
+            mode_changes=mode_facts(cand.diff_text, cand.evidence_paths),
+            # The one L-F8 `triage.summary` renderer (P3-05): validated fields only; V6a gets it
+            # in its own block, marked model-derived and untrusted (09 §2, §7).
+            triage_summary=(render_summary(memory.triage) if memory.triage is not None
+                            else None),
+        )
+        decision = await self._v6_review.review(facts, read=read, call=call,
+                                                put_blob=self._blob)
+        if decision.evidence is not None:
+            self._record_evidence(run_id, state, decision.evidence)
+        memory.notes.extend(n for n in decision.notes if n not in memory.notes)
+        memory.v6_refusals.extend(decision.refusals)
+        if decision.route is V6Route.PASSED:
+            return None
+        if decision.route is V6Route.FIXING:
+            return decision.text
+        if decision.route is V6Route.STOP:
+            if decision.error_class is None:  # an unknown stop reason (L37)
+                raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (), decision.text))
+            end = _llm_error_end(decision.error_class)
+            raise _RunEnded(_End(end.outcome, end.reason, end.rule_ids,
+                                 f"{decision.text}: {end.detail}"))
+        reason = ReasonCode(decision.reason) if decision.reason is not None else None
+        # The decision's notes are already in the run's notes (no duplicate in the report).
+        raise _RunEnded(_End(Outcome.ESCALATED, reason, (), decision.text))
 
     async def _v5(
         self, run_id: str, ctx: RunContext, worktree: WorktreeHandle, cand: _Candidate
@@ -1376,14 +1439,13 @@ class Orchestrator:
         worktree = memory.worktree
         assert worktree is not None
         try:
-            evidence = checks.proposal_evidence(
-                memory.evidence, cand.tree_id, forge_is_local=self._config.forge_is_local)
+            evidence = checks.proposal_evidence(memory.evidence, cand.tree_id)
         except checks.ProposalRefused as exc:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-12",),
                                  f"PROPOSING refused: {exc}")) from None
         self._d14_check(run_id)
         self._transition(run_id, RunState.PROPOSING,
-                         "V1-V5 passed for the diff hash; V6 not built (local forge only, L56)")
+                         "V1-V6 passed for the diff hash (V6 review_passed)")
         state = RunState.PROPOSING
         token = self._table.cancellation_token(run_id)
         # The template-build step (L-G14, L-E29): every outbound text is built and verified
@@ -2320,9 +2382,15 @@ class Orchestrator:
             StateTransitionData(from_state=from_state, to_state=RunState.ENDED,
                                 guard=end.detail[:200]).model_dump(mode="json"))
         rule_ids = tuple(r for r in end.rule_ids if is_rule_id(r))
+        # P3-06ar M6: `RunOutcomeData` is a closed contract, so the run's V6 refusal categories go
+        # into the outcome event's code-written summary (and into the V6 evidence record).
+        refusals = (f"; V6 refusals: {', '.join(memory.v6_refusals)}"
+                    if memory.v6_refusals else "")
+        self._v6_review.forget(run_id)
         ok = self._write(
             run_id, RunState.ENDED, EventType.RUN_OUTCOME, Actor.SYSTEM,
-            f"run {end.outcome.value}" + (f" ({end.reason.value})" if end.reason else ""),
+            f"run {end.outcome.value}" + (f" ({end.reason.value})" if end.reason else "")
+            + refusals,
             RunOutcomeData(outcome=end.outcome, reason=end.reason,
                            rule_ids=rule_ids).model_dump(mode="json")) and ok
         documents = self._write_stop_documents(run_id, end)

@@ -57,6 +57,16 @@ class CodeAction(StrEnum):
     #: wait is a real `policy.decision` QUEUE with rule POL-19 (L27, L62, L63; 15 L-G8). A
     #: decision in the manager, not an effect of a forge or sandbox: no permit.
     ADMIT = "admit"
+    #: P3-LC2 (P3-14's request; 15 L-G14; 13 §2 L18; 04 POL-13): write one reply draft, a local
+    #: file that is never sent. A local-file effect, so it needs a gate-issued single-use permit
+    #: bound to its `ReplyDraftRequest` (`evidence.py`; path and full text in the request hash),
+    #: and it matches `LedgerAction.WRITE_REPLY_DRAFT`. Allowed in REPORTING and ENDED (lead
+    #: decision L228): the NO_ACTION and NEEDS_INFO stops end without passing through REPORTING,
+    #: and they need reply drafts. Two limits hold in both states: the gate's kill check refuses
+    #: it while a kill is engaged (POL-18, as for every action), and no draft is written after
+    #: the run's `trace.closed` (14 L184: the EventSink refuses every later write, so gate step 1
+    #: and the writer's ledger INTENT fail closed).
+    WRITE_REPLY_DRAFT = "write_reply_draft"
 
 
 #: Any action the gate evaluates.
@@ -103,15 +113,18 @@ CODE_ACTIONS_BY_STATE: dict[RunState, frozenset[CodeAction]] = {
     RunState.PROPOSING: frozenset(
         {_V.WORKSPACE_DIFF, _V.COMMIT, _V.PUSH_BRANCH, _V.OPEN_PR, _V.FIND_PR, _V.RELEASE}
     ),
-    RunState.REPORTING: frozenset({_V.RELEASE}),
-    RunState.ENDED: frozenset(),
+    # P3-LC2 (L228): a reply draft in REPORTING, and in ENDED for the stops that end without
+    # passing through REPORTING; never once the run's trace is closed (14 L184).
+    RunState.REPORTING: frozenset({_V.RELEASE, _V.WRITE_REPLY_DRAFT}),
+    RunState.ENDED: frozenset({_V.WRITE_REPLY_DRAFT}),
 }
 
 #: Actions whose permit is bound to the full new content (13 §2 L19).
 WRITE_ACTIONS: frozenset[ToolName] = frozenset({ToolName.WRITE_NEW_TEST, ToolName.EDIT_SOURCE})
 
-#: Actions that need a gate-issued single-use permit (13 §2 L18): the state-changing tools and
-#: every sandbox and forge action. Workspace reads, model calls and admission need none (L53).
+#: Actions that need a gate-issued single-use permit (13 §2 L18): the state-changing tools,
+#: every sandbox and forge action, and the reply-draft write (P3-LC2). Workspace reads, model
+#: calls and admission need none (L53).
 PERMIT_ACTIONS: frozenset[GatedAction] = frozenset(
     {ToolName.WRITE_NEW_TEST, ToolName.EDIT_SOURCE, ToolName.RUN_TESTS}
     | (set(CodeAction) - {_V.WORKSPACE_DIFF, _V.READ_FILE_AT_TREE, _V.LLM_CALL, _V.ADMIT})

@@ -131,7 +131,7 @@ def test_real_tools_and_git_run_ends_fixed_and_the_verified_tree_is_in_git(tmp_p
     evidence = {e["kind"]: e for e in h.evidence(run_id)}
     assert [evidence[k]["status"] for k in (
         "repro_failed", "repro_passed", "suite_passed", "lint_passed", "policy_passed",
-        "review_passed")] == ["passed"] * 5 + ["not_built"]
+        "review_passed")] == ["passed"] * 6  # V6 passed (P3-06a; L-E11)
     # The evidence tree in git holds exactly base + the test file + the fix (L66).
     tree = evidence["policy_passed"]["diff_hash"]
     runner: HostGit = env.runner

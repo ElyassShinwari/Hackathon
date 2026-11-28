@@ -22,6 +22,7 @@ from orch_harness import (
     reproduce_turns,
     triage_answer,
     triage_turn,
+    v6_answer,
 )
 
 from sentinel.domain.actions import ToolName
@@ -191,10 +192,24 @@ def test_tri08_refused_fallback_reasoning_extraction_pause_turn_unknown(tmp_path
         assert len(h.triage_requests()) == 1  # no fallback
 
 
-@pytest.mark.skip(reason="TRI-08 cross-call test (L-E25) needs P3-06a's V6a, built in parallel; "
-                         "whichever of P3-05 and P3-06a merges second enables it (15 L-F39 (3))")
-def test_tri08_cross_call_triage_refusal_and_v6a_cyber_refusal_each_with_fallback_stay_fixed():
-    raise AssertionError("not built: P3-06a")
+def test_tri08_cross_call_triage_refusal_and_v6a_cyber_refusal_each_with_fallback_stay_fixed(
+        tmp_path):
+    # L-E25 (enabled by P3-06a, which merges second, 15 L-F39 (3)): refusals in different calls
+    # never add up (13 §2 L41; 14 L180).
+    h = make_harness(tmp_path)
+    refusal = ScriptedTurn(stop_reason="refusal", refusal_category="cyber")
+    script = fix_turns(reproduce_turns(Script()))
+    script.raw(ScriptedTurn(stop_reason="refusal", refusal_category="cyber"))  # V6a, primary
+    script.raw(v6_answer())  # V6a, the fallback answers
+    script.raw(v6_answer())  # V6b
+    run_id, outcome = h.run(script, triage=[refusal, triage_turn()], v6_pass=False)
+    assert outcome is Outcome.FIXED
+    refused = [(e["data"]["role"], e["data"]["refusal_category"])
+               for e in h.of_type(run_id, "llm.response")
+               if e["data"]["stop_reason"] == "refusal"]
+    assert refused == [("triage", "cyber"), ("v6a", "cyber")]
+    (v6,) = [e for e in h.evidence(run_id) if e["kind"] == "review_passed"]
+    assert (v6["status"], v6["v6_status"]) == ("passed", "passed")
 
 
 # --- TRI-10 the summary part ----------------------------------------------------------------------

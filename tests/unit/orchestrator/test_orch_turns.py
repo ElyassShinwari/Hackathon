@@ -78,13 +78,13 @@ def test_h_self_correction_v3_fails_once_feedback_then_attempt_2_passes(tmp_path
     run_id, outcome = h.run(script)
     assert outcome is Outcome.FIXED
     # The fixer's finish_state result carries the code-written failure (03 §4; 09 §6).
-    retry = h.requests()[-1]["messages"]
+    retry = h.tool_loop_requests()[-1]["messages"]
     result = retry[-1]["content"][-1]
     assert result["type"] == "tool_result"
     assert "Verification failed at V3 (the full test suite): exit 1" in result["content"]
     assert "FAILED tests/test_core.py::test_x" in result["content"]
     # The conversation continued (append-only, L43): attempt 1's messages are its prefix.
-    attempt_1 = h.requests()[-2]["messages"]
+    attempt_1 = h.tool_loop_requests()[-2]["messages"]
     assert retry[: len(attempt_1)] == attempt_1
     suites = [e["status"] for e in h.evidence(run_id) if e["kind"] == "suite_passed"]
     assert suites == ["failed", "passed"]

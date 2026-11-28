@@ -38,7 +38,10 @@ def test_scripted_run_ends_fixed_with_v1_to_v5_evidence_and_v6_not_built(tmp_pat
     assert by_check["repro_failed"]["failure_signature"]["test_id"] == TEST_ID
     for kind in ("repro_passed", "suite_passed", "lint_passed", "policy_passed"):
         assert by_check[kind]["status"] == "passed", kind
-    assert by_check["review_passed"]["status"] == "not_built"  # L56: v6 not_built
+    # P3-06a: V6 passed for the diff hash; the Phase 2 `not_built` record is gone (L-E11).
+    assert by_check["review_passed"]["status"] == "passed"
+    assert by_check["review_passed"]["v6_status"] == "passed"
+    assert [r["view"] for r in by_check["review_passed"]["v6_results"]] == ["v6a", "v6b"]
     # V2-V5 and V6 bind to one diff hash; V1 and V2 to one test hash (03 §4).
     diff_hash = by_check["policy_passed"]["diff_hash"]
     for kind in ("repro_passed", "suite_passed", "lint_passed", "review_passed"):

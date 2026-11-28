@@ -1,20 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
-"""Verification evidence V1-V6, the V6 result contract, and the side-effect ledger.
+"""Verification evidence V1-V6, the V6 result contract, the side-effect ledger, and the typed
+request of the reply-draft write (P3-LC2).
 
-Sources: 02 §6; 03 §4, §9, §10; 09 §5, §7; 04 §10; 00 D12; REG Q6, T-09;
-13 §2 L29, L56, L57; 14 L78; 15 L-E18, L-E21.
+Sources: 02 §6; 03 §4, §9, §10; 09 §5, §7; 04 §10, POL-13; 00 D12; REG Q6, T-09;
+13 §2 L18, L29, L56, L57; 14 L78, L157, L184; 15 L-E18, L-E21, L-G14; lead decision L228.
 """
 
 from __future__ import annotations
 
+import unicodedata
 from enum import StrEnum
-from typing import Protocol, Self
+from typing import Final, Protocol, Self
 
 from pydantic import Field, field_validator, model_validator
 
 from sentinel.domain.common import ContractModel, UtcDatetime
 from sentinel.domain.grammars import (
+    DraftPath,
     GitObjectId,
     HunkId,
     NodeId,
@@ -272,6 +275,55 @@ class LedgerEntry(ContractModel):
     external_ref: str | None = Field(default=None, max_length=512)
     created_at: UtcDatetime
     updated_at: UtcDatetime
+    #: P3-LC2 (P3-04b re-check 5): the commit and the tree a `push_branch` or `open_pr` entry
+    #: is bound to, as typed fields beside the `target` string. None for an effect without a
+    #: commit (a reply draft) and for entries written before P3-LC2.
+    commit_id: GitObjectId | None = None
+    tree_id: GitObjectId | None = None
+
+
+# --- The reply-draft write (P3-LC2; 15 L-G14; 04 POL-13; 13 §2 L18; lead decision L228) ---------
+
+#: The most characters one reply draft holds: the report renderers' body cap (`BODY_CAP`, 20 000),
+#: so every rendered draft fits. Over the cap is refused, never truncated (as 15 L-H19).
+REPLY_DRAFT_MAX_CHARS: Final = 20_000
+
+
+def _check_draft_text(value: str) -> str:
+    """Lines end in LF: no NUL, no CR and no other control character but tab; not blank."""
+    if any(unicodedata.category(ch) == "Cc" and ch not in "\n\t" for ch in value):
+        raise ValueError("the draft text has no NUL and no control character but LF and tab")
+    if not value.strip():
+        raise ValueError("the draft text is not blank")
+    return value
+
+
+class ReplyDraftRequest(ContractModel):
+    """The typed request a `write_reply_draft` permit is bound to (13 §2 L18; 14 L157): one reply
+    draft, a local file that is never sent (04 POL-13). `request_hash()` covers the path and the
+    full text, so the gate's step 5 checks (POL-10, POL-25) and the write see the same text
+    (L-E29).
+
+    Allowed in REPORTING and in ENDED (lead decision L228; `CODE_ACTIONS_BY_STATE`). The writer
+    (P3-14) consumes the permit immediately before the effect and records it as
+    `write_reply_draft` ledger entries: the INTENT event first, the file only once that event
+    persisted, then COMMITTED or FAILED (03 §10; D12). The EventSink refuses every write after
+    the run's `trace.closed` (14 L184), so a closed trace stops a draft at gate step 1 and again
+    at the INTENT: no draft is written after the trace is closed.
+    """
+
+    run_id: Ulid
+    #: The ledger's idempotency key derives from it (P2-09 brief item 5).
+    work_item_id: Ulid
+    #: Relative to the run's data directory; the writer opens it there path-safe (no links).
+    path: DraftPath = Field(max_length=255)
+    #: The full draft text. Over `REPLY_DRAFT_MAX_CHARS` is refused, never truncated.
+    text: str = Field(min_length=1, max_length=REPLY_DRAFT_MAX_CHARS)
+
+    @field_validator("text")
+    @classmethod
+    def _text_shape(cls, value: str) -> str:
+        return _check_draft_text(value)
 
 
 class LedgerReader(Protocol):

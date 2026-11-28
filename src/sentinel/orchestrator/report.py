@@ -114,8 +114,8 @@ def render_report(facts: ReportFacts) -> str:
     else:
         lines.append("- none")
     if run.outcome is Outcome.FIXED:
-        lines += ["", "The fix was verified against a regression test (V1-V5); V6 is not built "
-                  "in this Phase 2 build."]
+        lines += ["", "The fix was verified against a regression test (V1-V5) and passed the V6 "
+                  "security review."]
     lines += ["", "## Flags", ""]
     if facts.flags:
         for flag in facts.flags:

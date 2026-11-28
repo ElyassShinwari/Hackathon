@@ -358,7 +358,10 @@ def test_s7_code_actions_and_their_allowlist() -> None:
     forge_values = {a.value for a in forge.ForgeAction}
     reads = {"workspace_diff", "read_file_at_tree", "llm.call"}
     manager = {"admit"}  # P3-LC: POL-19 admission (P3-03 request 4)
-    assert {a.value for a in actions.CodeAction} == sandbox_values | forge_values | reads | manager
+    drafts = {"write_reply_draft"}  # P3-LC2: the local reply-draft write (P3-14; L-G14)
+    assert {a.value for a in actions.CodeAction} == (
+        sandbox_values | forge_values | reads | manager | drafts
+    )
     assert set(actions.CODE_ACTIONS_BY_STATE) == set(run.RunState)
     allowed = set().union(*actions.CODE_ACTIONS_BY_STATE.values())
     assert not {actions.CodeAction.DELETE_BRANCH, actions.CodeAction.CLOSE_PR} & allowed

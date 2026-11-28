@@ -103,6 +103,15 @@ GITHUB_LOGIN_RE: Final = _compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}(?:\[bot\])?")
 #: L-H20): `INTAKE` (size, empty, listing) and `INTAKE-CAP` (per-sender and queue caps).
 INTAKE_RULE_PREFIXES: Final = frozenset({"INTAKE", "INTAKE-CAP"})
 
+#: A reply-draft file relative to the run's data directory (P3-LC2; 04 POL-13): one to four
+#: `/`-separated parts of letters, digits, `.`, `_` and `-`, none starting with `.` or `-`, so
+#: there is no absolute path, no `..`, no hidden file and no option form; the name ends in `.md`,
+#: so it names no control file of the data directory (`STOP`, `instance_id`, the database,
+#: traces, locks, blobs). The writer still opens it path-safe, without following links.
+DRAFT_PATH_RE: Final = _compile(
+    r"(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}/){0,3}[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.md"
+)
+
 
 def matches(grammar: re.Pattern[str], value: str) -> bool:
     """True when `value` fully matches `grammar` (L135 full-match semantics)."""
@@ -169,3 +178,4 @@ GithubRepository = Annotated[
 ]
 GithubLogin = Annotated[str, AfterValidator(_checker(GITHUB_LOGIN_RE, "GitHub login"))]
 IntakeRuleId = Annotated[str, AfterValidator(_check_intake_rule_id)]
+DraftPath = Annotated[str, AfterValidator(_checker(DRAFT_PATH_RE, "reply-draft path"))]
