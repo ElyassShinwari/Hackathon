@@ -205,3 +205,8 @@ Each brief's open questions (OQ-A…, OQ-B…, OQ-C…, OQ-D…) are answered in
 (3) calls to name resolvers are a DENY: `pkgutil.resolve_name`, `pydoc.locate`, a non-literal `string.Formatter` field, `logging.config.dictConfig` and `fileConfig`, `typing.get_type_hints`, non-literal `operator.attrgetter` and `methodcaller`, `importlib`, `__import__`, `runpy`, `code`, `codeop` and `marshal`. `match` class and mapping patterns count as attribute access;
 (4) submodule chains to a denylisted module, invisible letters and Cf characters in identifiers are a DENY.
 Every scenario reference fix and P2-06c's tested controls must stay ALLOW, and POL-09 stays uncounted (D14b). | One rule per class of bypass instead of an endless list of forms. A false positive costs a turn, never an escalation. |
+| L244 | When replay and verify may say "not checked" (P4-04r re-check; replaces the lead's earlier "sealed rows but no row for this trace means FAILED") |
+(1) This trace's row exists and its seal verifies under the current key: the chain must verify, otherwise FAILED, rc 1, and every anchor check runs.
+(2) The row exists but its seal fails under the current key: NOT CHECKED ("recorded under another key") only if the trace's `key_fingerprint` differs from the current key's, which is key rotation. If the trace claims the current key, FAILED.
+(3) No row exists: FAILED for a trace inside this data directory's own traces folder (a local trace without its anchor). Otherwise NOT CHECKED, whatever other sealed rows exist: the judge path (L185, P3-11 F2).
+NOT CHECKED is never called tamper evidence (L-J6). | Tamper evidence holds for every trace recorded here, and a judge's replay of a shipped trace never shows a false FAILED. |
