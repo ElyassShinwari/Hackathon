@@ -606,12 +606,6 @@ def _llm_rig(tmp_path: Path, steps: list) -> tuple:
     return client, sink, run_id, token
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-42: the llm.response output blob stores only the content the client returns: "
-    "a tool_use block cut off by max_tokens (and a refusal's partial text) is dropped from the "
-    "audit, so the record does not hold the exact model output (04 section 9; L-J7) (MEDIUM)",
-)
 @pytest.mark.asyncio
 async def test_rec3_17_output_blob_keeps_every_block_the_model_returned(tmp_path: Path) -> None:
     """Attack: a scripted (hostile) model answers with a tool_use block and stop reason
