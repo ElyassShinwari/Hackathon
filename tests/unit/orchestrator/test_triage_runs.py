@@ -279,7 +279,7 @@ def test_tri11_intake_flags_first_then_triage_result_flags_and_the_transition(tm
     (event,) = triage_events(h, run_id)
     data = event["data"]
     assert (data["row"], data["route"], data["detectors"], data["risk"]) == (
-        "R11", "REPRODUCING", "ran", "high")  # P3-02 step 2 wired the detector (L-F30)
+        "R11", "REPRODUCING", "not_built", "high")  # the item's own status (S2-H1)
     assert h.table.run(run_id).risk.value == "high"
     transition = [e for e in h.of_type(run_id, "state.transition")
                   if e["data"]["to_state"] == "REPRODUCING"][0]
