@@ -1,0 +1,4 @@
+Thank you for your report.
+We looked at it and this does not look like a bug in our software.
+
+Draft written by SENTINEL. It was not sent to anyone.
