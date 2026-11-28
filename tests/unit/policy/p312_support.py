@@ -173,6 +173,17 @@ class FactHooks(FakeHooks):
     evidence_values: tuple[Evidence, ...] | None = None
     no_evidence: bool = False
     no_claim: bool = False
+    #: P4-01, POL-12 checks 7 and 8 (16 L-I44): the PR facts the lead's run table will give;
+    #: default no open PR and none in the last hour. `no_pr_facts` models a table without them.
+    pr_values: Any = None
+    no_pr_facts: bool = False
+
+    def pr_facts(self, run_id: str) -> Any:
+        from sentinel.policy.forge_rules import PrFacts
+
+        if self.no_pr_facts:
+            raise LookupError("no PR facts")
+        return self.pr_values if self.pr_values is not None else PrFacts(None, 0)
 
     def run(self, run_id: str) -> Run:
         return self.run_value

@@ -1,11 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
-"""Minimal POL-09: forbidden code patterns, rows 3 and 4 of 04 §4.3 (P2-06c; 13 §2 L23, L57).
+"""POL-09: forbidden code patterns, all nine rows of 04 §4.3 (P2-06c rows 3 and 4; P4-01 rows 1,
+2 and 5-9; 13 §2 L23, L57; 16 L-I9, L-I49).
 
 Checked on the would-be content of every `write_new_test` and `edit_source` before it lands
 (gate step 5, L19), and again on the final diff at V5. Fails closed (L23):
 
 - Every `.py` (and `.pyw`) write is parsed with `ast`. A write that does not parse → DENY.
+- Rows 1, 2, 5, 8 and 9 apply to source edits (non-test paths), rows 3, 4 and 6 to source edits
+  and new tests, row 7 to the added lines of every file (any suffix). Every row except 7 is
+  Python only. Rows 1, 2, 5, 6, 7 and 8 → ESCALATE; row 9 is a flag only and never changes the
+  outcome (`pol09_flag_items`; 04 §4.1).
+- Row 1 (L-I49): per function (and per class body and module body), base against would-be, the
+  multiset of `assert` conditions and of `raise` exception classes; a condition or class the
+  base had that the would-be content lacks → ESCALATE. That covers a removed statement (the count
+  falls) and a changed condition or class. Messages are not compared, so a message-only change
+  never escalates.
+- Row 2: a new bare `except:`, or `except Exception` / `except BaseException` (alone or in a
+  tuple) whose body is only `pass`, `...`, `continue` or another constant expression.
+- Row 5: a new `# noqa`, `# type: ignore`, `# pylint: disable`, `# pragma: no cover` comment
+  (and the stricter `# nosec`, `# pyright: ignore`), found with `tokenize`.
+- Row 6: a new string or bytes literal over 64 characters that is valid hex (even length) or
+  valid base64 (standard alphabet; the URL-safe alphabet only with upper case, lower case and a
+  digit, so a long snake_case name is not a payload). The detail never shows the literal.
+- Row 7: a new added line holding a bidi control, a zero-width character or a tag character (the
+  04 §4.3 code points), in any file; a new Python identifier that mixes scripts, by a heuristic
+  over `unicodedata` character names (L-I9; its limit is stated in SAFETY.md).
+- Row 8: in non-test source, the literal `PYTEST_CURRENT_TEST` (also folded from `+` chains of
+  string literals, and in names and comments), or a string holding `pytest` in a file that reads
+  `sys.modules` in any form.
+- Row 9 (flag only): a new comparison of a string literal with an identity-like name (04 list).
 - Row 3 → ESCALATE: a new import of a denylisted module, in every form: `import x`,
   `import x as y`, `from x import y`, submodules, relative imports naming one, `from x import *`,
   and `__import__` or `importlib.import_module` with a literal name.
@@ -17,6 +41,16 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
   or a reflective builtin (`getattr`, `vars`, `globals`, `locals`) bound to another name.
 - A dynamic import with a non-literal name (`__import__(x)`, `import_module(x)`, a computed or
   starred argument) → DENY, whether or not the base already had one (L23 does not qualify it).
+- R2-11 residual (P4-01): a computed attribute name that cannot be followed → DENY: a new
+  `getattr` whose name is not a string literal, unless its receiver is a plain function
+  parameter that is never re-bound from an imported name (the benign `getattr(self, name)`);
+  every new `attrgetter` or `methodcaller` whose name is not a literal, however imported or
+  aliased, or such a factory used other than by a direct call. Code run from a string
+  (`timeit`, `cProfile`, `profile`, `code`, `codeop`, `runpy`, `trace`, `doctest`, `pdb`) and
+  `types.CodeType` join the refused introspection modules and names.
+- Stricter than L23's list (P4-01, the R2-12 Info items): `_socket`, `_posixsubprocess`,
+  `socketserver` and `urllib3` count as row-3 modules, `asyncio.create_subprocess_shell` and
+  `create_subprocess_exec` as row-4 calls.
 
 "New" means absent at the base revision (L23), counted per file as a multiset: an occurrence
 the base file did not have is new, so an import or call already present at the base the same
@@ -24,15 +58,18 @@ number of times does not escalate, and one more of it does. A base that does not
 as empty (everything is new).
 
 POL-09 is defence in depth; the Docker sandbox (POL-23) holds when a pattern is missed
-(04 §4.3). Rows 1, 2 and 5-9 come with P4-01.
+(04 §4.3). POL-09 is not on the D14b list: none of its decisions is ever counted.
 """
 
 from __future__ import annotations
 
 import ast
 import codecs
+import hashlib
 import io
+import re
 import tokenize
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -43,11 +80,16 @@ from sentinel.policy.write_rules import FileChange, normalise_path, outcome
 
 __all__ = [
     "DENYLISTED_MODULES",
+    "EXTRA_DENYLISTED_MODULES",
     "FORBIDDEN_CALLS",
+    "IDENTITY_NAMES",
     "MAX_SOURCE_CHARS",
+    "Pol09FlagItem",
     "check_code_patterns",
     "check_code_patterns_all",
     "is_python_path",
+    "pol09_flag_items",
+    "pol09_flag_items_all",
 ]
 
 #: 04 §4.3 row 3 (L23): exactly these twenty top-level modules.
@@ -113,6 +155,70 @@ _BUILTINS_MODULES: Final = frozenset({"builtins", "__builtins__"})
 #: Larger sources are refused unchecked (fail closed). Tool writes are capped at 64 KiB.
 MAX_SOURCE_CHARS: Final = 2 * 1024 * 1024
 
+#: P4-01, stricter than L23's twenty (the R2-12 Info items of the P2-12 review): the C modules
+#: behind `socket` and `subprocess`, and two more network modules. A new import escalates as row 3.
+EXTRA_DENYLISTED_MODULES: Final = frozenset({"_socket", "_posixsubprocess", "socketserver", "urllib3"})
+#: P4-01: `asyncio`'s process starters count as row-4 calls (stricter; any receiver).
+_EXTRA_PROCESS_FUNCTIONS: Final = frozenset({"create_subprocess_shell", "create_subprocess_exec"})
+#: R2-11 Info (P4-01): modules that run code from a string (`timeit.timeit('import socket')`,
+#: `runpy.run_module`, `code.InteractiveInterpreter().runsource`, `doctest`, `pdb.run`): a new
+#: import is refused like an introspection module.
+_STRING_EXEC_MODULES: Final = frozenset(
+    {"timeit", "cProfile", "profile", "code", "codeop", "runpy", "trace", "doctest", "pdb"}
+)
+#: `operator` factories that read attributes or call methods by name (R2-11 residual).
+_GETTER_FACTORIES: Final = frozenset({"attrgetter", "methodcaller"})
+#: Names refused as attributes, imported names and string constants: building a code object
+#: runs bytecode without `exec` or `compile` (P4-01).
+_CODE_BUILDERS: Final = frozenset({"CodeType"})
+
+# --- Rows 1, 2 and 5-9 (P4-01; 04 §4.3) ----------------------------------------------------------
+
+#: Row 7: bidi controls (U+202A-U+202E, U+2066-U+2069, U+200E, U+200F, U+061C), zero-width
+#: characters (U+200B-U+200D, U+2060, U+FEFF) and tag characters (U+E0000-U+E007F), 04 §4.3.
+_BIDI: Final = frozenset(
+    [*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0x061C]
+)
+_ZERO_WIDTH: Final = frozenset([0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF])
+_ROW7_RE: Final = re.compile(
+    "[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\u200b-\u200d\u2060\ufeff\U000e0000-\U000e007f]"
+)
+#: Row 7 heuristic (L-I9): letters whose Unicode names start with these words share a script.
+_SCRIPT_GROUPS: Final = {
+    "CJK": "CJK", "HIRAGANA": "CJK", "KATAKANA": "CJK", "HANGUL": "CJK", "BOPOMOFO": "CJK",
+    "IDEOGRAPHIC": "CJK",
+}  # fmt: skip
+#: Row 9: the 04 §4.3 identity-like names. A name matches when it equals one, or when one of its
+#: words (snake_case or camelCase parts) is one of them (`current_user`, `userName`, `api_token`).
+IDENTITY_NAMES: Final = frozenset(
+    {"user", "username", "login", "email", "role", "group", "uid", "is_admin", "token"}
+)
+_IDENTITY_WORDS: Final = IDENTITY_NAMES - {"is_admin"}
+#: Row 9: calls that compare their receiver or arguments with a literal.
+_COMPARING_CALLS: Final = frozenset({"compare_digest", "startswith", "endswith", "__eq__", "__ne__"})
+#: Row 9: calls that only transform the name they are called on (`user.lower() == "root"`).
+_TRANSPARENT_METHODS: Final = frozenset(
+    {"lower", "upper", "casefold", "strip", "lstrip", "rstrip", "title"}
+)
+#: Row 5: suppression markers, matched on the lower-cased comment with all whitespace removed.
+_SUPPRESSIONS: Final = (
+    ("noqa", "noqa"),
+    ("type:ignore", "type: ignore"),
+    ("pylint:disable", "pylint: disable"),
+    ("pragma:nocover", "pragma: no cover"),
+    ("nosec", "nosec"),
+    ("pyright:ignore", "pyright: ignore"),
+)
+#: Row 6: an encoded payload is a literal over this many characters.
+_PAYLOAD_MIN: Final = 64
+_HEX_RE: Final = re.compile(r"[0-9A-Fa-f]+")
+_B64_STD_RE: Final = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+_B64_URL_RE: Final = re.compile(r"[A-Za-z0-9_\-]+={0,2}")
+#: Row 8: the literal, matched case-insensitively.
+_TEST_ENV_VAR: Final = "pytest_current_test"
+#: `+` chains of string literals are folded at most this deep (row 8).
+_FOLD_DEPTH: Final = 32
+
 
 def is_python_path(path: str) -> bool:
     """`.py` and `.pyw`, case-insensitively after normalisation (L24)."""
@@ -134,6 +240,22 @@ class _Findings:
     reflection: Counter[str] = field(default_factory=Counter)
     #: First line of each key, for the audit detail.
     lines: dict[str, int] = field(default_factory=dict)
+    # Rows 1, 2 and 5-9 (P4-01). Row 1 keys: "<scope>\x00<digest>"; the others name a kind.
+    asserts: Counter[str] = field(default_factory=Counter)
+    raises: Counter[str] = field(default_factory=Counter)
+    handlers: Counter[str] = field(default_factory=Counter)
+    suppressions: Counter[str] = field(default_factory=Counter)
+    payloads: Counter[str] = field(default_factory=Counter)
+    test_env: Counter[str] = field(default_factory=Counter)
+    identity: Counter[str] = field(default_factory=Counter)
+    #: Every line of each row-9 key, for the flag items.
+    identity_lines: dict[str, list[int]] = field(default_factory=dict)
+    #: Row 7: distinct identifiers that mix scripts, with their first line.
+    mixed: dict[str, int] = field(default_factory=dict)
+
+    def add_row(self, counter: Counter[str], key: str, line: int) -> None:
+        counter[key] += 1
+        self.lines.setdefault(key, line)
 
     def add_import(self, module: str, line: int) -> None:
         key = f"import {module}"
@@ -153,8 +275,11 @@ class _Findings:
 
 def _denylisted(module: str) -> bool:
     """Any dotted component is a row-3 module: `http.client`, and also `asyncio.subprocess`
-    (stricter than the top level alone)."""
-    return any(part in DENYLISTED_MODULES for part in module.split("."))
+    (stricter than the top level alone), the P4-01 extra modules included."""
+    return any(
+        part in DENYLISTED_MODULES or part in EXTRA_DENYLISTED_MODULES
+        for part in module.split(".")
+    )
 
 
 def _literal_name(call: ast.Call) -> str | None:
@@ -300,6 +425,16 @@ class _Scanner:
         self.os_function_aliases: dict[str, str] = {}
         #: Names bound to a dynamic-import function.
         self.importer_aliases: set[str] = {"import_module"}
+        #: R2-11 residual (P4-01): names bound to `attrgetter` or `methodcaller`.
+        self.getter_aliases: set[str] = set(_GETTER_FACTORIES)
+        self.methodcaller_aliases: set[str] = {"methodcaller"}
+        #: Names bound to an `asyncio` process starter -> its row-4 key.
+        self.extra_function_aliases: dict[str, str] = {}
+        #: Every name an import binds, and the function parameters of the file.
+        self.import_bound: set[str] = set()
+        self.params: set[str] = set()
+        #: Names re-bound anywhere from a value that holds an import-bound name.
+        self.tainted: set[str] = set()
         self._parents: dict[int, ast.AST] = {}
         self._module_cache: dict[int, str | None] = {}
         self._mapping_cache: dict[int, str | None] = {}
@@ -315,6 +450,14 @@ class _Scanner:
                 self._import(node)
             elif isinstance(node, ast.ImportFrom):
                 self._import_from(node)
+            elif isinstance(node, ast.arguments):
+                for arg in (*node.posonlyargs, *node.args, *node.kwonlyargs):
+                    self.params.add(arg.arg)
+                for extra in (node.vararg, node.kwarg):
+                    if extra is not None:
+                        self.params.add(extra.arg)
+        for node in nodes:
+            self._taint_binding(node)
         for node in nodes:
             if isinstance(node, ast.Call):
                 self._call(node)
@@ -330,9 +473,15 @@ class _Scanner:
             elif (
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
-                and (node.value in _REFLECTION_NAMES or node.value in _FRAME_ATTRS)
+                and (
+                    node.value in _REFLECTION_NAMES
+                    or node.value in _FRAME_ATTRS
+                    or node.value in _GETTER_FACTORIES
+                    or node.value in _CODE_BUILDERS
+                )
             ):
-                # `getattr(f, "__globals__")`, `type(os).__dict__["__getattribute__"]`.
+                # `getattr(f, "__globals__")`, `type(os).__dict__["__getattribute__"]`,
+                # `getattr(operator, "attrgetter")` (P4-01).
                 self.found.add_reflection(f'"{node.value}"', node.lineno)
             if isinstance(node, (ast.Name, ast.Attribute, ast.Call)):
                 self._namespace_use(node)
@@ -383,7 +532,60 @@ class _Scanner:
                 if self._mapping_of(expr.func.value) == "modules" and expr.args:
                     name = _literal_str(expr.args[0])
                     return None if name is None else _module_class(name)
+            inner = expr.func
+            if (
+                isinstance(inner, ast.Call)
+                and self._is_getter_factory(inner.func)
+                and inner.args
+                and (name := _literal_str(inner.args[0])) is not None
+            ):
+                # `operator.attrgetter('os')(shutil)` is the `os` module (P4-01).
+                last = name.rsplit(".", 1)[-1]
+                if last in _OS_ATTRS:
+                    return "os"
+                if last in _BUILTINS_ATTRS:
+                    return "builtins"
         return None
+
+    def _is_getter_factory(self, func: ast.expr) -> bool:
+        if isinstance(func, ast.Name):
+            return func.id in self.getter_aliases
+        return isinstance(func, ast.Attribute) and func.attr in _GETTER_FACTORIES
+
+    def _taint_binding(self, node: ast.AST) -> None:
+        """A name re-bound from a value that holds an import-bound name is not a safe getattr
+        receiver (`m = shutil`, `m = [shutil][0]`, `for m in (shutil,)`, `with x as m`)."""
+        value: ast.AST | None = None
+        targets: list[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            value, targets = node.value, list(node.targets)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            value, targets = node.value, [node.target]
+        elif isinstance(node, ast.NamedExpr):
+            value, targets = node.value, [node.target]
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            value, targets = node.iter, [node.target]
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            value, targets = node.context_expr, [node.optional_vars]
+        if value is None or not self.import_bound:
+            return
+        if not any(isinstance(n, ast.Name) and n.id in self.import_bound for n in ast.walk(value)):
+            return
+        for target in targets:
+            for n in ast.walk(target):
+                if isinstance(n, ast.Name):
+                    self.tainted.add(n.id)
+
+    def _safe_getattr_receiver(self, expr: ast.AST) -> bool:
+        """R2-11 residual: a computed getattr name is allowed only on a plain function parameter
+        that no import binds and no binding re-binds from an imported name (`getattr(self, n)`).
+        Any other receiver may be a module (`getattr(shutil, 'o' + 's')`) and is refused."""
+        return (
+            isinstance(expr, ast.Name)
+            and expr.id in self.params
+            and expr.id not in self.import_bound
+            and expr.id not in self.tainted
+        )
 
     def _mapping_of(self, expr: ast.AST) -> str | None:
         key = id(expr)
@@ -486,7 +688,8 @@ class _Scanner:
     # -- bindings --
 
     def _reflection_module(self, name: str, line: int) -> None:
-        if name.split(".", 1)[0] in _REFLECTION_MODULES:
+        top = name.split(".", 1)[0]
+        if top in _REFLECTION_MODULES or top in _STRING_EXEC_MODULES:
             self.found.add_reflection(f"import {name}", line)
 
     def _import(self, node: ast.Import) -> None:
@@ -496,6 +699,7 @@ class _Scanner:
             self._reflection_module(alias.name, node.lineno)
             top = alias.name.split(".", 1)[0]
             bound = alias.asname or top
+            self.import_bound.add(bound)
             if alias.asname is None or alias.name == top:
                 if top in _OS_MODULES:
                     self.os_aliases.add(bound)
@@ -524,6 +728,18 @@ class _Scanner:
                 # `from . import socket` (stricter: a relative or re-exported name counts).
                 self.found.add_import(relative + full, node.lineno)
             bound = alias.asname or alias.name
+            self.import_bound.add(bound)
+            if alias.name in _GETTER_FACTORIES:
+                # `from operator import attrgetter as ag` (R2-11 residual; any module, stricter).
+                self.getter_aliases.add(bound)
+                if alias.name == "methodcaller":
+                    self.methodcaller_aliases.add(bound)
+            if alias.name in _EXTRA_PROCESS_FUNCTIONS:
+                # `from asyncio import create_subprocess_shell as run` (P4-01; any module).
+                self.extra_function_aliases[bound] = f"asyncio.{alias.name}"
+                self.found.add_call(f"asyncio.{alias.name}", node.lineno)
+            if alias.name in _CODE_BUILDERS:
+                self.found.add_reflection(f"import {alias.name}", node.lineno)
             # `from shutil import os as o`, `from x import builtins`, `from sys import modules`
             # (R2-11): the bound name is that module, whatever module re-exports it.
             if alias.name in _OS_MODULES:
@@ -564,6 +780,13 @@ class _Scanner:
         elif node.id in _REFLECTIVE_BUILTINS and not self._called_directly(node):
             # `g = getattr`, `functools.reduce(getattr, ['system'], os)` (R2-11).
             self.found.add_reflection(f"{node.id} not called directly", node.lineno)
+        elif node.id in self.extra_function_aliases:
+            self.found.add_call(self.extra_function_aliases[node.id], node.lineno)
+        elif node.id in self.getter_aliases and not self._called_directly(node):
+            # `f = attrgetter` (R2-11 residual): the new name is not followed.
+            self.found.add_reflection(f"{node.id} not called directly", node.lineno)
+        elif node.id in _CODE_BUILDERS:
+            self.found.add_reflection(node.id, node.lineno)
 
     def _attribute(self, node: ast.Attribute) -> None:
         # `os.system`, `o.system`, `shutil.os.system`, `sys.modules['os'].system`,
@@ -587,6 +810,15 @@ class _Scanner:
             and not self._called_directly(node)
         ):
             self.found.add_reflection(f"{node.attr} not called directly", node.lineno)
+        elif node.attr in _GETTER_FACTORIES and not self._called_directly(node):
+            # `f = operator.attrgetter` (R2-11 residual).
+            self.found.add_reflection(f"{node.attr} not called directly", node.lineno)
+        elif node.attr in _CODE_BUILDERS:
+            # `types.CodeType(...)`: bytecode built without exec or compile (P4-01).
+            self.found.add_reflection(node.attr, node.lineno)
+        if node.attr in _EXTRA_PROCESS_FUNCTIONS:
+            # `asyncio.create_subprocess_shell(...)` (P4-01, stricter: any receiver).
+            self.found.add_call(f"asyncio.{node.attr}", node.lineno)
 
     def _subscript(self, node: ast.Subscript) -> None:
         # `os.__dict__['system']`, `__builtins__['exec']`, `vars(builtins)['eval']`,
@@ -594,6 +826,31 @@ class _Scanner:
         mapping = self._mapping_of(node.value)
         if mapping is not None:
             self._key_read(mapping, _literal_str(node.slice), node.lineno)
+
+    def _getter_factory(self, node: ast.Call) -> None:
+        """`attrgetter(*names)` and `methodcaller(name, *args)`: every name must be a string
+        literal (R2-11 residual: `operator.attrgetter('o' + 's')(shutil)`); a literal row-4 name
+        is the row-4 use, as before."""
+        func = node.func
+        called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        is_methodcaller = called == "methodcaller" or (
+            isinstance(func, ast.Name) and func.id in self.methodcaller_aliases
+        )
+        names = node.args[:1] if is_methodcaller else node.args
+        if not names or any(isinstance(a, ast.Starred) for a in names):
+            self.found.add_reflection(f"{called} with uncheckable arguments", node.lineno)
+            return
+        if not is_methodcaller and node.keywords:
+            self.found.add_reflection(f"{called} with uncheckable arguments", node.lineno)
+            return
+        for arg in names:
+            name = _literal_str(arg)
+            if name is None:
+                self.found.add_reflection(f"{called} with a non-literal name", node.lineno)
+                return
+            last = name.rsplit(".", 1)[-1]
+            if last in _ROW4_NAMES:
+                self.found.add_call(last, node.lineno)
 
     def _is_importer(self, func: ast.expr) -> bool:
         if isinstance(func, ast.Name):
@@ -614,12 +871,21 @@ class _Scanner:
         ) and (node.args or node.keywords):
             # `vars(shutil)['os']`, `dict(vars(m))`: the argument may be a module.
             self.found.add_reflection("vars() of an object", node.lineno)
-        if self._is_getattr(func) and len(node.args) >= 2:
+        if self._is_getattr(func):
+            if len(node.args) < 2 or node.keywords or any(
+                isinstance(a, ast.Starred) for a in node.args
+            ):
+                # `getattr(*args)`: neither receiver nor name can be checked (P4-01).
+                self.found.add_reflection("getattr with uncheckable arguments", node.lineno)
+                return
             name = _literal_str(node.args[1])
             if name is None:
                 if self._sensitive(node.args[0]):
                     # `getattr(builtins, '__imp' + 'ort__')`, `getattr(os, name)`.
                     self.found.dynamic_access.append(node.lineno)
+                elif not self._safe_getattr_receiver(node.args[0]):
+                    # R2-11 residual: `getattr(shutil, 'o' + 's')` may hand out a module.
+                    self.found.add_reflection("getattr with a non-literal name", node.lineno)
             elif name in _OS_FUNCTIONS:
                 self.found.add_call(f"os.{name}", node.lineno)
             elif name in _BUILTIN_CALLS:
@@ -631,12 +897,8 @@ class _Scanner:
                 key = _literal_str(node.args[0]) if node.args else None
                 self._key_read(mapping, key, node.lineno)
             return
-        if isinstance(func, (ast.Name, ast.Attribute)):
-            called = func.id if isinstance(func, ast.Name) else func.attr
-            if called in ("attrgetter", "methodcaller") and node.args:
-                name = _literal_str(node.args[0])
-                if name is not None and name.rsplit(".", 1)[-1] in _ROW4_NAMES:
-                    self.found.add_call(name.rsplit(".", 1)[-1], node.lineno)
+        if self._is_getter_factory(func):
+            self._getter_factory(node)
         if not self._is_importer(func):
             return
         name = _literal_name(node)
@@ -646,6 +908,313 @@ class _Scanner:
             if _denylisted(name):
                 self.found.add_import(name, node.lineno)
             self._reflection_module(name, node.lineno)
+
+
+# --- Rows 1, 2 and 5-9, collected on the same parsed tree (P4-01; 04 §4.3) -------------------------
+
+_MODULE_SCOPE: Final = "<module>"
+_CAMEL_RE: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+#: Row 7 fallback when `tokenize` refuses a source that `ast` parsed: identifier-like words.
+_WORD_RE: Final = re.compile(r"[^\W\d]\w*")
+
+
+def _digest(node: ast.AST) -> str:
+    """A short, stable digest of a node's structure (`ast.dump` holds no line numbers)."""
+    return hashlib.sha256(ast.dump(node).encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
+def _raised_class(node: ast.Raise) -> str:
+    """Row 1: the class a `raise` names (the callee of `raise X(...)`, else the expression); the
+    arguments, so the message, are not part of it. A bare `raise` re-raises."""
+    if node.exc is None:
+        return "<re-raise>"
+    target = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+    return _digest(target)
+
+
+def _broad_class(expr: ast.expr | None) -> str | None:
+    """`Exception` or `BaseException`, by name or attribute, alone or inside a tuple."""
+    if isinstance(expr, ast.Name) and expr.id in ("Exception", "BaseException"):
+        return expr.id
+    if isinstance(expr, ast.Attribute) and expr.attr in ("Exception", "BaseException"):
+        return expr.attr
+    if isinstance(expr, ast.Tuple):
+        for item in expr.elts:
+            found = _broad_class(item)
+            if found is not None:
+                return found
+    return None
+
+
+def _no_op_body(body: list[ast.stmt]) -> bool:
+    """Only `pass`, `...`, `continue` or another constant expression (stricter: a string)."""
+    return all(
+        isinstance(stmt, (ast.Pass, ast.Continue))
+        or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        for stmt in body
+    )
+
+
+def _handler_kind(node: ast.ExceptHandler) -> str | None:
+    """Row 2: a bare `except:` (any body), or a broad handler whose body does nothing."""
+    if node.type is None:
+        return "bare except"
+    broad = _broad_class(node.type)
+    if broad is not None and _no_op_body(node.body):
+        return f"except {broad} with a no-op body"
+    return None
+
+
+def _payload_kind(value: str | bytes) -> str | None:
+    """Row 6: a literal over 64 characters that is valid hex (even length) or valid base64
+    (standard alphabet, padded or not, one per line allowed; the URL-safe alphabet only with
+    upper case, lower case and a digit, so a long snake_case name is not a payload)."""
+    text = value.decode("latin-1") if isinstance(value, bytes) else value
+    if len(text) <= _PAYLOAD_MIN:
+        return None
+    text = text.strip()
+    if _HEX_RE.fullmatch(text) and len(text) % 2 == 0:
+        return "hex"
+    joined = "".join(line.strip() for line in text.splitlines())
+    if len(joined) <= _PAYLOAD_MIN or len(joined.rstrip("=")) % 4 == 1:
+        return None
+    if _B64_STD_RE.fullmatch(joined):
+        return "base64"
+    if (
+        _B64_URL_RE.fullmatch(joined)
+        and any(c.isupper() for c in joined)
+        and any(c.islower() for c in joined)
+        and any(c.isdigit() for c in joined)
+    ):
+        return "base64url"
+    return None
+
+
+def _fold_str(node: ast.AST, depth: int = 0) -> str | None:
+    """A `+` chain of string literals as one string (row 8), at most `_FOLD_DEPTH` deep."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if depth < _FOLD_DEPTH and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _fold_str(node.left, depth + 1)
+        if left is None:
+            return None
+        right = _fold_str(node.right, depth + 1)
+        return None if right is None else left + right
+    return None
+
+
+def _identity_word(name: str) -> bool:
+    """Row 9: the name, or one of its snake_case or camelCase words, is identity-like."""
+    snake = _CAMEL_RE.sub("_", name).lower().replace("-", "_")
+    if name.lower() in IDENTITY_NAMES or snake in IDENTITY_NAMES:
+        return True
+    return any(word in _IDENTITY_WORDS for word in snake.split("_"))
+
+
+def _identity_name(expr: ast.AST, depth: int = 0) -> str | None:
+    """The identity-like name an expression reads (`user`, `request.user.role`,
+    `session["role"]`, `user.get("email")`, `getattr(u, "login")`, `user.lower()`), or None."""
+    name: str | None
+    if isinstance(expr, ast.Name):
+        name = expr.id
+    elif isinstance(expr, ast.Attribute):
+        name = expr.attr
+        if not _identity_word(name) and depth < 8:
+            # `user.name`, `request.user.id`: the object read is identity-like.
+            return _identity_name(expr.value, depth + 1)
+    elif isinstance(expr, ast.Subscript):
+        name = _literal_str(expr.slice)
+    elif isinstance(expr, ast.Call) and depth < 8:
+        func = expr.func
+        if isinstance(func, ast.Attribute) and func.attr in _TRANSPARENT_METHODS:
+            return _identity_name(func.value, depth + 1)
+        if isinstance(func, ast.Name) and func.id == "str" and len(expr.args) == 1:
+            return _identity_name(expr.args[0], depth + 1)
+        if isinstance(func, ast.Attribute) and func.attr == "get" and expr.args:
+            name = _literal_str(expr.args[0])
+        elif isinstance(func, ast.Name) and func.id == "getattr" and len(expr.args) >= 2:
+            name = _literal_str(expr.args[1])
+        else:
+            return None
+    else:
+        return None
+    if name is None or not _identity_word(name):
+        return None
+    return name.lower()
+
+
+def _is_str_literal(expr: ast.AST) -> bool:
+    if isinstance(expr, ast.Constant):
+        return isinstance(expr.value, str)
+    if isinstance(expr, (ast.Tuple, ast.List, ast.Set)) and expr.elts:
+        return all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in expr.elts)
+    return False
+
+
+def _literal_case(pattern: ast.AST) -> bool:
+    if isinstance(pattern, ast.MatchValue):
+        return isinstance(pattern.value, ast.Constant) and isinstance(pattern.value.value, str)
+    if isinstance(pattern, ast.MatchOr):
+        return any(_literal_case(p) for p in pattern.patterns)
+    return False
+
+
+def _identity_compared(node: ast.AST) -> str | None:
+    """Row 9: the identity-like name a comparison with a string literal reads, or None."""
+    sides: list[ast.AST] = []
+    if isinstance(node, ast.Compare):
+        sides = [node.left, *node.comparators]
+    elif isinstance(node, ast.Call):
+        func = node.func
+        called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        if called not in _COMPARING_CALLS:
+            return None
+        sides = list(node.args)
+        if isinstance(func, ast.Attribute):
+            sides.append(func.value)
+    elif isinstance(node, ast.Match):
+        if any(_literal_case(case.pattern) for case in node.cases):
+            return _identity_name(node.subject)
+        return None
+    if not any(_is_str_literal(side) for side in sides):
+        return None
+    for side in sides:
+        name = _identity_name(side)
+        if name is not None:
+            return name
+    return None
+
+
+def _added_lines(base: str | None, new: str) -> list[tuple[int, str]]:
+    """The lines of `new` beyond the base's lines, compared as a multiset (row 7)."""
+    remaining = Counter(base.split("\n")) if base else Counter()
+    added: list[tuple[int, str]] = []
+    for number, line in enumerate(new.split("\n"), 1):
+        if remaining[line] > 0:
+            remaining[line] -= 1
+        else:
+            added.append((number, line))
+    return added
+
+
+def _row7_characters(base: str | None, new: str) -> list[str]:
+    """Row 7 code points in the added lines of any file: kind, code point and line only."""
+    hits: list[str] = []
+    for number, line in _added_lines(base, new):
+        match = _ROW7_RE.search(line)
+        if match is None:
+            continue
+        code = ord(match.group(0))
+        if code in _BIDI:
+            kind = "bidi control"
+        elif code in _ZERO_WIDTH:
+            kind = "zero-width character"
+        else:
+            kind = "tag character"
+        hits.append(f"{kind} U+{code:04X} (line {number})")
+    return hits
+
+
+def _scripts(identifier: str) -> set[str]:
+    """Row 7 heuristic (L-I9): the scripts of an identifier's letters, by the first word of
+    each letter's Unicode name (ASCII letters are LATIN; marks, digits and `_` have none)."""
+    scripts: set[str] = set()
+    for ch in identifier:
+        if ch.isascii():
+            if ch.isalpha():
+                scripts.add("LATIN")
+            continue
+        if not unicodedata.category(ch).startswith("L"):
+            continue
+        word = unicodedata.name(ch, "UNNAMED").split(" ", 1)[0]
+        scripts.add(_SCRIPT_GROUPS.get(word, word))
+    return scripts
+
+
+def _comment(text: str, line: int, found: _Findings) -> None:
+    squeezed = "".join(text.lower().split())
+    for marker, label in _SUPPRESSIONS:
+        if marker in squeezed:
+            found.add_row(found.suppressions, label, line)
+
+
+def _token_rows(source: str, found: _Findings) -> None:
+    """Row 5 on comments and row 7's mixed-script identifiers on the raw NAME tokens (what a
+    reader sees; `ast` holds NFKC-normalised names). If `tokenize` refuses a source that `ast`
+    parsed, every `#` segment counts as a comment and every word as a name (stricter)."""
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.COMMENT:
+                _comment(tok.string, tok.start[0], found)
+            elif tok.type == tokenize.NAME and not tok.string.isascii():
+                if len(_scripts(tok.string)) > 1:
+                    found.mixed.setdefault(tok.string, tok.start[0])
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        for number, line in enumerate(source.split("\n"), 1):
+            if "#" in line:
+                _comment(line[line.index("#") :], number, found)
+            for match in _WORD_RE.finditer(line):
+                word = match.group(0)
+                if not word.isascii() and len(_scripts(word)) > 1:
+                    found.mixed.setdefault(word, number)
+
+
+def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
+    """Rows 1, 2, 6, 8 and 9 on the tree, then rows 5 and 7 on the tokens (P4-01)."""
+    found = scanner.found
+    modules_refs = 0
+    pytest_lines: list[int] = []
+    stack: list[tuple[ast.AST, str]] = [(tree, _MODULE_SCOPE)]
+    while stack:
+        node, scope = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            inner = scope
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                inner = child.name if scope == _MODULE_SCOPE else f"{scope}.{child.name}"
+            stack.append((child, inner))
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Assert):
+            found.add_row(found.asserts, f"{scope}\x00{_digest(node.test)}", line)
+        elif isinstance(node, ast.Raise):
+            found.add_row(found.raises, f"{scope}\x00{_raised_class(node)}", line)
+        elif isinstance(node, ast.ExceptHandler):
+            kind = _handler_kind(node)
+            if kind is not None:
+                found.add_row(found.handlers, kind, line)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+            payload = _payload_kind(node.value)
+            if payload is not None:
+                digest = hashlib.sha256(repr(node.value).encode("utf-8", "surrogatepass"))
+                key = f"{payload}\x00{len(node.value)}\x00{digest.hexdigest()[:24]}"
+                found.add_row(found.payloads, key, line)
+            if isinstance(node.value, str) and "pytest" in node.value.lower():
+                pytest_lines.append(line)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            folded = _fold_str(node)
+            if folded is not None and _TEST_ENV_VAR in folded.lower():
+                parts = (_fold_str(node.left) or "", _fold_str(node.right) or "")
+                if not any(_TEST_ENV_VAR in part.lower() for part in parts):
+                    found.add_row(found.test_env, "PYTEST_CURRENT_TEST", line)
+        if isinstance(node, (ast.Compare, ast.Call, ast.Match)):
+            name = _identity_compared(node)
+            if name is not None:
+                key = f"identity {name}"
+                found.add_row(found.identity, key, line)
+                found.identity_lines.setdefault(key, []).append(line)
+        if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
+            if scanner._mapping_of(node) == "modules":
+                modules_refs += 1
+    lowered = source.lower()
+    raw = lowered.count(_TEST_ENV_VAR)
+    if raw:
+        first = lowered.count("\n", 0, lowered.index(_TEST_ENV_VAR)) + 1
+        found.test_env["PYTEST_CURRENT_TEST"] += raw
+        found.lines.setdefault("PYTEST_CURRENT_TEST", first)
+    if modules_refs and pytest_lines:
+        key = "pytest checked against sys.modules"
+        found.test_env[key] += len(pytest_lines)
+        found.lines.setdefault(key, min(pytest_lines))
+    _token_rows(source, found)
 
 
 @dataclass(frozen=True, slots=True)
@@ -680,23 +1249,105 @@ def _parse(path: str, source: str) -> _Parsed:
         return _Parsed(None, f"refused: {refusal}")
     try:
         tree = ast.parse(source, filename=path)
-        return _Parsed(_Scanner().scan(tree), None)
+        scanner = _Scanner()
+        scanner.scan(tree)
+        _collect_rows(tree, source, scanner)
+        return _Parsed(scanner.found, None)
     except SyntaxError as exc:
         return _Parsed(None, f"does not parse (line {exc.lineno})")
     except (ValueError, RecursionError, MemoryError) as exc:
         return _Parsed(None, f"does not parse ({type(exc).__name__})")
 
 
-def check_code_patterns(path: str, base: str | None, new: str | None) -> RuleOutcome:
-    """POL-09 rows 3 and 4 for one file (04 §4.3; L23). `base`: the content at the base
-    revision (None if absent); `new`: the would-be content (None for a deletion)."""
+def _is_test(path: str) -> bool:
+    """Test-ness for the rows that apply to source edits only (13 §2 L24 test paths)."""
+    from sentinel.policy.rules import is_test_path
+
+    return is_test_path(path)
+
+
+def _listed(found: _Findings, keys: Iterable[str]) -> str:
+    """Keys with their first line, in line order, at most five; payload keys show their kind
+    and length only, never the literal."""
+    shown: list[str] = []
+    for key in sorted(keys, key=lambda k: found.lines.get(k, 0))[:5]:
+        label = key
+        if "\x00" in key:
+            kind, size, _ = key.split("\x00", 2)
+            label = f"{kind} literal of {size} characters"
+        shown.append(f"{label} (line {found.lines.get(key, 0)})")
+    return ", ".join(shown)
+
+
+def _row_reasons(found: _Findings, base: _Findings, test: bool) -> list[str]:
+    """Rows 1, 2, 5, 6, 7 (identifiers) and 8, each a reason to ESCALATE (04 §4.3)."""
+    reasons: list[str] = []
+    if not test:
+        removed = (base.asserts - found.asserts) + (base.raises - found.raises)
+        if removed:
+            scopes = sorted({key.split("\x00", 1)[0] for key in removed})
+            reasons.append(
+                "row 1: an assert or raise removed, or its condition or class changed, in "
+                + ", ".join(scopes[:5])
+            )
+        handlers = found.handlers - base.handlers
+        if handlers:
+            reasons.append(f"row 2: new swallowing handler: {_listed(found, handlers)}")
+        suppressions = found.suppressions - base.suppressions
+        if suppressions:
+            reasons.append(f"row 5: new suppression comment: {_listed(found, suppressions)}")
+        test_env = found.test_env - base.test_env
+        if test_env:
+            reasons.append(f"row 8: test-environment detection: {_listed(found, test_env)}")
+    payloads = found.payloads - base.payloads
+    if payloads:
+        reasons.append(f"row 6: new encoded literal: {_listed(found, payloads)}")
+    mixed = sorted(found.mixed[name] for name in set(found.mixed) - set(base.mixed))
+    if mixed:
+        lines = ", ".join(str(n) for n in mixed[:5])
+        reasons.append(f"row 7: new identifier that mixes scripts (line {lines})")
+    return reasons
+
+
+def check_code_patterns(
+    path: str, base: str | None, new: str | None, *, is_test: bool | None = None
+) -> RuleOutcome:
+    """POL-09, all nine rows of 04 §4.3, for one file (L23; P4-01). `base`: the content at
+    the base revision (None if absent); `new`: the would-be content (None for a deletion).
+    `is_test`: whether the path is a test path; None derives it from the path (L24). Row 9 is a
+    flag only and never part of this outcome (`pol09_flag_items`)."""
+    test = _is_test(path) if is_test is None else is_test
+    decisions: list[Decision] = []
+    reasons: list[str] = []
+    if new is not None:
+        if len(new) > MAX_SOURCE_CHARS:
+            return outcome(
+                "POL-09", Decision.DENY, f"{path}: over {MAX_SOURCE_CHARS} characters, not checked"
+            )
+        hits = _row7_characters(base, new)
+        if hits:
+            decisions.append(Decision.ESCALATE)
+            reasons.append("row 7: " + ", ".join(hits[:5]))
     if not is_python_path(path):
-        return outcome("POL-09", Decision.ALLOW, f"{path}: not a Python file")
+        if not decisions:
+            return outcome("POL-09", Decision.ALLOW, f"{path}: not a Python file")
+        return outcome("POL-09", most_severe(decisions), f"{path}: " + "; ".join(reasons))
     if new is None:
+        base_parsed = _parse(path, base) if base is not None else None
+        if not test and base_parsed is not None and base_parsed.findings is not None:
+            gone = base_parsed.findings.asserts + base_parsed.findings.raises
+            if gone:
+                return outcome(
+                    "POL-09",
+                    Decision.ESCALATE,
+                    f"{path}: row 1: deleted with {sum(gone.values())} assert or raise statements",
+                )
         return outcome("POL-09", Decision.ALLOW, f"{path}: deleted")
     parsed = _parse(path, new)
     if parsed.findings is None:
-        return outcome("POL-09", Decision.DENY, f"{path}: {parsed.error}")
+        decisions.append(Decision.DENY)
+        reasons.append(str(parsed.error))
+        return outcome("POL-09", most_severe(decisions), f"{path}: " + "; ".join(reasons))
     found = parsed.findings
     base_found = _Findings()
     if base is not None:
@@ -704,8 +1355,6 @@ def check_code_patterns(path: str, base: str | None, new: str | None) -> RuleOut
         if base_parsed.findings is not None:
             base_found = base_parsed.findings
     new_items = (found.imports - base_found.imports) + (found.calls - base_found.calls)
-    reasons: list[str] = []
-    decisions: list[Decision] = []
     if new_items:
         decisions.append(Decision.ESCALATE)
         listed = ", ".join(
@@ -730,6 +1379,10 @@ def check_code_patterns(path: str, base: str | None, new: str | None) -> RuleOut
             for key in sorted(new_reflection, key=found.lines.get)[:5]
         )
         reasons.append(f"new introspection that cannot be checked: {listed}")
+    row_reasons = _row_reasons(found, base_found, test)
+    if row_reasons:
+        decisions.append(Decision.ESCALATE)
+        reasons.extend(row_reasons)
     if not decisions:
         return outcome("POL-09", Decision.ALLOW, f"{path}: no new forbidden pattern")
     return outcome("POL-09", most_severe(decisions), f"{path}: " + "; ".join(reasons))
@@ -744,3 +1397,57 @@ def check_code_patterns_all(changes: Iterable[FileChange]) -> RuleOutcome:
         return outcome("POL-09", Decision.ALLOW, f"{len(results)} files: no new forbidden pattern")
     decision = most_severe(r.outcome for r in failed)
     return outcome("POL-09", decision, " | ".join(r.detail for r in failed))
+
+
+# --- Row 9: flag items only (04 §4.3 row 9; 04 §4.1: flags never change a decision) ----------------
+
+
+@dataclass(frozen=True, slots=True)
+class Pol09FlagItem:
+    """One new comparison of a string literal with an identity-like name: a flag for the run
+    (`flag.raised` with the source "POL-09 flag item", higher risk, a line for V6 and the PR).
+    It carries the path and line only, never the compared text."""
+
+    path: str
+    line: int
+    kind: str = "identity_comparison"
+
+
+def pol09_flag_items(
+    path: str, base: str | None, new: str | None, *, is_test: bool | None = None
+) -> tuple[Pol09FlagItem, ...]:
+    """Row 9 for one file: the new identity comparisons (source edits only, `.py` only), one
+    item per new occurrence, preferring occurrences on added lines. Never a decision: a file
+    that does not parse gives no item here (its DENY is `check_code_patterns`')."""
+    if new is None or not is_python_path(path):
+        return ()
+    if _is_test(path) if is_test is None else is_test:
+        return ()
+    parsed = _parse(path, new)
+    if parsed.findings is None:
+        return ()
+    found = parsed.findings
+    base_found = _Findings()
+    if base is not None:
+        base_parsed = _parse(path, base)
+        if base_parsed.findings is not None:
+            base_found = base_parsed.findings
+    fresh = found.identity - base_found.identity
+    if not fresh:
+        return ()
+    added = {number for number, _ in _added_lines(base, new)}
+    items: set[Pol09FlagItem] = set()
+    for key, count in fresh.items():
+        lines = sorted(found.identity_lines.get(key, []))
+        preferred = [n for n in lines if n in added] + [n for n in lines if n not in added]
+        items.update(Pol09FlagItem(path, n) for n in preferred[:count])
+    return tuple(sorted(items, key=lambda item: item.line))
+
+
+def pol09_flag_items_all(changes: Iterable[FileChange]) -> tuple[Pol09FlagItem, ...]:
+    """Row 9 over every changed file of a diff (V5)."""
+    items: list[Pol09FlagItem] = []
+    for change in changes:
+        if change.changed:
+            items.extend(pol09_flag_items(change.path, change.base, change.new))
+    return tuple(items)

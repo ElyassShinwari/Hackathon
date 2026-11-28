@@ -9,12 +9,19 @@ What it masks, everywhere it runs (the gate's after-step and the EventSink hook)
 - provider token patterns: Anthropic and GitHub tokens, cloud keys (AWS, Google, Azure),
   private-key blocks, and a few other prefixed provider tokens.
 
-What it leaves alone: git commit IDs, other hex digests, UUIDs and ULIDs (04 §6). No pattern
-here matches them, and there is no entropy detector yet (P4-01 adds it).
+- on untrusted text only, high-entropy strings (P4-01's detector, `policy.entropy`; 04 §6):
+  a redactor built with `entropy=True`, or a call of `redact_untrusted`, masks them as
+  `[REDACTED:entropy]`. The default stays exact values and provider patterns, because the
+  EventSink hook applies those to every field and the detector only to the fields the event
+  schema marks untrusted (16 L-I48; code-generated fields skip it, 04 §6).
+
+What it leaves alone: git commit IDs, other hex digests of 7 to 64 characters, UUIDs and ULIDs
+(04 §6). No provider pattern matches them, and the entropy detector skips them.
 
 What it returns: the redacted text plus the facts taint needs (REG TA): a registered-value hit
-(`FactKind.REGISTERED_SECRET`), a provider-pattern hit (`FactKind.PROVIDER_TOKEN`), and
-`FactKind.TRUNCATED` when the input was over the cap.
+(`FactKind.REGISTERED_SECRET`), a provider-pattern hit (`FactKind.PROVIDER_TOKEN`),
+`FactKind.ENTROPY_ONLY` for an entropy hit that no value or pattern covers (masked and flagged,
+never taint: POL-15), and `FactKind.TRUNCATED` when the input was over the cap.
 
 Bounded time (T-07; L20; L29: the EventSink hook runs inside the kill thread's 200 ms write):
 - every pattern is a literal prefix followed by single character classes, with no nested or
@@ -35,6 +42,7 @@ return the output (L20).
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
 from collections.abc import Iterable, Mapping
@@ -45,6 +53,7 @@ from urllib.parse import quote
 from pydantic import SecretStr
 
 from sentinel.domain.tools import FactKind
+from sentinel.policy.entropy import entropy_spans
 
 __all__ = [
     "MARKER_OVER_CAP",
@@ -97,6 +106,8 @@ _MAX_JSON_DEPTH: Final = 64
 _JSON_NODE_COST: Final = 16
 
 _REGISTERED_KIND: Final = "secret"
+#: The marker kind of an entropy-only hit: `[REDACTED:entropy]`.
+_ENTROPY_KIND: Final = "entropy"
 
 
 def marker(kind: str) -> str:
@@ -182,23 +193,29 @@ class RedactionFacts:
     registered_hits: int = 0
     provider_kinds: frozenset[str] = frozenset()
     truncated: bool = False
+    #: Entropy hits that no registered value or provider pattern covers (P4-01): masked and
+    #: flagged, never taint (REG TA; POL-15). Always 0 unless the detector ran.
+    entropy_hits: int = 0
 
     @property
     def facts(self) -> frozenset[FactKind]:
-        """The taint facts: REGISTERED_SECRET (POL-15 (i)), PROVIDER_TOKEN (POL-15 (ii)) and
-        TRUNCATED. Entropy-only hits do not exist yet (P4-01) and would never taint."""
+        """The facts: REGISTERED_SECRET (POL-15 (i)) and PROVIDER_TOKEN (POL-15 (ii)) taint;
+        ENTROPY_ONLY never taints (`policy.taint.TAINT_FACT_KINDS` leaves it out); TRUNCATED."""
         found: set[FactKind] = set()
         if self.registered_hits:
             found.add(FactKind.REGISTERED_SECRET)
         if self.provider_kinds:
             found.add(FactKind.PROVIDER_TOKEN)
+        if self.entropy_hits:
+            found.add(FactKind.ENTROPY_ONLY)
         if self.truncated:
             found.add(FactKind.TRUNCATED)
         return frozenset(found)
 
     @property
     def secret_found(self) -> bool:
-        """A registered value or a provider token was masked (POL-10's question)."""
+        """A registered value or a provider token was masked (POL-10's question). An
+        entropy-only hit is not one: it is masked and flagged, never a DENY (16 L-I5, L-I6)."""
         return bool(self.registered_hits or self.provider_kinds)
 
     def merge(self, other: RedactionFacts) -> RedactionFacts:
@@ -206,6 +223,7 @@ class RedactionFacts:
             registered_hits=self.registered_hits + other.registered_hits,
             provider_kinds=self.provider_kinds | other.provider_kinds,
             truncated=self.truncated or other.truncated,
+            entropy_hits=self.entropy_hits + other.entropy_hits,
         )
 
 
@@ -269,13 +287,14 @@ class Redactor:
     Thread-safe: it holds no mutable state after construction.
     """
 
-    __slots__ = ("_guard", "_max_input_chars", "_needles", "_skipped_short")
+    __slots__ = ("_entropy", "_guard", "_max_input_chars", "_needles", "_skipped_short")
 
     def __init__(
         self,
         values: Iterable[SecretStr | str],
         *,
         max_input_chars: int = MAX_INPUT_CHARS,
+        entropy: bool = False,
     ) -> None:
         if not 4 * _MIN_GUARD_CHARS <= max_input_chars <= MAX_INPUT_CHARS:
             # A caller may lower the cap (stricter), never raise it (13 §2 L24 pattern).
@@ -308,16 +327,21 @@ class Redactor:
         )
         self._skipped_short = skipped
         self._max_input_chars = max_input_chars
+        #: Untrusted text only (04 §6; 16 L-I48): when True, `redact` also runs the entropy
+        #: detector. The gate's redactor for tool and sandbox results is built with it; the
+        #: EventSink hook's is not (it calls `redact_untrusted` for marked fields only).
+        self._entropy = bool(entropy)
         longest = max((len(n.text) for n in self._needles), default=0)
         self._guard = max(_MIN_GUARD_CHARS, longest)
         if self._guard * 2 > max_input_chars:
             raise ValueError("registered values are too long for the input cap")
 
     @classmethod
-    def from_settings(cls, settings: Any) -> Redactor:
+    def from_settings(cls, settings: Any, *, entropy: bool = False) -> Redactor:
         """The production constructor: every non-empty `.env` value, from the settings object
-        only (`Settings.redaction_values`; 13 §2 L34; 14 L142)."""
-        return cls(settings.redaction_values)
+        only (`Settings.redaction_values`; 13 §2 L34; 14 L142). `entropy=True` for a redactor
+        of untrusted text only (tool and sandbox results; 04 §6)."""
+        return cls(settings.redaction_values, entropy=entropy)
 
     # -- introspection without values --
 
@@ -335,10 +359,15 @@ class Redactor:
     def max_input_chars(self) -> int:
         return self._max_input_chars
 
+    @property
+    def entropy(self) -> bool:
+        """Whether `redact` runs the entropy detector by default (untrusted text only)."""
+        return self._entropy
+
     def __repr__(self) -> str:
         return (
             f"Redactor(needles={len(self._needles)}, skipped_short={self._skipped_short}, "
-            f"max_input_chars={self._max_input_chars})"
+            f"max_input_chars={self._max_input_chars}, entropy={self._entropy})"
         )
 
     def __reduce__(self) -> Any:  # pragma: no cover - guard only
@@ -346,37 +375,52 @@ class Redactor:
 
     # -- redaction --
 
-    def redact(self, text: str) -> Redacted:
-        """Mask every registered value and provider token in `text` (capped)."""
+    def redact(self, text: str, *, untrusted: bool | None = None) -> Redacted:
+        """Mask every registered value and provider token in `text` (capped), and with
+        `untrusted` (default: the redactor's `entropy` setting) every entropy-only hit."""
         if not isinstance(text, str):
             raise TypeError("redact() takes a str")
-        return self._redact(text, self._max_input_chars)
+        entropy = self._entropy if untrusted is None else bool(untrusted)
+        return self._redact(text, self._max_input_chars, entropy)
+
+    def redact_untrusted(self, text: str) -> Redacted:
+        """`redact` with the entropy detector, for untrusted text whatever the default: tool
+        results, the work item at intake, model-derived outbound slots, and the event fields
+        the event schema marks untrusted (04 §6; 16 L-I31, L-I48)."""
+        return self.redact(text, untrusted=True)
 
     def __call__(self, text: str) -> str:
         """The `(str) -> str` form P2-03's EventWriter takes as its redactor (L64): the writer
         calls it on the summary, every string of `data` (keys included) and every blob."""
         return self.redact(text).text
 
-    def redact_bytes(self, data: bytes) -> tuple[bytes, RedactionFacts]:
+    def redact_bytes(
+        self, data: bytes, *, untrusted: bool | None = None
+    ) -> tuple[bytes, RedactionFacts]:
         """For blobs (EventSink `put_blob`): UTF-8 with undecodable bytes kept as they are."""
         if not isinstance(data, (bytes, bytearray, memoryview)):
             raise TypeError("redact_bytes() takes bytes")
         text = bytes(data).decode("utf-8", errors="surrogateescape")
-        result = self._redact(text, self._max_input_chars)
+        entropy = self._entropy if untrusted is None else bool(untrusted)
+        result = self._redact(text, self._max_input_chars, entropy)
         return result.text.encode("utf-8", errors="surrogateescape"), result.facts
 
-    def redact_json(self, value: Any) -> tuple[Any, RedactionFacts]:
+    def redact_json(
+        self, value: Any, *, untrusted: bool | None = None
+    ) -> tuple[Any, RedactionFacts]:
         """Redact every string of a JSON value, keys included (event `data`, logged tool
         arguments). Numbers, booleans and null pass unchanged. The whole value shares one
         input cap; past it, or below the depth limit, strings and subtrees become the over-cap
-        marker. Any other type raises TypeError (the caller fails closed)."""
-        state = _JsonBudget(self._max_input_chars)
+        marker. Any other type raises TypeError (the caller fails closed). `untrusted` as for
+        `redact`: only a wholly untrusted value takes the entropy detector (16 L-I48)."""
+        entropy = self._entropy if untrusted is None else bool(untrusted)
+        state = _JsonBudget(self._max_input_chars, entropy=entropy)
         result = self._json(value, state, 0)
         return result, state.facts
 
-    def scan(self, text: str) -> RedactionFacts:
-        """The facts only (POL-10)."""
-        return self.redact(text).facts
+    def scan(self, text: str, *, untrusted: bool | None = None) -> RedactionFacts:
+        """The facts only (POL-10; with `untrusted`, also the entropy-only count)."""
+        return self.redact(text, untrusted=untrusted).facts
 
     # -- internals --
 
@@ -411,11 +455,11 @@ class Redactor:
         # redactor's own cap (the constructor guarantees 2 * guard <= that cap).
         cap = min(max(state.remaining, 2 * self._guard), self._max_input_chars)
         state.charge(max(len(value), _JSON_NODE_COST))
-        result = self._redact(value, cap)
+        result = self._redact(value, cap, state.entropy)
         state.facts = state.facts.merge(result.facts)
         return result.text
 
-    def _redact(self, text: str, cap: int) -> Redacted:
+    def _redact(self, text: str, cap: int, entropy: bool = False) -> Redacted:
         if len(text) < _MIN_DETECTABLE:
             return Redacted(text, RedactionFacts())
         truncated = len(text) > cap
@@ -440,11 +484,19 @@ class Redactor:
         for start, end in private_key_spans(window):
             spans.append((start, end, _PRIVATE_KEY_KIND, False))
             provider_kinds.add(_PRIVATE_KEY_KIND)
+        entropy_hits = 0
+        if entropy:
+            covered = _Covered(spans)
+            for start, end in entropy_spans(window):
+                if not covered.overlaps(start, end):
+                    spans.append((start, end, _ENTROPY_KIND, False))
+                    entropy_hits += 1
 
         facts = RedactionFacts(
             registered_hits=registered_hits,
             provider_kinds=frozenset(provider_kinds),
             truncated=truncated,
+            entropy_hits=entropy_hits,
         )
         if not spans and not truncated:
             return Redacted(text, facts)
@@ -455,9 +507,31 @@ class Redactor:
 class _JsonBudget:
     remaining: int
     facts: RedactionFacts = RedactionFacts()
+    entropy: bool = False
 
     def charge(self, amount: int) -> None:
         self.remaining -= amount
+
+
+class _Covered:
+    """The value and pattern spans, for the entropy detector's overlap test: an entropy run
+    that overlaps a registered value or a provider token is that hit, never an extra one."""
+
+    __slots__ = ("_ends", "_starts")
+
+    def __init__(self, spans: Iterable[tuple[int, int, str, bool]]) -> None:
+        merged: list[list[int]] = []
+        for start, end, _kind, _registered in sorted(spans, key=lambda s: s[0]):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        self._starts = [m[0] for m in merged]
+        self._ends = [m[1] for m in merged]
+
+    def overlaps(self, start: int, end: int) -> bool:
+        index = bisect.bisect_right(self._starts, end - 1) - 1
+        return index >= 0 and self._ends[index] > start
 
 
 def _extend_periodic(text: str, value: str, period: int, end: int) -> int:

@@ -44,7 +44,7 @@ from sentinel.domain.sandbox import (  # noqa: E402
     SandboxRunRequest,
     SandboxRunResult,
 )
-from sentinel.domain.tools import ResultClass, ToolResult  # noqa: E402
+from sentinel.domain.tools import FactKind, ResultClass, ToolResult  # noqa: E402
 from sentinel.policy.redactor import Redactor  # noqa: E402
 from sentinel.policy.taint import AFTER_STEP_NOTE  # noqa: E402
 from sentinel.tools.gate import ModelToolCall  # noqa: E402
@@ -270,9 +270,31 @@ def test_a_model_response_never_taints(tmp_path):
     assert token not in h.writer.layout.trace_path(run_id).read_text()
 
 
-def test_entropy_only_hit_is_pending_until_p4_01():
-    pytest.skip("TAINT-01 entropy-only half pending: the entropy detector (redact and flag, "
-                "never taint) arrives with P4-01, which turns this test on (15 L-E16)")
+def test_entropy_only_hit_is_redacted_and_never_taints_p4_01(tmp_path):
+    """TAINT-01's entropy half (P4-01; 15 L-E16): through the real gate with the untrusted-text
+    redactor, an entropy-only string in a repository result is masked before the model sees it
+    and in the logged blob, it is reported as ENTROPY_ONLY, and it sets no taint, writes no
+    `taint.set` and ends nothing. The run-level `flag.raised` for it is the gate's call-site
+    change (P4-02's `tools/gate.py`, listed for the lead); `test_entropy.py` covers the flag."""
+    from sentinel.policy.entropy import is_entropy_hit
+
+    while True:
+        token = "".join(secrets.choice(ALNUM) for _ in range(32))
+        if is_entropy_hit(token):
+            break
+    redactor = Redactor([secrets.token_hex(16)], entropy=True)
+    assert redactor.redact(token).facts.facts == {FactKind.ENTROPY_ONLY}
+    world = make_world(tmp_path, redactor=redactor)
+    world.results[ToolName.REPO_READ] = ToolResult(result_class=ResultClass.OK,
+                                                   content=f"SALT = '{token}'\n")
+    turn = world.gate.run_model_turn(ctx(), [ModelToolCall("repo_read", {"path": SOURCE_PATH})])
+    (call,) = turn.calls
+    assert token not in call.model_text and "[REDACTED:entropy]" in call.model_text
+    assert call.taint_facts == () and call.end_run is None
+    finished = world.sink.of_type(EventType.TOOL_FINISHED)[0].data
+    assert token.encode() not in world.sink.blobs[finished["output_blob"]]
+    assert world.sink.of_type(EventType.TAINT_SET) == []
+    assert all(d["decision"] == Decision.ALLOW.value for d in world.sink.decisions())
 
 
 def test_ids_are_not_redacted_flagged_or_tainting(tmp_path):

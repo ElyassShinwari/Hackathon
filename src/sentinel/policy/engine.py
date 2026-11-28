@@ -16,6 +16,11 @@ L32, L57, L62, L63; 14 L133, L159, L160, L189.
   request carries no model-supplied value would silently escape the count. Only a gate bug can
   produce it, so `decide()` refuses to build one (`UncountableDenyError`) and the gate ends the
   run ERROR instead.
+- P4-01 (guardrails v2): `code_action_rules()` gives POL-13 (the capability rule for
+  code-started action kinds, 16 L-I30) and POL-20 (the approval hook, off by default, L-I8) for
+  gate step 5 of every code action; `argument_rules()` lists POL-20 for model tools only when it
+  is enabled; `proposal_rules()` adds POL-12's full checks 7-9 (one open PR per work item, the
+  PR rate limit, protected branches; L-I44, L-I22).
 """
 
 from __future__ import annotations
@@ -41,7 +46,9 @@ from sentinel.domain.policy import (
 from sentinel.domain.registry import RepoEntry
 from sentinel.domain.tools import EditSourceInput, FactKind, PreparedWrite, RunContext, ToolFact
 from sentinel.policy import d14_gate, forge_rules, rules
-from sentinel.policy.write_rules import DEFAULT_LIMITS, ChangeSet, DiffLimits
+from sentinel.policy.approval import ApprovalConfig, pol20_approval
+from sentinel.policy.no_messages import pol13_capability
+from sentinel.policy.write_rules import DEFAULT_LIMITS, ChangeSet, DiffLimits, extra_patterns
 from sentinel.policy.write_rules import check_write as pack_check_write
 
 __all__ = [
@@ -108,15 +115,39 @@ class ChangeSetWritePolicy:
     (`PreparedWrite.pre_image`, L205) as the base. POL-08 counts every changed path (P2-06c's
     strictest default; P2-08 may scope it to the evidence paths later, L66)."""
 
-    def __init__(self, limits: DiffLimits = DEFAULT_LIMITS) -> None:
+    def __init__(
+        self,
+        limits: DiffLimits = DEFAULT_LIMITS,
+        *,
+        extra_protected: Iterable[str] = (),
+        extra_sensitive: Iterable[str] = (),
+    ) -> None:
         self._limits = limits
+        #: POL-06 and POL-07 additions from the configuration (L24: they only add; P4-01).
+        self._extra_protected = extra_patterns(extra_protected)
+        self._extra_sensitive = extra_patterns(extra_sensitive)
         self._lock = threading.Lock()
         self._runs: dict[str, ChangeSet] = {}
 
     @classmethod
     def from_settings(cls, settings: Any) -> ChangeSetWritePolicy:
-        """POL-08 limits from `policy.diff_max_files` and `diff_max_changed_lines` (L24)."""
-        return cls(DiffLimits.from_settings(settings))
+        """POL-08 limits from `policy.diff_max_files` and `diff_max_changed_lines` (L24), and
+        the POL-06 and POL-07 additions `policy.protected_paths_extra` and
+        `policy.sensitive_globs_extra` once the lead adds those keys (absent: none)."""
+        policy = getattr(settings, "policy", None)
+        return cls(
+            DiffLimits.from_settings(settings),
+            extra_protected=getattr(policy, "protected_paths_extra", ()) or (),
+            extra_sensitive=getattr(policy, "sensitive_globs_extra", ()) or (),
+        )
+
+    @property
+    def extra_protected(self) -> tuple[str, ...]:
+        return self._extra_protected
+
+    @property
+    def extra_sensitive(self) -> tuple[str, ...]:
+        return self._extra_sensitive
 
     def _candidate(self, check: WriteCheck) -> ChangeSet:
         with self._lock:
@@ -126,7 +157,13 @@ class ChangeSetWritePolicy:
         )
 
     def check_write(self, check: WriteCheck) -> Sequence[RuleOutcome]:
-        return pack_check_write(self._candidate(check), check.path, self._limits)
+        return pack_check_write(
+            self._candidate(check),
+            check.path,
+            self._limits,
+            extra_protected=self._extra_protected,
+            extra_sensitive=self._extra_sensitive,
+        )
 
     def record_write(self, check: WriteCheck) -> None:
         candidate = self._candidate(check)
@@ -206,6 +243,9 @@ class PolicyEngine:
         repos: Mapping[str, RepoEntry],
         write_policy: WritePolicy,
         forge_kind: ForgeKind,
+        protected_branches: Iterable[str] = (),
+        pr_rate_limit: int | None = None,
+        approval: ApprovalConfig | None = None,
     ) -> None:
         if write_policy is None:
             raise ValueError("the write-policy pack is a required argument (L57)")
@@ -214,10 +254,56 @@ class PolicyEngine:
         #: The configured forge (`settings.forge.kind`), required with no default (P3-12r M2):
         #: POL-12 refuses a `not_built` V6 on the GitHub forge always (15 L-E11).
         self._forge_kind = ForgeKind(forge_kind)
+        #: POL-12 check 9: configured protected branches, added to the default branch (L24:
+        #: a configuration can only add). Config key requested from the lead.
+        patterns = tuple(protected_branches)
+        if any(not isinstance(b, str) or not b.strip() for b in patterns):
+            raise ValueError("a protected branch is a non-empty pattern")
+        self._protected_branches = frozenset(patterns)
+        #: POL-12 check 8: the planning default per forge, or a lower configured value.
+        self._pr_rate_limit = forge_rules.pr_rate_limit(self._forge_kind, pr_rate_limit)
+        #: POL-20: None or an empty set keeps it off (L-I8); then it is never evaluated.
+        if approval is not None and not isinstance(approval, ApprovalConfig):
+            raise ValueError("approval takes an ApprovalConfig")
+        self._approval = approval
 
     @property
     def forge_kind(self) -> ForgeKind:
         return self._forge_kind
+
+    @property
+    def approval(self) -> ApprovalConfig | None:
+        return self._approval
+
+    def approval_rules(self, action: object) -> list[RuleOutcome]:
+        """POL-20 for one action kind: nothing when the hook is off (the default, L-I8), so a
+        disabled POL-20 is never listed as evaluated; otherwise REQUIRE_APPROVAL for a
+        configured kind and ALLOW for the others."""
+        found = pol20_approval(action, self._approval)
+        return [] if found is None else [found]
+
+    def code_action_rules(self, request: GateRequest) -> list[RuleOutcome]:
+        """Gate step 5 for every code-started action (P4-01): POL-13, the capability rule for
+        code-started action kinds (16 L-I30; a DENY is a code defect, the run ends ERROR with
+        POL-13 and nothing is counted, L28), then POL-20 when it is enabled (L-I8). A model
+        call never reaches POL-13: an unknown or messaging tool is POL-01's at step 4."""
+        if request.requester is not Requester.CODE:
+            raise ValueError("code_action_rules is for code-started actions only (L-I30)")
+        return [pol13_capability(request.action), *self.approval_rules(request.action)]
+
+    def _pr_facts(self, hooks: Any, run_id: str) -> tuple[forge_rules.PrFacts | None, bool]:
+        """POL-12 checks 7 and 8 read the PR facts of the run (L-I44) through the run table's
+        `pr_facts(run_id)` hook once the lead adds it: (facts, wired). Wired but raising or
+        giving another type is (None, True), which POL-12 refuses (fail closed); no hook is
+        (None, False), "not checked" until the lead wires it."""
+        source = getattr(hooks, "pr_facts", None)
+        if not callable(source):
+            return None, False
+        try:
+            found = source(run_id)
+        except Exception:
+            return None, True
+        return (found if isinstance(found, forge_rules.PrFacts) else None), True
 
     def path_matchers(self) -> rules.PolicyPathMatchers:
         """The adapter the repo tools take (`tools.base.PathMatchers`, P2-06b; 14 L135): the
@@ -281,6 +367,7 @@ class PolicyEngine:
         else:
             diff_hash = committed_tree
         entry = self._repos.get(run.repo_id)
+        pr_facts, pr_wired = self._pr_facts(hooks, request.run_id)
         facts = forge_rules.ForgeFacts(
             state=run.state,
             action=request.action,  # type: ignore[arg-type]
@@ -292,6 +379,10 @@ class PolicyEngine:
             evidence=evidence,
             diff_hash=diff_hash,
             committed_tree=committed_tree,
+            protected_branches=self._protected_branches,
+            pr_facts=pr_facts,
+            pr_facts_wired=pr_wired,
+            pr_rate_limit=self._pr_rate_limit,
         )
         outcomes = [forge_rules.pol12_forge(facts, typed)]
         if run.state is not request.state:
@@ -334,6 +425,7 @@ class PolicyEngine:
             elif tool is ToolName.EDIT_SOURCE:
                 outcomes.append(rules.pol04_edit_target(path, test_dir))
                 outcomes.append(rules.pol05_edit_target(path, test_dir))
+        outcomes.extend(self.approval_rules(tool))
         return outcomes
 
     def write_rules(
