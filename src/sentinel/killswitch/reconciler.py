@@ -387,7 +387,11 @@ def _reengage_global(
     state_store: StateStore,
     errors: list[str],
 ) -> None:
-    from sentinel.killswitch.kill_path import ns_to_datetime
+    """Engage the global kill again for a global (or unreadable) marker whose record is not
+    engaged (P4-02r L4), unless a human rearmed AFTER that kill was requested (P4-02r N1;
+    P4-10a item 9): a rearm is never undone by a restart. That marker is only finished and
+    cleared. An unreadable marker has no request time, so it re-engages (fail closed)."""
+    from sentinel.killswitch.kill_path import datetime_to_ns, ns_to_datetime
 
     for _, content in markers:
         if content is not None and content.scope is KillScope.RUN:
@@ -396,6 +400,14 @@ def _reengage_global(
             record = state_store.read_kill_switch()
             if record is not None and record.engaged:
                 return
+            if (
+                record is not None
+                and record.rearmed_at is not None
+                and content is not None
+                and content.requested_at_ns > 0
+                and datetime_to_ns(record.rearmed_at) > content.requested_at_ns
+            ):
+                continue  # rearmed after this kill: finish and clear the marker only
             state_store.engage_kill(
                 KillSwitchRecord(
                     scope=KillScope.GLOBAL,

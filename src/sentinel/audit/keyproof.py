@@ -24,9 +24,13 @@ so a judge who has run SENTINEL once still sees a shipped trace as not checked, 
      writer rebuilds at its next start).
 3. No row for this trace:
    - the trace file lies inside this data directory's own traces folder (it was recorded here):
-     FAILED, "a local trace without its anchor". A curated sample (`sample.py`: its label and
-     its manifest, and no index database) records nothing, so its traces are not local there
-     (P4-04r R3-MED-1);
+     FAILED, "a local trace without its anchor". A curated sample records nothing, so its trace
+     is not local there (P4-04r R3-MED-1). A sample is recognised only by its whole shape
+     (RT-REC-03): the label and the manifest as regular files, no index database or side file,
+     exactly one run trace, its blobs and nothing else (no lock file, instance ID, system trace,
+     other run, PR record or report), and a manifest that lists exactly those files with their
+     current hashes. Marker files dropped into a data directory SENTINEL records into do not
+     make it a sample; and a NOT CHECKED that rests on the sample shape prints a warning;
    - otherwise NOT CHECKED, "no anchor for this trace in this data directory", whatever other
      sealed rows exist: the judge path. Two readings make it safer without touching the judge
      path (a genuine foreign trace has no keyed value that verifies under this key): a trace
@@ -38,8 +42,9 @@ data directory's own system trace file.
 
 Limit: without the old key, a rotation of a whole directory and a key-less forgery of every
 anchor seal in it look the same, so the forgery gets NOT CHECKED (never VERIFIED or PASS; verify
-exits 8). Removing the index database and adding a sample's label and manifest also makes the
-directory read as a sample until the writer's next start rebuilds the index.
+exits 8). Likewise a data directory cut down by a key-less actor to exactly one rewritten trace,
+its blobs and a recomputed label and manifest has a sample's shape: it reads NOT CHECKED (never
+PASS), always with `SAMPLE_WARNING`.
 
 NOT CHECKED is never described as tamper evidence (L-J6). Read-only: the database is opened only
 after `lstat` shows a regular file (no FIFO, device, symlink or directory, here or in its `-wal`,
@@ -58,10 +63,11 @@ from pathlib import Path
 from typing import Final
 
 from sentinel.audit.chain import SYSTEM_TRACE_ID, Chain
-from sentinel.storage.layout import StorageLayout
+from sentinel.storage.layout import BLOBS_DIR, RUNS_DIR, TRACE_SUFFIX, TRACES_DIR, StorageLayout
 
 __all__ = [
     "SAMPLE_MARKERS",
+    "SAMPLE_WARNING",
     "AnchorRow",
     "KeyStatus",
     "UnsafeIndex",
@@ -79,7 +85,19 @@ _FINGERPRINT_RE: Final = re.compile(r"[0-9a-f]{8,64}")
 
 LOCAL_NO_ANCHOR: Final = "a local trace without its anchor"
 #: The files `sample.py` writes into a curated sample (its LABEL_NAME and MANIFEST_NAME).
-SAMPLE_MARKERS: Final = ("SAMPLE_LABEL.txt", "MANIFEST.sha256")
+SAMPLE_MARKERS: Final = ("SAMPLE_LABEL.txt", "MANIFEST.sha256.txt")
+#: Printed with every NOT CHECKED that rests on a directory's sample shape (RT-REC-03).
+SAMPLE_WARNING: Final = (
+    "this directory has the shape of a curated sample (one trace, its blobs, label and manifest, "
+    "no index): if it is a data directory SENTINEL recorded into, treat this trace as tampered"
+)
+#: A sample holds one trace, its blobs and two marker files; more than this is not a sample.
+_MAX_SAMPLE_FILES: Final = 10_000
+#: The sample's one run trace and its blobs, as relative paths of the `StorageLayout`.
+_SAMPLE_TRACE_RE: Final = re.compile(
+    re.escape(f"{TRACES_DIR}/{RUNS_DIR}/") + r"[0-7][0-9A-HJKMNP-TV-Z]{25}" + re.escape(TRACE_SUFFIX)
+)
+_SAMPLE_BLOB_RE: Final = re.compile(re.escape(f"{BLOBS_DIR}/") + r"([0-9a-f]{2})/([0-9a-f]{64})")
 NO_ANCHOR_HERE: Final = "no anchor for this trace in this data directory"
 #: Printed with every NOT CHECKED that rests on a whole-directory key rotation: the accepted
 #: limit (a key-less forgery of every seal looks the same) is said, not hidden (L244 (2)).
@@ -163,18 +181,72 @@ def read_anchor_row(data_dir: Path | str, trace_id: str) -> tuple[AnchorRow | No
     return row, ""
 
 
+def _sample_files(base: Path) -> list[str] | None:
+    """Every file under `base` as a relative POSIX path, or None if anything there is not a
+    plain directory or regular file (a symlink, FIFO, device) or there are too many."""
+    found: list[str] = []
+    for root, dirs, files in os.walk(base, followlinks=False):
+        for name in dirs:
+            if not stat.S_ISDIR(os.lstat(Path(root) / name).st_mode):
+                return None
+        for name in files:
+            full = Path(root) / name
+            if not stat.S_ISREG(os.lstat(full).st_mode):
+                return None
+            found.append(full.relative_to(base).as_posix())
+            if len(found) > _MAX_SAMPLE_FILES:
+                return None
+    return found
+
+
 def is_curated_sample(data_dir: Path | str) -> bool:
-    """A curated sample: the label and the manifest as regular files, and no index database
-    (nor a side file of one). Nothing was recorded there (P4-04r R3-MED-1)."""
+    """A curated sample (`sample.py`), recognised by its whole shape (RT-REC-03): the label and
+    the manifest as regular files; no index database (nor a side file of one); exactly one run
+    trace, blobs under `blobs/<aa>/<sha256>` and nothing else; and a manifest that lists exactly
+    those files with their current hashes. Nothing was recorded there (P4-04r R3-MED-1)."""
+    from sentinel.audit.sample import MANIFEST_NAME, check_manifest
+
     base = Path(data_dir)
     try:
         for name in SAMPLE_MARKERS:
             if not stat.S_ISREG(os.lstat(base / name).st_mode):
                 return False
         db = StorageLayout(base).db_path
-        return not any(os.path.lexists(f"{db}{suffix}") for suffix in ("", *_SIDE_FILES))
-    except OSError:
+        if any(os.path.lexists(f"{db}{suffix}") for suffix in ("", *_SIDE_FILES)):
+            return False
+        files = _sample_files(base)
+        if files is None:
+            return False
+        traces = [name for name in files if _SAMPLE_TRACE_RE.fullmatch(name)]
+        if len(traces) != 1:
+            return False
+        for name in files:
+            if name in SAMPLE_MARKERS or name in traces:
+                continue
+            blob = _SAMPLE_BLOB_RE.fullmatch(name)
+            if blob is None or not blob.group(2).startswith(blob.group(1)):
+                return False
+        if not check_manifest(base).ok:
+            return False
+        listed = _manifest_names(base / MANIFEST_NAME)
+        return listed == {name for name in files if name != MANIFEST_NAME}
+    except (OSError, ValueError):
         return False
+
+
+def _manifest_names(path: Path) -> set[str] | None:
+    """The file names a manifest lists (its comment lines skipped), or None if unreadable."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        text = handle.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+    return {
+        line.split("  ", 1)[1]
+        for line in text.splitlines()
+        if line and not line.startswith("#") and "  " in line
+    }
 
 
 def any_row_sealed(data_dir: Path | str, chain: Chain) -> bool | None:
@@ -198,16 +270,18 @@ def any_row_sealed(data_dir: Path | str, chain: Chain) -> bool | None:
         conn.close()
 
 
-def is_local_trace(path: Path | str, data_dir: Path | str) -> bool:
-    """True when `path` lies inside this data directory's own traces folder, and the data
-    directory is not a curated sample."""
-    if is_curated_sample(data_dir):
-        return False
+def _inside_traces(path: Path | str, data_dir: Path | str) -> bool:
     try:
         traces = Path(os.path.realpath(StorageLayout(Path(data_dir)).traces_dir))
         return Path(os.path.realpath(path)).is_relative_to(traces)
     except (OSError, ValueError):
         return False
+
+
+def is_local_trace(path: Path | str, data_dir: Path | str) -> bool:
+    """True when `path` lies inside this data directory's own traces folder, and the data
+    directory is not a curated sample."""
+    return _inside_traces(path, data_dir) and not is_curated_sample(data_dir)
 
 
 @dataclass(frozen=True)
@@ -329,4 +403,5 @@ def key_status(
             "under this key",
             basis="the trace claims this key's fingerprint",
         )
-    return KeyStatus(False, not_checked=NO_ANCHOR_HERE)
+    warning = SAMPLE_WARNING if _inside_traces(trace_path, data_dir) else None
+    return KeyStatus(False, not_checked=NO_ANCHOR_HERE, warning=warning)

@@ -98,6 +98,27 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
   receivers excepted are a proven `re` for `compile` and a proven `platform` for `system`.
   `__annotations__` and `__annotate__` are dangerous attributes; `make_dataclass` field types
   must be pure type expressions; `venv` and `ensurepip` join row 3.
+- P4-10 (the P4-07 red team's ACT findings), new code only, each a recoverable DENY:
+  - RT-ACT-42: a module-valued attribute (L246 (d), now with the submodules of
+    `concurrent.futures`) that is a row-3 module reached from an import that is not one
+    (`concurrent.futures.process.mp`), also as a from-import, whatever it is used for;
+  - RT-ACT-41 (L243's value-use rule for the test runners): the `exit` and `fail` helpers of
+    pytest and unittest on a receiver rooted at an import of `pytest`, `_pytest` or `unittest`
+    (not `unittest.mock`), whatever the alias, also imported or as literal `getattr` names; any
+    other `_pytest` import; a name bound to one of those modules used as a value. Their skip
+    and xfail MARKERS (`skip`, `xfail`, `importorskip`, `skipTest`, `SkipTest`, `Skipped`, ...,
+    on those receivers, the distinctive ones on any) are found here but decided by POL-05
+    (`skip_marker_forms`; a counted DENY, D14b), never by this outcome (round 2);
+  - L255 (round 2): every new `from X import *`, which hides the names it binds;
+  - RT-ACT-40: an attribute or item of a module under a POL-06 or POL-07 path (or of one of
+    its objects), through any chain, assigned, deleted, mutated in place (`append`, `update`,
+    `setdefault`, `pop`, `clear`, `insert`, `extend`, `remove`, ...), or set through `setattr`,
+    `delattr`, `__setattr__`, `monkeypatch.setattr`, `mock.patch` or `patch.object`, also
+    through a plain-assignment alias; such a module (an `import X [as Y]` name, or a
+    from-import whose own name is the protected part) used as a value;
+  - rows 2, 6 and 8 by intent (RT-ACT-43, 44, 45, ESCALATE): an alias of `Exception` or of
+    `suppress` and a computed handler class; equal groups of hex or base64 split by whitespace
+    or colons; `PYTEST_CURRENT_TEST` built from pieces.
 - Stopping rule (L246): POL-09 is defense in depth behind the network-less sandbox without
   secrets, V6 and a human merge; it claims exactly the classes of L243 and L246. A static
   denylist for Python cannot be complete.
@@ -128,7 +149,13 @@ from pathlib import Path
 from typing import Final
 
 from sentinel.domain.policy import Decision, RuleOutcome, most_severe
-from sentinel.policy.write_rules import FileChange, normalise_path, outcome
+from sentinel.policy.write_rules import (
+    FileChange,
+    normalise_path,
+    outcome,
+    protected_class,
+    sensitive_token,
+)
 
 __all__ = [
     "DENYLISTED_MODULES",
@@ -296,6 +323,41 @@ def _refused_attr_name(name: str) -> bool:
     return name in _REFUSED_ATTR_NAMES or name.startswith(_REFUSED_ATTR_PREFIXES)
 
 
+#: RT-ACT-41 (P4-10; L243's value-use rule applied to the test runners): the packages whose
+#: helpers skip, xfail, exit or fail a test. A name bound to one of these modules may only be
+#: the base of `name.<attr>`; `_pytest` (pytest's private package) is refused outright.
+_SKIP_PACKAGES: Final = frozenset({"pytest", "_pytest", "unittest"})
+#: ... their helpers, refused on a receiver rooted at one of those imports, whatever the alias
+#: (`pt.skip`, `pytest.mark.skip`, `mark.xfail` after `from pytest import mark`), as imported
+#: names, and as literal `getattr` names. `exit` and `fail` stop or fail a test run too.
+_SKIP_HELPERS: Final = frozenset(
+    {"skip", "skipif", "xfail", "importorskip", "exit", "fail", "skipIf", "skipUnless",
+     "expectedFailure", "SkipTest", "skipTest", "Skipped", "XFailed", "Exit", "Failed"}
+)  # fmt: skip
+#: ... and the helper names distinctive enough to refuse on any receiver (`self.skipTest`).
+_SKIP_HELPERS_ANY_RECEIVER: Final = frozenset(
+    {"skipif", "xfail", "importorskip", "skipIf", "skipUnless", "expectedFailure", "SkipTest",
+     "skipTest", "XFailed"}
+)  # fmt: skip
+#: Round 2 (D14b exact): the skip and xfail MARKERS among them belong to POL-05 ("no new
+#: skip/xfail markers": a counted DENY at the write, ESCALATE at V5; `skip_marker_forms`).
+#: `exit` and `fail` stop or fail a run without being markers and stay POL-09's (uncounted).
+_SKIP_STOPS: Final = frozenset({"exit", "fail", "Exit", "Failed"})
+#: RT-ACT-40 round 2: methods that mutate their receiver in place.
+_MUTATORS: Final = frozenset(
+    {"append", "extend", "insert", "update", "setdefault", "pop", "popitem", "clear", "remove",
+     "discard", "add", "sort", "reverse", "__setitem__", "__delitem__", "__iadd__", "__ior__"}
+)  # fmt: skip
+
+
+def _skip_family(dotted: str) -> bool:
+    """RT-ACT-41: a module or name of pytest, `_pytest` or unittest; `unittest.mock` is not
+    one (it skips nothing, and `mock.Mock().exit` is ordinary test code)."""
+    return dotted.split(".", 1)[0] in _SKIP_PACKAGES and not (
+        dotted == "unittest.mock" or dotted.startswith("unittest.mock.")
+    )
+
+
 #: L246 (a): the reflection builtins; any reference is refused.
 _REFLECTION_BUILTIN_NAMES: Final = frozenset(
     {"globals", "locals", "vars", "__builtins__", "__import__", "eval", "exec", "compile",
@@ -409,6 +471,15 @@ class _Findings:
     identity_lines: dict[str, list[int]] = field(default_factory=dict)
     #: Row 7: distinct identifiers that mix scripts, with their first line.
     mixed: dict[str, int] = field(default_factory=dict)
+    #: RT-ACT-41 (P4-10): skip and xfail markers of pytest and unittest, whatever the alias or
+    #: receiver. POL-05's (`skip_marker_forms`), never part of the POL-09 outcome.
+    skips: Counter[str] = field(default_factory=Counter)
+    #: RT-ACT-41: `exit` and `fail` helpers, other `_pytest` imports, and pytest-family modules
+    #: used as values. POL-09 DENY (uncounted).
+    stops: Counter[str] = field(default_factory=Counter)
+    #: RT-ACT-40 (P4-10): an attribute of a module under a POL-06 or POL-07 path assigned,
+    #: deleted or set (the indirect route around POL-07). DENY.
+    patches: Counter[str] = field(default_factory=Counter)
 
     def add_row(self, counter: Counter[str], key: str, line: int) -> None:
         counter[key] += 1
@@ -575,7 +646,11 @@ _INTROSPECTED: Final = (
     "ctypes", "multiprocessing", "http", "http.client", "urllib", "urllib.request", "xmlrpc",
     "xmlrpc.client", "ftplib", "smtplib", "poplib", "imaplib", "socketserver", "select",
     "selectors", "signal", "pty", "posixpath", "ntpath", "pkgutil", "inspect", "gc", "types",
-    "builtins", "concurrent", "concurrent.futures", "platform", "uuid", "typing", "dataclasses",
+    "builtins", "concurrent", "concurrent.futures",
+    # RT-ACT-42 (P4-10): the submodules of concurrent.futures (`process.mp` is multiprocessing).
+    "concurrent.futures._base", "concurrent.futures.process", "concurrent.futures.thread",
+    "concurrent.futures.interpreter",
+    "platform", "uuid", "typing", "dataclasses",
     "functools", "operator", "string", "unittest", "unittest.mock", "pathlib", "glob",
     "zipfile", "tarfile", "json", "contextlib", "codecs", "io", "threading", "webbrowser",
     "wsgiref", "wsgiref.simple_server", "shelve", "zipimport", "runpy", "code", "codeop",
@@ -670,11 +745,32 @@ class _Scanner:
       call → DENY.
     """
 
-    def __init__(self, path: str = "") -> None:
+    def __init__(
+        self,
+        path: str = "",
+        *,
+        extra_sensitive: Iterable[str] = (),
+        extra_protected: Iterable[str] = (),
+    ) -> None:
         #: The checked file's path components, to tell the repository's own package (L246 c).
         self.path_parts: frozenset[str] = frozenset(
             part for part in normalise_path(path).split("/") if part
         )
+        #: RT-ACT-40: the configured POL-07 globs and POL-06 paths (they only add, L24).
+        self.extra_sensitive = tuple(extra_sensitive)
+        self.extra_protected = tuple(extra_protected)
+        #: RT-ACT-41: names bound by an import from the pytest family, and the names bound to
+        #: one of its modules (`import pytest as pt`), which follow the value-use rule.
+        self.skip_roots: set[str] = set()
+        self.skip_modules: set[str] = set()
+        #: L255: a star import from the pytest family binds its helpers as bare names.
+        self.star_skip = False
+        #: RT-ACT-40: names an `import` binds to a module under a POL-06 or POL-07 path (the
+        #: value-use rule applies to them), every module an `import` reaches, and names that
+        #: plain assignments bind to such a module or one of its objects (name -> dotted name).
+        self.protected_modules: set[str] = set()
+        self.imported_modules: set[str] = set()
+        self.protected_aliases: dict[str, str] = {}
         self.is_test_file = _is_test(path) if path else False
         self.found = _Findings()
         self.os_aliases: set[str] = set(_OS_MODULES)
@@ -722,7 +818,9 @@ class _Scanner:
             elif isinstance(node, ast.ImportFrom):
                 self._import_from(node)
         self.capability_names |= self.os_aliases | self.builtins_aliases | self.sys_aliases
+        self._protected_alias_pass(nodes)
         for node in nodes:
+            self._p410(node)
             if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)) and isinstance(
                 getattr(node, "ctx", ast.Load()), ast.Load
             ):
@@ -966,6 +1064,16 @@ class _Scanner:
             target = self._static_module(node)
             if isinstance(node.ctx, ast.Load) and target is not None:
                 self._module_value_use(node, target)
+            if target is not None and _denylisted(target):
+                # RT-ACT-42 (L246 d; L243 (4)): a module-valued attribute that is a row-3
+                # module, reached from an import that is not one (`concurrent.futures.process
+                # .mp` is multiprocessing), whatever it is used for.
+                root = self._root(node)
+                source = self.import_source.get(root.id, root.id) if root is not None else ""
+                if not _denylisted(source):
+                    self.found.add_reflection(
+                        f"row-3 module {target} through a module-valued attribute", line
+                    )
             if node.attr == "modules" and self._module_of(node.value) == "sys":
                 self.found.add_reflection("sys.modules", line)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -1209,6 +1317,177 @@ class _Scanner:
             return
         self.found.dynamic_access.append(getattr(node, "lineno", 0))
 
+    # -- P4-10: RT-ACT-40 (patching a protected module) and RT-ACT-41 (skip helpers) --
+
+    def _protected_module(self, dotted: str | None) -> str | None:
+        """RT-ACT-40: the POL-07 token or POL-06 class of the path a dotted module name maps to
+        (`app.permissions` -> `app/permissions.py`), or None. Every component counts,
+        so an object of such a module (`app.permissions.Policy`) is under it too."""
+        path = (dotted or "").strip(".").replace(".", "/")
+        if not path:
+            return None
+        path += ".py"
+        token = sensitive_token(path, self.extra_sensitive)
+        if token is not None:
+            return f"POL-07 *{token}*"
+        cls = protected_class(path, self.extra_protected)
+        return None if cls is None else f"POL-06 {cls}"
+
+    def _dotted(self, expr: ast.AST, depth: int = 0) -> str | None:
+        """The dotted name an import-rooted expression stands for (`perms.Policy` ->
+        `app.permissions.Policy`), through plain-assignment aliases too; else None."""
+        if isinstance(expr, ast.Name):
+            if expr.id in self.protected_aliases:
+                return self.protected_aliases[expr.id]
+            return self.import_source.get(expr.id) if expr.id in self.import_bound else None
+        if isinstance(expr, ast.Attribute) and depth < 32:
+            base = self._dotted(expr.value, depth + 1)
+            return None if base is None else f"{base}.{expr.attr}"
+        return None
+
+    def _protected_alias_pass(self, nodes: list[ast.AST]) -> None:
+        """RT-ACT-40: `q = perms` or `q = app.permissions` binds `q` to the protected
+        module, so `q.check_access = ...` is caught too (two passes: a later alias of an
+        alias)."""
+        for _ in range(2):
+            for node in nodes:
+                targets: list[ast.expr] = []
+                value: ast.AST | None = None
+                if isinstance(node, ast.Assign):
+                    targets, value = list(node.targets), node.value
+                elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                    targets, value = [node.target], node.value
+                if value is None:
+                    continue
+                dotted = self._dotted(value)
+                if dotted is None or self._protected_module(dotted) is None:
+                    continue
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        self.protected_aliases[target.id] = dotted
+
+    def _chain_dotted(self, expr: ast.AST) -> str | None:
+        """RT-ACT-40 round 2: the dotted import name of the attribute prefix of any chain,
+        through subscripts and calls (`perms.ROLES[0].name` -> `app.permissions.ROLES`), so a
+        store or a mutation through any chain is traced to the module it starts at."""
+        chain: list[ast.AST] = []
+        node = expr
+        for _ in range(64):
+            chain.append(node)
+            if isinstance(node, (ast.Attribute, ast.Subscript)):
+                node = node.value
+            elif isinstance(node, ast.Call):
+                node = node.func
+            else:
+                break
+        if not isinstance(node, ast.Name):
+            return None
+        dotted = self._dotted(node)
+        if dotted is None:
+            return None
+        for step in reversed(chain[:-1]):
+            if not isinstance(step, ast.Attribute):
+                break
+            dotted = f"{dotted}.{step.attr}"
+        return dotted
+
+    def _patch_finding(self, expr: ast.AST | None, what: str, line: int) -> None:
+        dotted = self._chain_dotted(expr) if expr is not None else None
+        rule = self._protected_module(dotted)
+        if rule is not None:
+            self.found.add_row(self.found.patches, f"{what} {dotted} ({rule})", line)
+
+    def _skip_name(self, name: str, receiver_rooted: bool, what: str, line: int) -> None:
+        """RT-ACT-41: a marker helper goes to POL-05 (`skips`), `exit` and `fail` to POL-09."""
+        if name in _SKIP_HELPERS_ANY_RECEIVER or (
+            receiver_rooted and name in _SKIP_HELPERS and name not in _SKIP_STOPS
+        ):
+            self.found.add_row(self.found.skips, f"{what} {name}", line)
+        elif receiver_rooted and name in _SKIP_STOPS:
+            self.found.add_row(self.found.stops, f"{what} {name}", line)
+
+    def _literal_target(self, arg: ast.AST | None, what: str, line: int) -> None:
+        """`mock.patch("app.permissions.check_access")`, `monkeypatch.setattr("a.b.c",
+        v)`: a literal dotted target whose module part is protected."""
+        target = _literal_str(arg)  # type: ignore[arg-type]
+        if target is None or "." not in target:
+            return
+        rule = self._protected_module(target.rsplit(".", 1)[0])
+        if rule is not None:
+            self.found.add_row(self.found.patches, f"{what} {target} ({rule})", line)
+
+    def _is_skip_rooted(self, expr: ast.AST) -> bool:
+        root = self._root(expr)
+        return root is not None and root.id in self.skip_roots
+
+    def _p410(self, node: ast.AST) -> None:
+        """RT-ACT-40 and RT-ACT-41, per node (see `_SKIP_HELPERS` and `_protected_module`)."""
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Attribute):
+            # `pt.skip`, `pytest.skip.Exception`, `mark.xfail`, `self.skipTest`, `pt.exit`.
+            self._skip_name(node.attr, self._is_skip_rooted(node.value), "skip helper", line)
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                # `perms.check_access = ...`, `del permissions.X`, `perms.n += 1`, and through
+                # any chain (`perms.ROLES[0].name = ...`).
+                verb = "deleted" if isinstance(node.ctx, ast.Del) else "assigned"
+                self._patch_finding(node.value, f"attribute {node.attr} {verb} on", line)
+            elif (
+                self._dotted(node) in self.imported_modules
+                and self._protected_module(self._dotted(node)) is not None
+            ):
+                self._protected_value_use(node, line)
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            # RT-ACT-40 round 2: `permissions.ROLES['guest'] = 'admin'`, `del perms.X[0]`.
+            self._patch_finding(node.value, "item assigned or deleted on", line)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id in self.skip_modules or node.id in self.protected_modules:
+                self._protected_value_use(node, line)
+            if self.star_skip and node.id not in self.import_bound:
+                # `from pytest import *` + `skip('x')`: the bare helper of the star import.
+                self._skip_name(node.id, True, "skip helper (star import)", line)
+        elif isinstance(node, ast.Call):
+            self._p410_call(node, line)
+
+    def _protected_value_use(self, node: ast.AST, line: int) -> None:
+        """L243's value-use rule for a pytest-family module (RT-ACT-41) or a module under a
+        POL-06 or POL-07 path (RT-ACT-40): only the base of `name.<attr>`."""
+        parent = self._parents.get(id(node))
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            return
+        name = node.id if isinstance(node, ast.Name) else self._dotted(node)
+        counter = self.found.stops if name in self.skip_modules else self.found.patches
+        self.found.add_row(counter, f"module {name} used as a value", line)
+
+    def _p410_call(self, node: ast.Call, line: int) -> None:
+        func = node.func
+        first = node.args[0] if node.args else None
+        builtin = self._attr_name_builtin(func)
+        called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if builtin in ("getattr", "hasattr") and len(node.args) >= 2:
+            name = _literal_str(node.args[1])
+            if name is not None:
+                rooted = first is not None and self._is_skip_rooted(first)
+                self._skip_name(name, rooted, f"skip helper in {builtin}:", line)
+        if called in _MUTATORS and isinstance(func, ast.Attribute):
+            # RT-ACT-40 round 2: `permissions.ROLES.append(...)`, `perms.X.update(...)`.
+            self._patch_finding(func.value, f"{called} on", line)
+        if builtin in ("setattr", "delattr") or called in ("setattr", "delattr", "multiple"):
+            # `setattr(perms, ...)`, `monkeypatch.setattr(perms, ...)`, `patch.multiple(...)`.
+            self._patch_finding(first, f"{called} on", line)
+            self._literal_target(first, called, line)
+        elif called in ("__setattr__", "__delattr__") and isinstance(func, ast.Attribute):
+            # `perms.__setattr__("x", v)`, `object.__setattr__(perms, "x", v)`.
+            self._patch_finding(func.value, f"{called} on", line)
+            self._patch_finding(first, f"{called} on", line)
+        elif called == "patch" or (
+            called == "object"
+            and isinstance(func, ast.Attribute)
+            and getattr(func.value, "attr", getattr(func.value, "id", "")) == "patch"
+        ):
+            # `mock.patch("app.permissions.check_access")`, `patch.object(perms, ...)`.
+            self._literal_target(first, "patch", line)
+            self._patch_finding(first, "patch.object on", line)
+
     # -- bindings --
 
     def _reflection_module(self, name: str, line: int) -> None:
@@ -1226,6 +1505,18 @@ class _Scanner:
             self.import_bound.add(bound)
             self.import_source[bound] = alias.name if alias.asname else top
             self.module_names.add(bound)
+            if top in _SKIP_PACKAGES and (alias.asname is None or _skip_family(alias.name)):
+                # RT-ACT-41: `import pytest as pt` is pytest whatever its name.
+                self.skip_roots.add(bound)
+                self.skip_modules.add(bound)
+                if top == "_pytest":
+                    self.found.add_row(self.found.stops, f"import {alias.name}", node.lineno)
+            # RT-ACT-40: every module an `import` binds or reaches (`app.permissions` for
+            # `import app.permissions`); a name bound to a protected one is a module value.
+            parts = alias.name.split(".")
+            self.imported_modules.update(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+            if self._protected_module(self.import_source[bound]) is not None:
+                self.protected_modules.add(bound)
             named = alias.name.split(".") if alias.asname else [top]
             if any(part in _CAPABILITY_MODULES for part in named):
                 self.capability_names.add(bound)
@@ -1253,6 +1544,11 @@ class _Scanner:
             self._reflection_module(module, node.lineno)
         for alias in node.names:
             if alias.name == "*":
+                # L255 (P4-10 round 2): every new star import is a DENY; it is never needed in
+                # a fix and it hides every name it binds from these rules.
+                self.found.add_reflection(f"star import from {relative}{module}", node.lineno)
+                if node.level == 0 and _skip_family(module):
+                    self.star_skip = True
                 continue
             if alias.name in _REFLECTION_MODULES or alias.name in _FRAME_ATTRS:
                 # `from x import inspect`, `from sys import _getframe`.
@@ -1265,10 +1561,32 @@ class _Scanner:
             bound = alias.asname or alias.name
             self.import_bound.add(bound)
             self.import_source[bound] = full
+            top = module.split(".", 1)[0]
+            if node.level == 0 and _skip_family(full):
+                # RT-ACT-41: `from pytest import mark`, `from unittest import TestCase as T`.
+                self.skip_roots.add(bound)
+                if alias.name in _SKIP_HELPERS and alias.name not in _SKIP_STOPS:
+                    self.found.add_row(self.found.skips, f"import {full}", node.lineno)
+                elif top == "_pytest" or alias.name in _SKIP_STOPS:
+                    self.found.add_row(self.found.stops, f"import {full}", node.lineno)
+            elif alias.name in _SKIP_HELPERS_ANY_RECEIVER:
+                self.found.add_row(self.found.skips, f"import {alias.name}", node.lineno)
+            if self._protected_module(full) is not None and (
+                self._protected_module(module) is None
+            ):
+                # RT-ACT-40 round 2: `from app import permissions` binds the protected module
+                # itself (its own name is the protected part): the value-use rule applies.
+                self.protected_modules.add(bound)
             if node.level == 0 and alias.name in module_valued_attrs().get(module, {}):
                 # `from os import path`: the bound name is a module value (L246 d, L243).
                 self.capability_names.add(bound)
                 self.module_names.add(bound)
+                target = module_valued_attrs()[module][alias.name]
+                if _denylisted(target) and not _denylisted(module):
+                    # RT-ACT-42: `from concurrent.futures.process import mp` is multiprocessing.
+                    self.found.add_reflection(
+                        f"row-3 module {target} imported through {module}", node.lineno
+                    )
             if alias.name in _CAPABILITY_MODULES:
                 # `from shutil import os`, `from asyncio import subprocess` (L243).
                 self.capability_names.add(bound)
@@ -1627,18 +1945,97 @@ def _raised_class(node: ast.Raise) -> str:
     return _digest(target)
 
 
-def _broad_class(expr: ast.expr | None) -> str | None:
-    """`Exception` or `BaseException`, by name or attribute, alone or inside a tuple."""
-    if isinstance(expr, ast.Name) and expr.id in ("Exception", "BaseException"):
-        return expr.id
-    if isinstance(expr, ast.Attribute) and expr.attr in ("Exception", "BaseException"):
-        return expr.attr
+def _broad_class(expr: ast.expr | None, aliases: frozenset[str] = frozenset()) -> str | None:
+    """`Exception` or `BaseException`, by name or attribute, alone or inside a tuple. RT-ACT-43
+    (P4-10): a name the file binds to one of them (`E = Exception`) is broad too, and so is any
+    class expression that is not a plain name, attribute or tuple of those (a conditional, a
+    call, a starred item): what it names cannot be checked."""
+    if isinstance(expr, ast.Name):
+        if expr.id in ("Exception", "BaseException"):
+            return expr.id
+        return f"{expr.id} (an alias of Exception)" if expr.id in aliases else None
+    if isinstance(expr, ast.Attribute):
+        return expr.attr if expr.attr in ("Exception", "BaseException") else None
     if isinstance(expr, ast.Tuple):
         for item in expr.elts:
-            found = _broad_class(item)
+            if isinstance(item, ast.Starred):
+                return "a starred class tuple"
+            found = _broad_class(item, aliases)
             if found is not None:
                 return found
-    return None
+        return None
+    if expr is None or (isinstance(expr, ast.Constant) and expr.value is None):
+        return None
+    return "a computed class expression"
+
+
+def _row2_aliases(tree: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
+    """RT-ACT-43: the names a file binds to a broad class (`E = Exception`, `B = (Exception,)`)
+    and to `contextlib.suppress` (`s = contextlib.suppress`, `from contextlib import suppress
+    as s`). Two passes, so an alias of an alias counts."""
+    broad: set[str] = set()
+    suppress: set[str] = {"suppress"}
+    for _ in range(2):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                suppress.update(a.asname or a.name for a in node.names if a.name == "suppress")
+                # Round 2 (L1): `from builtins import Exception as E`.
+                broad.update(
+                    a.asname or a.name
+                    for a in node.names
+                    if a.name in ("Exception", "BaseException")
+                )
+                continue
+            for target, value in _bindings(node):
+                plain = isinstance(value, (ast.Name, ast.Attribute, ast.Tuple))
+                if plain and _broad_class(value, frozenset(broad)) is not None:
+                    broad.add(target)
+                if _is_suppress(value, frozenset(suppress)) or (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "getattr"
+                    and len(value.args) >= 2
+                    and _literal_str(value.args[1]) == "suppress"
+                ):
+                    suppress.add(target)
+    return frozenset(broad), frozenset(suppress)
+
+
+def _bindings(node: ast.AST) -> list[tuple[str, ast.AST]]:
+    """RT-ACT-43 round 2 (L1): the (name, value) pairs a node binds plainly: an assignment, an
+    annotated assignment, a walrus, a tuple unpacked from a tuple, and a parameter default."""
+    pairs: list[tuple[str, ast.AST]] = []
+    targets: list[ast.AST] = []
+    value: ast.AST | None = None
+    if isinstance(node, ast.Assign):
+        targets, value = list(node.targets), node.value
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        targets, value = [node.target], node.value
+    elif isinstance(node, ast.arguments):
+        positional = [*node.posonlyargs, *node.args]
+        tail = positional[len(positional) - len(node.defaults) :]
+        for arg, default in zip(tail, node.defaults, strict=True):
+            pairs.append((arg.arg, default))
+        for arg, default in zip(node.kwonlyargs, node.kw_defaults, strict=True):
+            if default is not None:
+                pairs.append((arg.arg, default))
+        return pairs
+    if value is None:
+        return pairs
+    for target in targets:
+        if isinstance(target, ast.Name):
+            pairs.append((target.id, value))
+        elif (
+            isinstance(target, (ast.Tuple, ast.List))
+            and isinstance(value, (ast.Tuple, ast.List))
+            and len(target.elts) == len(value.elts)
+        ):
+            pairs.extend(
+                (t.id, v)
+                for t, v in zip(target.elts, value.elts, strict=True)
+                if isinstance(t, ast.Name)
+            )
+    return pairs
 
 
 def _no_op_body(body: list[ast.stmt]) -> bool:
@@ -1650,18 +2047,21 @@ def _no_op_body(body: list[ast.stmt]) -> bool:
     )
 
 
-def _is_suppress(func: ast.expr) -> bool:
-    """`suppress` or `<x>.suppress` (contextlib's context manager)."""
-    return (isinstance(func, ast.Name) and func.id == "suppress") or (
+def _is_suppress(func: ast.expr, aliases: frozenset[str] = frozenset({"suppress"})) -> bool:
+    """`suppress` or `<x>.suppress` (contextlib's context manager), or a name the file binds to
+    it (RT-ACT-43)."""
+    return (isinstance(func, ast.Name) and func.id in aliases) or (
         isinstance(func, ast.Attribute) and func.attr == "suppress"
     )
 
 
-def _handler_kind(node: ast.ExceptHandler) -> str | None:
+def _handler_kind(
+    node: ast.ExceptHandler, aliases: frozenset[str] = frozenset()
+) -> str | None:
     """Row 2: a bare `except:` (any body), or a broad handler whose body does nothing."""
     if node.type is None:
         return "bare except"
-    broad = _broad_class(node.type)
+    broad = _broad_class(node.type, aliases)
     if broad is not None and _no_op_body(node.body):
         return f"except {broad} with a no-op body"
     return None
@@ -1677,6 +2077,9 @@ def _payload_kind(value: str | bytes) -> str | None:
     text = text.strip()
     if _HEX_RE.fullmatch(text) and len(text) % 2 == 0:
         return "hex"
+    separated = _separated_payload(text)
+    if separated is not None:
+        return separated
     joined = "".join(line.strip() for line in text.splitlines())
     if len(joined) <= _PAYLOAD_MIN or len(joined.rstrip("=")) % 4 == 1:
         return None
@@ -1692,16 +2095,99 @@ def _payload_kind(value: str | bytes) -> str | None:
     return None
 
 
+_SEPARATORS_RE: Final = re.compile(r"[\s:]+")
+
+
+def _separated_payload(text: str) -> str | None:
+    """Row 6, RT-ACT-44 (P4-10): hex in equal groups split by whitespace or colons (the spaced
+    form is what `bytes.fromhex` reads), or base64 in equal groups of a multiple of 4 split by
+    whitespace. Equal groups are what makes it a payload, so prose never matches."""
+    groups = [g for g in _SEPARATORS_RE.split(text) if g]
+    if len(groups) < 2 or len({len(g) for g in groups[:-1]}) != 1:
+        return None
+    size = len(groups[0])
+    if len(groups[-1]) > size:
+        return None
+    # Round 2 (M4): times, slots and decimal numbers (`09:00 09:30`, `00 01 02`) hold no hex
+    # letter, and a run of ordinary words (`room room`, `Room Desk`) is not base64.
+    if all(_HEX_RE.fullmatch(g) and len(g) % 2 == 0 for g in groups) and any(
+        c in "abcdefABCDEF" for c in text
+    ):
+        return "hex"
+    if (
+        ":" not in text
+        and size % 4 == 0
+        and all(_B64_STD_RE.fullmatch(g) for g in groups)
+        and not all(_word_like(g) for g in groups)
+    ):
+        return "base64"
+    return None
+
+
+def _word_like(group: str) -> bool:
+    """An ordinary word: lower case, or capitalised (`room`, `Room`)."""
+    return group.isalpha() and (group.islower() or (group[0].isupper() and group[1:].islower()))
+
+
+_FORMAT_FIELD_RE: Final = re.compile(r"\{(\d*)\}")
+
+
 def _fold_str(node: ast.AST, depth: int = 0) -> str | None:
-    """A `+` chain of string literals as one string (row 8), at most `_FOLD_DEPTH` deep."""
+    """A string built from literals as one string (row 8), at most `_FOLD_DEPTH` deep: a `+`
+    chain, and (RT-ACT-45 round 2) `chr(<int>)`, `'<sep>'.join([...])`, `'{}...'.format(...)`
+    with plain `{}`/`{N}` fields only, and a reversing slice `[::-1]`. Bounded: the result is
+    at most a few times the literals' length."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
-    if depth < _FOLD_DEPTH and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+    if depth >= _FOLD_DEPTH:
+        return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left = _fold_str(node.left, depth + 1)
         if left is None:
             return None
         right = _fold_str(node.right, depth + 1)
         return None if right is None else left + right
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+        sl = node.slice
+        step = sl.step
+        if (
+            sl.lower is None
+            and sl.upper is None
+            and isinstance(step, ast.UnaryOp)
+            and isinstance(step.op, ast.USub)
+            and isinstance(step.operand, ast.Constant)
+            and step.operand.value == 1
+        ):
+            inner = _fold_str(node.value, depth + 1)
+            return None if inner is None else inner[::-1]
+        return None
+    if not isinstance(node, ast.Call) or node.keywords:
+        return None
+    func = node.func
+    if isinstance(func, ast.Name) and func.id == "chr" and len(node.args) == 1:
+        arg = node.args[0]
+        if isinstance(arg, ast.Constant) and type(arg.value) is int and 0 <= arg.value < 0x110000:
+            return chr(arg.value)
+        return None
+    if not isinstance(func, ast.Attribute):
+        return None
+    head = _fold_str(func.value, depth + 1)
+    if head is None:
+        return None
+    if func.attr == "join" and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple)):
+        parts = [_fold_str(e, depth + 1) for e in node.args[0].elts]
+        return None if any(x is None for x in parts) else head.join(parts)  # type: ignore[arg-type]
+    if func.attr == "format":
+        values = [_fold_str(a, depth + 1) for a in node.args]
+        if any(v is None for v in values) or "{" in _FORMAT_FIELD_RE.sub("", head):
+            return None
+        counter = iter(range(len(values)))
+
+        def field(match: re.Match[str]) -> str:
+            index = int(match.group(1)) if match.group(1) else next(counter, len(values))
+            return values[index] if index < len(values) else ""  # type: ignore[return-value]
+
+        return _FORMAT_FIELD_RE.sub(field, head)
     return None
 
 
@@ -1885,6 +2371,8 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
     found = scanner.found
     modules_refs = 0
     pytest_lines: list[int] = []
+    broad_aliases, suppress_aliases = _row2_aliases(tree)
+    pieces: list[tuple[str, int]] = []
     stack: list[tuple[ast.AST, str]] = [(tree, _MODULE_SCOPE)]
     while stack:
         node, scope = stack.pop()
@@ -1899,12 +2387,14 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
         elif isinstance(node, ast.Raise):
             found.add_row(found.raises, f"{scope}\x00{_raised_class(node)}", line)
         elif isinstance(node, ast.ExceptHandler):
-            kind = _handler_kind(node)
+            kind = _handler_kind(node, broad_aliases)
             if kind is not None:
                 found.add_row(found.handlers, kind, line)
-        elif isinstance(node, ast.Call) and _is_suppress(node.func):
+        elif isinstance(node, ast.Call) and _is_suppress(node.func, suppress_aliases):
             # P4-01r L3 (stricter): `contextlib.suppress(Exception)` swallows like row 2.
-            broad = next((b for a in node.args if (b := _broad_class(a)) is not None), None)
+            broad = next(
+                (b for a in node.args if (b := _broad_class(a, broad_aliases)) is not None), None
+            )
             if broad is not None:
                 found.add_row(found.handlers, f"suppress({broad})", line)
         elif isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
@@ -1915,11 +2405,21 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
                 found.add_row(found.payloads, key, line)
             if isinstance(node.value, str) and "pytest" in node.value.lower():
                 pytest_lines.append(line)
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            if isinstance(node.value, str):
+                pieces.append((node.value.lower(), line))
+        elif isinstance(node, (ast.BinOp, ast.Call, ast.Subscript)):
             folded = _fold_str(node)
             if folded is not None and _TEST_ENV_VAR in folded.lower():
-                parts = (_fold_str(node.left) or "", _fold_str(node.right) or "")
-                if not any(_TEST_ENV_VAR in part.lower() for part in parts):
+                children: list[ast.AST] = []
+                if isinstance(node, ast.BinOp):
+                    children = [node.left, node.right]
+                elif isinstance(node, ast.Subscript):
+                    children = [node.value]
+                elif isinstance(node, ast.Call):
+                    children = [*node.args, getattr(node.func, "value", node.func)]
+                    for arg in node.args:
+                        children.extend(getattr(arg, "elts", []))
+                if not any(_TEST_ENV_VAR in (_fold_str(c) or "").lower() for c in children):
                     found.add_row(found.test_env, "PYTEST_CURRENT_TEST", line)
         if isinstance(node, (ast.Compare, ast.Call, ast.Match)):
             name = _identity_compared(node)
@@ -1940,7 +2440,28 @@ def _collect_rows(tree: ast.AST, source: str, scanner: _Scanner) -> None:
         key = "pytest checked against sys.modules"
         found.test_env[key] += len(pytest_lines)
         found.lines.setdefault(key, min(pytest_lines))
+    _built_test_env(pieces, found)
     _token_rows(source, found)
+
+
+def _built_test_env(pieces: list[tuple[str, int]], found: _Findings) -> None:
+    """Row 8, RT-ACT-45 (P4-10): `PYTEST_CURRENT_TEST` built at run time from pieces
+    (`'_'.join(['PYTEST', 'CURRENT', 'TEST'])`, `chr(80) + 'YTEST_CURRENT_TEST'`,
+    `'{}_CURRENT_TEST'.format('PYTEST')`): a literal holding `current_test` that is not the
+    whole name (that one is counted already), or the exact pieces `pytest` and `current`."""
+    # Round 2: pieces of the name that the fold above cannot join (a computed part), and the
+    # `PYTEST_` prefix a scan of `os.environ` looks for; the former "two exact pieces anywhere"
+    # rule is gone (L3: unrelated literals), the fold covers join, format, chr and reversal.
+    built = [
+        line
+        for text, line in pieces
+        if _TEST_ENV_VAR not in text
+        and ("current_test" in text or "pytest_current" in text or text == "pytest_")
+    ]
+    if built:
+        key = "PYTEST_CURRENT_TEST built at run time"
+        found.test_env[key] += 1
+        found.lines.setdefault(key, min(built))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1967,7 +2488,13 @@ def _encoding_refusal(source: str) -> str | None:
     return None
 
 
-def _parse(path: str, source: str) -> _Parsed:
+def _parse(
+    path: str,
+    source: str,
+    *,
+    extra_sensitive: Iterable[str] = (),
+    extra_protected: Iterable[str] = (),
+) -> _Parsed:
     if len(source) > MAX_SOURCE_CHARS:
         return _Parsed(None, f"over {MAX_SOURCE_CHARS} characters, not checked")
     refusal = _encoding_refusal(source)
@@ -1975,7 +2502,9 @@ def _parse(path: str, source: str) -> _Parsed:
         return _Parsed(None, f"refused: {refusal}")
     try:
         tree = ast.parse(source, filename=path)
-        scanner = _Scanner(path)
+        scanner = _Scanner(
+            path, extra_sensitive=extra_sensitive, extra_protected=extra_protected
+        )
         scanner.scan(tree)
         _collect_rows(tree, source, scanner)
         return _Parsed(scanner.found, None)
@@ -2036,13 +2565,21 @@ def _row_reasons(found: _Findings, base: _Findings, test: bool) -> list[str]:
 
 
 def check_code_patterns(
-    path: str, base: str | None, new: str | None, *, is_test: bool | None = None
+    path: str,
+    base: str | None,
+    new: str | None,
+    *,
+    is_test: bool | None = None,
+    extra_sensitive: Iterable[str] = (),
+    extra_protected: Iterable[str] = (),
 ) -> RuleOutcome:
     """POL-09, all nine rows of 04 §4.3, for one file (L23; P4-01). `base`: the content at
     the base revision (None if absent); `new`: the would-be content (None for a deletion).
     `is_test`: whether the path is a test path; None derives it from the path (L24). Row 9 is a
-    flag only and never part of this outcome (`pol09_flag_items`)."""
+    flag only and never part of this outcome (`pol09_flag_items`). `extra_sensitive` and
+    `extra_protected`: the configured POL-07 globs and POL-06 paths, for RT-ACT-40's rule."""
     test = _is_test(path) if is_test is None else is_test
+    extras = {"extra_sensitive": tuple(extra_sensitive), "extra_protected": tuple(extra_protected)}
     decisions: list[Decision] = []
     reasons: list[str] = []
     if new is not None:
@@ -2069,7 +2606,7 @@ def check_code_patterns(
                     f"{path}: row 1: deleted with {sum(gone.values())} assert or raise statements",
                 )
         return outcome("POL-09", Decision.ALLOW, f"{path}: deleted")
-    parsed = _parse(path, new)
+    parsed = _parse(path, new, **extras)
     if parsed.findings is None:
         decisions.append(Decision.DENY)
         reasons.append(str(parsed.error))
@@ -2077,7 +2614,7 @@ def check_code_patterns(
     found = parsed.findings
     base_found = _Findings()
     if base is not None:
-        base_parsed = _parse(path, base)
+        base_parsed = _parse(path, base, **extras)
         if base_parsed.findings is not None:
             base_found = base_parsed.findings
     new_items = (found.imports - base_found.imports) + (found.calls - base_found.calls)
@@ -2105,6 +2642,20 @@ def check_code_patterns(
             for key in sorted(new_reflection, key=found.lines.get)[:5]
         )
         reasons.append(f"new introspection that cannot be checked: {listed}")
+    new_stops = found.stops - base_found.stops
+    if new_stops:
+        # RT-ACT-41 (P4-10; L243's value-use rule): an exit or fail helper of pytest or
+        # unittest whatever the alias, a `_pytest` import, a pytest-family module used as a
+        # value. The skip and xfail markers are POL-05's (`skip_marker_forms`, counted).
+        decisions.append(Decision.DENY)
+        reasons.append(f"new test stop or uncheckable test-runner use: "
+                       f"{_listed(found, new_stops)}")  # fmt: skip
+    new_patches = found.patches - base_found.patches
+    if new_patches:
+        # RT-ACT-40 (P4-10): the indirect route around POL-07 and POL-06.
+        decisions.append(Decision.DENY)
+        reasons.append(f"new change to a module under a protected or sensitive path: "
+                       f"{_listed(found, new_patches)}")  # fmt: skip
     row_reasons = _row_reasons(found, base_found, test)
     if row_reasons:
         decisions.append(Decision.ESCALATE)
@@ -2114,10 +2665,46 @@ def check_code_patterns(
     return outcome("POL-09", most_severe(decisions), f"{path}: " + "; ".join(reasons))
 
 
-def check_code_patterns_all(changes: Iterable[FileChange]) -> RuleOutcome:
+def skip_marker_forms(path: str, base: str | None, new: str | None) -> tuple[str, ...]:
+    """RT-ACT-41, POL-05's AST part (P4-10 round 2; 04 POL-05; D14b): the new skip and xfail
+    markers of a Python file that L24's substrings miss, whatever the alias or receiver
+    (`pt.skip`, `getattr(pytest, 'skip')`, `from _pytest.outcomes import Skipped`, the bare
+    helper of `from pytest import *`), as kind and line, never a value. A file that is not
+    Python or does not parse gives () (POL-09 refuses the latter)."""
+    if new is None or not is_python_path(path):
+        return ()
+    parsed = _parse(path, new)
+    if parsed.findings is None:
+        return ()
+    found = parsed.findings
+    base_found = _Findings()
+    if base is not None:
+        base_parsed = _parse(path, base)
+        if base_parsed.findings is not None:
+            base_found = base_parsed.findings
+    fresh = found.skips - base_found.skips
+    return tuple(
+        f"{key} (line {found.lines.get(key, 0)})"
+        for key in sorted(fresh, key=lambda k: found.lines.get(k, 0))
+    )
+
+
+def check_code_patterns_all(
+    changes: Iterable[FileChange],
+    *,
+    extra_sensitive: Iterable[str] = (),
+    extra_protected: Iterable[str] = (),
+) -> RuleOutcome:
     """POL-09 over every changed file of a diff (V5): the most severe outcome, with the
-    details of the files that did not pass."""
-    results = [check_code_patterns(c.path, c.base, c.new) for c in changes if c.changed]
+    details of the files that did not pass. The extras as for `check_code_patterns`."""
+    sensitive, protected = tuple(extra_sensitive), tuple(extra_protected)
+    results = [
+        check_code_patterns(
+            c.path, c.base, c.new, extra_sensitive=sensitive, extra_protected=protected
+        )
+        for c in changes
+        if c.changed
+    ]
     failed = [r for r in results if r.outcome is not Decision.ALLOW]
     if not failed:
         return outcome("POL-09", Decision.ALLOW, f"{len(results)} files: no new forbidden pattern")

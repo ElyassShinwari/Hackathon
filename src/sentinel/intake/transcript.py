@@ -52,16 +52,38 @@ TIME_KEYS = (
 )
 
 
+#: The longest WebVTT voice name kept (the JSON adapter keeps 80 characters of a speaker).
+_MAX_VOICE = 80
+
+
+def _voice(tag: str) -> str:
+    """The speaker of a WebVTT voice span `<v Name>` or `<v.class Name>`, else ""."""
+    if not tag.startswith("v") or len(tag) < 2 or tag[1] not in " \t.":
+        return ""
+    parts = tag.split(None, 1)  # the tag name with its classes, then the annotation
+    return " ".join(parts[1].split())[:_MAX_VOICE] if len(parts) == 2 else ""
+
+
 def _strip_tags(line: str) -> str:
-    """Remove `<...>` inline tags with one linear scan."""
+    """Remove `<...>` inline tags with one linear scan. A WebVTT voice span keeps its speaker
+    as a "Name: " prefix, as the SRT and JSON adapters do (P4-07 RT-IN-05; S11 "both
+    positions")."""
     out: list[str] = []
+    tag: list[str] = []
     depth_open = False
     for ch in line:
         if ch == "<":
             depth_open = True
+            tag = []
         elif ch == ">" and depth_open:
             depth_open = False
-        elif not depth_open:
+            name = _voice("".join(tag[: _MAX_VOICE + 16]))
+            if name:
+                out.append(f"{name}: ")
+        elif depth_open:
+            if len(tag) <= _MAX_VOICE + 16:
+                tag.append(ch)
+        else:
             out.append(ch)
     return "".join(out)
 

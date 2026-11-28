@@ -544,7 +544,9 @@ WATCHDOG_MIN_STALE_S: Final = 6.0
 
 
 class WatchdogSettings(_Section):
-    """The kill switch's watchdog (P4-02; 16 L-I13, L-I22, L-J2). Planning defaults."""
+    """The kill switch's watchdog (P4-02; 16 L-I13, L-I22, L-J2). Planning defaults. Read by
+    `killswitch.arm()` (`watchdog_from_settings`) and bounding the page's staleness warning in
+    `monitor.stream.stale_after_s` (P4-INTr M3), so a value here is never silently ignored."""
 
     #: A loop whose every watched run has not beaten for this long is stalled: global kill.
     stale_after_s: Annotated[float, Field(gt=WATCHDOG_MIN_STALE_S, le=600, allow_inf_nan=False)] = (

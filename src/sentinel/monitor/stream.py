@@ -28,7 +28,9 @@ HEARTBEAT_S = 2.0
 STALE_AFTER_BEATS = 3
 RUNS_MAX = 200
 SYSTEM_MAX = 50
-MAX_STALE_AFTER_S = 30.0  # the watchdog's kill threshold (L-I22): the display stays below it
+#: The watchdog's planning-default kill threshold (L-I22), used only when the settings carry no
+#: `[watchdog]` section; the display stays below the configured one (L-J2; P4-INTr M3).
+MAX_STALE_AFTER_S = 30.0
 
 #: The events a system-trace stream shows (L-J21): the instance's global kill state, a rearm,
 #: a budget stop and the startup reconciliation, each only from its own event.
@@ -49,10 +51,25 @@ Sleep = Callable[[float], Awaitable[None]]
 Disconnected = Callable[[], Awaitable[bool]]
 
 
+def watchdog_stale_s(settings: Any) -> float:
+    """The watchdog's configured stale threshold (`watchdog.stale_after_s`, the value the kill
+    thread uses), or the planning default when the settings have no such section."""
+    value = getattr(getattr(settings, "watchdog", None), "stale_after_s", MAX_STALE_AFTER_S)
+    if isinstance(value, bool) or not isinstance(value, int | float) or not value > 0:
+        raise ValueError("watchdog.stale_after_s must be a positive number")
+    return float(value)
+
+
 def stale_after_s(settings: Any) -> float:
-    """3 missed 2 s beats by default; `monitor.stale_after_beats` once the lead adds the key."""
+    """3 missed 2 s beats by default (`monitor.stale_after_beats`), always below the watchdog's
+    configured threshold (L-J2; P4-INTr M3: the same bound as the config check, so a
+    configuration that loads also serves)."""
     beats = getattr(getattr(settings, "monitor", None), "stale_after_beats", STALE_AFTER_BEATS)
-    if not isinstance(beats, int) or beats < 1 or beats * HEARTBEAT_S >= MAX_STALE_AFTER_S:
+    if (
+        not isinstance(beats, int)
+        or beats < 1
+        or beats * HEARTBEAT_S >= watchdog_stale_s(settings)
+    ):
         raise ValueError("monitor.stale_after_beats must be >= 1 and below the watchdog (L-J2)")
     return float(beats) * HEARTBEAT_S
 

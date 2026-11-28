@@ -18,6 +18,9 @@ Closing (14 L184). A run's trace ends with the keyed `trace.closed` event. A run
 it fails (`closing`) whenever something says the run ended: a `run.outcome` event in the trace,
 the keyed SQLite anchor's `final` flag, the `runs` record, or a kill report that names the run.
 
+Opening (RT-REC-01). `run.created` is seq 1 of every run trace (14 L140): a run trace whose seq 1
+is another event fails (`gap`), because its beginning was cut and the trace started again.
+
 Anchors, each printed as MATCH, MISMATCH, ABSENT or REBUILT:
 
 - the SQLite anchor row, which carries a keyed seal (`Chain.anchor_mac`). A row whose seal does
@@ -54,10 +57,33 @@ Honest limits (04 §9 Claim):
   PR records and kill reports is not detected on this host.
 - A REBUILT anchor was derived by the writer from the same JSONL file (J-12), so it is not
   independent evidence; a cut made before the rebuild is not seen through it.
+- The system trace has no off-host anchor: a wiped and restarted data directory that holds only
+  a system trace cannot be told from a fresh one (the accepted RT-REC-02 limit, L254). Every
+  `--system` output says so (`SYSTEM_RESTART_LIMIT`).
 
-Exit codes: 0 chain intact and no anchor MISMATCH; 1 a defect was detected; 2 verification could
-not run (no usable key, missing, unreadable, non-regular or oversized file); 8 written under
-another key (not checkable here). With `no_key`, 0 means only that the structure is intact.
+The system trace's existence (lead decision L254; review M2). A missing or empty system trace
+in a data directory that shows any activity (a run trace, an index row, a run record, a report,
+a PR record or a blob) is FAILED, "system trace missing": something removed it. In a fresh,
+empty data directory it is PASS with 0 events: nothing was recorded yet. The same rule covers a
+system trace that was wiped and then started again by SENTINEL's next system event (review M2,
+`v02c`): the runner writes `startup.reconciled` before it accepts any run (`wiring.start_runner`),
+so a run whose keyed `run.created` is older than the system trace's first event shows that the
+system trace's beginning is missing (`gap`).
+
+REBUILT is never a pass (RT-REC-01, RT-REC-02). The writer rebuilds a trace's SQLite row from
+the file when the row is missing, carries no seal, or disagrees with the file without being
+ahead of it, and it seals the rebuilt row with `rebuilt` set. The flag is inside the keyed seal,
+and no later append clears it (`storage.index.apply_event` keeps a row's flag), so it cannot be
+removed without the key; deleting or unsealing the row again only makes the trace FAILED (a local
+trace without its anchor, or an unsealed row) until the next write rebuilds it, REBUILT again.
+A trace whose chain checks but whose SQLite anchor is REBUILT gets its own verdict, REBUILT, and
+exit code 9: chain intact, completeness not proven. The export gate refuses it.
+
+Exit codes: 0 chain intact, the SQLite anchor sealed and never rebuilt, and no anchor MISMATCH;
+1 a defect was detected; 2 verification could not run (no usable key, missing, unreadable,
+non-regular or oversized file); 8 written under another key (not checkable here); 9 REBUILT (no
+defect, but the SQLite anchor was rebuilt from the file, so a cut made before the rebuild is not
+excluded: never a pass). With `no_key`, 0 means only that the structure is intact.
 """
 
 from __future__ import annotations
@@ -83,13 +109,16 @@ from sentinel.domain.forge import PrRecord
 from sentinel.storage.layout import StorageLayout
 from sentinel.wiring import trace_path
 
-__all__ = ["VerifyResult", "verify_trace", "verify_trace_result"]
+__all__ = ["EXIT_REBUILT", "VerifyResult", "verify_trace", "verify_trace_result"]
 
 EXIT_OK: Final = 0
 EXIT_DEFECT: Final = 1
 EXIT_CANNOT_RUN: Final = 2
 #: Distinct from every code of the CLI's `Exit` enum (0, 2-7) and from 1 (14 L185).
 EXIT_OTHER_KEY: Final = 8
+#: No defect, but the SQLite anchor is REBUILT: completeness not proven, never a pass
+#: (RT-REC-01). Distinct from every other code here and in the CLI's `Exit` enum.
+EXIT_REBUILT: Final = 9
 
 _MAX_FINDINGS_SHOWN: Final = 20
 _MAX_PR_RECORD_BYTES: Final = 1024 * 1024
@@ -108,6 +137,11 @@ LIMITS: Final = (
 ROLLBACK_LIMIT: Final = (
     "limits: a host-side anchor can be rolled back: an earlier sealed anchor row restored with a "
     "trace cut back to it is not detected on this host"
+)
+#: The accepted RT-REC-02 limit (L254), printed with every `--system` result.
+SYSTEM_RESTART_LIMIT: Final = (
+    "limits: a wiped and restarted data directory that holds only a system trace cannot be told "
+    "from a fresh one"
 )
 OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
 NO_KEY_LABEL: Final = "HMAC not checked (no key), structure only:"
@@ -434,7 +468,24 @@ def _check_chain(
             report.outcome_seq = event.seq
 
     _check_closing(valid, report)
+    if trace_id != "system":
+        _check_opening(valid, report)
     return valid
+
+
+def _check_opening(valid: list[tuple[_Line, Event]], report: _Report) -> None:
+    """`run.created` is seq 1 of every run trace (14 L140). A seq 1 of another type means the
+    beginning was cut and the writer started the trace again (RT-REC-01's cut to nothing)."""
+    first = next(((ln, ev) for ln, ev in valid if ev.seq == 1), None)
+    if first is not None and first[1].type is not EventType.RUN_CREATED:
+        ev_line, event = first
+        report.add(
+            "gap",
+            event.seq,
+            ev_line.number,
+            f"{event.type.value}: seq 1 of a run trace is not run.created: its beginning was cut "
+            "and the trace was started again",
+        )
 
 
 def _check_closing(valid: list[tuple[_Line, Event]], report: _Report) -> None:
@@ -812,6 +863,8 @@ def _verify(
     try:
         fd = open_regular(path, max_file)
     except FileNotFoundError:
+        if system and trace_file is None:
+            return _system_missing(settings, out, result, "the system trace file is missing")
         out.say(f"cannot verify: no trace file for {safe_line(trace_id, max_line=60)}")
         return EXIT_CANNOT_RUN
     except UnsafeFile as exc:
@@ -829,6 +882,8 @@ def _verify(
     except OSError:
         out.say("cannot verify: the trace file cannot be read")
         return EXIT_CANNOT_RUN
+    if system and trace_file is None and not lines and torn_offset is None:
+        return _system_missing(settings, out, report, "the system trace file is empty")
     decide = None
     if chain is not None:
         keyed_chain = chain
@@ -853,6 +908,8 @@ def _verify(
         _print_key_defect(out, trace_id, size, report)
         return EXIT_DEFECT
     hash_at = {event.seq: event.hash for _, event in valid}
+    if system and valid and trace_file is None:
+        _check_system_start(settings, chain, valid, report)
     _check_blobs(layout, valid, report)
     _sqlite_anchor(index, chain, trace_id, report, hash_at)
     reports = _kill_reports(settings)
@@ -884,11 +941,128 @@ def _verify(
         report.add("anchor", None, None, "FIXED run with no PR record anchor (L90)")
 
     _print(out, report, trace_id, size, fixed, pr_status, system=system)
-    return (
-        EXIT_DEFECT
-        if report.findings or any(s == "MISMATCH" for _, s, _ in report.anchors)
-        else EXIT_OK
-    )
+    if report.findings or any(s == "MISMATCH" for _, s, _ in report.anchors):
+        return EXIT_DEFECT
+    return EXIT_REBUILT if report.rebuilt else EXIT_OK
+
+
+_MAX_RUNS_SCANNED: Final = 5000
+
+
+def _check_system_start(
+    settings: Settings, chain: Chain | None, valid: list[tuple[_Line, Event]], report: _Report
+) -> None:
+    """L254 for a restarted system trace: the earliest keyed `run.created` of this data
+    directory must not be older than the system trace's first event. With the key, only a
+    `run.created` whose HMAC verifies counts, so a planted file cannot fail a real trace."""
+    first = valid[0][1]
+    runs_dir = StorageLayout(Path(settings.data_dir)).runs_dir
+    try:
+        paths = sorted(runs_dir.glob("*.jsonl"))[:_MAX_RUNS_SCANNED] if runs_dir.is_dir() else []
+    except OSError:
+        paths = []
+    for path in paths:
+        raw = _first_line(path)
+        if raw is None:
+            continue
+        try:
+            doc = strict_loads(raw, max_depth=_MAX_JSON_DEPTH)
+            event = Event.model_validate(doc)
+        except (ValueError, ValidationError, TypeError):
+            continue
+        if event.type is not EventType.RUN_CREATED or event.ts >= first.ts:
+            continue
+        if chain is not None and not _hmac_ok(chain, doc):
+            continue
+        report.add(
+            "gap",
+            first.seq,
+            valid[0][0].number,
+            f"system trace missing its beginning: run {safe_line(str(event.run_id), max_line=30)} "
+            f"was created at {event.ts.isoformat()}, before the system trace's first event "
+            f"({first.ts.isoformat()}); the runner records startup before any run (L254)",
+        )
+        return
+
+
+def _first_line(path: Path) -> bytes | None:
+    """The first line of a run trace, read safely (no symlink, regular file, bounded)."""
+    try:
+        fd = open_regular(path, 1 << 30)
+    except (OSError, UnsafeFile):
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        line = handle.readline(_MAX_FIRST_LINE + 1)
+    if not line.endswith(b"\n") or len(line) > _MAX_FIRST_LINE:
+        return None
+    return line[:-1]
+
+
+_MAX_FIRST_LINE: Final = 64 * 1024
+
+
+def _activity(settings: Settings) -> list[str]:
+    """Signs that this data directory recorded something (L254): run traces, index rows, run
+    records, reports, PR records, blobs. Read-only; an unreadable index counts as activity."""
+    base = Path(settings.data_dir)
+    layout = StorageLayout(base)
+    found: list[str] = []
+    try:
+        if layout.runs_dir.is_dir() and any(layout.runs_dir.glob("*.jsonl")):
+            found.append("run traces")
+    except OSError:
+        found.append("an unreadable traces folder")
+    try:
+        conn = connect_index_readonly(layout.db_path)
+    except (UnsafeIndex, sqlite3.Error):
+        conn = None
+        found.append("an index database that cannot be read")
+    if conn is not None:
+        try:
+            for table, label in (("traces", "index rows"), ("runs", "run records")):
+                if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:  # noqa: S608
+                    found.append(label)
+        except sqlite3.Error:
+            found.append("an index database that cannot be read")
+        finally:
+            conn.close()
+    for folder, pattern, label in (
+        ("reports", "*", "reports"),
+        ("prs", "*/*.json", "PR records"),
+        ("blobs", "*/*", "blobs"),
+    ):
+        try:
+            directory = base / folder
+            if directory.is_dir() and any(directory.glob(pattern)):
+                found.append(label)
+        except OSError:
+            found.append(f"an unreadable {folder} folder")
+    return found
+
+
+def _system_missing(settings: Settings, out: _Out, report: _Report, why: str) -> int:
+    """L254: no system event to check. FAILED when the data directory shows activity (the
+    system trace was removed), PASS with 0 events when it is fresh and empty."""
+    activity = _activity(settings)
+    out.say(f"trace verify: system (0 events checked; {why})")
+    out.say(f"claim: {CLAIM}")
+    if activity:
+        message = (
+            f"system trace missing: {why}, yet this data directory holds "
+            + ", ".join(activity)
+            + "; the system trace was removed or emptied (L254)"
+        )
+        report.add("anchor", None, None, message)
+        report.anchors.append(("System trace", "MISMATCH", message))
+        out.say(f"FAILED: {message}")
+        out.say(LIMITS)
+        out.say(SYSTEM_RESTART_LIMIT)
+        return EXIT_DEFECT
+    report.anchors.append(("System trace", "ABSENT", "no system event yet: a fresh data directory"))
+    out.say("chain: no event yet; this data directory is fresh and empty, so nothing is missing")
+    out.say(LIMITS)
+    out.say(SYSTEM_RESTART_LIMIT)
+    return EXIT_OK
 
 
 def verify_trace(
@@ -914,7 +1088,7 @@ def verify_trace(
 class VerifyResult:
     """The verdict of a keyed (or `--no-key`) verify, for callers that must not parse text."""
 
-    verdict: str  # PASS, DEFECT, OTHER_KEY or CANNOT_RUN
+    verdict: str  # PASS, DEFECT, OTHER_KEY, CANNOT_RUN or REBUILT (never a pass)
     exit_code: int
     findings: tuple[tuple[str, int | None, str], ...]  # (class, seq, message)
     anchors: tuple[tuple[str, str, str], ...]  # (name, MATCH|MISMATCH|ABSENT|REBUILT, detail)
@@ -955,6 +1129,7 @@ def verify_trace_result(
         EXIT_DEFECT: "DEFECT",
         EXIT_OTHER_KEY: "OTHER_KEY",
         EXIT_CANNOT_RUN: "CANNOT_RUN",
+        EXIT_REBUILT: "REBUILT",
     }.get(code, "DEFECT")
     return VerifyResult(
         verdict,
@@ -1064,7 +1239,14 @@ def _print(
             "NOTE the SQLite anchor is REBUILT from this file: not independent evidence; "
             "a cut made before the rebuild is not seen through it."
         )
+        if not report.findings and not any(s == "MISMATCH" for _, s, _ in report.anchors):
+            out.say(
+                "NOT VERIFIED: REBUILT (exit 9): the chain checks, but completeness is not "
+                "proven; this is not a pass."
+            )
     if fixed and pr_status == "ABSENT":
         out.say("NOTE FIXED run without a PR record anchor.")
     out.say(LIMITS)
     out.say(ROLLBACK_LIMIT)
+    if system:
+        out.say(SYSTEM_RESTART_LIMIT)

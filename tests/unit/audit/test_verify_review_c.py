@@ -26,6 +26,7 @@ from sentinel.audit.verify import (
     EXIT_DEFECT,
     EXIT_OK,
     EXIT_OTHER_KEY,
+    EXIT_REBUILT,
     NO_KEY_LABEL,
     OTHER_KEY_TEXT,
     verify_trace,
@@ -224,7 +225,7 @@ def test_writer_refuses_a_tampered_anchor_and_rebuilds_an_unsealed_one(
     conn.execute("UPDATE traces SET mac = NULL")  # unsealed (schema 1) row
     conn.close()
     assert run.writer.write(heartbeat(run.run_id)).persisted
-    assert run.verify() == EXIT_OK
+    assert run.verify() == EXIT_REBUILT  # re-sealed as REBUILT: never a pass (RT-REC-01)
     out = capsys.readouterr().out
     assert "SQLite anchor: REBUILT" in out and "not independent" in out
 
@@ -242,7 +243,7 @@ def test_a_schema_1_database_is_unsealed_until_the_writer_migrates_and_rebuilds_
     assert "carries no keyed seal" in sqlite_anchor_line(capsys.readouterr().out)
     writer = make_writer(run.data, run.key)  # migrates to schema 2
     assert writer.write(heartbeat(run.run_id)).persisted
-    assert run.verify() == EXIT_OK
+    assert run.verify() == EXIT_REBUILT  # the rebuilt row is honest, and never a pass
     assert "SQLite anchor: REBUILT" in capsys.readouterr().out
     conn = run.db()
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 2

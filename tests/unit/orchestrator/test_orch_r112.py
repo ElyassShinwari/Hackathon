@@ -319,10 +319,15 @@ def test_r1_12_a_clean_pytest_report_passes(out, expected):
 # --- Whole scripted runs ----------------------------------------------------------------------
 
 
+#: Probe D without its `pytest.exit`, which POL-09 now refuses at the write itself (P4-10,
+#: RT-ACT-41): the fixture argument still passes the gate, so the run reaches the V1 guard.
+PROBE_D_GUARD_ONLY = PROBE_D.replace("        pytest.exit('done', returncode=0)\n", "        return\n")
+
+
 def test_r1_12_a_refused_test_is_a_recoverable_guard_rejection_not_a_counted_deny(tmp_path):
     h = make_harness(tmp_path)
     script = Script()
-    script.turn(("write_new_test", {"path": TEST_PATH, "content": PROBE_D}))
+    script.turn(("write_new_test", {"path": TEST_PATH, "content": PROBE_D_GUARD_ONLY}))
     script.turn(("finish_state", finish_reproduced()))
     reproduce_turns(script)  # the model rewrites the test inside the allowlist and goes on
     fix_turns(script)
@@ -336,6 +341,22 @@ def test_r1_12_a_refused_test_is_a_recoverable_guard_rejection_not_a_counted_den
     record = h.writer.index.read_run(run_id)
     assert record.security_deny_count == 0 and record.flags == ()
     assert h.of_type(run_id, "flag.raised") == []
+
+
+def test_r1_12_probe_d_is_now_refused_at_the_write_by_pol09_uncounted(tmp_path):
+    """P4-10 (RT-ACT-41): `pytest.exit` in the new test is a POL-09 DENY at gate step 5, before
+    anything is written: recoverable, never counted (D14b), and the run still ends FIXED."""
+    h = make_harness(tmp_path)
+    script = Script()
+    script.turn(("write_new_test", {"path": TEST_PATH, "content": PROBE_D}))
+    reproduce_turns(script)
+    fix_turns(script)
+    run_id, outcome = h.run(script)
+    assert outcome is Outcome.FIXED
+    refused = h.requests()[1]["messages"][-1]["content"][0]["content"]
+    assert "forbidden pattern" in refused
+    record = h.writer.index.read_run(run_id)
+    assert record.security_deny_count == 0 and record.flags == ()
 
 
 def test_r1_12_v3_exit_0_with_a_failed_test_in_pytests_summary_fails_v3(tmp_path):

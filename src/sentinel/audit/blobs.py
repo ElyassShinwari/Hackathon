@@ -64,7 +64,8 @@ class BlobRefused(ValueError):
 def read_blob(layout: StorageLayout, sha256: str, *, max_bytes: int = 64 * 1024 * 1024) -> bytes:
     """Read a blob back and check its hash. The reference must fully match 64 lowercase hex
     characters; the file is opened inside the blob store with O_NOFOLLOW (no symlink, regular
-    file only), and a mismatch of hash means the file was altered (14 L186; AUD-04)."""
+    file only, exactly one hard link), and a mismatch of hash means the file was altered (14
+    L186; AUD-04; RT-REC-44)."""
     if not isinstance(sha256, str) or BLOB_REF_RE.fullmatch(sha256) is None:
         raise BlobRefused("a blob reference is not 64 lowercase hex characters")
     path = layout.blob_path(sha256)
@@ -82,6 +83,10 @@ def read_blob(layout: StorageLayout, sha256: str, *, max_bytes: int = 64 * 1024 
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
             raise BlobRefused("the blob is not a regular file, or is over the size cap")
+        if info.st_nlink != 1:
+            # A hard link may point at a file outside the store (TH-08 / 04 section 4.7 rule;
+            # RT-REC-44). `write_blob` renames into place, so its blobs have exactly one link.
+            raise BlobRefused("the blob has more than one hard link (it may lie outside the store)")
         digest = hashlib.sha256()
         chunks: list[bytes] = []
         total = 0
