@@ -85,7 +85,9 @@ def decode_bytes(data: bytes, charset: str | None, location: str, warn: Warn) ->
     return text
 
 
-def clean_text(text: str, location: str, warn: Warn) -> tuple[str, str]:
+def clean_text(
+    text: str, location: str, warn: Warn, positions_out: list[int] | None = None
+) -> tuple[str, str]:
     """Return (cleaned, tag_payload). Line endings become LF; C0, C1 and surrogate controls
     other than newline and tab are removed; the STRIP_SET is stripped with facts recorded; tag
     characters are removed from the text and decoded into `tag_payload` (empty when none)."""
@@ -131,8 +133,10 @@ def clean_text(text: str, location: str, warn: Warn) -> tuple[str, str]:
         warn(
             "invisible_chars_stripped",
             location,
-            f"count={total} kinds={kinds} at={','.join(map(str, positions))}",
+            f"count={total} kinds={kinds}",
         )
+        if positions_out is not None:
+            positions_out.extend(positions)  # the builder maps them to canonical offsets (L6)
     if residual:  # other invisible format characters: kept, with a fact for the detectors (L-E2)
         warn("invisible_chars_residual", location, f"count={residual}")
     payload = ""

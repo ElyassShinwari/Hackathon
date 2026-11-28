@@ -112,6 +112,23 @@ class _Entry:
     text: str
     quote_aware: bool = False
     category: str = "hidden_content"
+    #: Offsets into `text` where invisible characters were stripped, and the warning to extend
+    #: with their canonical-text offsets (L6; P3-02 maps them with the segment ranges).
+    strips: list[int] = field(default_factory=list)
+    warning: dict[str, str] | None = None
+
+
+def _pieces(text: str, cap: int, base: int = 0) -> list[tuple[str, int]]:
+    """`split_lines` pieces with the offset of each in `text` (plus `base`)."""
+    out: list[tuple[str, int]] = []
+    cursor = 0
+    for piece in split_lines(text, cap):
+        index = text.find(piece, cursor)
+        if index == -1:
+            index = cursor
+        out.append((piece, base + index))
+        cursor = index + 1
+    return out
 
 
 @dataclass
@@ -177,10 +194,24 @@ class Builder:
                 self._meta.append(_Entry("meta", loc, f"{label}: {cleaned}"))
         return cleaned
 
+    def _clean(self, text: str, location: str) -> tuple[str, str, list[int], dict[str, str] | None]:
+        strips: list[int] = []
+        before = len(self.warnings)
+        cleaned, payload = clean_text(text, location, self._warn3, strips)
+        warning = None
+        if strips and len(self.warnings) > before:
+            warning = next(
+                (w for w in self.warnings[before:] if w["code"] == "invisible_chars_stripped"),
+                None,
+            )
+        closed = close_private_key_blocks(cleaned)  # before any cut (R2-09)
+        if closed != cleaned:
+            strips, warning = [], None  # offsets no longer line up
+        return closed, payload, strips, warning
+
     def add_text(self, kind: str, location: str, text: str, *, quote_aware: bool = False) -> None:
         """Visible text (kind `visible`, `quoted_thread` or `attachment`)."""
-        cleaned, payload = clean_text(text, location, self._warn3)
-        cleaned = close_private_key_blocks(cleaned)  # before any cut (R2-09)
+        cleaned, payload, strips, warning = self._clean(text, location)
         room = self.limits.max_text_chars - self._vis_chars
         if len(cleaned) > room:
             cleaned = cleaned[: max(room, 0)]
@@ -188,17 +219,24 @@ class Builder:
             self.warn("text_truncated", location, f"cap={self.limits.max_text_chars}", once=True)
         self._vis_chars += len(cleaned)
         if cleaned.strip():
-            self._main.append(_Entry(kind, location, cleaned, quote_aware))
+            self._main.append(_Entry(kind, location, cleaned, quote_aware, "", strips, warning))
         if payload:
             self._add_hidden_clean(location, payload, "invisible_unicode")
 
     def add_hidden(self, location: str, text: str, category: str = "hidden_content") -> None:
-        cleaned, payload = clean_text(text, location, self._warn3)
-        self._add_hidden_clean(location, close_private_key_blocks(cleaned), category)
+        cleaned, payload, strips, warning = self._clean(text, location)
+        self._add_hidden_clean(location, cleaned, category, strips, warning)
         if payload:
             self._add_hidden_clean(location, payload, "invisible_unicode")
 
-    def _add_hidden_clean(self, location: str, cleaned: str, category: str) -> None:
+    def _add_hidden_clean(
+        self,
+        location: str,
+        cleaned: str,
+        category: str,
+        strips: list[int] | None = None,
+        warning: dict[str, str] | None = None,
+    ) -> None:
         room = self.limits.max_hidden_chars - self._hid_chars
         if len(cleaned) > room:
             cleaned = cleaned[: max(room, 0)]
@@ -208,28 +246,60 @@ class Builder:
             )
         self._hid_chars += len(cleaned)
         if cleaned.strip():
-            self._hidden.append(_Entry("hidden", location, cleaned, False, category))
+            self._hidden.append(
+                _Entry("hidden", location, cleaned, False, category, strips or [], warning)
+            )
 
     # -- finishing -----------------------------------------------------------------------
 
+    def _map_strips(self, rows: list[Any]) -> None:
+        """L6: put the stripped-character positions into their warning as canonical offsets."""
+        _, ranges = canonical_and_ranges([r[2] for r in rows])
+        found: dict[int, list[int]] = {}
+        for row, (start, _end) in zip(rows, ranges, strict=True):
+            entry, at = row[4], row[5]
+            if entry is None or not entry.strips or entry.warning is None:
+                continue
+            for pos in entry.strips:
+                if at <= pos <= at + len(row[2]):
+                    found.setdefault(id(entry), []).append(start + (pos - at))
+        seen: set[int] = set()
+        for row in rows:
+            entry = row[4]
+            if entry is None or id(entry) in seen or entry.warning is None:
+                continue
+            seen.add(id(entry))
+            offsets = sorted(set(found.get(id(entry), [])))[:12]
+            if offsets:
+                entry.warning["detail"] = (
+                    entry.warning["detail"] + " at=" + ",".join(map(str, offsets))
+                )[:500]
+
     def finish(self) -> dict[str, Any]:
         cap = self.limits.max_segment_chars
-        meta = [(e.kind, e.location, e.text, e.category) for e in self._meta]
-        main: list[tuple[str, str, str, str]] = []
+        Row = tuple[str, str, str, str, "_Entry | None", int]  # noqa: N806
+        meta: list[Row] = [(e.kind, e.location, e.text, e.category, None, 0) for e in self._meta]
+        main: list[Row] = []
         for entry in self._main:
             if not entry.quote_aware:
                 main.extend(
-                    (entry.kind, entry.location, t, "") for t in split_lines(entry.text, cap)
+                    (entry.kind, entry.location, t, "", entry, at)
+                    for t, at in _pieces(entry.text, cap)
                 )
                 continue
+            line_at = 0
             for line in entry.text.split("\n"):
                 kind = "quoted_thread" if line.lstrip().startswith(">") else entry.kind
-                main.extend((kind, entry.location, t, "") for t in split_lines(line, cap))
-        hidden: list[tuple[str, str, str, str]] = []
+                main.extend(
+                    (kind, entry.location, t, "", entry, at)
+                    for t, at in _pieces(line, cap, line_at)
+                )
+                line_at += len(line) + 1
+        hidden: list[Row] = []
         for entry in self._hidden:
             hidden.extend(
-                (entry.kind, entry.location, t, entry.category)
-                for t in split_lines(entry.text, cap)
+                (entry.kind, entry.location, t, entry.category, entry, at)
+                for t, at in _pieces(entry.text, cap)
             )
 
         limit = self.limits.max_segments
@@ -250,14 +320,15 @@ class Builder:
             hidden = hidden[: self.limits.max_hidden_segments]
             self.warn("hidden_segments_truncated", "body", once=True)
         if self.truncated:
-            meta.append(("meta", "intake", TRUNCATION_MARKER, ""))
+            meta.append(("meta", "intake", TRUNCATION_MARKER, "", None, 0))
 
         rows = meta + main + hidden
         ids = assign_ids([r[0] for r in rows])
         segments = [
             {"id": sid, "kind": kind, "location": loc, "text": text, "category": cat}
-            for sid, (kind, loc, text, cat) in zip(ids, rows, strict=True)
+            for sid, (kind, loc, text, cat, _e, _a) in zip(ids, rows, strict=True)
         ]
+        self._map_strips(rows)
         if not segments:
             self.warn("empty_text", "body", once=True)
         return {

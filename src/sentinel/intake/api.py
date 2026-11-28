@@ -34,6 +34,7 @@ from pydantic import ValidationError
 from sentinel.domain.common import new_ulid, utc_now
 from sentinel.domain.grammars import TOKEN_RE, matches
 from sentinel.domain.workitem import (
+    UNSUPPORTED_FORMAT_WARNING,
     Attachment,
     CanonicalTextRef,
     Channel,
@@ -262,7 +263,7 @@ def _build(
                     id=flag_id,
                     category=category,
                     location=FlagLocation(kind=FlagLocationKind.SEGMENT, ref=sid),
-                    source=FlagSource.DETECTOR_SPAN,
+                    source=FlagSource.PARSER,
                 )
             )
             flag_ids = (flag_id,)
@@ -318,6 +319,7 @@ def _build(
         parse_warnings=tuple(warnings[: limits.max_warnings + 2]),
         injection_signals=tuple(signals),
         flags=tuple(flags),
+        truncated=bool(answer.get("truncated")),
         detectors=DetectorStatus.RAN if ran else DetectorStatus.NOT_BUILT,
         repo_id=repo_id,
         raw_path=received.raw_path or "",
@@ -353,9 +355,12 @@ def normalise(
         "idempotency_key": idempotency_key,
     }
     if received.reject_code is not None:
-        return _empty_item(received, [_warning(received.reject_code)], **common)
+        reasons = [_warning(received.reject_code)]
+        if received.channel is Channel.UNSUPPORTED:  # the contract requires this warning
+            reasons.append(_warning(UNSUPPORTED_FORMAT_WARNING))
+        return _empty_item(received, reasons, **common)
     if received.unsupported:
-        return _empty_item(received, [_warning("unsupported_format")], **common)
+        return _empty_item(received, [_warning(UNSUPPORTED_FORMAT_WARNING)], **common)
     try:
         payload = read_stored(received, limits)
     except (IngestRefused, OSError):

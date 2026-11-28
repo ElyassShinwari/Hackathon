@@ -121,7 +121,7 @@ def _resolve(name: str, hint: Channel | None) -> tuple[Channel, str, bool]:
         return found[0], found[1], False
     if hint is not None and "." not in name:
         return hint, "", False
-    return (hint or Channel.TEXT), "", True
+    return Channel.UNSUPPORTED, "", True
 
 
 def _store_raw(

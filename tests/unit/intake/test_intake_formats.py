@@ -344,6 +344,7 @@ def test_unsupported_and_mismatched(tmp_path, settings) -> None:
     for name in ("a.wav", "b.mp3", "c.m4a", "d.ogg", "e.flac", "f.docx", "g.unknown", "noext"):
         item = run(tmp_path, settings, name, b"RIFFxxxx")
         assert item.segments == () and codes(item) == ["unsupported_format"], name
+        assert item.channel is Channel.UNSUPPORTED, name
         assert Path(item.raw_path).is_file()
     pdf_as_text = run(tmp_path, settings, "h.txt", b"%PDF-1.4\nnot really\n")
     assert "format_mismatch" in codes(pdf_as_text) and by_kind(pdf_as_text, "visible")
@@ -485,3 +486,21 @@ def test_pdf_adapter_is_not_built_without_pypdf(monkeypatch) -> None:
     add_pdf(builder, make_pdf(["BT ET"]))
     assert [w["code"] for w in builder.warnings] == ["pdf_unavailable"]
     assert builder.finish()["segments"] == []
+
+
+def test_strip_positions_are_canonical_offsets_and_truncation_is_flagged(
+    tmp_path, settings
+) -> None:
+    """L6 and the P3-LC contracts: offsets index the canonical text; `truncated` is set at a cap."""
+    item = run(tmp_path, settings, "p.txt", "line one\nab\u200bcd\n\n\nxy\u2060z\n")
+    canonical = Path(item.canonical_text.path).read_text()
+    warning = next(w for w in item.parse_warnings if w.code == "invisible_chars_stripped")
+    offsets = [int(n) for n in warning.detail.split("at=")[1].split(",")]
+    assert offsets == [11, 16]
+    assert canonical[9:13] == "abcd" and canonical[14:17] == "xyz"
+    assert item.truncated is False
+    many = run(tmp_path, settings, "m.txt", "\n".join(f"line {i}" for i in range(600)))
+    assert many.truncated is True
+    assert all(
+        f.source.value == "parser" for f in run(tmp_path, settings, "h.md", "a\n<!-- x -->\n").flags
+    )
