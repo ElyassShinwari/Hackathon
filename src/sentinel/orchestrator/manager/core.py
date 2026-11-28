@@ -39,7 +39,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -71,7 +71,11 @@ from sentinel.orchestrator.manager.store import (
     pid_alive,
 )
 from sentinel.orchestrator.manager.terminal import TerminalWriter
-from sentinel.orchestrator.recovery import recover_interrupted, tools_from_writer
+from sentinel.orchestrator.recovery import (
+    ResumeRefused,
+    recover_interrupted,
+    tools_from_writer,
+)
 
 __all__ = [
     "Admission",
@@ -155,7 +159,9 @@ class Deps:
     ledger: Any = None
     #: Settles the open reservations at their full value, once per call
     #: (`SpendLedger.settle_orphaned_reservations`), or None (nothing to settle; L-I10).
-    settle_reservations: Callable[[], Sequence[tuple[str, Decimal]]] | None = None
+    settle_reservations: Callable[[str], Sequence[tuple[str, Decimal]]] | None = None
+    #: Lists open reservations that have no recorded owner (never settled automatically).
+    unattributed_reservations: Callable[[], Sequence[tuple[str, Decimal]]] | None = None
     keep_worktree_on_failure: bool = False
 
 
@@ -693,6 +699,14 @@ class RunManager:
         pending: BaseException | None = None
         try:
             outcome = self.deps.start_run(admission.handle)
+        except ResumeRefused:
+            # An INTERRUPTED or CANCELLED run is never resumed (L-I25): keep its recorded
+            # outcome; this is not an ERROR of the item (review L3).
+            outcome = Outcome.ERROR
+            with contextlib.suppress(Exception):
+                ended = self.deps.writer.read_run(item.run_id) if item.run_id else None
+                if ended is not None and ended.outcome is not None:
+                    outcome = ended.outcome
         except BaseException as exc:
             pending = None if isinstance(exc, Exception) else exc
             outcome = Outcome.ERROR
@@ -832,7 +846,9 @@ class RunManager:
             self._last_recover = now
             self.recover_dead()
 
-    def recover_dead(self, reaped: Sequence[str] = ()) -> RecoveryReport:
+    def recover_dead(
+        self, reaped: Mapping[str, Sequence[str]] | Sequence[str] = ()
+    ) -> RecoveryReport:
         """Free everything a dead process left behind (L-G7, L-G29). Safe to call often and
         from several processes at once. Live or unclear owners are never touched (H4). A dead
         run ends INTERRUPTED through `recovery.recover_interrupted` (L-I10, L-I50) and its
@@ -841,7 +857,8 @@ class RunManager:
         report = RecoveryReport()
         tools = tools_from_writer(
             self.deps.writer, self.deps.ledger, self.deps.settle_reservations,
-            keep_worktree_on_failure=self.deps.keep_worktree_on_failure)
+            keep_worktree_on_failure=self.deps.keep_worktree_on_failure,
+            unattributed=self.deps.unattributed_reservations)
         conn = self.store.connection()
         for row in conn.execute(
                 "SELECT item_id, run_id, owner_pid, owner_start FROM items WHERE state='ACTIVE'"
@@ -867,7 +884,10 @@ class RunManager:
                 if ended is not None and ended.outcome is not None:
                     outcome = ended.outcome  # the run did end; only the item row was stale (L3)
                 else:
-                    interrupted = recover_interrupted(row["run_id"], reaped, tools)
+                    interrupted = recover_interrupted(
+                        row["run_id"],
+                        reaped.get(row["run_id"], ()) if isinstance(reaped, Mapping) else reaped,
+                        tools)
                     ok = interrupted.ended
                     report.interrupted_reports.append(interrupted)
             if ok:
@@ -903,7 +923,9 @@ class RunManager:
                 failed_items=tuple(report.failures))
         return report
 
-    def startup(self, reaped: Sequence[str] = ()) -> RecoveryReport:
+    def startup(
+        self, reaped: Mapping[str, Sequence[str]] | Sequence[str] = ()
+    ) -> RecoveryReport:
         """Before accepting work (04 §7 startup). QUEUED items stay QUEUED, except under a
         persisted global kill, where they are CANCELLED so nothing starts by itself after a
         rearm (L-G29, KS-I5); their run IDs are returned for the kill thread to record. After a

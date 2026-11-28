@@ -158,7 +158,6 @@ from sentinel.orchestrator.limits import (
     CONTEXT_RESTART_BYTES,
     FEEDBACK_MAX_CHARS,
     HEARTBEAT_SECONDS,
-    MAX_WALL_SECONDS,
     LoopLimits,
     budget_limits,
 )
@@ -445,6 +444,9 @@ class Orchestrator:
         self._register_budget = register_budget
         self._kill_switch = kill_switch
         self._memory: dict[str, _RunMemory] = {}
+        #: Monotonic times of each run's heartbeat ticks (in memory; read by tests and the
+        #: watchdog's own checks), dropped when the run's heartbeat ends.
+        self._ticks: dict[str, list[float]] = {}
         self._terminal_lock = threading.Lock()
         #: V6 and its per-run result cache (P3-06a; 15 L-E28). Pure: every read and model call
         #: it makes goes through this orchestrator's gated paths.
@@ -642,9 +644,39 @@ class Orchestrator:
         return None
 
     async def _run_async(self, run_id: str) -> tuple[_End, bool]:
-        loop = asyncio.get_running_loop()
-        main = asyncio.create_task(self._drive(run_id))
+        # L-I37 (review M1): the run's own coroutine runs on its OWN event loop in a worker
+        # thread, so a blocking call in it (an event write, a reservation, a SQLite lock wait)
+        # stalls only that run's steps. The heartbeat timer stays on this loop and keeps its
+        # period (L-J2). The kill path reaches the run's task through `cancel_main`.
+        holder: dict[str, Any] = {"cancel": False}
+
+        def drive_in_thread() -> _End:
+            async def runner() -> _End:
+                holder["loop"] = asyncio.get_running_loop()
+                holder["task"] = asyncio.current_task()
+                if holder["cancel"]:  # cancelled before the run's loop existed
+                    raise asyncio.CancelledError
+                return await self._drive(run_id)
+
+            return asyncio.run(runner())
+
+        def cancel_main() -> None:
+            holder["cancel"] = True
+            inner_loop, inner_task = holder.get("loop"), holder.get("task")
+            if inner_loop is not None and inner_task is not None:
+                try:
+                    inner_loop.call_soon_threadsafe(inner_task.cancel)
+                except RuntimeError:
+                    pass  # the run's loop has already finished
+
+        main = asyncio.create_task(asyncio.to_thread(drive_in_thread))
         registered = False
+        loop = asyncio.get_running_loop()
+
+        def cancel_main_threadsafe() -> None:
+            # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
+            loop.call_soon_threadsafe(cancel_main)
+
         if self._kill_switch is not None:
             from sentinel.killswitch import KillEngaged, RunRegistration
 
@@ -653,14 +685,14 @@ class Orchestrator:
                 token=self._table.cancellation_token(run_id),
                 current_state=lambda: self._kill_view_state(run_id),
                 # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
-                cancel_tasks=lambda: loop.call_soon_threadsafe(main.cancel),
+                cancel_tasks=cancel_main_threadsafe,
                 provenance=self._table.slot(run_id).provenance,
             )
             try:
                 self._kill_switch.register_run(registration)
                 registered = True
             except KillEngaged as exc:
-                main.cancel()
+                cancel_main()
                 try:
                     await main
                 except BaseException:
@@ -696,30 +728,41 @@ class Orchestrator:
             return _End(Outcome.ERROR, ReasonCode.ST_13, (), f"unexpected fault: {_name(exc)}")
 
     async def _heartbeat(self, run_id: str) -> None:
-        """Every 2 s (04 §8): a `heartbeat` event and `Run.heartbeat_at`, read by the watchdog."""
-        while True:
-            await asyncio.sleep(self._config.heartbeat_seconds)
-            token = self._table.cancellation_token(run_id)
-            state = self._table.state(run_id)
-            if token.is_cancelled() or state is RunState.ENDED:
-                return
-            usage = self._table.usage(run_id)
-            self._write(
-                run_id,
-                state,
-                EventType.HEARTBEAT,
-                Actor.SYSTEM,
-                "heartbeat",
-                {"steps": usage.steps, "tool_calls": usage.tool_calls,
-                 "wall_seconds": round(usage.wall_seconds, 1)},
-            )
-            try:
-                self._table.update_run(run_id, heartbeat_at=utc_now())
-                # The index write is SQLite: off the loop, so a busy database never stalls the
-                # next beat (L-I37).
-                await asyncio.to_thread(self._index.save_run, self._synced(run_id))
-            except Exception:
-                pass  # liveness only; the next real write fails closed
+        """Every 2 s (04 §8): a `heartbeat` event and `Run.heartbeat_at`, read by the watchdog.
+        The timer never waits for its own write: the write runs in a thread and a tick whose
+        predecessor is still writing (a busy database) only records the tick (L-I37, L-J2)."""
+        ticks = self._ticks.setdefault(run_id, [])
+        inflight: asyncio.Task[None] | None = None
+        try:
+            while True:
+                await asyncio.sleep(self._config.heartbeat_seconds)
+                token = self._table.cancellation_token(run_id)
+                state = self._table.state(run_id)
+                if token.is_cancelled() or state is RunState.ENDED:
+                    return
+                ticks.append(time.monotonic())
+                if inflight is None or inflight.done():
+                    inflight = asyncio.create_task(self._beat_write(run_id, state))
+        finally:
+            if inflight is not None and not inflight.done():
+                # Keep the write-before-terminal order: wait for the last beat, bounded.
+                try:
+                    await asyncio.wait_for(asyncio.shield(inflight), timeout=10.0)
+                except BaseException:
+                    pass
+            self._ticks.pop(run_id, None)
+
+    async def _beat_write(self, run_id: str, state: RunState) -> None:
+        usage = self._table.usage(run_id)
+        await asyncio.to_thread(
+            self._write, run_id, state, EventType.HEARTBEAT, Actor.SYSTEM, "heartbeat",
+            {"steps": usage.steps, "tool_calls": usage.tool_calls,
+             "wall_seconds": round(usage.wall_seconds, 1)})
+        try:
+            self._table.update_run(run_id, heartbeat_at=utc_now())
+            await asyncio.to_thread(self._index.save_run, self._synced(run_id))
+        except Exception:
+            pass  # liveness only; the next real write fails closed
 
     # === QUEUED and TRIAGING ==================================================================
 
@@ -2271,7 +2314,8 @@ class Orchestrator:
             except _RunEnded:
                 raise
             except Exception as exc:
-                klass = retry.classify_forge_error(exc, action)
+                klass = retry.classify_forge_error(
+                    exc, action, max_retry_after_s=policy.backoff_max_s)
                 if klass is retry.ForgeFailureClass.KILLED or token.is_cancelled():
                     raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
                                          f"{action.value} stopped by the kill switch")) from None
@@ -2280,14 +2324,16 @@ class Orchestrator:
                     delay = policy.delay(retries, retry_after_s=retry.retry_after_of(exc),
                                          rng=self._retry_rng)
                     # Never sleep past the run's wall-clock limit (L-I22).
-                    left = MAX_WALL_SECONDS - self._table.usage(run_id).wall_seconds
+                    left = (self._table.limits(run_id).max_wall_seconds
+                            - self._table.usage(run_id).wall_seconds)
                     if delay < left:
-                        self._write(run_id, state, EventType.RETRY_SCHEDULED, Actor.SYSTEM,
-                                    f"{action.value} retry {retries} in {delay:.1f}s",
-                                    RetryScheduledData(
-                                        role="forge", model=action.value[:64], attempt=retries,
-                                        error_class=ErrorClass.TRANSIENT,
-                                        delay_seconds=delay).model_dump(mode="json"))
+                        self._must_write(
+                            run_id, state, EventType.RETRY_SCHEDULED, Actor.SYSTEM,
+                            f"{action.value} retry {retries} in {delay:.1f}s",
+                            RetryScheduledData(
+                                role="forge", model="forge", attempt=retries,
+                                error_class=ErrorClass.TRANSIENT,
+                                delay_seconds=delay).model_dump(mode="json"))
                         if await retry.cancellable_sleep(delay, token, self._retry_sleep):
                             continue
                         raise _RunEnded(_End(

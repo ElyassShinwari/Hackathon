@@ -75,6 +75,8 @@ class InterruptedReport:
     settled_reservations: tuple[tuple[str, Decimal], ...]
     worktree: str
     ended: bool
+    #: Open reservations with no recorded owner (an older record): never settled automatically.
+    unattributed: tuple[tuple[str, Decimal], ...] = ()
 
     @property
     def settled_total(self) -> Decimal:
@@ -92,6 +94,8 @@ class InterruptedReport:
             f"IN_DOUBT entries for a human: {in_doubt}",
             f"open reservations settled at their full value: {len(self.settled_reservations)} "
             f"reservation(s), {self.settled_total} USD (counted as spend, never released)",
+            *(f"unattributed open reservation {rid} ({amount} USD): settle by a human"
+              for rid, amount in self.unattributed),
             f"worktree: {self.worktree}",
             NOT_RESUMED,
             HUMAN_OPTIONS,
@@ -109,9 +113,12 @@ class RecoveryTools:
     end: Callable[..., bool]
     read_run: Callable[[str], Run | None]
     entries_for_run: Callable[[str], Sequence[LedgerEntry]]
-    settle: Callable[[], Sequence[tuple[str, Decimal]]]
+    settle: Callable[[str], Sequence[tuple[str, Decimal]]]
     last_seq: Callable[[str], int | None]
     keep_worktree_on_failure: bool = False
+    #: Adds settled USD to the run's persisted usage (the run total), or None.
+    add_usage: Callable[[str, Decimal], bool] | None = None
+    unattributed: Callable[[], Sequence[tuple[str, Decimal]]] | None = None
 
 
 def _ledger_lines(entries: Sequence[LedgerEntry]) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -140,7 +147,15 @@ def recover_interrupted(
     lines, doubt = _ledger_lines(entries)
     settled: Sequence[tuple[str, Decimal]] = ()
     with contextlib.suppress(Exception):  # a record that cannot be written stays counted
-        settled = tools.settle()
+        settled = tools.settle(run_id)
+    unattributed: Sequence[tuple[str, Decimal]] = ()
+    if tools.unattributed is not None:
+        with contextlib.suppress(Exception):
+            unattributed = tools.unattributed()
+    total = sum((Decimal(a) for _, a in settled), Decimal("0"))
+    if total and tools.add_usage is not None:
+        with contextlib.suppress(Exception):
+            tools.add_usage(run_id, total)
     seq: int | None = None
     with contextlib.suppress(Exception):
         seq = tools.last_seq(run_id)
@@ -157,7 +172,8 @@ def recover_interrupted(
         run_id=run_id, last_state=last_state, last_seq=seq, attempts=attempts,
         containers_reaped=tuple(reaped), ledger=lines, in_doubt=doubt,
         settled_reservations=tuple((rid, Decimal(amount)) for rid, amount in settled),
-        worktree=worktree, ended=False)
+        worktree=worktree, ended=False,
+        unattributed=tuple((rid, Decimal(amount)) for rid, amount in unattributed))
     try:
         ok = bool(tools.end(
             run_id, Outcome.INTERRUPTED, None,
@@ -170,8 +186,9 @@ def recover_interrupted(
 
 def tools_from_writer(
     writer: Any, ledger: Any,
-    settle: Callable[[], Sequence[tuple[str, Decimal]]] | None = None,
+    settle: Callable[[str], Sequence[tuple[str, Decimal]]] | None = None,
     *, keep_worktree_on_failure: bool = False,
+    unattributed: Callable[[], Sequence[tuple[str, Decimal]]] | None = None,
 ) -> RecoveryTools:
     """Build the tools from the manager's terminal writer. `ledger` may be None (no entries are
     listed then); `settle` may be None (nothing to settle)."""
@@ -179,7 +196,9 @@ def tools_from_writer(
         end=writer.end,
         read_run=writer.read_run,
         entries_for_run=(ledger.entries_for_run if ledger is not None else (lambda _r: ())),
-        settle=settle if settle is not None else (lambda: ()),
+        settle=settle if settle is not None else (lambda _run_id: ()),
+        add_usage=getattr(writer, "add_settled_usd", None),
+        unattributed=unattributed,
         last_seq=getattr(writer, "last_seq", lambda _run_id: None),
         keep_worktree_on_failure=keep_worktree_on_failure,
     )

@@ -88,7 +88,9 @@ class TerminalWriter:
         if run is None:
             return False
         if run.state is RunState.ENDED:
-            return True
+            # A retry after a crash between `save_run(ENDED)` and the report (review L5): every
+            # outcome writes a report (03 §4), so a missing one is written now, never rewritten.
+            return self._repair_report(run, detail, rule_ids, notes)
         if run.state is RunState.QUEUED and self._unstarted is not None:
             # A run this process created and never started (the ST-02 duplicate) ends through
             # the orchestrator's end path: the same stop documents and gated drafts as every
@@ -137,8 +139,42 @@ class TerminalWriter:
             ok = False
         return ok
 
+    def _repair_report(self, run: Run, detail: str, rule_ids: tuple[str, ...],
+                       notes: tuple[str, ...]) -> bool:
+        path = self._report_dir / f"{run.id}.md"
+        if path.exists():
+            return True
+        text = render_report(ReportFacts(
+            run=run, provenance=Provenance.SCRIPTED if run.scripted else Provenance.LIVE,
+            rule_ids=rule_ids, detail=detail, evidence=(), flags=tuple(run.flags), notes=notes))
+        try:
+            written, digest = write_report(self._report_dir, run.id, text)
+        except FileExistsError:
+            return True
+        except OSError:
+            return False
+        # The trace is closed; the event is best effort and the file is the record.
+        self._write(run.id, RunState.ENDED, EventType.REPORT_WRITTEN,
+                    f"report written ({run.outcome.value if run.outcome else 'unknown'})",
+                    {"path": str(written), "sha256": digest,
+                     "outcome": run.outcome.value if run.outcome else ""})
+        return True
+
     def read_run(self, run_id: str) -> Run | None:
         return self._index.read_run(run_id)
+
+    def add_settled_usd(self, run_id: str, amount: Any) -> bool:
+        """Add reservations settled at recovery to the run's persisted usage (the run total)."""
+        from decimal import Decimal
+
+        run = self._index.read_run(run_id)
+        if run is None:
+            return False
+        usage = run.usage.model_copy(update={
+            "usd_settled": Decimal(run.usage.usd_settled) + Decimal(amount)})
+        self._index.save_run(Run.model_validate({**run.model_dump(), "usage": usage,
+                                                 "updated_at": utc_now()}))
+        return True
 
     def last_seq(self, run_id: str) -> int | None:
         """The last event `seq` of the run's trace, for the recovery report; None if unknown."""

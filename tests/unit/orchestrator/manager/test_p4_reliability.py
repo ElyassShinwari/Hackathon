@@ -69,7 +69,7 @@ def test_backoff_doubles_to_the_cap_with_jitter_and_retry_after_wins() -> None:
         for _ in range(50):
             assert base / 2 <= policy.delay(n, retry_after_s=None, rng=rng) <= base
     assert policy.delay(1, retry_after_s=12.0, rng=rng) == 12.0
-    assert policy.delay(1, retry_after_s=500.0, rng=rng) == 30.0  # capped
+    assert policy.delay(1, retry_after_s=500.0, rng=rng) == 500.0  # never less than asked
     with pytest.raises(ValueError):
         policy.delay(0, retry_after_s=None, rng=rng)
 

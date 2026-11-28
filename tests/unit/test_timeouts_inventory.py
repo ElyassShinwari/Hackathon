@@ -21,8 +21,8 @@ PROC_NAMES = {"proc", "process", "_proc", "popen", "p", "child"}
 #: (file relative to src/sentinel, function name, call text) -> why it is bounded.
 REAP_AFTER_KILL = {
     ("hostgit.py", "proc.wait"): "after `_kill_group`: the group is dead; the wait only reaps",
-    ("intake/ci.py", "proc.communicate"): "after the group kill of a timed-out child: a reap",
-    ("intake/runner.py", "process.wait"): "after the group kill of a timed-out child: a reap",
+    ("intake/ci.py", "proc.communicate"): "after `proc.kill()` of a timed-out child (our fixed -I parser spawns nothing): a reap",
+    ("intake/runner.py", "process.wait"): "after `proc.kill()` of a timed-out child (our fixed -I parser spawns nothing): a reap",
 }
 
 

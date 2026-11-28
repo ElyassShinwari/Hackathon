@@ -219,14 +219,9 @@ def test_a_retry_wait_that_would_outlive_the_run_is_not_slept(tmp_path):
     h, faults, _, sleeper = rig(tmp_path, {CodeAction.OPEN_PR: [Before(transient(503))] * 5})
     err = GithubTransientError("rate limited", status=429, retry_after=29.0)
     faults._plan[CodeAction.OPEN_PR] = [Before(err)] * 5  # noqa: SLF001
-    import sentinel.orchestrator.machine as machine
-
-    machine_wall = machine.MAX_WALL_SECONDS
-    machine.MAX_WALL_SECONDS = 0  # no wall time left
-    try:
-        _, outcome = h.run(fixed_script())
-    finally:
-        machine.MAX_WALL_SECONDS = machine_wall
+    real = h.table.limits
+    h.table.limits = lambda run_id: real(run_id).model_copy(update={"max_wall_seconds": 1})
+    _, outcome = h.run(fixed_script())
     assert outcome is Outcome.ERROR and sleeper.delays == []
     assert faults.calls.count("open_pr") == 1
 
@@ -285,3 +280,35 @@ def test_slow_hook_runs_before_the_forge(tmp_path):
     h, faults, _, _ = rig(tmp_path, {CodeAction.COMMIT: [Slow(lambda: seen.append("slow"))]})
     _, outcome = h.run(fixed_script())
     assert outcome is Outcome.FIXED and seen == ["slow"]
+
+
+# --- M2: rate limits (decision L240) -------------------------------------------------------------
+
+
+def _limited(status: int, retry_after: float | None) -> GithubTransientError:
+    return GithubTransientError("rate limited", status=status, retry_after=retry_after)
+
+
+@pytest.mark.parametrize("status", [429, 403])
+def test_m2_a_rate_limit_with_retry_after_beyond_the_cap_is_not_retried(tmp_path, status):
+    h, faults, _, sleeper = rig(
+        tmp_path, {CodeAction.OPEN_PR: [Before(_limited(status, 600.0))] * 5})
+    _, outcome = h.run(fixed_script())
+    assert outcome is Outcome.ERROR
+    assert faults.calls.count("open_pr") == 1 and sleeper.delays == []
+
+
+@pytest.mark.parametrize("status", [429, 403])
+def test_m2_a_primary_rate_limit_without_retry_after_is_never_retried(tmp_path, status):
+    h, faults, _, sleeper = rig(
+        tmp_path, {CodeAction.OPEN_PR: [Before(_limited(status, None))] * 5})
+    _, outcome = h.run(fixed_script())
+    assert outcome is Outcome.ERROR
+    assert faults.calls.count("open_pr") == 1 and sleeper.delays == []
+
+
+def test_m2_a_short_retry_after_is_slept_in_full_never_less(tmp_path):
+    h, faults, _, sleeper = rig(tmp_path, {CodeAction.OPEN_PR: [Before(_limited(429, 7.0))]})
+    run_id, outcome = h.run(fixed_script())
+    assert outcome is Outcome.FIXED, h.outcome_event(run_id)
+    assert sleeper.delays == [7.0]

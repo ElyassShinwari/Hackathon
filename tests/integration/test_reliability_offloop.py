@@ -88,3 +88,56 @@ def test_any_other_unhandled_exception_ends_error_and_leaks_no_secret(tmp_path):
     assert fake not in h.writer.layout.trace_path(run_id).read_text()
     reports = [p.read_text() for p in Path(h.config.report_dir).rglob("*") if p.is_file()]
     assert reports and not any(fake in text for text in reports)
+
+
+class _KeepTicks(dict):
+    """`_ticks` that keeps each run's list after the heartbeat ends, so a test can read it."""
+
+    def pop(self, key, default=None):  # noqa: D401
+        return default
+
+
+def test_a_busy_events_database_does_not_stall_the_heartbeat_timer(tmp_path):
+    """A second connection holds `BEGIN IMMEDIATE` on the events database for 3 s: event writes
+    wait, but the per-run heartbeat timer keeps its period (L-I37; L-J2; review M1)."""
+    import sqlite3
+    import threading
+
+    interval = 0.25
+    h = make_harness(tmp_path, heartbeat=interval)
+    h.orch._ticks = _KeepTicks()  # noqa: SLF001
+    locked = threading.Event()
+
+    def hold_lock() -> None:
+        conn = sqlite3.connect(h.writer.layout.db_path, isolation_level=None, timeout=10)
+        conn.execute("BEGIN IMMEDIATE")
+        locked.set()
+        time.sleep(3.0)
+        conn.execute("ROLLBACK")
+        conn.close()
+
+    holder = threading.Thread(target=hold_lock)
+    real_health = h.orch._sandbox.health_check  # noqa: SLF001
+
+    class LockingSandbox:
+        """Takes the database lock as the run starts (its first call is the health check)."""
+
+        def __getattr__(self, name):
+            return getattr(h.sandbox, name)
+
+        def health_check(self, run_id=None):
+            if not locked.is_set():
+                holder.start()
+                assert locked.wait(10)
+            return real_health(run_id)
+
+    h.orch._sandbox = LockingSandbox()  # noqa: SLF001
+    run_id, outcome = h.run(fixed_script())
+    holder.join()
+    assert outcome is Outcome.FIXED, h.outcome_event(run_id)
+    (ticks,) = h.orch._ticks.values()  # noqa: SLF001
+    assert len(ticks) >= 8, len(ticks)  # the run spans the 3 s lock
+    gaps = [b - a for a, b in zip(ticks, ticks[1:], strict=False)]
+    assert max(gaps) < 2 * interval, max(gaps)
+    beats = [e for e in h.events(run_id) if e["type"] == "heartbeat"]
+    assert beats  # the beats are written once the database is free again

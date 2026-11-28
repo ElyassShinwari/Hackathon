@@ -39,9 +39,36 @@ from sentinel.orchestrator.recovery import (  # noqa: E402
 D = Decimal
 
 
+RESERVE_AND_DIE = """
+import os, signal, sys
+from decimal import Decimal
+from pathlib import Path
+sys.path[:0] = sys.argv[3:]
+from llm_fakes import MemoryStateStore, RecordingSink, make_ledger, make_settings
+settings = make_settings(Path(sys.argv[1]))
+ledger = make_ledger(settings, MemoryStateStore(), RecordingSink())
+ledger.register_run(sys.argv[2], run_usd=Decimal("5"), day_usd=Decimal("10"))
+r = ledger.reserve(sys.argv[2], "fixer", "claude-sonnet-5-5", 1, Decimal("0.25"))
+print(r.reservation_id, flush=True)
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+
+def _dead_owner_reserves(tmp_path: Path, run_id: str) -> str:
+    """A real process reserves $0.25 for `run_id` on the ledger directory and dies by SIGKILL."""
+    import subprocess
+
+    done = subprocess.run(
+        [sys.executable, "-c", RESERVE_AND_DIE, str(tmp_path / "ledger"), run_id,
+         str(HERE.parent / "unit" / "llm"), str(HERE.parents[1] / "src")],
+        capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == -9, done.stderr
+    return done.stdout.split()[0]
+
+
 def _crash_with_reservation(tmp_path: Path):
-    """A child runner holds a run (ACTIVE) and dies by SIGKILL. A ledger of the same data
-    directory, then discarded, plays the dead process's open reservation."""
+    """A child runner holds a run (ACTIVE) and dies by SIGKILL, and so does the process that
+    held the run's open reservation."""
     kit = make_kit(tmp_path)
     child = _spawn("hold", tmp_path, kit.key_for_children())
     line = child.stdout.readline()
@@ -50,10 +77,7 @@ def _crash_with_reservation(tmp_path: Path):
     (tmp_path / "ledger").mkdir()
     settings = make_settings(tmp_path / "ledger")
     store = MemoryStateStore()
-    dead = make_ledger(settings, store, RecordingSink())
-    dead.register_run(info["run"], run_usd=D("5"), day_usd=D("10"))
-    reservation = dead.reserve(info["run"], "fixer", "claude-sonnet-5-5", 1, D("0.25"))
-    assert not hasattr(reservation, "refusal") and reservation.worst_case_usd == D("0.25")
+    info["rid"] = _dead_owner_reserves(tmp_path, info["run"])
     child.send_signal(signal.SIGKILL)
     child.wait(30)
     return kit, info, settings, store
@@ -64,7 +88,8 @@ def _restart(kit, settings, store, *, reaped=()):
     deps = Deps(
         create_run=kit.engine.create_run, start_run=kit.engine.start_run, state_store=kit.state,
         stop_file=kit.stop_file, writer=kit.manager.deps.writer,
-        settle_reservations=survivor.settle_orphaned_reservations)
+        settle_reservations=survivor.settle_orphaned_reservations,
+        unattributed_reservations=survivor.unattributed_reservations)
     manager = RunManager(kit.root / "data", deps, ManagerConfig(day_cap_usd=D("1000000")))
     return manager, survivor
 
@@ -100,7 +125,7 @@ def test_restart_interrupts_the_run_settles_reservations_and_frees_the_claim(tmp
     assert manager.state_of(queued.item_id) == "QUEUED"  # stays queued
     # Idempotent: a second pass recovers nothing and settles nothing twice.
     again = manager.startup()
-    assert again.interrupted == [] and survivor.settle_orphaned_reservations() == ()
+    assert again.interrupted == [] and survivor.settle_orphaned_reservations(info["run"]) == ()
 
 
 def test_a_restarted_run_is_never_resumed_and_a_resubmit_is_a_duplicate(tmp_path):
@@ -163,7 +188,7 @@ def test_a_settle_that_fails_never_blocks_the_interrupted_record(tmp_path):
     kit = make_kit(tmp_path)
     item = kit.manager.submit(make_item("settle fails"), "judge")
 
-    def boom():
+    def boom(run_id):
         raise OSError("record not writable")
 
     report = recover_interrupted(
@@ -186,10 +211,129 @@ def test_start_run_of_an_interrupted_run_is_refused(tmp_path):
     assert h.forge.calls == []
 
 
-def test_the_manager_has_one_recovery_path_through_recover_interrupted(tmp_path):
-    """P3-03's own end-of-run write is gone from `recover_dead`: it calls `recover_interrupted`."""
-    import inspect
+def test_the_manager_has_one_recovery_path_through_recover_interrupted(tmp_path, monkeypatch):
+    """P3-03's own end-of-run write is gone: a dead run ends only through the one function."""
+    import sentinel.orchestrator.manager.core as core
 
-    source = inspect.getsource(RunManager.recover_dead)
-    assert "recover_interrupted(" in source
-    assert "Outcome.INTERRUPTED, None" not in source  # no second, inline INTERRUPTED writer
+    kit, info, settings, store = _crash_with_reservation(tmp_path)
+    manager, _ = _restart(kit, settings, store)
+    seen: list[str] = []
+    real = core.recover_interrupted
+
+    def spy(run_id, reaped, tools):
+        seen.append(run_id)
+        return real(run_id, reaped, tools)
+
+    monkeypatch.setattr(core, "recover_interrupted", spy)
+    direct: list[str] = []
+    real_end = manager.deps.writer.end
+
+    def end(run_id, outcome, *args, **kwargs):
+        direct.append(f"{run_id}:{outcome.value}")
+        return real_end(run_id, outcome, *args, **kwargs)
+
+    manager.deps.writer.end = end
+    manager.startup()
+    assert seen == [info["run"]]  # through the one function
+    assert direct == [f"{info['run']}:INTERRUPTED"]  # and its single end call
+
+
+# --- H1: only dead owners' reservations are settled, per run ------------------------------------
+
+
+def _ledger_pair(tmp_path: Path):
+    (tmp_path / "ledger").mkdir(exist_ok=True)
+    settings = make_settings(tmp_path / "ledger")
+    store = MemoryStateStore()
+    return (settings, store, make_ledger(settings, store, RecordingSink()),
+            make_ledger(settings, store, RecordingSink()))
+
+
+def test_h1_two_live_ledgers_and_a_crashed_owner_settle_only_the_crashed_one(tmp_path):
+    from sentinel.domain.common import new_ulid
+
+    settings, store, live, daemon = _ledger_pair(tmp_path)
+    live_run, dead_run = new_ulid(), new_ulid()
+    live.register_run(live_run, run_usd=D("5"), day_usd=D("10"))
+    held = live.reserve(live_run, "fixer", "claude-sonnet-5-5", 1, D("0.50"))
+    dead_rid = _dead_owner_reserves(tmp_path, dead_run)
+
+    assert daemon.settle_orphaned_reservations(live_run) == ()  # a live owner: never settled
+    assert [rid for rid, _ in daemon.settle_orphaned_reservations(dead_run)] == [dead_rid]
+    assert daemon.settle_orphaned_reservations(dead_run) == ()  # idempotent
+
+    live.settle(held, D("0.10"))  # the live call ends at its real cost
+    assert live.lifetime_total() == D("0.35")  # 0.25 (crashed, full value) + 0.10: no double
+    days = daemon._data_day.load()  # noqa: SLF001
+    assert sum(len(s.reservations) for s in days.values()) == 0
+
+
+def test_h1_the_reviewers_race_no_longer_settles_a_live_reservation(tmp_path):
+    from sentinel.domain.common import new_ulid
+
+    _, _, live, daemon = _ledger_pair(tmp_path)
+    run = new_ulid()
+    live.register_run(run, run_usd=D("5"), day_usd=D("10"))
+    r = live.reserve(run, "fixer", "claude-sonnet-5-5", 1, D("0.50"))
+    assert daemon.settle_orphaned_reservations(run) == ()
+    live.settle(r, D("0.10"))
+    assert live.lifetime_total() == D("0.10")  # not 0.60
+
+
+def test_h1_a_second_ledger_in_the_same_process_settles_nothing_live(tmp_path):
+    from sentinel.domain.common import new_ulid
+
+    _, _, orchestrator_ledger, manager_ledger = _ledger_pair(tmp_path)
+    run = new_ulid()
+    orchestrator_ledger.register_run(run, run_usd=D("5"), day_usd=D("10"))
+    orchestrator_ledger.reserve(run, "fixer", "claude-sonnet-5-5", 1, D("0.25"))
+    assert manager_ledger.settle_orphaned_reservations(run) == ()  # same pid: owner is alive
+
+
+def test_h1_another_runs_dead_reservation_is_not_settled_for_this_run(tmp_path):
+    from sentinel.domain.common import new_ulid
+
+    _, _, _, daemon = _ledger_pair(tmp_path)
+    run_a, run_b = new_ulid(), new_ulid()
+    rid = _dead_owner_reserves(tmp_path, run_b)
+    assert daemon.settle_orphaned_reservations(run_a) == ()
+    assert [r for r, _ in daemon.settle_orphaned_reservations(run_b)] == [rid]
+
+
+def test_h1_an_entry_without_an_owner_is_never_settled_and_is_listed(tmp_path):
+    from sentinel.domain.common import new_ulid
+
+    settings, store, _, daemon = _ledger_pair(tmp_path)
+    run = new_ulid()
+    rid = _dead_owner_reserves(tmp_path, run)
+    # Rewrite the record as an older version would have: the same reservation, no owners.
+    with daemon._data_day.record.locked():  # noqa: SLF001
+        days = daemon._data_day.load()  # noqa: SLF001
+        for state in days.values():
+            state.owners.clear()
+        daemon._data_day.store(days, next(iter(days)))  # noqa: SLF001
+    assert daemon.settle_orphaned_reservations(run) == ()
+    assert [r for r, _ in daemon.unattributed_reservations()] == [rid]
+
+
+def test_h1_settling_adds_to_the_runs_persisted_usage_and_the_report_lists_unattributed(tmp_path):
+    kit, info, settings, store = _crash_with_reservation(tmp_path)
+    manager, survivor = _restart(kit, settings, store)
+    report = manager.startup()
+    assert report.interrupted == [info["run"]]
+    run = kit.writer.index.read_run(info["run"])
+    assert run.usage.usd_settled == D("0.25")
+    (interrupted,) = report.interrupted_reports
+    assert [rid for rid, _ in interrupted.settled_reservations] == [info["rid"]]
+    assert interrupted.unattributed == ()
+
+
+def test_h1_an_unattributed_reservation_is_named_for_a_human_in_the_report(tmp_path):
+    kit = make_kit(tmp_path)
+    item = kit.manager.submit(make_item("unattributed"), "judge")
+    tools = tools_from_writer(
+        kit.manager.deps.writer, None, None, unattributed=lambda: (("abc123", D("0.40")),))
+    report = recover_interrupted(item.run_id, [], tools)
+    assert report.ended and report.unattributed == (("abc123", D("0.40")),)
+    text = (kit.reports / f"{item.run_id}.md").read_text()
+    assert "unattributed open reservation abc123" in text and "settle by a human" in text

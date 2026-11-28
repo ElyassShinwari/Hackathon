@@ -18,6 +18,7 @@ provenance is `run_provenance(model_adapter)`, never the adapter's own claim (L4
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -28,7 +29,7 @@ from sentinel.domain.run import KillFlag, Outcome
 from sentinel.domain.seams import DEFAULT_TRIGGER, RunHandle, Trigger
 from sentinel.domain.workitem import WorkItem
 from sentinel.orchestrator.finish_state import FinishStateTool
-from sentinel.orchestrator.limits import MAX_WALL_SECONDS, LoopLimits
+from sentinel.orchestrator.limits import LoopLimits
 from sentinel.orchestrator.machine import Orchestrator, OrchestratorConfig
 from sentinel.orchestrator.table import RunTable
 
@@ -132,6 +133,7 @@ def start_run(handle: RunHandle) -> Outcome:
             table=proc.table,
             kill_flag=kill_switch.flag,
             kill_switch=kill_switch,
+            on_ramp_limit=_ramp_limit_signal,
         )
     except Exception as exc:
         from sentinel.wiring import NotBuiltError
@@ -249,6 +251,37 @@ def _creator(proc: _Process) -> Orchestrator:
         return _ORCHESTRATOR
 
 
+_LEDGERS: dict[str, Any] = {}
+_RAMP_HANDLER: Callable[[], object] | None = None
+
+
+def register_ramp_limit_handler(handler: Callable[[], object] | None) -> None:
+    """The run manager's `note_ramp_limit`, called on every ramp-limit 429 of any run of this
+    process (L37; L-I22). One handler per process; `make_run_manager` registers it."""
+    global _RAMP_HANDLER
+    _RAMP_HANDLER = handler
+
+
+def _ramp_limit_signal() -> None:
+    handler = _RAMP_HANDLER
+    if handler is not None:
+        handler()
+
+
+def process_ledger(settings: Any, *, state_store: Any, events: Any) -> Any:
+    """The one `SpendLedger` of this process for this data directory (P4-05 M5). The orchestrator
+    of every run reserves through it, and the run manager's recovery settles through it, so both
+    see the same instance. Settling is by recorded owner, so even a second instance would never
+    touch a live process's reservation (H1)."""
+    from sentinel.llm import SpendLedger
+
+    key = str(settings.data_dir)
+    with _LOCK:
+        if key not in _LEDGERS:
+            _LEDGERS[key] = SpendLedger.from_settings(settings, state_store=state_store, sink=events)
+        return _LEDGERS[key]
+
+
 def build_orchestrator(
     settings: Any,
     *,
@@ -258,6 +291,8 @@ def build_orchestrator(
     table: RunTable,
     kill_flag: KillFlag,
     kill_switch: Any,
+    ledger: Any = None,
+    on_ramp_limit: Callable[[], None] | None = None,
 ) -> Orchestrator:
     """Production wiring (13 §4 P2-06a "Wiring"; P2-04, P2-05a, P2-06b, P2-06c, P2-09 notes).
 
@@ -265,7 +300,7 @@ def build_orchestrator(
     tools (L120). The write policy is shared by the gate's engine and V5 (P2-06c). The ledger
     is the one the gate's budget step reserves on (P2-04 note)."""
     from sentinel.hostgit import HostGit
-    from sentinel.llm import SpendLedger, build_model_client
+    from sentinel.llm import build_model_client
     from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
     from sentinel.policy.redactor import Redactor
     from sentinel.sandbox.docker_sandbox import DockerSandbox
@@ -281,7 +316,8 @@ def build_orchestrator(
     engine = PolicyEngine(repos=settings.repos, write_policy=write_policy,
                           forge_kind=ForgeKind(settings.forge.kind))
     redactor = Redactor.from_settings(settings)
-    ledger = SpendLedger.from_settings(settings, state_store=state_store, sink=events)
+    if ledger is None:
+        ledger = process_ledger(settings, state_store=state_store, events=events)
     sandbox = DockerSandbox(settings, permits=issuer.registry, kill_flag=kill_flag)
     # P3-INT: the configured forge; the GitHub forge only with forge.kind = "github", its
     # repository and a token, else this raises and the run ends ERROR (never another forge).
@@ -315,7 +351,9 @@ def build_orchestrator(
     def llm_factory(profile: str, adapter: ModelAdapter | None) -> Any:
         return build_model_client(settings, profile, gate=gate, budget=ledger, sink=events,
                                   wall_remaining=lambda rid: (
-                                      MAX_WALL_SECONDS - table.usage(rid).wall_seconds),
+                                      table.limits(rid).max_wall_seconds
+                                      - table.usage(rid).wall_seconds),
+                                  on_ramp_limit=on_ramp_limit,
                                   model_adapter=adapter)
 
     def register_budget(run_id: str, run_usd: Decimal, day_usd: Decimal) -> None:
