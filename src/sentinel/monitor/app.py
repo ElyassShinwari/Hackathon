@@ -136,9 +136,6 @@ def create_app(
 
     @app.post("/login")
     async def login(request: Request) -> Response:
-        if sessions.too_many_failures():
-            logger.warning("login refused: too many failures")
-            return Response("too many attempts", status_code=429, media_type="text/plain")
         ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if ctype != "application/x-www-form-urlencoded":
             return Response("unsupported media type", status_code=415, media_type="text/plain")
@@ -149,7 +146,15 @@ def create_app(
                 return Response("too large", status_code=413, media_type="text/plain")
         fields = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
         supplied = (fields.get("token") or [""])[0]
-        if not supplied or not token_matches(supplied, token):
+        # RT-OPS-06: the token is compared first, in constant time, so a local process that
+        # sends wrong tokens can never lock the operator out. The failure limit only answers
+        # 429 to a WRONG token; guessing stays bounded by the token's entropy (>= 16 characters
+        # of secrets.token_urlsafe) and every failure is logged.
+        matches = bool(supplied) and token_matches(supplied, token)
+        if not matches:
+            if sessions.too_many_failures():
+                logger.warning("login refused: too many failures")
+                return Response("too many attempts", status_code=429, media_type="text/plain")
             sessions.record_failure()
             logger.warning("login failed")
             return _html("login.html", status=401)

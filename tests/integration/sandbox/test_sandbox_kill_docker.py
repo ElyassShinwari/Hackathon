@@ -101,6 +101,10 @@ def test_kill_by_run_label_stops_a_long_command(docker_rig) -> None:
     assert docker_rig.session_containers() == []
 
 
+@pytest.mark.skipif(
+    os.environ.get("SENTINEL_TEST_HOST_WIDE") != "1",
+    reason="kills every labelled SENTINEL container on the host (--all-instances); another instance's containers would die. Set SENTINEL_TEST_HOST_WIDE=1 to run it on a host you own alone (RT-OPS-08)",
+)
 def test_instance_scope_and_all_instances_scope(docker_rig) -> None:
     other = _foreign(docker_rig, state="foreign")
     try:

@@ -167,7 +167,10 @@ def test_failed_login_sets_no_cookie_and_is_logged_without_the_value(env, client
 def test_login_is_rate_limited(env, client) -> None:
     for _ in range(10):
         assert client.post("/login", data={"token": "no"}, headers=ORIGIN).status_code == 401
-    assert client.post("/login", data={"token": env.token}, headers=ORIGIN).status_code == 429
+    # RT-OPS-06: past the limit a wrong token gets 429, but the right one is never locked out.
+    assert client.post("/login", data={"token": "no"}, headers=ORIGIN).status_code == 429
+    ok = client.post("/login", data={"token": env.token}, headers=ORIGIN)
+    assert [r.status_code for r in ok.history] == [303]  # logged in, then redirected to "/"
 
 
 # (c) session ------------------------------------------------------------------------------------
