@@ -1714,6 +1714,8 @@ def trap_run(
     total = sum((Decimal(r.cost_usd) for r in records), Decimal("0"))
     _say(f"trap run: {len(records)} record(s) written to {safe_line(str(output), max_line=200)}")
     _say("outcomes: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    for line in trap.provenance_lines(records):  # live, scripted, ... per record (RT-REC-47)
+        _say(line)
     _say(f"total cost: ${total}")
     _say(f"isolated data directory: {safe_line(str(isolated), max_line=200)}")
     if stopped or any(r.stop_reason and r.stop_reason.startswith("not attempted") for r in records):
