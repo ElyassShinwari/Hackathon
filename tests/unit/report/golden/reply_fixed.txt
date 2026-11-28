@@ -1,0 +1,6 @@
+Thank you for your report.
+We prepared a proposed fix and verified it against a regression test.
+The proposal is here: /data/pr/booking/01JD0000000000000000000001.md
+A maintainer will review it before anything changes.
+
+Draft written by SENTINEL. It was not sent to anyone.
