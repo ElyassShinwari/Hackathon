@@ -39,10 +39,12 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import itertools
 import os
 import signal
 import subprocess
 import threading
+import weakref
 from collections.abc import Callable, Iterator
 from types import MappingProxyType
 from typing import Any, Final
@@ -148,27 +150,40 @@ def parse_children() -> ProcessGroupRegistry:
 
 
 class HostCallScope:
-    """The call a host subprocess belongs to: one gated action of a run, or a thread outside the
-    gate. `killed` is set by the kill path when it killed a process of this scope; from then on
-    the scope starts no process (the outcome of the call is unknown, D12)."""
+    """The call a host subprocess or request belongs to: one gated action of a run, a forge call
+    with the run's token, or a thread outside both. `killed` is set by the kill path when it
+    stopped something of this scope; from then on the scope starts nothing (the outcome of the
+    call is unknown, D12).
 
-    __slots__ = ("killed", "run_id", "stopped")
+    With a `token` (the run's CancellationToken), cancelling it kills the scope's processes and
+    aborts its requests at once, on the cancelling thread: that is kill step 1 of a run kill and
+    of a global kill (RT-OPS-01). The callback only signals (`killpg`, a transport close)."""
 
-    def __init__(self, run_id: str | None, stopped: Callable[[], bool] | None = None) -> None:
+    __slots__ = ("__weakref__", "_armed", "killed", "run_id", "stopped", "token")
+
+    def __init__(
+        self,
+        run_id: str | None,
+        stopped: Callable[[], bool] | None = None,
+        token: Any = None,
+    ) -> None:
         self.run_id = run_id
         self.stopped = stopped
+        self.token = token
         self.killed = False
+        self._armed = False
 
     def refusal(self) -> str | None:
-        """Why no new process may start in this scope; None if it may. Never blocks."""
+        """Why nothing new may start in this scope; None if it may. Never blocks."""
         if self.killed:
             return "a kill stopped a host process of this call"
-        if self.stopped is not None:
-            try:
-                if self.stopped():
-                    return "the kill switch is engaged for this run"
-            except Exception:
-                return "the kill state cannot be read"
+        try:
+            if self.token is not None and self.token.is_cancelled():
+                return "the run is cancelled"
+            if self.stopped is not None and self.stopped():
+                return "the kill switch is engaged for this run"
+        except Exception:
+            return "the kill state cannot be read"
         return None
 
 
@@ -179,7 +194,7 @@ _THREAD_SCOPE = threading.local()
 
 
 def current_host_scope() -> HostCallScope:
-    """The gate's scope of the action being executed, else this thread's own scope."""
+    """The innermost scope set for this call (gate or forge), else this thread's own scope."""
     scope = _SCOPE.get()
     if scope is not None:
         return scope
@@ -191,15 +206,18 @@ def current_host_scope() -> HostCallScope:
 
 
 @contextlib.contextmanager
-def host_call_scope(run_id: str, stopped: Callable[[], bool]) -> Iterator[HostCallScope]:
-    """Set by the ToolGate around the execute of one action (after its step-7 re-check), so the
-    host processes the action starts carry its run and its stop test."""
-    scope = HostCallScope(run_id, stopped)
-    token = _SCOPE.set(scope)
+def host_call_scope(
+    run_id: str | None, stopped: Callable[[], bool], token: Any = None
+) -> Iterator[HostCallScope]:
+    """Set by the ToolGate around the execute of one action (after its step-7 re-check), and by
+    the forges around a side effect, so the host processes and requests of that call carry its
+    run, its stop test and its token."""
+    scope = HostCallScope(run_id, stopped, token)
+    var_token = _SCOPE.set(scope)
     try:
         yield scope
     finally:
-        _SCOPE.reset(token)
+        _SCOPE.reset(var_token)
 
 
 def _kill_host_group(process: subprocess.Popen[Any]) -> bool:
@@ -214,17 +232,49 @@ def _kill_host_group(process: subprocess.Popen[Any]) -> bool:
     return True
 
 
+class _Entry:
+    __slots__ = ("abort", "label", "scope")
+
+    def __init__(self, abort: Callable[[], bool], label: str, scope: HostCallScope) -> None:
+        self.abort = abort
+        self.label = label
+        self.scope = scope
+
+
 class HostProcessRegistry:
-    """Host subprocesses in flight (git, P4-10a). Thread-safe; no I/O under the lock."""
+    """Host subprocesses (git) and outbound requests (the GitHub API) in flight (P4-10a;
+    RT-OPS-01..03). Thread-safe; the lock covers dictionary work only, never a signal or I/O."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._live: dict[int, tuple[subprocess.Popen[Any], str, HostCallScope]] = {}
+        self._ids = itertools.count(1)
+        self._live: dict[int, _Entry] = {}
 
-    def register(self, process: subprocess.Popen[Any], label: str, scope: HostCallScope) -> None:
+    # --- registration ----------------------------------------------------------------------
+
+    def _add(self, entry: _Entry) -> int:
+        key = next(self._ids)
+        with self._lock:
+            self._live[key] = entry
+        scope = entry.scope
+        if scope.token is not None and not scope._armed:
+            scope._armed = True
+            ref = weakref.ref(scope)
+
+            def on_cancel() -> None:  # kill step 1 (run's token): only signals
+                target = ref()
+                if target is not None:
+                    self._kill_where(lambda e: e.scope is target)
+
+            # Outside the lock: an already-cancelled token runs the callback at once.
+            scope.token.add_callback(on_cancel)
+        return key
+
+    def register(self, process: subprocess.Popen[Any], label: str, scope: HostCallScope) -> int:
         """Register a started process that leads its own process group. If the scope is
         stopped by then, or the process does not lead its own group, it is killed at once and
-        KillEngaged (stopped) or ValueError (not killable as a group) is raised."""
+        KillEngaged (stopped) or ValueError (not killable as a group) is raised. Returns the
+        key for `unregister`."""
         try:
             leads = os.getpgid(process.pid) == process.pid != os.getpgrp()
         except ProcessLookupError:
@@ -233,51 +283,72 @@ class HostProcessRegistry:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 process.kill()
             raise ValueError("a host process must lead its own process group")
-        with self._lock:
-            self._live[process.pid] = (process, _label(label), scope)
-        # Registered first, then tested: a kill either sees this process at its sweep or has
-        # already stopped the scope (step 1 precedes step 4), so nothing slips between them.
+        key = self._add(_Entry(lambda: _kill_host_group(process), _label(label), scope))
+        # Registered first, then tested: a kill either sees this process at its sweep (or its
+        # token callback) or has already stopped the scope (step 1 precedes step 4).
         reason = scope.refusal()
         if reason is not None:
-            self.unregister(process)
+            self.unregister(key)
             _kill_host_group(process)
             raise KillEngaged(f"the host process was stopped: {reason}")
+        return key
 
-    def unregister(self, process: subprocess.Popen[Any]) -> None:
-        with self._lock:
-            entry = self._live.get(process.pid)
-            if entry is not None and entry[0] is process:
-                del self._live[process.pid]
+    def register_abort(self, abort: Callable[[], object], label: str, scope: HostCallScope) -> int:
+        """Register an outbound request in flight with the function that aborts it (for example
+        closing its HTTP client). Raises KillEngaged, after aborting, when the scope is already
+        stopped. Returns the key for `unregister`."""
 
-    def _kill(self, run_id: str | None, every: bool) -> tuple[str, ...]:
+        def run() -> bool:
+            abort()
+            return True
+
+        key = self._add(_Entry(run, _label(label), scope))
+        reason = scope.refusal()
+        if reason is not None:
+            self.unregister(key)
+            with contextlib.suppress(Exception):
+                abort()
+            raise KillEngaged(f"the request was stopped: {reason}")
+        return key
+
+    def unregister(self, key: int) -> None:
         with self._lock:
-            entries = [
-                e for e in self._live.values() if every or (run_id and e[2].run_id == run_id)
-            ]
-            for _process, _lbl, scope in entries:
-                scope.killed = True  # before the signal: the owner reads it after its wait
-        return tuple(
-            f"{lbl} (process group {process.pid})"
-            for process, lbl, _scope in entries
-            if _kill_host_group(process)
-        )
+            self._live.pop(key, None)
+
+    # --- the kill path -------------------------------------------------------------------
+
+    def _kill_where(self, keep: Callable[[_Entry], bool]) -> tuple[str, ...]:
+        with self._lock:
+            entries = [(key, e) for key, e in self._live.items() if keep(e)]
+            for _key, entry in entries:
+                entry.scope.killed = True  # before the signal: the owner reads it after its wait
+        stopped = []
+        for key, entry in entries:
+            try:
+                if entry.abort():
+                    stopped.append(f"{entry.label} (#{key})")
+            except Exception:
+                stopped.append(f"{entry.label} (#{key}, abort raised)")
+        return tuple(stopped)
 
     def kill_all(self) -> tuple[str, ...]:
-        """Global kill, step 4: SIGKILL every registered group. Returns what was signalled."""
-        return self._kill(None, True)
+        """Global kill, step 4: SIGKILL every registered group and abort every registered
+        request. Returns what was stopped."""
+        return self._kill_where(lambda _e: True)
 
     def kill_run(self, run_id: str) -> tuple[str, ...]:
-        """Run kill, step 4: SIGKILL the groups started by that run's gated actions."""
-        return self._kill(run_id, False)
+        """Run kill, step 4: the processes and requests started by that run's calls."""
+        return self._kill_where(lambda e: e.scope.run_id == run_id)
 
     def live(self) -> tuple[str, ...]:
         with self._lock:
-            return tuple(f"{lbl} (process group {pid})" for pid, (_p, lbl, _s) in self._live.items())
+            return tuple(f"{e.label} (#{key})" for key, e in self._live.items())
 
 
 _HOST_REGISTRY = HostProcessRegistry()
 
 
 def host_processes() -> HostProcessRegistry:
-    """The process-wide host-subprocess registry (`sentinel.hostgit` registers here)."""
+    """The process-wide registry of host subprocesses and outbound requests in flight
+    (`sentinel.hostgit` and the GitHub API client register here)."""
     return _HOST_REGISTRY

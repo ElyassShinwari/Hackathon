@@ -61,6 +61,7 @@ from sentinel.forge.errors import (
 from sentinel.forge.ledger import LedgerWriter
 from sentinel.forge.records import atomic_write, file_lock, render_markdown
 from sentinel.hostgit import GitNotFound, GitRefused, HostGit, HostGitError, IndexEntry
+from sentinel.killswitch.children import host_call_scope
 
 #: The fixed SENTINEL identity of every commit (T-15): never the operator's, never from the
 #: environment (the runner clears it).
@@ -133,6 +134,15 @@ class LocalForge:
     def _alive(self, cancel: CancellationToken) -> None:
         if self._kill.is_engaged() or cancel.is_cancelled():
             raise ForgeKilled("kill or cancellation set; no effect")
+
+    def _effect_scope(self, run_id: str, cancel: CancellationToken) -> Any:
+        """The host processes of a side effect carry the kill flag and the run's token
+        (RT-OPS-01, RT-OPS-02; KS-I1, 16 L-K14 KILL-5): HostGit re-checks both immediately
+        before it starts each process, and a kill (the token's cancel, or kill step 4) kills a
+        process in flight. A killed push is an unknown outcome: IN_DOUBT, never "not pushed"."""
+        return host_call_scope(
+            run_id, lambda: self._kill.is_engaged() or cancel.is_cancelled(), cancel
+        )
 
     def _remote_path(self, repo_id: str) -> Path:
         return self._forge_dir / f"{repo_id}.git"
@@ -289,20 +299,24 @@ class LocalForge:
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise
         try:
-            remote = self._ensure_remote(request.repo_id)
-            self._push_git.push(clone, remote, request.commit_id, ref, protocol="file")
+            with self._effect_scope(request.run_id, cancel):
+                remote = self._ensure_remote(request.repo_id)
+                self._push_git.push(clone, remote, request.commit_id, ref, protocol="file")
         except ForgeError:
             # Raised before any push process started (no remote, killed): provably not pushed.
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise
         except GitRefused:
-            # Refused before any process started: provably not pushed.
+            # Refused before any process started (a kill re-checked immediately before the
+            # spawn included, RT-OPS-02): provably not pushed.
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise ForgeFailed("the push failed") from None
         except HostGitError:
             # The push process ran and the outcome is unknown (timeout, kill, lost
-            # confirmation): read the remote ref before claiming anything (D12, KS-I4).
-            verdict = self._remote_ref_verdict(remote, ref, request.commit_id)
+            # confirmation): read the remote ref before claiming anything (D12, KS-I4). After
+            # a kill that read is refused too (the same scope), so the INTENT stays IN_DOUBT.
+            with self._effect_scope(request.run_id, cancel):
+                verdict = self._remote_ref_verdict(remote, ref, request.commit_id)
             if verdict == "landed":
                 if not self._ledger.write(
                     self._ledger.entry(status=LedgerStatus.COMMITTED, external_ref=ref, **args)

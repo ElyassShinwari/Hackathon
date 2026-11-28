@@ -101,6 +101,8 @@ LATER_WRITE_WAIT_S: Final = 0.200
 #: The most the kill path waits for all later writes together, so a stuck writer ends the
 #: kill path in bounded time; unconfirmed writes stay queued in order and are reported.
 LATER_WRITES_BUDGET_S: Final = 1.0
+#: asyncio's own message when a closed loop is asked to schedule (`BaseEventLoop._check_closed`).
+_LOOP_CLOSED: Final = "Event loop is closed"
 #: The longest the kill path waits for the ledger read of step 5.
 LEDGER_READ_WAIT_S: Final = 1.0
 #: The label kill is retried once when it raised or reported containers that remain (KS-I2).
@@ -901,15 +903,25 @@ class KillPath:
         outcome.step3_started_mono_ns = time.monotonic_ns()
         errors = []
         signalled = 0
+        ended = 0
         for run in runs:
             if run.cancel_tasks is None:
                 continue
             try:
                 run.cancel_tasks()
                 signalled += 1
+            except RuntimeError as exc:
+                if str(exc) == _LOOP_CLOSED:
+                    # P4-02b F1 / RT-OPS-04: the run's loop has closed, so its tasks have
+                    # ended: nothing is left to cancel, which is not a failed step.
+                    ended += 1
+                    continue
+                errors.append(f"{run.run_id}: {type(exc).__name__}")
             except Exception as exc:
                 errors.append(f"{run.run_id}: {type(exc).__name__}")
         detail = f"{signalled} run(s) signalled; never awaited"
+        if ended:
+            detail += f"; {ended} run(s) already ended (event loop closed)"
         if errors:
             detail = f"cancel signal failed for {', '.join(errors)}"
             outcome.failures.append(f"step 3: {detail}")

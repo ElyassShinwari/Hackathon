@@ -763,15 +763,18 @@ class ToolGate:
         at its step 4, and once the flag or the run's token is set no new one starts. In
         memory only; it changes nothing in the gate's order (it wraps the execute itself)."""
 
+        try:
+            token = self._hooks.cancellation_token(run_id)
+        except Exception:
+            token = None  # `stopped` then refuses every process of this action (fail closed)
+
         def stopped() -> bool:
             if self._kill_flag.is_engaged():
                 return True
-            try:
-                return self._hooks.cancellation_token(run_id).is_cancelled()
-            except Exception:
-                return True
+            return token is None or token.is_cancelled()
 
-        return host_call_scope(run_id, stopped)
+        # With the run's token, its cancel (kill step 1) kills the action's processes at once.
+        return host_call_scope(run_id, stopped, token)
 
     def _liveness_reason(self) -> str | None:
         """L-I14: a dead kill thread denies every action; None while it is alive (or when this

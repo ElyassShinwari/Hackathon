@@ -610,7 +610,7 @@ class HostGit:
         except OSError:
             raise GitNotStarted(f"git {op} could not be started") from None
         try:
-            registry.register(proc, f"host git {op}", scope)
+            key = registry.register(proc, f"host git {op}", scope)
         except Exception:
             # Stopped between the check and the start (or not killable as a group): killed at
             # once by the registry. It did start, so its effect is unknown (D12).
@@ -639,7 +639,7 @@ class HostGit:
                 for thread in threads:
                     thread.join(timeout=5)
         finally:
-            registry.unregister(proc)
+            registry.unregister(key)
         if scope.killed and returncode != 0:
             raise GitKilled(f"git {op} was stopped by the kill switch")
         if out.overflow:

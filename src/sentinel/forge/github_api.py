@@ -20,8 +20,10 @@ Sources: 03 §9; 04 §6, POL-12; 00 §7 H3; REG T-05, T-10, T-11; 15 L-H19, L-H2
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
@@ -177,19 +179,44 @@ class GithubApi:
             (method, template, _compile(template, owner_repo))
             for method, template in ALLOWED_ENDPOINTS
         )
-        self._client = httpx.Client(
-            transport=transport,
-            timeout=httpx.Timeout(timeout_s),
+        self._transport = transport
+        self._timeout_s = float(timeout_s)
+        self._client_lock = threading.Lock()
+        self._owner_closed = False
+        self._client = self._new_client()
+
+    def _new_client(self) -> httpx.Client:
+        return httpx.Client(
+            transport=self._transport,
+            timeout=httpx.Timeout(self._timeout_s),
             follow_redirects=False,
             trust_env=False,
         )
+
+    def _live_client(self) -> httpx.Client:
+        """The client, rebuilt if a kill closed it (the next call after a run kill)."""
+        with self._client_lock:
+            if self._owner_closed:
+                raise GithubTransientError("the API client is closed", not_sent=True)
+            if self._client.is_closed:
+                self._client = self._new_client()
+            return self._client
+
+    def _abort(self, client: httpx.Client) -> None:
+        """The kill path's handle on a request in flight (RT-OPS-03; 16 L-K14 KILL-5): closing
+        the client closes its transport, so the blocked request fails at once. Only signals;
+        any other call in flight on the same client fails too (an unknown outcome, IN_DOUBT)."""
+        with contextlib.suppress(Exception):
+            client.close()
 
     @property
     def owner_repo(self) -> str:
         return self._owner_repo
 
     def close(self) -> None:
-        self._client.close()
+        with self._client_lock:
+            self._owner_closed = True
+            self._client.close()
 
     # ------------------------------------------------------------------ the request function
 
@@ -286,11 +313,52 @@ class GithubApi:
         payload: dict[str, str] | None,
         cap: int,
     ) -> tuple[int, httpx.Headers, bytes]:
+        # RT-OPS-03 (KS-I1, KILL-5): re-checked immediately before the send (a stopped scope
+        # sends nothing), and registered with the kill path while in flight, which aborts it.
+        from sentinel.killswitch.children import current_host_scope, host_processes
+
+        scope = current_host_scope()
+        if scope.refusal() is not None:
+            raise GithubTransientError("not sent: the kill switch is engaged", not_sent=True)
+        client = self._live_client()
+        registry = host_processes()
         try:
-            request = self._client.build_request(
+            key = registry.register_abort(
+                lambda: self._abort(client), f"GitHub API {method}", scope
+            )
+        except Exception:
+            raise GithubTransientError("not sent: the kill switch is engaged", not_sent=True) from None
+        try:
+            answer = self._send_on(client, method, url, headers=headers, params=params,
+                                   payload=payload, cap=cap)
+        except GithubPermanentError:
+            if scope.killed:
+                raise GithubTransientError("aborted by the kill switch") from None
+            raise
+        finally:
+            registry.unregister(key)
+        if scope.killed:
+            # An answer that arrives after the kill is never acted on: the outcome is unknown
+            # (a POST stays IN_DOUBT), KS-I1, KS-I3.
+            raise GithubTransientError("aborted by the kill switch")
+        return answer
+
+    def _send_on(
+        self,
+        client: httpx.Client,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        params: dict[str, str],
+        payload: dict[str, str] | None,
+        cap: int,
+    ) -> tuple[int, httpx.Headers, bytes]:
+        try:
+            request = client.build_request(
                 method, url, headers=headers, params=params or None, json=payload
             )
-            response = self._client.send(request, stream=True, follow_redirects=False)
+            response = client.send(request, stream=True, follow_redirects=False)
             try:
                 chunks: list[bytes] = []
                 size = 0
@@ -310,6 +378,9 @@ class GithubApi:
             raise GithubTransientError("timeout") from None
         except httpx.HTTPError:
             raise GithubTransientError("transport error") from None
+        except RuntimeError:
+            # httpx refuses a send on a client the kill path closed: an unknown outcome.
+            raise GithubTransientError("aborted by the kill switch") from None
 
     def _follow_log_hop(self, location: str | None) -> GithubResponse:
         """One credential-free hop to an allowlisted log host; a second redirect is refused."""

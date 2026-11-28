@@ -182,6 +182,11 @@ class KillSwitch:
         self._global_done = threading.Event()
         self._triggered = False
         self._pending: _Trigger | None = None
+        #: The first OS signal received (RT-OPS-09): "kill path, then exit" whatever channel's
+        #: kill was running when it came.
+        self._exit_signum: int | None = None
+        #: Set once the fail-closed kill after a kill-thread crash has run (RT-OPS-05).
+        self._fallback_done = threading.Event()
         self._flag_found: _Trigger | None = None
         #: In-process run kills (`request_kill`, the watchdog). SimpleQueue.put is reentrant.
         self._run_triggers: queue.SimpleQueue[_Trigger] = queue.SimpleQueue()
@@ -431,7 +436,11 @@ class KillSwitch:
             channel, actor, name = KillChannel.SIGINT, Actor.OPERATOR, "SIGINT"
         else:
             channel, actor, name = KillChannel.SIGTERM, Actor.SYSTEM, "SIGTERM"
-        if self._global_done.is_set():
+        if self._exit_signum is None:
+            # RT-OPS-09: recorded first, so a kill that is already running (another channel's)
+            # exits after its path; `_kill` reads it at its end.
+            self._exit_signum = signum
+        if self._global_done.is_set() or self._fallback_done.is_set():
             self._flag.engage()
             self._exit_fn(128 + signum)  # "kill path, then exit": the path already ran
             return
@@ -440,6 +449,9 @@ class KillSwitch:
                 channel, actor, f"{name} received", time.time_ns(), "the signal handler", signum
             )
         )
+        if self._global_done.is_set():
+            # The running kill ended between the check above and the record (RT-OPS-09).
+            self._exit_fn(128 + signum)
 
     def _watch_flag(self) -> None:
         while not self._shutdown.is_set() and not self._triggered:
@@ -489,6 +501,42 @@ class KillSwitch:
         except BaseException as exc:  # never die silently: the gate stays closed
             self.crash = exc
             self._flag.engage()
+            self._fail_closed_after_crash(exc)
+
+    def _fail_closed_after_crash(self, exc: BaseException) -> None:
+        """RT-OPS-05 (L-I14; 04 §7; KS-I2): the kill thread died. The gate already denies
+        everything (the flag is engaged and `is_alive` stays False: never restarted), and the
+        global kill path runs ONCE more on a thread of its own, so the runs' tokens are
+        cancelled, their containers and host processes killed and the kill recorded; a signal
+        then still exits. Nothing watches again afterwards (no silent restart)."""
+        if self._triggered:  # the crash came from a kill already running: nothing more to run
+            self._fallback_done.set()
+            self._done.set()
+            return
+        trigger = _Trigger(
+            KillChannel.WATCHDOG,
+            Actor.SYSTEM,
+            f"the kill thread crashed ({type(exc).__name__}): fail closed (L-I14)",
+            time.time_ns(),
+            "the kill thread's crash",
+        )
+
+        def run() -> None:
+            try:
+                self._kill(trigger, time.time_ns(), time.monotonic_ns())
+            except BaseException:
+                pass  # the gate stays closed whatever happens here
+            finally:
+                self._fallback_done.set()
+                self._done.set()
+                signum = self._exit_signum
+                if signum is not None and not self._shutdown.wait(self._exit_grace_s):
+                    self._exit_fn(128 + signum)
+
+        try:
+            threading.Thread(target=run, name="sentinel-kill-fallback", daemon=True).start()
+        except BaseException:
+            self._fallback_done.set()
             self._done.set()
 
     def _next_trigger(self) -> tuple[_Trigger | None, int, int]:
@@ -710,8 +758,14 @@ class KillSwitch:
                 meta.done.set()
             self._global_done.set()
             self._done.set()
-        if trigger.signum is not None and not self._shutdown.wait(self._exit_grace_s):
-            self._exit_fn(128 + trigger.signum)
+        # RT-OPS-09: a signal that came while another channel's kill ran exits too.
+        signum = trigger.signum if trigger.signum is not None else self._exit_signum
+        if (
+            signum is not None
+            and threading.current_thread().name != "sentinel-kill-fallback"
+            and not self._shutdown.wait(self._exit_grace_s)
+        ):
+            self._exit_fn(128 + signum)
 
     def _attribute(self, trigger: _Trigger, detected_wall: int) -> KillRequest:
         """Who asked and when, read after the gate closed. A STOP file written by `stop` names

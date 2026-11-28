@@ -190,6 +190,16 @@ class GithubForge:
         if self._kill.is_engaged() or cancel.is_cancelled():
             raise ForgeKilled("kill or cancellation set; no effect")
 
+    def _effect_scope(self, run_id: str, cancel: CancellationToken) -> Any:
+        """The push process and the API requests of a side effect carry the kill flag and the
+        run's token (RT-OPS-01..03; KS-I1, 16 L-K14 KILL-5): each is re-checked immediately
+        before it starts, and a kill stops one in flight (an unknown outcome: IN_DOUBT)."""
+        from sentinel.killswitch.children import host_call_scope
+
+        return host_call_scope(
+            run_id, lambda: self._kill.is_engaged() or cancel.is_cancelled(), cancel
+        )
+
     def _check_repo(self, repo_id: str) -> None:
         """POL-12: exactly one repository; text never selects another."""
         if repo_id != self._repo_id:
@@ -407,7 +417,8 @@ class GithubForge:
         try:
             # Never forced, never the default branch, never a refspec from text: the runner
             # builds `<oid>:refs/heads/sentinel/<ULID>` and the remote refuses a non-fast-forward.
-            self._pusher.push_https(clone, self._remote_url, request.commit_id, ref)
+            with self._effect_scope(request.run_id, cancel):
+                self._pusher.push_https(clone, self._remote_url, request.commit_id, ref)
         except HostGitError as exc:
             failure = _push_failure_class(exc)
             if failure is None:
@@ -499,7 +510,10 @@ class GithubForge:
                 self._fail(args, earlier)
                 raise
             head = self._events.head(EventScope.RUN, request.run_id)
-            pr = self._create(request, args, title, body, earlier)
+            # RT-OPS-03: the POST (and a lookup after a lost answer) is re-checked before it is
+            # sent and aborted by a kill while in flight; its outcome is then IN_DOUBT.
+            with self._effect_scope(request.run_id, cancel):
+                pr = self._create(request, args, title, body, earlier)
             record = self._record(request, head, self._pr_url(pr), datetime.now(UTC))
             self._store(record, request, json_path, md_path)
             if not self._ledger.write(
