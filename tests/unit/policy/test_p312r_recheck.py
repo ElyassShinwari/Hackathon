@@ -269,6 +269,44 @@ def test_recheck3_a_definition_split_into_a_list_item_across_slots_is_refused():
     assert _verify(artefact).decision is Decision.DENY
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["[x]::/../../../../attacker/repo\n",
+     "See [t][y] here.\n\n[y]::/../../../../attacker/repo\n",
+     "[t][y]\n",
+     "test_x[a]::/../../attacker/repo\n",
+     "test_x[a]:: /attacker/repo\n"],
+)  # fmt: skip
+def test_recheck4_link_forms_dressed_as_node_ids_are_refused(text):
+    """P3-12r re-check 4: `]::` and `][` are exempt only directly after a node-ID name
+    character, and `]::` only when a node-ID name continues it."""
+    for origin in (SlotOrigin.CODE, SlotOrigin.MODEL):
+        artefact = Artefact(ArtefactKind.PR_BODY, (Slot("refs", text, origin),))
+        assert _verify(artefact).decision is Decision.DENY, (text, origin)
+
+
+def test_recheck4_the_adjacent_slot_relative_link_is_refused():
+    artefact = Artefact(ArtefactKind.PR_BODY, (
+        Slot("intro", "See ", SlotOrigin.CODE),
+        Slot("summary", "[t]", SlotOrigin.MODEL),
+        Slot("root_cause", "[y]", SlotOrigin.MODEL),
+        Slot("gap", "\n\n", SlotOrigin.CODE),
+        Slot("change_summary", "[y]", SlotOrigin.MODEL),
+        Slot("risk_notes", "::/../../../../attacker/repo", SlotOrigin.MODEL),
+    ))  # fmt: skip
+    assert _verify(artefact).decision is Decision.DENY
+
+
+@pytest.mark.parametrize("node_id", ["tests/test_sentinel_x.py::Test[a]::test_b[x][y]",
+                                     "tests/test_sentinel_x.py::test_c[1-2][3]",
+                                     "tests/test_sentinel_x.py::test_d[a][b][c]",
+                                     "tests/test_sentinel_x.py::test_e[a]::test_f[b]"])  # fmt: skip
+def test_recheck4_real_node_ids_stay_accepted(node_id):
+    artefact = Artefact(ArtefactKind.PR_BODY, (
+        Slot("regression", f"- Test: {node_id}\n", SlotOrigin.CODE),))
+    assert _verify(artefact).decision is Decision.ALLOW
+
+
 def test_recheck3_the_node_id_forms_stay_accepted_in_a_list_item():
     text = ("- Test: tests/test_sentinel_x.py::Test[a]::test_b[x][y]\n"
             "> tests/test_sentinel_x.py::test_c[1-2]::sub\n")  # fmt: skip
