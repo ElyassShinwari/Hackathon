@@ -124,7 +124,9 @@ class EventSinkDouble:
             self.after_write(draft)
         return WriteResult(status=WriteStatus.PERSISTED, seq=seq, hash=f"{seq:064x}")
 
-    def put_blob(self, data: bytes) -> BlobWriteResult:  # pragma: no cover - unused here
+    def put_blob(  # pragma: no cover - unused here
+        self, data: bytes, *, run_id: str | None = None
+    ) -> BlobWriteResult:
         raise NotImplementedError
 
     def head(self, scope: EventScope, run_id: str | None = None) -> TraceHead:

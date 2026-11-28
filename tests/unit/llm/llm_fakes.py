@@ -79,6 +79,8 @@ class RecordingSink:
     blobs: dict[str, bytes] = field(default_factory=dict)
     fail_types: set[EventType] = field(default_factory=set)
     fail_blobs: bool = False
+    #: P4-INT: the `run_id` of every `put_blob` call (the per-run blob cap, L-J7).
+    blob_run_ids: list[str | None] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def write(self, draft: EventDraft) -> WriteResult:
@@ -89,7 +91,8 @@ class RecordingSink:
             seq = len(self.drafts)
         return WriteResult(status=WriteStatus.PERSISTED, seq=seq, hash="0" * 64)
 
-    def put_blob(self, data: bytes) -> BlobWriteResult:
+    def put_blob(self, data: bytes, *, run_id: str | None = None) -> BlobWriteResult:
+        self.blob_run_ids.append(run_id)
         if self.fail_blobs:
             return BlobWriteResult(status=WriteStatus.FAILED, error_class="disk_full")
         digest = sha256_hex(data)

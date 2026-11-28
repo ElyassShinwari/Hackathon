@@ -140,6 +140,9 @@ diff_max_changed_lines = 120   # POL-08; lower values only
 # Shown, not configurable (REG D14b; 15 L-E8): any other value fails load.
 pol24_threshold = 3
 pol24_counted_rules = ["POL-01", "POL-02", "POL-03", "POL-04", "POL-05", "POL-06", "POL-11", "POL-12"]
+approval_kinds = []            # POL-20 (L-I8); planning default: empty, POL-20 off
+protected_paths_extra = []     # POL-06 additions; add-only (L24); planning default: none
+sensitive_globs_extra = []     # POL-07 additions; add-only (L24); planning default: none
 
 # --- Sandbox (03 §8; 14 L126; 16 L-I22). The container flags are fixed in code. ----------------
 
@@ -193,6 +196,11 @@ timeout_s = 30         # planning default (16 L-I22)
 # AND a GITHUB_TOKEN in .env (P3-04; 00 §7 H3). Never by default.
 kind = "local"
 push_timeout_s = 60    # local push; planning default (16 L-I22)
+protected_branches = []        # POL-12 check 9: globs added to the default branch; add-only
+# pr_rate_limit_per_hour: POL-12 check 8; absent = planning default (5 GitHub, 60 local); lower only
+retry_max_retries = 3          # PROPOSING retry layer (P4-05); planning default (16 L-I22)
+retry_backoff_initial_s = 1    # planning default
+retry_backoff_max_s = 30       # planning default; also the cap on an accepted retry-after (L240)
 
 [storage]
 busy_timeout_s = 5.0       # SQLite; planning default (16 L-I22)
@@ -253,6 +261,18 @@ max_event_pages = 10
 
 [monitor]
 port = 8765
+stale_after_beats = 3        # planning default (L-J2): x 2 s, below watchdog.stale_after_s
+
+# --- Kill switch watchdog (P4-02; 16 L-I13, L-I22) ------------------------------------------------
+
+[watchdog]
+stale_after_s = 30           # planning default; a stalled loop -> the global kill
+wall_grace_s = 30            # planning default; a wall-clock overrun past this -> that run
+
+# --- Audit caps (P4-04; 16 L-J7) --------------------------------------------------------------------
+
+[audit]
+max_run_blob_bytes = 536870912  # planning default (512 MiB per run); lower values only
 
 [repos.roombook-s02]
 source = ".sentinel/sources/roombook-s02"
