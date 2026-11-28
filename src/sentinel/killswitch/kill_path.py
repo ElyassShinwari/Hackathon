@@ -274,6 +274,8 @@ class KillOutcome:
     completed_event_written: bool = False
     #: Parse-child process groups killed at step 4 (P2-16b; 15 L-G6).
     children_killed: tuple[str, ...] = ()
+    #: Host subprocess groups (git, for example the local push) killed at step 4 (P4-10a; K15).
+    host_killed: tuple[str, ...] = ()
     #: Worktrees of the affected runs that remain on disk (14 L130; R1b-07).
     kept_worktrees: tuple[str, ...] = ()
     #: Ledger entries of the affected runs already COMMITTED: reported as done, with the
@@ -884,6 +886,19 @@ class KillPath:
         # a container that is already being removed can still be listed for a moment, so two
         # back-to-back sweeps could report a false "remaining".
         request = outcome.request
+        host_error = ""
+        try:
+            # Host git processes (the local push, fetches, reads) in flight: every one for a
+            # global kill, the run's own for a run kill (P4-10a; K15; 16 L-K14 KILL-5).
+            from sentinel.killswitch.children import host_processes
+
+            if request.is_run_kill:
+                assert request.run_id is not None
+                outcome.host_killed = host_processes().kill_run(request.run_id)
+            else:
+                outcome.host_killed = host_processes().kill_all()
+        except Exception as exc:
+            host_error = f"host processes not killed: {type(exc).__name__}"
         if self._children is not None and not request.is_run_kill:
             try:
                 outcome.children_killed = self._children.kill_all()
@@ -913,16 +928,17 @@ class KillPath:
             time.sleep(delay)
             delay = min(delay * 2, 0.5)
         outcome.containers = report
-        ok = report is not None and not report.remaining and not error
+        ok = report is not None and not report.remaining and not error and not host_error
         if ok and report is not None:
             detail = (
                 f"killed {len(report.killed)}, remaining 0 ({report.scope.value}); "
-                f"parse process groups killed {len(outcome.children_killed)}"
+                f"parse process groups killed {len(outcome.children_killed)}; "
+                f"host process groups killed {len(outcome.host_killed)}"
             )
         elif report is not None and report.remaining:
             detail = f"{len(report.remaining)} container(s) remain after {sweeps} sweeps"
         else:
-            detail = error or "label kill failed"
+            detail = error or host_error or "label kill failed"
         if not ok:
             outcome.failures.append(f"step 4: {detail}")
         outcome.steps["containers_killed"] = StepResult(
@@ -1308,6 +1324,12 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
     )
     lines += ["", "parse children killed (process groups, 04 §7 step 4):"]
     lines += [f"  {clean_text(c, 200)}" for c in outcome.children_killed] or ["  none"]
+    lines += [
+        "",
+        "host subprocesses killed (process groups, for example the local push; its ledger "
+        "INTENT is reported IN_DOUBT above):",
+    ]
+    lines += [f"  {clean_text(c, 200)}" for c in outcome.host_killed] or ["  none"]
     lines += ["", "kept worktrees (inert files, kept after the kill; 14 L130):"]
     for path in outcome.kept_worktrees:
         lines.append(f"  {clean_text(path, 400)}")

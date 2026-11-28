@@ -29,6 +29,7 @@ nothing after it runs. Forge actions get POL-12 and the binding D14 re-check at 
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
@@ -112,6 +113,7 @@ from sentinel.domain.tools import (
     permit_request_for_tool,
 )
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
+from sentinel.killswitch.children import host_call_scope
 from sentinel.killswitch.inflight import InFlightRegistry
 from sentinel.killswitch.stop_request import RUN_STOP_DIR_NAME
 from sentinel.policy import rules
@@ -756,6 +758,21 @@ class ToolGate:
         if call_id is not None and self._inflight is not None:
             self._inflight.end(call_id, ok=ok)
 
+    def _host_scope(self, run_id: str) -> contextlib.AbstractContextManager[object]:
+        """The scope of the host processes this action starts (P4-10a; K15): a kill kills them
+        at its step 4, and once the flag or the run's token is set no new one starts. In
+        memory only; it changes nothing in the gate's order (it wraps the execute itself)."""
+
+        def stopped() -> bool:
+            if self._kill_flag.is_engaged():
+                return True
+            try:
+                return self._hooks.cancellation_token(run_id).is_cancelled()
+            except Exception:
+                return True
+
+        return host_call_scope(run_id, stopped)
+
     def _liveness_reason(self) -> str | None:
         """L-I14: a dead kill thread denies every action; None while it is alive (or when this
         gate was built without a liveness check)."""
@@ -1309,7 +1326,8 @@ class ToolGate:
         call_id: int | None = None
         try:
             call_id = self._begin_call(ctx.run_id, tool_name.value)
-            result = tool.execute(ctx, step.args, permit=permit, cancel=token)  # type: ignore[arg-type]
+            with self._host_scope(ctx.run_id):
+                result = tool.execute(ctx, step.args, permit=permit, cancel=token)  # type: ignore[arg-type]
             error_name = None
         except Exception as exc:  # a tool that raises leaves an unknown state: stop the run
             result = None
@@ -1814,7 +1832,8 @@ class ToolGate:
         returned = False
         try:
             call_id = self._begin_call(request.run_id, action)
-            result = execute(permit)
+            with self._host_scope(request.run_id):
+                result = execute(permit)
             returned = True
         except BaseException as exc:
             self._log_result(
