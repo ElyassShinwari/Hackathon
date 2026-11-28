@@ -33,6 +33,14 @@ IN_DOUBT, D12). A scope whose stop test is true refuses a new process before it 
 process that registers after the kill's sweep is killed at once (fail closed, KS-I1). Unlike the
 parse-child registry, this one is never closed for good: a new process of a scope that was not
 stopped still starts, so one test's kill cannot refuse another's git calls.
+
+What the run's token stopped at kill step 1 is reported too (P4-10ar R2-M1). The token's
+callback stops the scope's processes and requests at once; a request then fails and leaves the
+registry within about a millisecond, long before step 4. So the callback keeps its lines per run
+(bounded), and step 4 of that run's kill (`kill_run`, or `kill_all` with the run among its runs)
+returns them with its own sweep's, one line per process or request: the first confirmed answer,
+so a second abort of a socket already shut down never weakens it. The kill report therefore
+never says "none" for a request the token aborted.
 """
 
 from __future__ import annotations
@@ -45,7 +53,7 @@ import signal
 import subprocess
 import threading
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -205,6 +213,23 @@ def current_host_scope() -> HostCallScope:
     return scope
 
 
+def armed_kill_refusal() -> str | None:
+    """The global kill flag of this process's armed kill switch (P4-10ar R2-L1), for an outbound
+    request on a thread that no gate or forge scope covers (those scopes read the flag through
+    their stop test already). None while no kill switch is armed or its flag is clear. Never
+    blocks; a flag that cannot be read refuses (fail closed)."""
+    from sentinel.killswitch import thread as kill_thread  # here: that module imports this one
+
+    switch = getattr(kill_thread, "_ARMED", None)
+    if switch is None:
+        return None
+    try:
+        engaged = switch.flag.is_engaged()
+    except Exception:
+        return "the kill state cannot be read"
+    return "the kill switch is engaged" if engaged else None
+
+
 @contextlib.contextmanager
 def host_call_scope(
     run_id: str | None, stopped: Callable[[], bool], token: Any = None
@@ -233,12 +258,21 @@ def _kill_host_group(process: subprocess.Popen[Any]) -> bool:
 
 
 class _Entry:
-    __slots__ = ("abort", "label", "scope")
+    __slots__ = ("abort", "first", "label", "scope")
 
     def __init__(self, abort: Callable[[], bool], label: str, scope: HostCallScope) -> None:
         self.abort = abort
         self.label = label
         self.scope = scope
+        #: The report line of this entry's first confirmed stop (R2-M1); later stops report it.
+        self.first: str | None = None
+
+
+#: R2-M1: the most runs whose token-stopped lines wait for their kill's step 4. A token cancelled
+#: outside a kill (the run's own task cancel) leaves lines that no kill takes; the oldest go first.
+_EARLY_RUNS_MAX: Final = 256
+#: Appended to a line stopped by the run's token callback (kill step 1 of a kill).
+_AT_TOKEN: Final = " (stopped at the run's token cancel)"
 
 
 class HostProcessRegistry:
@@ -249,6 +283,9 @@ class HostProcessRegistry:
         self._lock = threading.Lock()
         self._ids = itertools.count(1)
         self._live: dict[int, _Entry] = {}
+        #: What each run's token callback stopped, {run ID: {key: line}}, until that run's
+        #: kill takes it at step 4 (R2-M1). Insertion-ordered, bounded by `_EARLY_RUNS_MAX`.
+        self._early: dict[str | None, dict[int, str]] = {}
 
     # --- registration ----------------------------------------------------------------------
 
@@ -264,7 +301,8 @@ class HostProcessRegistry:
             def on_cancel() -> None:  # kill step 1 (run's token): only signals
                 target = ref()
                 if target is not None:
-                    self._kill_where(lambda e: e.scope is target)
+                    stopped = self._stop(lambda e: e.scope is target, _AT_TOKEN)
+                    self._keep_early(target.run_id, stopped)
 
             # Outside the lock: an already-cancelled token runs the callback at once.
             scope.token.add_callback(on_cancel)
@@ -317,32 +355,74 @@ class HostProcessRegistry:
 
     # --- the kill path -------------------------------------------------------------------
 
-    def _kill_where(self, keep: Callable[[_Entry], bool]) -> tuple[str, ...]:
+    def _stop(self, keep: Callable[[_Entry], bool], how: str = "") -> dict[int, str]:
+        """Stop every live entry `keep` selects; {key: report line}. An entry stopped before
+        reports its first confirmed line (a second abort of a shut socket cannot confirm it)."""
         with self._lock:
             entries = [(key, e) for key, e in self._live.items() if keep(e)]
             for _key, entry in entries:
                 entry.scope.killed = True  # before the signal: the owner reads it after its wait
-        stopped = []
+        stopped: dict[int, str] = {}
         for key, entry in entries:
+            line: str | None
             try:
                 said = entry.abort()
             except Exception:
-                stopped.append(f"{entry.label} (#{key}): abort raised; NOT confirmed")
-                continue
-            if isinstance(said, str):
-                stopped.append(f"{entry.label} (#{key}): {said}")
-            elif said:
-                stopped.append(f"{entry.label} (#{key}): process group killed")
-        return tuple(stopped)
+                line, confirmed = f"{entry.label} (#{key}): abort raised; NOT confirmed{how}", False
+            else:
+                text = said if isinstance(said, str) else ("process group killed" if said else "")
+                line = f"{entry.label} (#{key}): {text}{how}" if text else None
+                confirmed = line is not None
+            with self._lock:
+                if confirmed and entry.first is None:
+                    entry.first = line
+                if entry.first is not None:
+                    line = entry.first
+            if line is not None:
+                stopped[key] = line
+        return stopped
 
-    def kill_all(self) -> tuple[str, ...]:
+    def _keep_early(self, run_id: str | None, stopped: dict[int, str]) -> None:
+        """Keep what a run's token callback stopped for that run's kill (R2-M1)."""
+        if not stopped:
+            return
+        with self._lock:
+            bucket = self._early.get(run_id)
+            if bucket is None:
+                while len(self._early) >= _EARLY_RUNS_MAX:
+                    self._early.pop(next(iter(self._early)))
+                bucket = self._early[run_id] = {}
+            bucket.update(stopped)
+
+    def _report(
+        self, swept: dict[int, str], runs: Iterable[str | None] | None
+    ) -> tuple[str, ...]:
+        """Step 4's lines: what the runs' tokens stopped at step 1, then this sweep (one line
+        per entry, in registration order). The token's lines are taken: no kill lists them
+        twice. `runs` None takes every run's."""
+        with self._lock:
+            if runs is None:
+                taken = list(self._early.values())
+                self._early.clear()
+            else:
+                taken = [self._early.pop(run) for run in runs if run in self._early]
+        lines: dict[int, str] = {}
+        for early in taken:
+            lines.update(early)
+        lines.update(swept)  # the same entry: its first confirmed line again, or a better one
+        return tuple(lines[key] for key in sorted(lines))
+
+    def kill_all(self, run_ids: Iterable[str] | None = None) -> tuple[str, ...]:
         """Global kill, step 4: SIGKILL every registered group and abort every registered
-        request. Returns what was stopped."""
-        return self._kill_where(lambda _e: True)
+        request. Returns what was stopped, with what the tokens of `run_ids` (the runs whose
+        tokens this kill cancelled at step 1; None: every run) stopped at step 1."""
+        runs = None if run_ids is None else {*run_ids, None}
+        return self._report(self._stop(lambda _e: True), runs)
 
     def kill_run(self, run_id: str) -> tuple[str, ...]:
-        """Run kill, step 4: the processes and requests started by that run's calls."""
-        return self._kill_where(lambda e: e.scope.run_id == run_id)
+        """Run kill, step 4: the processes and requests started by that run's calls, with what
+        the run's token stopped at step 1."""
+        return self._report(self._stop(lambda e: e.scope.run_id == run_id), {run_id})
 
     def live(self) -> tuple[str, ...]:
         with self._lock:
