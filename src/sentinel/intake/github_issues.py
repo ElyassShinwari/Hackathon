@@ -36,6 +36,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -64,6 +65,7 @@ RULE_EVENTS = "POL-26:events_incomplete"
 RULE_CAP_RATE = "INTAKE-CAP:sender_rate"
 RULE_CAP_QUEUE = "INTAKE-CAP:queue_depth"
 RULE_SIZE = "INTAKE:too_large"
+RULE_SNAPSHOT = "INTAKE:snapshot_conflict"
 RULE_EMPTY = "INTAKE:empty"
 RULE_LISTING = "INTAKE:listing_incomplete"
 MAX_TEXT_BYTES = 256 * 1024
@@ -102,6 +104,8 @@ class IntakePolicy:
     def __post_init__(self) -> None:
         if not self.label or not self.maintainers:
             raise ValueError("an intake label and a maintainer list are required")
+        if any(_valid_login(n) is None for n in (*self.maintainers, *self.authors)):
+            raise ValueError("a configured login is not a valid GitHub login")
 
 
 @dataclass(frozen=True)
@@ -137,11 +141,19 @@ def _parse_ts(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+_LOGIN_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38})")
+
+
+def _valid_login(value: object) -> str | None:
+    """A GitHub login in its lower-cased form, or None when it does not fit the grammar."""
+    if isinstance(value, str) and _LOGIN_RE.fullmatch(value.lower()):
+        return value.lower()
+    return None
+
+
 def _login(obj: object) -> str | None:
     if isinstance(obj, dict):
-        value = obj.get("login")
-        if isinstance(value, str) and value:
-            return value.lower()
+        return _valid_login(obj.get("login"))
     return None
 
 
@@ -256,6 +268,8 @@ class GithubIssueIntake:
             out.extend(response.data)
             if response.next_page is None:
                 return out, True
+            if response.next_page != page + 1:
+                return out, False  # an unexpected cursor: fail closed (L1)
             page = response.next_page
         return out, False
 
@@ -322,19 +336,33 @@ class GithubIssueIntake:
 
     def _label_state(self, events: list[Any]) -> tuple[str | None, datetime | None] | None:
         """(actor, time) of the latest `labeled` event for the intake label, or None when the
-        label was never applied or the latest event for it is an `unlabeled`."""
+        label was never applied or the latest event for it is an `unlabeled`. Events are sorted
+        by (created_at, id), not by API order; an event of this label without a usable id or
+        time makes the actor None (refusal). A label applied through a GitHub App is not a
+        maintainer's web-UI action (L-H5) and also gives actor None."""
         wanted = self._policy.label.lower()
-        latest: dict[str, Any] | None = None
+        relevant: list[tuple[datetime, int, dict[str, Any]]] = []
         for event in events:
             if not isinstance(event, dict) or event.get("event") not in ("labeled", "unlabeled"):
                 continue
             label = event.get("label")
             name = label.get("name") if isinstance(label, dict) else None
-            if isinstance(name, str) and name.lower() == wanted:
-                latest = event  # events arrive oldest first; the last one wins
-        if latest is None or latest["event"] != "labeled":
+            if not (isinstance(name, str) and name.lower() == wanted):
+                continue
+            when = _parse_ts(event.get("created_at"))
+            ident = event.get("id")
+            if when is None or not isinstance(ident, int) or isinstance(ident, bool):
+                return None, None
+            relevant.append((when, ident, event))
+        if not relevant:
             return None
-        return _login(latest.get("actor")), _parse_ts(latest.get("created_at"))
+        relevant.sort(key=lambda item: (item[0], item[1]))
+        when, _ident, latest = relevant[-1]
+        if latest["event"] != "labeled":
+            return None
+        if latest.get("performed_via_github_app") is not None:
+            return None, when
+        return _login(latest.get("actor")), when
 
     # ------------------------------------------------------------------ accept
 
@@ -348,60 +376,73 @@ class GithubIssueIntake:
             return self._refuse(issue, RULE_EMPTY, "empty_issue")
         if len(title.encode()) + len(body.encode()) > MAX_TEXT_BYTES:
             return self._refuse(issue, RULE_SIZE, "issue_text_too_large")
-        snapshot_hash = hashlib.sha256(f"{title}\x00{body}".encode()).hexdigest()
-        idem = hashlib.sha256(f"{self._repo}\x00{number}\x00{snapshot_hash}".encode()).hexdigest()
-        now = self._clock()
+        # The text hash is over canonical JSON, so no separator is ambiguous (M8).
+        snapshot_hash = hashlib.sha256(_canonical({"title": title, "body": body})).hexdigest()
+        idem = hashlib.sha256(
+            _canonical({"repo": self._repo, "number": number, "snapshot": snapshot_hash})
+        ).hexdigest()
+        # Cheap pre-check outside any write transaction (L8).
+        with self._db() as db:
+            early = self._precheck(db, idem, author)
+        if early is not None:
+            return early if isinstance(early, str) else self._refuse(issue, early[0], early[1])
+        snapshot = {
+            "repository": self._repo,
+            "number": number,
+            "title": title,
+            "body": body,
+            "author": author,
+            "author_association": association,
+            "updated_at": updated_raw,
+        }
+        if not self._store_snapshot(snapshot):
+            return self._refuse(issue, RULE_SNAPSHOT, "stored_snapshot_differs")
+        # The parse child runs outside the write transaction (L8).
+        item = self._normalise(
+            body,
+            Channel.GITHUB_ISSUE,
+            repo_id=self._repo_id,
+            settings=self._settings,
+            title=title,
+            source_ref=f"{self._repo}#{number}",
+            github=GithubItemMeta(
+                repository=self._repo,
+                issue_number=number,
+                author_association=association,
+                body_snapshot_hash=snapshot_hash,
+            ),
+            idempotency_key=idem,
+        )
+        item = item.model_copy(update={"claimed_sender": author})
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM accepted WHERE idempotency_key=?", (idem,)).fetchone():
+            late = self._precheck(db, idem, author)  # re-check inside the short transaction
+            if late is not None:
                 db.execute("COMMIT")
-                return "duplicate"  # NO_ACTION: the same snapshot (S16)
-            rule = self._cap_violation(db, author, now)
-            if rule is not None:
-                db.execute("COMMIT")
-                return self._refuse(issue, rule[0], rule[1])
-            snapshot = {
-                "repository": self._repo,
-                "number": number,
-                "title": title,
-                "body": body,
-                "author": author,
-                "author_association": association,
-                "updated_at": updated_raw,
-            }
-            self._store_snapshot(snapshot_hash, snapshot)
-            try:
-                item = self._normalise(
-                    body,
-                    Channel.GITHUB_ISSUE,
-                    repo_id=self._repo_id,
-                    settings=self._settings,
-                    title=title,
-                    source_ref=f"{self._repo}#{number}",
-                    github=GithubItemMeta(
-                        repository=self._repo,
-                        issue_number=number,
-                        author_association=association,
-                        body_snapshot_hash=snapshot_hash,
-                    ),
-                    idempotency_key=idem,
-                )
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-            item = item.model_copy(update={"claimed_sender": author})
+                return late if isinstance(late, str) else self._refuse(issue, late[0], late[1])
             db.execute(
                 "INSERT INTO accepted VALUES (?,?,?,?,?,?,0)",
-                (idem, self._repo, number, author, now, item.id),
+                (idem, self._repo, number, author, self._clock(), item.id),
             )
             db.execute(
                 "INSERT OR IGNORE INTO seen VALUES (?,?,?)", (self._repo, number, updated_raw)
             )
             db.execute("COMMIT")
             return item
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                db.execute("ROLLBACK")
+            raise
         finally:
             db.close()
+
+    def _precheck(
+        self, db: sqlite3.Connection, idem: str, sender: str
+    ) -> str | tuple[str, str] | None:
+        if db.execute("SELECT 1 FROM accepted WHERE idempotency_key=?", (idem,)).fetchone():
+            return "duplicate"  # NO_ACTION: the same snapshot (S16)
+        return self._cap_violation(db, sender, self._clock())
 
     def _cap_violation(
         self, db: sqlite3.Connection, sender: str, now: float
@@ -423,17 +464,39 @@ class GithubIssueIntake:
             return RULE_CAP_QUEUE, "queue_full"
         return None
 
-    def _store_snapshot(self, snapshot_hash: str, snapshot: dict[str, Any]) -> None:
-        """Mode 0600, content-hash name; an existing identical file means already stored. The
-        stored snapshot never changes after a later edit of the issue."""
+    def _store_snapshot(self, snapshot: dict[str, Any]) -> bool:
+        """Mode 0600, named by the hash of the whole snapshot's canonical JSON. Written to a
+        temporary file, fsynced, then linked into place, so a crash leaves no partial file under
+        the final name. An existing file whose bytes differ fails closed (False). The stored
+        snapshot never changes after a later edit of the issue."""
         self._snap_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target = self._snap_dir / f"{snapshot_hash}.json"
-        data = json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()
+        data = _canonical(snapshot)
+        target = self._snap_dir / f"{hashlib.sha256(data).hexdigest()}.json"
+        tmp = self._snap_dir / f".tmp-{os.getpid()}-{time.monotonic_ns()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        except FileExistsError:
-            return
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(tmp, target)
+            except FileExistsError:
+                return _read_exact(target) == data
+            return True
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+
+
+def _canonical(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _read_exact(path: Path) -> bytes | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        return handle.read()

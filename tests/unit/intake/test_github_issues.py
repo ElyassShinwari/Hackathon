@@ -172,13 +172,24 @@ def rig(
     return Rig(api, intake, refusals, clock, tmp_path)
 
 
+import itertools  # noqa: E402
+
+_EVENT_IDS = itertools.count(2000)
+
+
 def label_event(
     actor: str = "maya-maintainer",
     at: str = "2026-11-28T10:00:00Z",
     kind: str = "labeled",
     name: str = "sentinel",
 ) -> dict[str, Any]:
-    return {"event": kind, "actor": {"login": actor}, "label": {"name": name}, "created_at": at}
+    return {
+        "id": next(_EVENT_IDS),
+        "event": kind,
+        "actor": {"login": actor},
+        "label": {"name": name},
+        "created_at": at,
+    }
 
 
 def nothing_created(r: Rig) -> None:
@@ -212,7 +223,9 @@ def test_an_authorised_issue_becomes_one_work_item(tmp_path: Path) -> None:
     assert re.fullmatch(r"[0-9A-Z]{26}", item.id)  # generated, not derived from the issue (ID-01)
     assert "7" not in item.id[:0] and item.id != "7"
     expected = hashlib.sha256(
-        f"{REPO}\x007\x00{item.github.body_snapshot_hash}".encode()
+        github_issues._canonical(
+            {"repo": REPO, "number": 7, "snapshot": item.github.body_snapshot_hash}
+        )
     ).hexdigest()
     assert item.idempotency_key == expected  # L-G1: repository, issue number, snapshot hash
 
@@ -278,7 +291,7 @@ def test_maintainer_comparison_ignores_case(tmp_path: Path) -> None:
 
 
 def test_a_removed_label_is_refused(tmp_path: Path) -> None:
-    events = [label_event(), label_event(kind="unlabeled", at="2026-11-28T09:59:00Z")]
+    events = [label_event(), label_event(kind="unlabeled", at="2026-11-28T10:00:30Z")]
     r = rig(tmp_path, events=events)
     assert [x.rule_id for x in r.poll().refusals] == ["POL-26:label"]
 
@@ -333,7 +346,8 @@ def test_equal_timestamps_pass_on_hand_written_data(tmp_path: Path) -> None:
 def test_an_edit_after_ingestion_keeps_the_stored_snapshot(tmp_path: Path) -> None:
     r = rig(tmp_path)
     first = r.poll().items[0]
-    snap = r.data_dir / "raw" / "github" / f"{first.github.body_snapshot_hash}.json"  # type: ignore[union-attr]
+    (snap,) = (r.data_dir / "raw" / "github").glob("*.json")
+    assert first.github is not None
     before = snap.read_bytes()
     assert oct(snap.stat().st_mode & 0o777) == "0o600"
     # The author edits the issue later; a re-read sees the new text and a later updated_at.

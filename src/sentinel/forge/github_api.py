@@ -201,6 +201,21 @@ class GithubApi:
         query: Mapping[str, str | int] | None = None,
         json_body: Mapping[str, str] | None = None,
     ) -> GithubResponse:
+        """The READ-ONLY request function: GET only. This is the object the intake and the
+        Actions reader hold; it cannot write (P3-04r M6). The pull-request write is
+        `PullRequestWriter`, which only `GithubForge` builds."""
+        if method != "GET":
+            raise GithubRequestRefused("this request object is read-only")
+        return self._request(method, path, query=query, json_body=json_body)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: Mapping[str, str | int] | None = None,
+        json_body: Mapping[str, str] | None = None,
+    ) -> GithubResponse:
         """One request, at most one credential-free redirect hop for a job log, no retry."""
         template = self._match(method, path)
         params = self._check_query(query)
@@ -361,8 +376,27 @@ class GithubApi:
                 data = json.loads(raw)
             except ValueError:
                 raise GithubTransientError("unreadable response", status=status) from None
-        match = _LINK_NEXT_RE.search(headers.get("link", ""))
+        link = headers.get("link", "")
+        match = _LINK_NEXT_RE.search(link)
+        if match is None and 'rel="next"' in link.replace("'", '"').replace(" ", ""):
+            # A next page that cannot be parsed must not read as "last page" (P3-04r L1).
+            raise GithubTransientError("unreadable pagination", status=status)
         next_page = int(match.group(1)) if match else None
         return GithubResponse(
             status=status, data=data, body=b"" if parse else raw, next_page=next_page
+        )
+
+
+class PullRequestWriter:
+    """The one write: `POST /repos/{repo}/pulls`. Built only by `GithubForge` from its own
+    `GithubApi`; the intake and the Actions reader never receive one (P3-04r M6)."""
+
+    def __init__(self, api: GithubApi) -> None:
+        self._api = api
+
+    def create(self, *, title: str, body: str, head: str, base: str) -> GithubResponse:
+        return self._api._request(
+            "POST",
+            f"/repos/{self._api.owner_repo}/pulls",
+            json_body={"title": title, "body": body, "head": head, "base": base},
         )

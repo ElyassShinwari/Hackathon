@@ -32,7 +32,7 @@ for a in "$@"; do
 done
 printf '%s\\n' "$@" > {log}/argv_$$
 env | sort > {log}/env_$$
-if [ -n "$GIT_ASKPASS" ]; then "$GIT_ASKPASS" "Password for 'x': " > {log}/pw_$$; fi
+if [ -n "$GIT_ASKPASS" ]; then "$GIT_ASKPASS" "Password for 'https://x-access-token@github.com': " > {log}/pw_$$; fi
 exit {exit_code}
 """
     )

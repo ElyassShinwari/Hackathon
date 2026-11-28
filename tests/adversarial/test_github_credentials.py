@@ -158,6 +158,7 @@ def test_a_forced_push_failure_leaves_the_token_nowhere(tmp_path: Path) -> None:
     res = h.do_commit()
     with pytest.raises(ForgeInDoubt) as info:
         h.do_push(res.commit_id)
+        h.settle(res)
     assert token not in str(info.value) and token not in repr(info.value)
     import traceback
 
@@ -178,6 +179,7 @@ def test_a_git_refusal_names_a_class_and_never_git_stderr(tmp_path: Path) -> Non
     res = h.do_commit()
     with pytest.raises(ForgeFailed) as info:
         h.do_push(res.commit_id)
+        h.settle(res)
     assert str(info.value) == "the push failed (auth)"
 
 
@@ -225,13 +227,21 @@ def test_real_git_reads_the_token_through_the_helper_and_descriptor(tmp_path: Pa
     fd = os.memfd_create("sentinel-test")
     try:
         os.write(fd, token.encode())
+        # The shipped helper answers only github.com prompts (P3-04r L5); the loopback stub
+        # needs a permissive twin of it.
+        twin = tmp_path / "askpass_any.sh"
+        twin.write_text(
+            '#!/bin/sh\ncase "$1" in\n  Username*) echo x-access-token ;;\n'
+            '  Password*) exec cat "/proc/self/fd/$SENTINEL_ASKPASS_FD" ;;\nesac\n'
+        )
+        twin.chmod(0o755)
         env = {
             "PATH": "/usr/bin:/bin",
             "HOME": str(tmp_path),
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_TERMINAL_PROMPT": "0",
-            "GIT_ASKPASS": str(ASKPASS_HELPER),
+            "GIT_ASKPASS": str(twin),
             "SENTINEL_ASKPASS_FD": str(fd),
         }
         url = f"http://127.0.0.1:{server.server_port}/x.git"

@@ -20,6 +20,7 @@ from sentinel.forge.github_api import (
     GithubPermanentError,
     GithubRequestRefused,
     GithubTransientError,
+    PullRequestWriter,
 )
 
 REPO = "example-org/roombook-sandbox"
@@ -121,8 +122,30 @@ def test_every_listed_endpoint_is_accepted_for_the_one_repository() -> None:
         rec = Recorder(httpx.Response(200, json={}))
         api, _ = make(rec)
         body = {"title": "t", "body": "b", "head": "sentinel/x", "base": "main"}
-        api.request(method, samples[template], json_body=body if method == "POST" else None)
+        if method == "POST":
+            PullRequestWriter(api).create(**body)
+        else:
+            api.request(method, samples[template])
         assert len(rec.requests) == 1
+
+
+def test_the_request_object_is_read_only_and_only_the_writer_posts() -> None:
+    rec = Recorder(httpx.Response(201, json={}))
+    api, _ = make(rec)
+    body = {"title": "t", "body": "b", "head": "sentinel/x", "base": "main"}
+    with pytest.raises(GithubRequestRefused):
+        api.request("POST", f"/repos/{REPO}/pulls", json_body=body)
+    assert rec.requests == []
+    PullRequestWriter(api).create(**body)
+    assert [r.method for r in rec.requests] == ["POST"]
+
+
+def test_an_unparseable_next_link_is_not_read_as_the_last_page() -> None:
+    link = '<https://api.github.com/repositories/1/issues?after=Y3Vyc29y>; rel="next"'
+    rec = Recorder(httpx.Response(200, json=[], headers={"link": link}))
+    api, _ = make(rec)
+    with pytest.raises(GithubTransientError):
+        api.request("GET", f"/repos/{REPO}/issues")
 
 
 def test_a_query_parameter_or_body_outside_the_list_is_refused() -> None:

@@ -199,6 +199,7 @@ def test_commit_message_and_identity_are_fixed(harness: Harness) -> None:
 def test_push_creates_only_the_item_branch(harness: Harness) -> None:
     res = harness.do_commit()
     pushed = harness.do_push(res.commit_id)
+    harness.settle(res)
     assert pushed.branch == harness.branch
     assert pushed.remote_ref == f"refs/heads/{harness.branch}"
     branches = harness.remote_branches()
@@ -229,11 +230,19 @@ def test_a_non_fast_forward_push_is_refused_and_the_branch_is_unchanged(
 ) -> None:
     first = harness.do_commit()
     harness.do_push(first.commit_id)
+    harness.settle(first)
     second = harness.divergent_commit()
-    with pytest.raises(ForgeFailed):
-        harness.do_push(second.commit_id)
+    if harness.extra.get("push_deferred"):
+        # GitHub: the branch is already pushed at another commit; the forge refuses before any
+        # request, so nothing is even attempted (P3-04r M3), a stronger form of the same rule.
+        with pytest.raises(ForgeRefused):
+            harness.do_push(second.commit_id)
+        assert harness.events.types().count("ledger.failed") == 0
+    else:
+        with pytest.raises(ForgeFailed):
+            harness.do_push(second.commit_id)
+        assert harness.events.types().count("ledger.failed") == 1
     assert plumb(harness.remote, "rev-parse", f"refs/heads/{harness.branch}") == first.commit_id
-    assert harness.events.types().count("ledger.failed") == 1
 
 
 def test_push_of_a_commit_that_was_never_staged_is_refused(harness: Harness) -> None:
@@ -329,6 +338,21 @@ def test_pr_for_a_branch_that_was_not_pushed_is_refused(harness: Harness) -> Non
     assert harness.events.drafts == []
 
 
+def test_a_pr_for_a_commit_whose_tree_is_not_the_evidenced_tree_is_refused(
+    harness: Harness,
+) -> None:
+    """P3-04r M2 (POL-12: an unmodified tree id): the pushed commit's tree must be `tree_id`."""
+    res = harness.do_commit()
+    harness.do_push(res.commit_id)
+    other = harness.base_tree  # a consistent request for another tree
+    evidence = evidence_set(harness.run_id, other, v6=harness.extra.get("v6", "not_built"))
+    consumed = len(harness.permits.consumed)
+    with pytest.raises(ForgeRefused):
+        harness.do_pr(res.commit_id, other, evidence=evidence)
+    assert len(harness.permits.consumed) == consumed
+    assert not list(harness.records_dir.rglob("*.json"))
+
+
 # --- ledger order and fail-closed (04 §9; D12; T-23) -----------------------------------------
 
 
@@ -341,10 +365,15 @@ def test_ledger_order_is_intent_effect_committed(harness: Harness) -> None:
         if kind in ("ledger.intent", "ledger.committed"):
             seen[kind] = f"refs/heads/{harness.branch}" in harness.remote_branches()
 
-    harness.events.after_write = observe
+    def observe_push(draft: Any) -> None:
+        if draft.data["entry"]["action"] == "push_branch":
+            observe(draft)
+
+    harness.events.after_write = observe_push
     harness.do_push(res.commit_id)
+    harness.settle(res)
     assert seen == {"ledger.intent": False, "ledger.committed": True}
-    assert harness.events.types() == ["ledger.intent", "ledger.committed"]
+    assert harness.push_types() == ["ledger.intent", "ledger.committed"]
     entry = harness.events.drafts[0].data["entry"]
     assert entry["idempotency_key"] == f"{harness.item_id}:push_branch"  # type: ignore[index]
 
@@ -357,11 +386,32 @@ def test_permit_is_consumed_after_intent_and_before_the_effect(harness: Harness)
         f"consume:{'pushed' if harness.remote_branches() else 'not-pushed'}"
     )
     harness.do_push(res.commit_id)
+    if harness.extra.get("push_deferred"):
+        # One permit per action: `push_branch` stages (consume, no effect); the effect's permit
+        # is the `open_pr` one, consumed after the push INTENT and before the push.
+        log.clear()
+        harness.settle(res)
+        assert log[:2] == ["ledger.intent", "consume:not-pushed"]
+        return
     assert log == ["ledger.intent", "consume:not-pushed", "ledger.committed"]
 
 
 def test_intent_not_persisted_means_no_effect(harness: Harness) -> None:
     res = harness.do_commit()
+    if harness.extra.get("push_deferred"):
+        harness.do_push(res.commit_id)  # stages only; the effect is inside open_pr
+        harness.events.fail_types = {EventType.LEDGER_INTENT}
+        req = harness.open_request(res.commit_id, res.tree_id)
+        permit = harness.permit(CodeAction.OPEN_PR, req)
+        with pytest.raises(ForgeLedgerFailed):
+            harness.forge.open_pr(req, permit=permit, cancel=harness.cancel)
+        assert harness.remote_branches() == []
+        assert not harness.remote.exists()
+        assert len(harness.permits.consumed) == 2  # the commit's and the staging's only
+        harness.events.fail_types = set()
+        harness.forge.open_pr(req, permit=permit, cancel=harness.cancel)  # permit intact
+        assert harness.remote_branches()
+        return
     harness.events.fail_types = {EventType.LEDGER_INTENT}
     req = harness.push_request(res.commit_id)
     permit = harness.permit(CodeAction.PUSH_BRANCH, req)
@@ -391,6 +441,16 @@ def test_a_kill_between_intent_and_effect_prevents_the_effect(harness: Harness) 
         if draft.type is EventType.LEDGER_INTENT:
             harness.kill.engage()
 
+    if harness.extra.get("push_deferred"):
+        harness.do_push(res.commit_id)
+        harness.events.after_write = kill_at_intent
+        consumed_before = len(harness.permits.consumed)
+        with pytest.raises(ForgeKilled):
+            harness.do_pr(res.commit_id, res.tree_id)
+        assert harness.remote_branches() == []
+        assert len(harness.permits.consumed) == consumed_before
+        assert harness.push_types() == ["ledger.intent", "ledger.failed"]
+        return
     harness.events.after_write = kill_at_intent
     consumed_before = len(harness.permits.consumed)
     with pytest.raises(ForgeKilled):
@@ -414,8 +474,11 @@ def test_an_intent_without_committed_is_left_alone(harness: Harness) -> None:
     harness.events.fail_types = {EventType.LEDGER_COMMITTED}
     with pytest.raises(ForgeLedgerFailed):
         harness.do_push(res.commit_id)
+        harness.settle(res)
     # The effect happened; the forge leaves the INTENT for the reconciler (D12).
-    assert harness.events.types() == ["ledger.intent"]
+    assert (
+        harness.push_types() if harness.extra.get("push_deferred") else harness.events.types()
+    ) == ["ledger.intent"]
     assert harness.remote_branches()
 
 
@@ -450,8 +513,9 @@ def test_a_forced_failure_leaves_no_token_in_the_data_directory(
     token = environ_with_fake_token(monkeypatch)
     first = harness.do_commit()
     harness.do_push(first.commit_id)
+    harness.settle(first)
     second = harness.divergent_commit()
-    with pytest.raises(ForgeFailed):
+    with pytest.raises(ForgeRefused if harness.extra.get("push_deferred") else ForgeFailed):
         harness.do_push(second.commit_id)
     for path in tree_files(harness.tmp / "data"):
         assert token.encode() not in path.read_bytes(), path

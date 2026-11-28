@@ -23,6 +23,7 @@ Sources: 03 §4, §9, §10; 04 POL-10, POL-12, POL-22, POL-25; 00 §7 H3; REG D1
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -65,6 +66,7 @@ from sentinel.forge.github_api import (
     GithubApi,
     GithubPermanentError,
     GithubTransientError,
+    PullRequestWriter,
 )
 from sentinel.forge.ledger import LedgerWriter
 from sentinel.forge.local import COMMIT_EMAIL, COMMIT_NAME, check_item_branch, commit_message
@@ -145,6 +147,7 @@ class GithubForge:
         source_for: Callable[[str], Path],
         default_branch_for: Callable[[str], str],
         pr_text: PrText = default_pr_text,
+        max_prs_per_hour: int = 5,
     ) -> None:
         self._git = git
         self._pusher = pusher
@@ -158,6 +161,8 @@ class GithubForge:
         self._source_for = source_for
         self._default_branch_for = default_branch_for
         self._pr_text = pr_text
+        self._max_prs_per_hour = max_prs_per_hour
+        self._writer = PullRequestWriter(api)  # the only write object; built here only
         self._ledger = LedgerWriter(events)
 
     # ------------------------------------------------------------------ small helpers
@@ -173,9 +178,6 @@ class GithubForge:
 
     def _clone_path(self) -> Path:
         return self._forge_dir / "clones" / f"{self._repo_id}.git"
-
-    def _marker_path(self, work_item_id: str) -> Path:
-        return self._forge_dir / "pushed" / self._repo_id / work_item_id
 
     def _record_paths(self, work_item_id: str) -> tuple[Path, Path, Path]:
         base = self._records_dir / self._repo_id
@@ -255,11 +257,16 @@ class GithubForge:
             raise ForgeFailed("the commit could not be built") from None
         return CommitResult(commit_id=commit_id, tree_id=tree)
 
-    # ------------------------------------------------------------------ push
+    # ------------------------------------------------------------------ stage (push_branch)
 
     def push_branch(
         self, request: PushRequest, *, permit: Permit, cancel: CancellationToken
     ) -> PushResult:
+        """STAGE the branch: the external push happens inside `open_pr`, after every one of its
+        preconditions (P3-04r M4; L-E29), so a refused PR never leaves a pushed ref. This call
+        checks the commit is in the push clone and the branch is free (M3), spends its permit
+        and records the staging. It has no external effect and writes no ledger entry; the
+        `push_branch` ledger entry (INTENT, COMMITTED or FAILED) is written by `open_pr`."""
         binding = binding_for(CodeAction.PUSH_BRANCH, request)
         self._permits.verify(permit, binding)
         self._alive(cancel)
@@ -274,12 +281,85 @@ class GithubForge:
             self._git.resolve_commit(clone, request.commit_id)
         except HostGitError:
             raise ForgeRefused("the commit is not staged in the push clone") from None
-        ref = f"refs/heads/{branch}"
+        self._refuse_if_in_doubt(request.work_item_id)
+        pushed = self._read_marker("pushed", request.work_item_id)
+        if pushed is not None and pushed != request.commit_id:
+            # M3: the item branch already exists at another commit; it is never moved.
+            raise ForgeRefused("the item branch is already pushed at another commit (POL-12)")
+        self._permits.consume(permit, binding)
+        try:
+            self._write_marker("staged", request.work_item_id, request.commit_id)
+        except OSError:
+            raise ForgeFailed("the staging could not be recorded") from None
+        return PushResult(
+            branch=branch, commit_id=request.commit_id, remote_ref=f"refs/heads/{branch}"
+        )
+
+    def _marker_path(self, kind: str, work_item_id: str) -> Path:
+        return self._forge_dir / kind / self._repo_id / work_item_id
+
+    def _read_marker(self, kind: str, work_item_id: str) -> str | None:
+        try:
+            return self._marker_path(kind, work_item_id).read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+
+    def _clear_marker(self, kind: str, work_item_id: str) -> None:
+        with contextlib.suppress(OSError):
+            self._marker_path(kind, work_item_id).unlink()
+
+    def _refuse_if_in_doubt(self, work_item_id: str) -> None:
+        if self._read_marker("inflight", work_item_id) is not None:
+            raise ForgeRefused("a previous push is in doubt; reconcile it first (D12)")
+
+    def _write_marker(self, kind: str, work_item_id: str, commit_id: str) -> None:
+        path = self._marker_path(kind, work_item_id)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_write(path, commit_id + "\n")
+
+    def _check_staged(self, request: OpenPrRequest) -> None:
+        """The request's commit was staged by this forge, and its tree is the evidenced one
+        (M2; POL-12: an unmodified tree id)."""
+        self._refuse_if_in_doubt(request.work_item_id)
+        if self._read_marker("staged", request.work_item_id) != request.commit_id:
+            raise ForgeRefused("the branch is not pushed")
+        try:
+            tree = self._git.resolve_tree(self._clone_path(), request.commit_id)
+        except HostGitError:
+            raise ForgeRefused("the commit is not in the push clone") from None
+        if tree != request.tree_id:
+            raise ForgeRefused("the commit's tree is not the evidenced tree (POL-12)")
+        pushed = self._read_marker("pushed", request.work_item_id)
+        if pushed is not None and pushed != request.commit_id:
+            raise ForgeRefused("the item branch is already pushed at another commit (POL-12)")
+
+    def _recent_pr_count(self, now: datetime) -> int:
+        """PRs this forge created for the repository in the last hour (records, under the lock)."""
+        directory = self._records_dir / self._repo_id
+        count = 0
+        for path in directory.glob("*.json") if directory.is_dir() else ():
+            try:
+                record = PrRecord.model_validate_json(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (now - record.created_at).total_seconds() < 3600:
+                count += 1
+        return count
+
+    def _push(
+        self,
+        request: OpenPrRequest,
+        cancel: CancellationToken,
+        consume: Callable[[], None],
+    ) -> None:
+        """The external push: ledger INTENT, kill re-check, permit, push, marker, COMMITTED."""
+        clone = self._clone_path()
+        ref = f"refs/heads/{request.branch}"
         args = {
             "run_id": request.run_id,
             "action": LedgerAction.PUSH_BRANCH,
             "work_item_id": request.work_item_id,
-            "target": branch,
+            "target": request.branch,
             "created_at": datetime.now(UTC),
         }
         if not self._ledger.write(
@@ -288,13 +368,19 @@ class GithubForge:
             raise ForgeLedgerFailed("INTENT not persisted; the push does not run")
         try:
             self._alive(cancel)
-            self._permits.consume(permit, binding)
+            consume()
         except (ForgeKilled, PermitRefused):
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise
         try:
+            # Left in place on an unknown outcome: no second push until a human reconciles.
+            self._write_marker("inflight", request.work_item_id, request.commit_id)
+        except OSError:
+            self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
+            raise ForgeFailed("the push could not be recorded") from None
+        try:
             # Never forced, never the default branch, never a refspec from text: the runner
-            # builds `<oid>:refs/heads/sentinel/<ULID>` and git refuses a non-fast-forward.
+            # builds `<oid>:refs/heads/sentinel/<ULID>` and the remote refuses a non-fast-forward.
             self._pusher.push_https(clone, self._remote_url, request.commit_id, ref)
         except HostGitError as exc:
             failure = _push_failure_class(exc)
@@ -303,39 +389,29 @@ class GithubForge:
                 raise ForgeInDoubt(
                     "the push outcome is unknown; the ledger entry is IN_DOUBT"
                 ) from None
+            self._clear_marker("inflight", request.work_item_id)
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise ForgeFailed(f"the push failed ({failure})") from None
         try:
-            self._write_marker(request.work_item_id, request.commit_id)
+            self._write_marker("pushed", request.work_item_id, request.commit_id)
         except OSError:
             raise ForgeInDoubt(
                 "the push landed but its marker was not written; the ledger entry is IN_DOUBT"
             ) from None
+        self._clear_marker("inflight", request.work_item_id)
         if not self._ledger.write(
             self._ledger.entry(status=LedgerStatus.COMMITTED, external_ref=ref, **args)
         ).persisted:
             raise ForgeLedgerFailed("COMMITTED not persisted; the INTENT stays for the reconciler")
-        return PushResult(branch=branch, commit_id=request.commit_id, remote_ref=ref)
-
-    def _write_marker(self, work_item_id: str, commit_id: str) -> None:
-        path = self._marker_path(work_item_id)
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        atomic_write(path, commit_id + "\n")
-
-    def _check_pushed(self, request: OpenPrRequest) -> None:
-        """The branch must have been pushed by this forge at exactly the request's commit."""
-        try:
-            text = self._marker_path(request.work_item_id).read_text(encoding="utf-8").strip()
-        except OSError:
-            raise ForgeRefused("the branch is not pushed") from None
-        if text != request.commit_id:
-            raise ForgeRefused("the pushed branch is not the commit of the request")
 
     # ------------------------------------------------------------------ pull request
 
     def open_pr(
         self, request: OpenPrRequest, *, permit: Permit, cancel: CancellationToken
     ) -> PrRecord:
+        """One action: every precondition, then the push (if not yet pushed), then the PR. A
+        refusal before the push leaves no pushed ref (L-E29). One permit covers both effects;
+        it is consumed immediately before the first one."""
         binding = binding_for(CodeAction.OPEN_PR, request)
         self._permits.verify(permit, binding)
         self._alive(cancel)
@@ -346,16 +422,27 @@ class GithubForge:
         if request.base_branch != self._default_branch_for(request.repo_id):
             raise ForgeRefused("the base is not the configured default branch (POL-12)")
         _require_full_evidence(request.evidence)
-        self._check_pushed(request)
+        self._check_staged(request)
         # Refuse over-limit text before anything is written (15 L-H19).
         self._text(
             request, self._provisional(request, self._events.head(EventScope.RUN, request.run_id))
         )
         json_path, md_path, lock_path = self._record_paths(request.work_item_id)
+        consumed = False
+
+        def consume() -> None:
+            nonlocal consumed
+            self._permits.consume(permit, binding)
+            consumed = True
+
         with file_lock(lock_path):
             existing = self._lookup(request.branch)  # read-only; any state
             if existing is not None:
                 return self._reuse(existing, request, permit, binding, json_path, md_path)
+            if self._recent_pr_count(datetime.now(UTC)) >= self._max_prs_per_hour:
+                raise ForgeRefused("the pull-request rate limit is reached (POL-12)")
+            if self._read_marker("pushed", request.work_item_id) != request.commit_id:
+                self._push(request, cancel, consume)
             ref = f"prs/{request.repo_id}/{request.work_item_id}.json"
             args = {
                 "run_id": request.run_id,
@@ -370,7 +457,8 @@ class GithubForge:
                 raise ForgeLedgerFailed("INTENT not persisted; no pull request is created")
             try:
                 self._alive(cancel)
-                self._permits.consume(permit, binding)
+                if not consumed:
+                    consume()
             except (ForgeKilled, PermitRefused):
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
@@ -398,15 +486,8 @@ class GithubForge:
         up by head, and without an answer it is IN_DOUBT. Never a blind retry (03 §10; D12)."""
         pr: dict[str, Any] | None = None
         try:
-            response = self._api.request(
-                "POST",
-                f"/repos/{self._api.owner_repo}/pulls",
-                json_body={
-                    "title": title,
-                    "body": body,
-                    "head": request.branch,
-                    "base": request.base_branch,
-                },
+            response = self._writer.create(
+                title=title, body=body, head=request.branch, base=request.base_branch
             )
             if not isinstance(response.data, dict) or not self._valid_pr(
                 response.data, request.branch
@@ -422,12 +503,17 @@ class GithubForge:
                 raise ForgeInDoubt(
                     "the pull-request outcome is unknown; the ledger entry is IN_DOUBT"
                 ) from None
-        except GithubPermanentError:
+        except GithubPermanentError as exc:
             pr = self._safe_lookup(request.branch)  # 422 "already exists" is a reuse
             if pr is None:
+                if exc.status is None:
+                    # An answer we could not read or bound: the PR may exist (L4).
+                    raise ForgeInDoubt(
+                        "the pull-request outcome is unknown; the ledger entry is IN_DOUBT"
+                    ) from None
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
-        except ForgeFailed:
+        except (ForgeFailed, ForgeRefused):
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise
         if pr["head"]["sha"] != request.commit_id:
@@ -498,8 +584,14 @@ class GithubForge:
             if isinstance(item, dict) and self._valid_pr(item, branch):
                 head = item["head"]
                 repo = head.get("repo")
-                if isinstance(repo, dict) and repo.get("full_name") != self._api.owner_repo:
-                    continue  # a fork's branch of the same name is not ours
+                user = head.get("user")
+                if (
+                    not isinstance(repo, dict)
+                    or str(repo.get("full_name", "")).lower() != self._api.owner_repo.lower()
+                ):
+                    continue  # a fork, or a deleted fork, is not ours (L6)
+                if isinstance(user, dict) and str(user.get("login", "")).lower() != owner.lower():
+                    continue
                 return item
         return None
 

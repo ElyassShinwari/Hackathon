@@ -2,6 +2,7 @@
   "_note": "HAND-WRITTEN from GitHub's documented REST shape. NOT recorded from GitHub. Fictional names only.",
   "events": [
     {
+      "id": 1001,
       "event": "labeled",
       "actor": {"login": "maya-maintainer"},
       "label": {"name": "sentinel"},

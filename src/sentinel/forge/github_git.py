@@ -4,8 +4,8 @@
 
 All git work, including the descriptor and the environment, is `HostGit.push_with_askpass` in
 `sentinel.hostgit` (14 L196: one hardened runner). This module only binds that operation to the
-one token and to our own `askpass.sh`, which holds no secret. Use a `HostGit` instance dedicated
-to the GitHub push, so no other git call shares its short window with the descriptor.
+one token and to our own `askpass.sh`, which holds no secret. The secret is per call, so the
+`HostGit` instance may be shared (P3-04r M1).
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import SecretStr
 
-from sentinel.hostgit import HostGit, HostGitError
+from sentinel.hostgit import GitRefused, HostGit
 
 ASKPASS_HELPER = Path(__file__).with_name("askpass.sh")
 
@@ -28,7 +28,7 @@ class TokenPusher:
 
     def push_https(self, git_dir: Path, remote_url: str, oid: str, dst_ref: str) -> None:
         if self._token is None:
-            raise HostGitError("no token for the push")
+            raise GitRefused("no token for the push")
         self._git.push_with_askpass(
             git_dir,
             remote_url,

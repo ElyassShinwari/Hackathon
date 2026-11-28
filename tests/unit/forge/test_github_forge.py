@@ -332,6 +332,7 @@ def test_a_rejected_push_is_failed_and_leaves_the_branch_alone(h: Harness) -> No
     parts(h).pusher.fail_with = _failed(b" ! [rejected] x -> y (non-fast-forward)\n")
     with pytest.raises(ForgeFailed, match="rejected"):
         h.do_push(res.commit_id)
+        h.settle(res)
     assert ledger(h, "push_branch") == ["ledger.intent", "ledger.failed"]
 
 
@@ -340,6 +341,7 @@ def test_an_authentication_failure_on_push_is_failed_with_class_auth(h: Harness)
     parts(h).pusher.fail_with = _failed(b"fatal: Authentication failed for 'https://github.com/'")
     with pytest.raises(ForgeFailed, match="auth"):
         h.do_push(res.commit_id)
+        h.settle(res)
 
 
 @pytest.mark.parametrize(
@@ -353,6 +355,7 @@ def test_an_unknown_push_outcome_is_in_doubt_and_no_marker_is_written(
     parts(h).pusher.fail_with = exc
     with pytest.raises(ForgeInDoubt):
         h.do_push(res.commit_id)
+        h.settle(res)
     assert ledger(h, "push_branch") == ["ledger.intent"]
     with pytest.raises(ForgeRefused):  # an IN_DOUBT push is never taken as pushed
         h.do_pr(res.commit_id, res.tree_id)
@@ -370,6 +373,7 @@ def test_branch_names_come_only_from_the_item_ulid(h: Harness, branch: str) -> N
 
 
 def test_every_remote_branch_the_forge_creates_is_sentinel_ulid(h: Harness) -> None:
-    pushed(h)
+    commit, tree = pushed(h)
+    h.do_pr(commit, tree)
     created = set(h.remote_branches()) - {"refs/heads/main"}
     assert created == {f"refs/heads/sentinel/{h.item_id}"}

@@ -296,6 +296,20 @@ class Harness:
             req, permit=self.permit(CodeAction.PUSH_BRANCH, req), cancel=self.cancel
         )
 
+    def settle(self, res: Any) -> None:
+        """Make the push effect happen. Local: `push_branch` already did. GitHub: `push_branch`
+        only stages and the push runs inside `open_pr` after its preconditions (P3-04r M4)."""
+        if self.extra.get("push_deferred"):
+            self.do_pr(res.commit_id, res.tree_id)
+
+    def push_types(self) -> list[str]:
+        """Ledger event types of the push action only."""
+        return [
+            d.type.value
+            for d in self.events.drafts
+            if d.data.get("entry", {}).get("action") == "push_branch"  # type: ignore[union-attr]
+        ]
+
     def do_pr(self, commit_id: str, tree_id: str, **over: Any) -> Any:
         req = self.open_request(commit_id, tree_id, **over)
         return self.forge.open_pr(
