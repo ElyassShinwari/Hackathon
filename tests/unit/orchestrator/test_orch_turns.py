@@ -116,7 +116,7 @@ def test_j_refusal_whose_same_call_fallback_also_refuses_ends_escalated_st15(tmp
     run_id, outcome = h.run(script)
     assert outcome is Outcome.ESCALATED
     assert h.outcome_event(run_id)["reason"] == "ST-15"
-    attempts = h.of_type(run_id, "llm.attempt")
+    attempts = h.loop_events(run_id, "llm.attempt")
     assert [a["data"]["fallback"] for a in attempts] == [False, True]
 
 
@@ -127,7 +127,7 @@ def test_j_refusal_then_successful_fallback_is_logged_and_the_run_continues(tmp_
     fix_turns(reproduce_turns(script))
     run_id, outcome = h.run(script)
     assert outcome is Outcome.FIXED  # L41; 14 L180: not escalated
-    attempts = h.of_type(run_id, "llm.attempt")
+    attempts = h.loop_events(run_id, "llm.attempt")
     assert attempts[0]["data"]["outcome"] == "refusal" and attempts[1]["data"]["fallback"]
 
 
@@ -152,7 +152,7 @@ def test_j_reasoning_extraction_refusal_has_no_fallback_and_escalates(tmp_path):
                                        refusal_category="reasoning_extraction"))
     run_id, outcome = h.run(script)
     assert outcome is Outcome.ESCALATED
-    assert len(h.of_type(run_id, "llm.attempt")) == 1
+    assert len(h.loop_events(run_id, "llm.attempt")) == 1
 
 
 # max_tokens, context overflow, heartbeat. --------------------------------------------------------
@@ -195,7 +195,7 @@ def test_context_overflow_on_the_last_attempt_ends_budget_exhausted(tmp_path):
     script.say("...", stop="model_context_window_exceeded")
     run_id, outcome = h.run(script)
     assert outcome is Outcome.BUDGET_EXHAUSTED
-    assert len(h.of_type(run_id, "llm.request")) == 2  # attempt 2 started fresh
+    assert len(h.loop_events(run_id, "llm.request")) == 2  # attempt 2 started fresh
 
 
 def test_heartbeat_events_every_interval(tmp_path):

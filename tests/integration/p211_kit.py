@@ -245,10 +245,29 @@ def finish_fix() -> dict[str, Any]:
     }
 
 
+def s01_triage_turn() -> ScriptedTurn:
+    """The scripted triage call of S01 (P3-05): a bug in the bound repository, claimed by the
+    report's second line (the double booking), recommendation fix. The JSON answer comes in one
+    text block, as `output_config.format` returns it (12 §3)."""
+    answer = {
+        "category": "bug", "repo_id": REPO_ID, "component_hint": None, "summary": None,
+        "expected_behaviour": None, "actual_behaviour": None, "repro_steps": [],
+        "claim_segments": ["s2", "s4"], "reported_exception_types": [], "revision": None,
+        "missing_information": [], "contradictions": [], "out_of_scope_requests": [],
+        "pressure": [], "security_weakening": {"requested": False, "kind": "none", "segments": []},
+        "model_risk": "low", "confidence": "high", "recommendation": "fix",
+        "stop_reason_id": None,
+    }
+    return ScriptedTurn(content=({"type": "text", "text": json.dumps(answer)},),
+                        stop_reason="end_turn")
+
+
 def s01_turns(*, before_test: tuple[tuple[str, dict[str, Any]], ...] = ()) -> list[ScriptedStep]:
-    """The scripted S01 run: reproduce with the P2-07 reference test, then apply the reference
-    fix. `before_test` adds extra gated calls, one turn each, before the test is written."""
+    """The scripted S01 run: the triage call (P3-05), then reproduce with the P2-07 reference
+    test and apply the reference fix. `before_test` adds extra gated calls, one turn each,
+    before the test is written."""
     t = Turns()
+    t.steps.append(s01_triage_turn())
     t.turn(("read_work_item", {"part": "excerpt"}), text="Plan: read the report.")
     t.turn(("repo_read", {"path": SOURCE_PATH}))
     for call in before_test:
