@@ -164,6 +164,8 @@ def _direct_ok(mode: str, text: str, start: int, end: int, repro: bool) -> bool:
     if sp.OBSERVATION_AFTER.search(text, end, min(len(text), end + _FRAME_CHARS)):
         return False
     if mode == "direct_nostep":
+        if text[end:].strip(" .!;"):
+            return False  # a sentence follows: a reproduction written as prose (RC2-H2)
         return sp.CONJUNCTION_BEFORE.search(text[max(0, start - 8) : start]) is None
     return True
 
