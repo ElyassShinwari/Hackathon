@@ -51,7 +51,9 @@ def write_blob(layout: StorageLayout, redacted: bytes) -> str:
     return sha
 
 
-BLOB_KEYS = ("input_blob", "output_blob", "answer_blob", "output_ref")
+#: Every key under which the code writes a blob reference. `text_blob` is `plan.updated`'s
+#: (machine.py); without it, verify skipped that blob and samples of real traces failed closed.
+BLOB_KEYS = ("input_blob", "output_blob", "answer_blob", "output_ref", "text_blob")
 BLOB_REF_RE = re.compile(r"[0-9a-f]{64}")
 
 
