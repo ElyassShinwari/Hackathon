@@ -237,6 +237,45 @@ def test_n2_real_link_syntax_in_code_text_is_still_refused(text):
     assert "link" in {r.kind for r in _verify(artefact).residue}
 
 
+CONTAINER_DEFINITIONS = {
+    "bullet item, dash": "- [a]: /attacker/repo\n",
+    "bullet item, star": "* [a]: //evil.example\n",
+    "bullet item, plus": "+ [a]: /attacker/repo\n",
+    "ordered item": "1. [a]: /attacker/repo\n",
+    "ordered item, paren": "2) [a]: /attacker/repo\n",
+    "block quote": "> [a]: /attacker/repo\n",
+    "nested quote in an item": "- > [a]: /attacker/repo\n",
+    "nested item in a quote": "> - [a]: /attacker/repo\n",
+    "indented item paragraph": "- item\n\n  [a]: /attacker/repo\n",
+    "deeply indented": "      [a]: /attacker/repo\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(CONTAINER_DEFINITIONS))
+def test_recheck3_a_definition_in_any_container_is_refused(name):
+    """P3-12r re-check 3: `]:` is refused wherever it stands; only `]::` is exempt."""
+    text = CONTAINER_DEFINITIONS[name]
+    for origin in (SlotOrigin.CODE, SlotOrigin.MODEL):
+        artefact = Artefact(ArtefactKind.PR_BODY, (Slot("refs", text, origin),))
+        assert "link" in {r.kind for r in _verify(artefact).residue}, (name, origin)
+
+
+def test_recheck3_a_definition_split_into_a_list_item_across_slots_is_refused():
+    artefact = Artefact(ArtefactKind.PR_BODY, (
+        Slot("trace", f"Trace: {TRACE}\n\n- ", SlotOrigin.CODE),
+        Slot("summary", "[a]", SlotOrigin.MODEL),
+        Slot("root_cause", ": /attacker/repo", SlotOrigin.MODEL),
+    ))  # fmt: skip
+    assert _verify(artefact).decision is Decision.DENY
+
+
+def test_recheck3_the_node_id_forms_stay_accepted_in_a_list_item():
+    text = ("- Test: tests/test_sentinel_x.py::Test[a]::test_b[x][y]\n"
+            "> tests/test_sentinel_x.py::test_c[1-2]::sub\n")  # fmt: skip
+    artefact = Artefact(ArtefactKind.PR_BODY, (Slot("regression", text, SlotOrigin.CODE),))
+    assert _verify(artefact).decision is Decision.ALLOW
+
+
 # --- R7: one definition of "flagged" ---------------------------------------------------------------
 
 
