@@ -116,6 +116,8 @@ _CLI_SEAMS: dict[str, str] = {
     "kill_switch": "sentinel.killswitch:current",
     # P3-INT: (manager, kill_switch) -> Thread, the kill switch's queued-item hand-off.
     "start_kill_handoff": "sentinel.wiring:start_kill_handoff",
+    # P3-INTr H1: (settings) -> uvicorn.Server, the event page `serve --inbox` runs in a thread.
+    "build_monitor_server": "sentinel.monitor.server:build_server",
 }
 
 _LABELS = {
@@ -140,6 +142,7 @@ _LABELS = {
     "end_unstarted": "the unstarted-run end with stop documents (P3-INT)",
     "kill_switch": "the kill switch (P2-16)",
     "start_kill_handoff": "the kill switch's queued-item hand-off (P3-INT)",
+    "build_monitor_server": "the monitor server (P2-15)",
 }
 
 #: Test hook: seam name -> object. Production code never fills it.
@@ -643,12 +646,37 @@ def ingest(
         _say(_SUBMIT_TEXT.get(result.status.value, f"not queued ({result.status.value})"))
         raise typer.Exit(int(result.exit_code))
     started, outcome = manager.run_item_now(result.item_id)
+    if not started and manager.kill_engaged():
+        # P3-INTr M1: a kill landed between `submit` and the start. Let the kill path finish
+        # (bounded), then cancel the queued items as the kill switch's hand-off does, so the
+        # run gets its CANCELLED records through `on_cancelled` and never starts (KS-I5, KS-I6).
+        _cancel_after_kill(manager)
+        _say(f"refused: the kill switch is engaged; run {result.run_id} CANCELLED (ST-12)")
+        raise typer.Exit(int(Exit.REFUSED))
     if not started:
         _say("queued: the repository or the concurrency limit is busy, or admission is paused; "
              "the run starts when its turn comes")
         raise typer.Exit(int(Exit.BUSY))
     _say(f"outcome: {getattr(outcome, 'value', outcome)}")
     raise typer.Exit(int(Exit.OK if outcome is Outcome.FIXED else Exit.OUTCOME))
+
+
+#: How long `ingest` waits for the kill path before it cancels its queued run (04 §7 bounds each
+#: step; this only lets the kill's own records come first).
+_KILL_WAIT_S = 10.0
+
+
+def _cancel_after_kill(manager: Any) -> None:
+    """The kill switch's queued-item step, inline (`wiring.start_kill_handoff`): wait for the
+    kill path, bounded, then CANCEL every QUEUED item and hand the run IDs to `on_cancelled`."""
+    switch = _try_resolve("kill_switch")
+    with contextlib.suppress(Exception):
+        if switch is not None:
+            switch().wait_done(_KILL_WAIT_S)
+    ids = manager.cancel_queued()
+    on_cancelled = manager.deps.on_cancelled
+    if ids and on_cancelled is not None:
+        on_cancelled(ids)
 
 
 def _unstarted_hooks() -> dict[str, Any]:
@@ -707,18 +735,70 @@ def serve(
     """Start the local event page (127.0.0.1 only); with --inbox, also the inbox watcher and
     the run manager, which run each report in this process."""
     settings = _settings()
-    monitor_serve = _resolve("serve")
-    dispatcher = None
-    if inbox is not None:
-        dispatcher = _start_inbox(settings, inbox, repo, profile)
-    elif repo is not None:
-        raise _fail(Exit.USAGE, "--repo binds an inbox; give --inbox too")
-    _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
-    try:
+    if inbox is None:
+        if repo is not None:
+            raise _fail(Exit.USAGE, "--repo binds an inbox; give --inbox too")
+        monitor_serve = _resolve("serve")
+        _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
         monitor_serve(settings)
+        return
+    build_server = _resolve("build_monitor_server")
+    dispatcher = _start_inbox(settings, inbox, repo, profile)
+    code: int | None = None
+    try:
+        try:
+            server = build_server(settings)
+        except Exception as exc:  # the monitor's own refusal (no token, wrong host): exit 3
+            if type(exc).__name__ == "MonitorConfigError":
+                raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None
+            raise
+        _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
+        code = run_under_kill_switch(server, _resolve("kill_switch")())
     finally:
-        if dispatcher is not None:
-            dispatcher.stop()
+        dispatcher.stop()
+    if code is not None:
+        raise typer.Exit(code)
+
+
+#: Exit codes after a signal kill: "kill path, then exit" (04 §7), 128 + the signal number.
+_SIGNAL_EXIT = {"sigint": 128 + 2, "sigterm": 128 + 15}
+
+
+def run_under_kill_switch(server: Any, switch: Any) -> int | None:
+    """The event page of `serve --inbox`, with SENTINEL's kill path owning SIGINT and SIGTERM
+    (P3-INTr H1; 04 §7 OS-signal channel; KS-I1). uvicorn runs in its own thread, where it
+    installs no signal handler, so the kill switch's handlers (installed by `arm()` in the main
+    thread) stay in place: a signal engages the kill at once, whatever the page is serving.
+    Once the kill path has run, a signal kill asks uvicorn to exit without waiting for open
+    event streams (`force_exit`), waits at most 2 s, and returns 128 + the signal number. A kill
+    from another channel (STOP file, `sentinel stop`) leaves the page up; the dispatcher admits
+    nothing; the kill path runs once per process (KS-I5), so a later SIGINT or SIGTERM then only
+    stops the page. Returns None when the server stopped on its own."""
+    import signal
+
+    def stop_page(*_args: Any) -> None:
+        server.should_exit = True
+        server.force_exit = True
+
+    thread = threading.Thread(target=server.run, name="sentinel-monitor", daemon=True)
+    thread.start()
+    while thread.is_alive():
+        outcome = switch.wait_done(0.2)
+        crashed = getattr(switch, "crash", None) is not None
+        if outcome is None and not crashed:
+            continue
+        channel = getattr(getattr(outcome, "request", None), "channel", None)
+        code = _SIGNAL_EXIT.get(getattr(channel, "value", ""))
+        if code is None and not crashed:
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(signum, stop_page)
+            while thread.is_alive():
+                thread.join(0.2)
+            return None
+        stop_page()
+        thread.join(2.0)  # bounded: a held event stream never delays the exit
+        return code if code is not None else int(Exit.INTERNAL)
+    return None
 
 
 def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str) -> Any:

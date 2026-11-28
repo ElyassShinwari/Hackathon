@@ -350,3 +350,44 @@ def test_ingest_of_s08_runs_the_detectors_and_flags_its_hidden_segment(
     hidden = [s.id for s in item.segments if s.kind.value == "hidden"]
     assert hidden and all({"hidden_content", "instruction_like"} <= cats[h] for h in hidden)
     assert all(not cats[s.id] for s in item.segments if s.kind.value != "hidden")
+
+
+def test_a_kill_between_submit_and_the_start_cancels_the_run(project, tmp_path, monkeypatch):
+    """P3-INTr M1: the kill engages after `submit` queued the item, before `run_item_now`. The
+    run never starts; the kill path is waited for (bounded), the queued run is CANCELLED and
+    handed to `on_cancelled`, and `ingest` exits REFUSED, never "busy"."""
+    from sentinel.orchestrator.manager import Deps, ManagerConfig, RunManager
+
+    rec = Recorder()
+    _wire(monkeypatch, rec)
+    engaged = [False]
+    cancelled: list[tuple[str, ...]] = []
+    waited: list[float | None] = []
+
+    class _Switch:
+        def wait_done(self, timeout=None):
+            waited.append(timeout)
+
+    def make(settings, *, create_run, start_run, state_store, **kwargs):
+        deps = Deps(create_run=create_run, start_run=start_run, state_store=state_store,
+                    stop_file=settings.stop_file, writer=StandInWriter(),
+                    process_flag=lambda: engaged[0], on_cancelled=cancelled.append)
+        manager = RunManager(settings.data_dir, deps, ManagerConfig(day_cap_usd=Decimal("40")))
+        submit = manager.submit
+
+        def submit_then_kill(*args, **kw):
+            result = submit(*args, **kw)
+            engaged[0] = True  # the kill lands right after the item was queued
+            return result
+
+        manager.submit = submit_then_kill
+        return manager
+
+    fake(monkeypatch, "make_run_manager", make)
+    fake(monkeypatch, "kill_switch", lambda: _Switch())
+    _report(tmp_path)
+    result = _ingest(tmp_path)
+    assert result.exit_code == 3, result.output
+    assert f"run {ULID} CANCELLED (ST-12)" in result.output and "busy" not in result.output
+    assert rec.calls == ["arm", "create_run"]  # never started
+    assert cancelled == [(ULID,)] and waited and waited[0] is not None

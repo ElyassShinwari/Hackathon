@@ -51,6 +51,9 @@ class _Process:
 _LOCK = threading.Lock()
 _PROCESS: _Process | None = None
 _ORCHESTRATOR: Orchestrator | None = None
+#: P3-INTr L4: the one run-time orchestrator (one PermitIssuer) that ends unstarted runs with
+#: their gated drafts, per process state and kill switch; built on the first such end.
+_CLOSER: tuple[Any, Any, Orchestrator] | None = None
 
 
 def _process() -> _Process:
@@ -200,16 +203,29 @@ def end_unstarted_run(
         kill_switch = None
     if kill_switch is not None:
         try:
-            wired = build_orchestrator(
-                proc.settings, events=proc.events, index=proc.index,
-                state_store=proc.state_store, table=proc.table, kill_flag=kill_switch.flag,
-                kill_switch=kill_switch)
-            wired.adopt(creator, run_id)
-            closer = wired
+            closer = _closer(proc, kill_switch)
+            closer.adopt(creator, run_id)
         except Exception:
             closer = creator  # the documents still come; the draft records why it is absent
     closer.end_unstarted(handle, outcome, detail, reason=reason, rule_ids=rule_ids, notes=notes)
     return True
+
+
+def _closer(proc: _Process, kill_switch: Any) -> Orchestrator:
+    """The run-time orchestrator that ends unstarted runs (P3-INTr L4): built once per process
+    state and kill switch, wired as `start_run` wires a run (L120: its own PermitIssuer, whose
+    permits stay single-use and bound to each draft); it never starts a run."""
+    global _CLOSER
+    with _LOCK:
+        cached = _CLOSER
+    if cached is not None and cached[0] is proc and cached[1] is kill_switch:
+        return cached[2]
+    wired = build_orchestrator(
+        proc.settings, events=proc.events, index=proc.index, state_store=proc.state_store,
+        table=proc.table, kill_flag=kill_switch.flag, kill_switch=kill_switch)
+    with _LOCK:
+        _CLOSER = (proc, kill_switch, wired)
+    return wired
 
 
 def _creator(proc: _Process) -> Orchestrator:
@@ -245,7 +261,7 @@ def build_orchestrator(
 ) -> Orchestrator:
     """Production wiring (13 §4 P2-06a "Wiring"; P2-04, P2-05a, P2-06b, P2-06c, P2-09 notes).
 
-    One PermitIssuer per process: its registry goes to the sandbox, the forge and the write
+    One PermitIssuer per run-time orchestrator (one per started run, one shared for unstarted-run ends; P3-INTr L4): its registry goes to the sandbox, the forge and the write
     tools (L120). The write policy is shared by the gate's engine and V5 (P2-06c). The ledger
     is the one the gate's budget step reserves on (P2-04 note)."""
     from sentinel.hostgit import HostGit
