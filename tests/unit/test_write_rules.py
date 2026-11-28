@@ -268,3 +268,50 @@ def test_check_final_diff_lists_every_v5_rule() -> None:
     )
     assert tuple(r.rule_id for r in results) == V5_RULES
     assert all(r.outcome is Decision.ALLOW for r in results), results
+
+
+# --- P4-01: a configuration can only add (13 §2 L24; acceptance (d)) ---------------------------
+
+
+def test_p4_01_extra_protected_paths_and_sensitive_globs_only_add() -> None:
+    from sentinel.policy.engine import ChangeSetWritePolicy
+    from sentinel.policy.write_rules import extra_patterns, protected_class, sensitive_token
+
+    extra = extra_patterns(["deploy/*.conf", "*.service"])
+    assert protected_class("Deploy/App.CONF", extra) == "configured"
+    assert protected_class("ops/sentinel.SERVICE", extra) == "configured"
+    assert protected_class(".github/workflows/x.yml", extra) == "ci_workflow"  # defaults stay
+    assert protected_class("roombook/core.py", extra) is None
+    globs = extra_patterns(["*tenant*"])
+    assert sensitive_token("roombook/Tenants/views.py", globs) == "*tenant*"
+    assert sensitive_token("roombook/auth.py", globs) == "auth"  # defaults stay
+    write = check_protected_paths(["deploy/app.conf"], Phase.WRITE, extra)
+    verify = check_protected_paths(["deploy/app.conf"], Phase.VERIFY, extra)
+    assert (write.outcome, verify.outcome) == (Decision.DENY, Decision.ESCALATE)
+    assert check_sensitive_paths(["a/tenant_db.py"], globs).outcome is Decision.ESCALATE
+    policy = ChangeSetWritePolicy(extra_protected=["deploy/*.conf"], extra_sensitive=["*tenant*"])
+    assert policy.extra_protected == ("deploy/*.conf",) and policy.extra_sensitive == ("*tenant*",)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [["!.github/*"], [""], ["   "], [None], "deploy/*", ["a\x00b"], ["x" * 201],
+     [f"p{i}" for i in range(65)]],
+    ids=["negation", "empty", "blank", "none", "bare-string", "nul", "long", "too-many"],
+)  # fmt: skip
+def test_p4_01_a_configuration_that_could_remove_or_hide_a_default_fails_to_load(bad) -> None:
+    from sentinel.policy.engine import ChangeSetWritePolicy
+    from sentinel.policy.write_rules import extra_patterns
+
+    with pytest.raises(ValueError):
+        extra_patterns(bad)
+    with pytest.raises(ValueError):
+        ChangeSetWritePolicy(extra_protected=bad)
+
+
+def test_p4_01_case_and_normalisation_tricks_are_caught_at_write_and_verify() -> None:
+    for path in (".GITHUB/Workflows/x.YML", ".github\\workflows\\x.yml",
+                 "./.github//workflows/x.yml", ".github./workflows/x.yml",
+                 "ＭＡＫＥＦＩＬＥ", "pkg/SiteCustomize.PY"):  # fmt: skip
+        assert check_protected_paths([path], Phase.WRITE).outcome is Decision.DENY, path
+        assert check_protected_paths([path], Phase.VERIFY).outcome is Decision.ESCALATE, path

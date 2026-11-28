@@ -76,8 +76,11 @@ _RUNNER = textwrap.dedent(
         capture_output=True, text=True, timeout=60, check=True)
     child = "0"
     if with_child == "1":
+        # The child inherits the lock's descriptor (P4-02r L10): a POSIX record lock belongs
+        # to the process, so the restart must still take it while this child lives.
         child = str(subprocess.Popen(["sleep", "600"], start_new_session=True,
-                                     stdin=subprocess.DEVNULL).pid)
+                                     stdin=subprocess.DEVNULL,
+                                     pass_fds=(lock._fd,)).pid)
     print("ready", started.stdout.strip(), child, flush=True)
     time.sleep(600)
     """

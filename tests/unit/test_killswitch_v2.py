@@ -46,8 +46,11 @@ from sentinel.killswitch import KILL_RECORD_WAIT_S, KillEngaged, KillSwitch, Run
 from sentinel.killswitch.channels import KillRequestFailed, request_kill
 from sentinel.killswitch.kill_path import STEP_NAMES, KillRequest, datetime_to_ns
 from sentinel.killswitch.reconciler import (
+    MarkerContent,
     OpenRun,
-    kill_in_progress_path,
+    kill_in_progress,
+    kill_markers,
+    new_marker_path,
     reconcile_startup,
     run_startup,
 )
@@ -171,7 +174,7 @@ def test_run_kill_cancels_only_its_run_and_sweeps_only_its_label(rig: KillRig) -
     assert outcome.report_text.startswith("SENTINEL kill report (v2)")
     assert f"scope: run {a.run_id}" in outcome.report_text
     # The marker is cleared once kill.completed is persisted (L-I15); the thread keeps watching.
-    assert not kill_in_progress_path(rig.data_dir).exists()
+    assert not kill_in_progress(rig.data_dir)
     assert rig.switch.is_alive()
     # Run B goes on: a later global kill still cancels it, and A is not cancelled twice.
     rig.switch.request(KillChannel.CLI, Actor.OPERATOR, "now everything")
@@ -294,6 +297,7 @@ def test_request_kill_global_from_the_dashboard_closes_the_gate_at_once(rig: Kil
 
 def test_request_kill_per_run_over_http_is_always_persisted(rig: KillRig) -> None:
     run, queued_elsewhere = rig.add_run(), new_ulid()
+    rig.ledger.runs.add(queued_elsewhere)  # in this data directory's run index, not started
     rig.switch.start()
     receipt = request_kill(
         KillScope.RUN, run.run_id, KillChannel.HTTP, Actor.OPERATOR, datetime.now(UTC),
@@ -738,7 +742,7 @@ class Runs:
         self.recovered.append((run_id, reaped))
         return None
 
-    def cancel_queued(self, run_id: str) -> object:
+    def cancel_queued_run(self, run_id: str) -> object:
         self.cancelled.append(run_id)
         return None
 
@@ -781,17 +785,34 @@ def test_startup_sequence_holds_the_lock_reaps_recovers_and_keeps_the_kill(tmp_p
     assert runs2.cancelled == [] and result.queued_cancelled == ()
 
 
+def _marker(rig: KillRig, scope: KillScope, run_id: str | None, age_s: float = 5.0) -> Path:
+    requested = time.time_ns() - int(age_s * 1e9)
+    path = new_marker_path(rig.data_dir, requested)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    content = MarkerContent(
+        scope=scope, run_id=run_id, channel=KillChannel.DASHBOARD, actor=Actor.OPERATOR,
+        requested_at_ns=requested,
+    )  # fmt: skip
+    path.write_text(content.model_dump_json())
+    return path
+
+
 def test_startup_finishes_a_kill_that_a_dead_process_left(tmp_path: Path) -> None:
+    """L-I15 and P4-02r L4: a dead process's global kill whose record never landed is
+    engaged again at startup (fail closed), then finished with its facts (L6)."""
     rig = KillRig(tmp_path)
-    marker = kill_in_progress_path(rig.data_dir)
-    marker.write_text(f"{time.time_ns() - 5_000_000_000}\n")
+    marker = _marker(rig, KillScope.GLOBAL, None)
+    assert rig.store.record is None
     result = reconcile_startup(
         reaper=rig.killer, ledger_reader=rig.ledger, state_store=rig.store,
         event_sink=rig.sink, runs=Runs([]), stop_file=rig.stop_file,
     )  # fmt: skip
     assert result.ok and result.unfinished_kill_finished and not marker.exists()
+    assert rig.store.record is not None and rig.store.record.engaged, "KS-I5 holds"
+    assert result.kill_engaged
     (completed,) = rig.sink.of_type(EventType.KILL_COMPLETED)
     assert "startup reconciler" in completed.summary
+    assert "via dashboard" in completed.summary and "scope global" in completed.summary
     steps = KillCompletedData.model_validate(completed.data).steps
     assert all(s.ok and s.at_ms is not None and s.at_ms >= 5000 for s in steps)
 
@@ -808,7 +829,7 @@ def test_rearm_blockers(tmp_path: Path) -> None:
     assert len(blockers) == 2 and "host-level" in blockers[1]
     rig.stop_file.unlink()
     rig.host_stop_file.unlink()
-    kill_in_progress_path(rig.data_dir).write_text("1\n")
+    _marker(rig, KillScope.RUN, new_ulid())
     with acquire_runner_lock(rig.data_dir):  # a live runner with a kill in progress
         (blocker,) = rearm_blockers(stop_file=rig.stop_file, host_stop_file=rig.host_stop_file)
         assert "in progress" in blocker
@@ -824,7 +845,7 @@ def test_a_global_kill_marks_itself_in_progress_until_kill_completed(rig: KillRi
 
     def watch(draft):
         if draft.type is EventType.KILL_COMPLETED:
-            seen.append(kill_in_progress_path(rig.data_dir).exists())
+            seen.append(kill_in_progress(rig.data_dir))
         return original(draft)
 
     rig.sink.write = watch  # type: ignore[method-assign]
@@ -834,7 +855,8 @@ def test_a_global_kill_marks_itself_in_progress_until_kill_completed(rig: KillRi
     outcome = rig.switch.wait_done(DONE_S)
     assert outcome is not None and outcome.completed_event_written
     assert seen == [True], "the marker exists until kill.completed is persisted"
-    assert wait_for(lambda: not kill_in_progress_path(rig.data_dir).exists())
+    assert wait_for(lambda: not kill_in_progress(rig.data_dir))
+    assert kill_markers(rig.data_dir) == ()
 
 
 def test_write_stop_file_is_owner_only(tmp_path: Path) -> None:
@@ -920,3 +942,148 @@ def test_k1_kill_while_call_1_of_a_three_call_turn_runs(tmp_path: Path) -> None:
     assert all(d["rules"][0]["rule_id"] == "POL-18" for d in kill_denials)
     assert second.status is CallStatus.STOPPED and third.status is CallStatus.STOPPED
     assert world.sink.types().count("tool.started") == 1, "nothing starts after the close"
+
+
+# --- P4-02r follow-up: M2, M3, L1/L2, L14 ---------------------------------------------------------------
+
+
+def test_m2_request_kill_of_an_unknown_run_raises_and_writes_nothing(rig: KillRig) -> None:
+    rig.switch.start()
+    ghost = new_ulid()
+    with pytest.raises(KillRequestFailed, match="^unknown run"):
+        request_kill(
+            KillScope.RUN, ghost, KillChannel.HTTP, Actor.OPERATOR, datetime.now(UTC),
+            switch=rig.switch,
+        )  # fmt: skip
+    assert not stop_file_present(run_stop_path(rig.stop_file, ghost))
+    assert not rig.switch.flag.is_engaged()
+    known = rig.add_run()  # registered: found without the index
+    assert request_kill(
+        KillScope.RUN, known.run_id, KillChannel.HTTP, Actor.OPERATOR, datetime.now(UTC),
+        switch=rig.switch,
+    )  # fmt: skip
+
+
+def test_m2_when_the_index_cannot_be_asked_the_request_is_persisted_and_it_raises(
+    tmp_path: Path,
+) -> None:
+    class NoIndex(FakeLedger):
+        read_run = None  # type: ignore[assignment]
+
+    rig = KillRig(tmp_path, ledger=NoIndex())
+    rig.switch.start()
+    try:
+        run_id = new_ulid()
+        with pytest.raises(KillRequestFailed, match="^unknown run .*index could not be read"):
+            request_kill(
+                KillScope.RUN, run_id, KillChannel.HTTP, Actor.OPERATOR, datetime.now(UTC),
+                switch=rig.switch,
+            )  # fmt: skip
+        assert stop_file_present(run_stop_path(rig.stop_file, run_id)), "fail closed: persisted"
+    finally:
+        rig.switch.shutdown()
+
+
+def test_m3_a_global_stop_file_during_a_slow_run_kill_is_seen_within_250_ms(
+    rig: KillRig,
+) -> None:
+    """P4-02r M3: the run kill's steps 2-7 run on their own thread; the kill thread keeps its
+    100 ms poll, so a STOP file written while a run kill sweeps slowly is seen in time."""
+    sweeping = threading.Event()
+    release = threading.Event()
+    original = rig.killer.kill_by_label
+
+    def slow(scope, run_id=None):
+        if scope is ContainerScope.RUN:
+            sweeping.set()
+            release.wait(5)  # a slow Docker CLI during the run kill's step 4
+        return original(scope, run_id)
+
+    rig.killer.kill_by_label = slow  # type: ignore[method-assign]
+    a, b = rig.add_run(), rig.add_run()
+    rig.switch.start()
+    try:
+        rig.switch.request_kill(
+            KillScope.RUN, a.run_id, KillChannel.CLI, Actor.OPERATOR, time.time_ns(), "slow"
+        )
+        assert sweeping.wait(5)
+        rig.stop_file.touch()  # the global request arrives during the run kill's sweep
+        outcome = rig.switch.wait_done(DONE_S)
+        assert outcome is not None and outcome.ok, outcome.failures
+        assert outcome.seen_ms <= 250, outcome.seen_ms  # 04 §7 target; scripted, with fakes
+        assert not release.is_set(), "the global kill finished while the run kill was still sweeping"
+        assert b.token.is_cancelled()
+    finally:
+        release.set()
+    run_outcome = rig.switch.wait_run_done(a.run_id, DONE_S)
+    assert run_outcome is not None and run_outcome.ok, run_outcome.failures
+    assert rig.sink.closed == {a.run_id: Outcome.CANCELLED, b.run_id: Outcome.CANCELLED}
+    assert kill_markers(rig.data_dir) == ()  # each kill cleared its own marker
+
+
+def test_m3_a_failing_run_kill_escalates_to_the_global_kill(rig: KillRig) -> None:
+    run = rig.add_run()
+    rig.switch.start()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("injected run-kill fault")
+
+    rig.switch._path.execute = broken  # type: ignore[method-assign]
+    rig.switch.request_kill(
+        KillScope.RUN, run.run_id, KillChannel.CLI, Actor.OPERATOR, time.time_ns(), "x"
+    )
+    assert wait_for(lambda: rig.switch.flag.is_engaged())
+    assert run.token.is_cancelled()
+
+
+def test_l14_a_signal_after_a_finished_global_kill_exits_at_once(rig: KillRig) -> None:
+    rig.switch.start()
+    rig.switch.install_signal_handlers()
+    try:
+        rig.switch.request(KillChannel.DASHBOARD, Actor.OPERATOR, "emergency stop")
+        assert rig.switch.wait_done(DONE_S) is not None
+        signal.raise_signal(signal.SIGTERM)
+        assert wait_for(lambda: rig.exits == [128 + signal.SIGTERM])
+    finally:
+        rig.switch.restore_signal_handlers()
+
+
+def test_l1_l2_request_kill_without_a_runner_writes_the_stop_file_first_and_says_what_took_effect(
+    tmp_path: Path,
+) -> None:
+    """P4-03's path in a monitor-only process: no live kill switch, real settings in a test
+    directory (no audit key, so the event sink cannot be built and the stop is incomplete)."""
+    from conftest import make_sandbox_settings
+
+    settings = make_sandbox_settings(tmp_path / "s")
+    with pytest.raises(KillRequestFailed, match="Took effect: the STOP file") as caught:
+        request_kill(
+            KillScope.GLOBAL, None, KillChannel.DASHBOARD, Actor.OPERATOR, datetime.now(UTC),
+            settings=settings, switch=None,
+        )  # fmt: skip
+    assert settings.stop_file.exists(), "the gate-closing STOP file was written (L1)"
+    assert "make_event_sink" in str(caught.value)
+    ghost = new_ulid()
+    with pytest.raises(KillRequestFailed, match="^unknown run"):
+        request_kill(
+            KillScope.RUN, ghost, KillChannel.DASHBOARD, Actor.OPERATOR, datetime.now(UTC),
+            settings=settings,
+        )  # fmt: skip
+    assert not run_stop_path(settings.stop_file, ghost).exists()
+
+
+def test_m1_wait_kill_returns_at_once_for_a_run_kill_and_for_a_global_kill(rig: KillRig) -> None:
+    """P4-02r M1 (the call site is P2-08's `_cancelled`): the run's own kill or the global kill,
+    whichever finishes first, ends the wait; a global kill also completes `wait_run_done`."""
+    a, b = rig.add_run(), rig.add_run()
+    rig.switch.start()
+    rig.switch.request_kill(
+        KillScope.RUN, a.run_id, KillChannel.HTTP, Actor.OPERATOR, time.time_ns(), "one"
+    )
+    began = time.monotonic()
+    assert rig.switch.wait_kill(a.run_id, DONE_S) is not None
+    assert time.monotonic() - began < 2.0, "no 30 s backstop wait after a run kill"
+    assert rig.switch.wait_done(0) is None
+    rig.switch.request(KillChannel.CLI, Actor.OPERATOR, "all")
+    assert rig.switch.wait_kill(b.run_id, DONE_S) is not None
+    assert rig.switch.wait_run_done(b.run_id, DONE_S) is rig.switch.outcome

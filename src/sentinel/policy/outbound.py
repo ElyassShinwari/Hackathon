@@ -56,6 +56,7 @@ from sentinel.domain.grammars import PY_IDENTIFIER_RE, matches
 from sentinel.domain.policy import Decision, RuleOutcome, most_severe
 from sentinel.domain.run import RunState
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
+from sentinel.policy.entropy import entropy_spans
 from sentinel.policy.rules import rule_outcome
 
 __all__ = [
@@ -66,6 +67,7 @@ __all__ = [
     "ArtefactKind",
     "Disposition",
     "DispositionKind",
+    "EntropyMasked",
     "FlaggedSpanCheck",
     "OutboundContext",
     "OutboundVerdict",
@@ -75,6 +77,7 @@ __all__ = [
     "SlotOrigin",
     "derived_slot_residue",
     "disposition",
+    "mask_entropy_in_derived_slots",
     "slot_flag",
     "verify_outbound",
 ]
@@ -649,6 +652,59 @@ def disposition(verdict: OutboundVerdict, state: RunState) -> Disposition:
             slots,
         )
     return Disposition(DispositionKind.END_ERROR, verdict.rule_ids, frozenset(), slots)
+
+
+# --- The entropy detector on derived slots (brief P4-01 item 6; P4-01r M4) --------------------------
+
+#: What an entropy-only run in a derived slot becomes (the redactor's marker form).
+ENTROPY_MARKER: Final = "[REDACTED:entropy]"
+
+
+@dataclass(frozen=True)
+class EntropyMasked:
+    """Artefacts after `mask_entropy_in_derived_slots`, and the slots it masked."""
+
+    artefacts: tuple[Artefact, ...]
+    #: (artefact, slot name) of every masked slot, for a "template slot" flag each (14 L182;
+    #: never counted for D14 (a), L-F27).
+    masked_slots: tuple[tuple[ArtefactKind, str], ...] = ()
+
+
+def mask_entropy_in_derived_slots(
+    artefacts: Iterable[Artefact], *, scanner: SecretScanner
+) -> EntropyMasked:
+    """Brief item 6: the entropy detector runs on model- and report-derived outbound slots. An
+    entropy-only run is masked and its slot flagged (risk raised); the outcome stays (never a
+    DENY, 16 L-I5, L-I6). A run the scanner's exact values or provider patterns cover is left
+    in place, so `verify_outbound` still DENIES it with POL-10 (L-I29). Code slots are never
+    touched (04 §6: code-generated text skips the detector). The caller runs this before
+    `verify_outbound`. Linear in the text (T-07)."""
+    out: list[Artefact] = []
+    masked: list[tuple[ArtefactKind, str]] = []
+    for artefact in artefacts:
+        slots: list[Slot] = []
+        for slot in artefact.slots:
+            if slot.origin is SlotOrigin.CODE or not slot.text:
+                slots.append(slot)
+                continue
+            spans = [
+                (start, end)
+                for start, end in entropy_spans(slot.text)
+                if not scanner.scan(slot.text[start:end]).secret_found
+            ]
+            if not spans:
+                slots.append(slot)
+                continue
+            pieces: list[str] = []
+            pos = 0
+            for start, end in spans:
+                pieces += [slot.text[pos:start], ENTROPY_MARKER]
+                pos = end
+            pieces.append(slot.text[pos:])
+            slots.append(Slot(slot.name, "".join(pieces), slot.origin, slot.fenced))
+            masked.append((artefact.kind, slot.name))
+        out.append(Artefact(artefact.kind, tuple(slots)))
+    return EntropyMasked(tuple(out), tuple(masked))
 
 
 def slot_flag(flag_id: str, slot: str) -> Flag:

@@ -126,6 +126,9 @@ SHORT_REASONS: Final[Mapping[str, str]] = {
     "POL-15": "sensitive data was read (D14 c): no external action",
     "POL-24": "three counted security denials in this run (D14 b)",
     "POL-25": "the outbound text holds content the output rules refuse",
+    # P4-01: the capability rule and the approval hook (code actions; POL-20 off by default).
+    "POL-13": "SENTINEL never sends anything; replies stay local drafts",
+    "POL-20": "this action needs a human approval, and the approval flow is not built (P1)",
     "POL-16": "the run's budget is exhausted",
     "POL-18": "the run was stopped",
     "POL-21": "the worktree differs from the tool-made edits",

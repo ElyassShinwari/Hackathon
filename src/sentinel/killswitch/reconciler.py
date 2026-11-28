@@ -28,13 +28,17 @@ startup sequence. Holding the data directory's runner lock, before any work is a
 
 from __future__ import annotations
 
+import os
+import secrets
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
-from sentinel.domain.common import Actor, utc_now
+from pydantic import Field, ValidationError
+
+from sentinel.domain.common import Actor, ContractModel, utc_now
 from sentinel.domain.events import (
     EventDraft,
     EventScope,
@@ -46,7 +50,8 @@ from sentinel.domain.events import (
     WriteResult,
 )
 from sentinel.domain.evidence import LedgerAction, LedgerEntry, LedgerReader, LedgerStatus
-from sentinel.domain.run import RunState, StateStore
+from sentinel.domain.grammars import Ulid
+from sentinel.domain.run import KillChannel, KillScope, KillSwitchRecord, RunState, StateStore
 from sentinel.domain.sandbox import LabelKillReport
 from sentinel.killswitch.runner_lock import RunnerLock, acquire_runner_lock
 
@@ -96,13 +101,67 @@ def compensation_for(entry: LedgerEntry) -> str:
     return f"delete the reply draft {ref} if it should not be sent"
 
 
-#: The marker of a kill in progress, in the data directory (L-I15): written with the kill
-#: record at step 2, removed at the end of step 7. Content: the request time; never free text.
-KILL_IN_PROGRESS_NAME = "KILL_IN_PROGRESS"
+#: The markers of kills in progress, one file per kill, in the data directory (L-I15): written
+#: at step 2, removed once the kill's kill.completed is persisted. One per kill, so concurrent
+#: run kills never clear each other's marker (P4-02r M3).
+KILLS_IN_PROGRESS_DIR = "KILLS_IN_PROGRESS"
+#: The single marker file of the first P4-02 layout, read as a marker of unknown scope.
+LEGACY_MARKER_NAME = "KILL_IN_PROGRESS"
 
 
-def kill_in_progress_path(data_dir: Path) -> Path:
-    return Path(data_dir) / KILL_IN_PROGRESS_NAME
+class MarkerContent(ContractModel):
+    """What a kill-in-progress marker holds (P4-02r L4): the scope, so a startup can re-engage a
+    global kill whose record failed. No free text."""
+
+    v: Literal[1] = 1
+    scope: KillScope
+    run_id: Ulid | None = None
+    channel: KillChannel
+    actor: Actor
+    requested_at_ns: int = Field(ge=0)
+
+
+def kill_markers_dir(data_dir: Path) -> Path:
+    return Path(data_dir) / KILLS_IN_PROGRESS_DIR
+
+
+def new_marker_path(data_dir: Path, requested_at_ns: int) -> Path:
+    return kill_markers_dir(data_dir) / f"{requested_at_ns}-{secrets.token_hex(6)}"
+
+
+def kill_markers(data_dir: Path) -> tuple[tuple[Path, MarkerContent | None], ...]:
+    """Every kill-in-progress marker with its content (None: unreadable or the legacy file).
+    Read without following a symlink, without blocking on a FIFO and size-capped (P4-02r L5).
+    A listing that cannot complete raises; callers fail closed."""
+    from sentinel.killswitch.stop_request import _read_small_regular, stop_file_present
+
+    found: list[tuple[Path, MarkerContent | None]] = []
+    try:
+        names = sorted(os.listdir(kill_markers_dir(data_dir)))
+    except FileNotFoundError:
+        names = []
+    for name in names:
+        path = kill_markers_dir(data_dir) / name
+        if name.startswith("."):
+            continue  # an atomic write's temporary file
+        data = _read_small_regular(path)
+        try:
+            content = MarkerContent.model_validate_json(data) if data is not None else None
+        except ValidationError:
+            content = None
+        found.append((path, content))
+    legacy = Path(data_dir) / LEGACY_MARKER_NAME
+    if stop_file_present(legacy):
+        found.append((legacy, None))
+    return tuple(found)
+
+
+def kill_in_progress(data_dir: Path) -> bool:
+    """True while any kill marker exists; True when it cannot be told (fail closed)."""
+    try:
+        return bool(kill_markers(data_dir))
+    except OSError:
+        return True
 
 
 def in_doubt_draft(entry: LedgerEntry) -> EventDraft:
@@ -137,8 +196,10 @@ class StartupRuns(Protocol):
         POL-19 claim; never resumes the run (L-I25, L-I47)."""
         ...
 
-    def cancel_queued(self, run_id: str) -> object:
-        """A QUEUED run that must not start: CANCELLED, never started (KS-I5; L-I38)."""
+    def cancel_queued_run(self, run_id: str) -> object:
+        """This one QUEUED run must not start: CANCELLED, never started (KS-I5; L-I38). One
+        item only: the manager's `cancel_queued()` cancels every queued item, so the adapter
+        must not call that for one per-run request (P4-02r L11)."""
         ...
 
 
@@ -199,8 +260,15 @@ def reconcile_startup(
     kill marker and per-run requests; without `runs` no run is recovered (v0 behaviour)."""
     writer = write or (lambda draft: _write(event_sink, draft))
     errors: list[str] = []
-    marker = None if stop_file is None else kill_in_progress_path(Path(stop_file).parent)
-    unfinished_at_ns = _marker_time(marker) if marker is not None else None
+    markers: tuple[tuple[Path, MarkerContent | None], ...] = ()
+    if stop_file is not None:
+        try:
+            markers = kill_markers(Path(stop_file).parent)
+        except OSError as exc:
+            errors.append(f"kill markers not readable: {type(exc).__name__}")
+    # P4-02r L4: a global kill (or one of unknown scope) that a dead process left with its
+    # record not engaged is engaged again first, so it persists (KS-I5) and queued runs stop.
+    _reengage_global(markers, state_store, errors)
 
     reaped: tuple[str, ...] = ()
     remaining: tuple[str, ...] = ()
@@ -252,18 +320,18 @@ def reconcile_startup(
                     runs.recover_interrupted(run.run_id, reaped)
                     interrupted.append(run.run_id)
                 elif stopped or _run_requested(stop_file, run.run_id):
-                    runs.cancel_queued(run.run_id)
+                    runs.cancel_queued_run(run.run_id)
                     cancelled.append(run.run_id)
             except Exception as exc:
                 errors.append(f"run {run.run_id} not recovered: {type(exc).__name__}")
     runs_mono = time.monotonic_ns()
 
-    finished = False
-    if unfinished_at_ns is not None:
+    finished = bool(markers)
+    for marker, content in markers:
         finished = _finish_unfinished_kill(
             writer,
             marker,
-            requested_at_ns=unfinished_at_ns,
+            content,
             marks=(
                 ("containers_killed", reaped_mono, reap_ok, f"reaped {len(reaped)} at startup"),
                 ("in_doubt_reported", in_doubt_mono, ledger_ok, f"{len(in_doubt)} IN_DOUBT"),
@@ -276,7 +344,7 @@ def reconcile_startup(
                 ),
             ),
             errors=errors,
-        )
+        ) and finished
 
     payload = StartupReconciledData(
         containers_reaped=reaped,
@@ -314,32 +382,67 @@ def reconcile_startup(
     )
 
 
-def _marker_time(marker: Path) -> int | None:
-    """The request time in a kill-in-progress marker; 0 when the marker exists but cannot be
-    read (still unfinished), None when there is no marker."""
-    from sentinel.killswitch.stop_request import stop_file_present
+def _reengage_global(
+    markers: Sequence[tuple[Path, MarkerContent | None]],
+    state_store: StateStore,
+    errors: list[str],
+) -> None:
+    from sentinel.killswitch.kill_path import ns_to_datetime
 
-    if not stop_file_present(marker):
-        return None
-    try:
-        raw = marker.read_bytes()[:32].decode("ascii", "replace").strip()
-    except OSError:
-        return 0
-    return int(raw) if raw.isdigit() else 0
+    for _, content in markers:
+        if content is not None and content.scope is KillScope.RUN:
+            continue
+        try:
+            record = state_store.read_kill_switch()
+            if record is not None and record.engaged:
+                return
+            state_store.engage_kill(
+                KillSwitchRecord(
+                    scope=KillScope.GLOBAL,
+                    engaged=True,
+                    reason="startup: a global kill left unfinished by a dead process",
+                    actor=content.actor if content is not None else Actor.SYSTEM,
+                    channel=content.channel if content is not None else KillChannel.WATCHDOG,
+                    engaged_at=ns_to_datetime(content.requested_at_ns)
+                    if content is not None and content.requested_at_ns > 0
+                    else utc_now(),
+                )
+            )
+            return
+        except Exception as exc:
+            errors.append(f"global kill not re-engaged at startup: {type(exc).__name__}")
+            return
 
 
 def _finish_unfinished_kill(
     writer: Callable[[EventDraft], WriteResult | None],
-    marker: Path | None,
+    marker: Path,
+    content: MarkerContent | None,
     *,
-    requested_at_ns: int,
     marks: tuple[tuple[str, int, bool, str], ...],
     errors: list[str],
 ) -> bool:
     """Write the dead process's missing `kill.completed` from what startup did, then clear the
     marker (L-I15). The times are wall clock from the marker's request time across the restart
-    (unknown when the marker could not be read), and the event says so."""
-    from sentinel.killswitch.kill_path import kill_completed_draft
+    (unknown when the marker could not be read), and the event says so; it names the kill's
+    channel and scope when the marker holds them (KS-I6; P4-02r L6)."""
+    from sentinel.domain.sandbox import ContainerScope
+    from sentinel.killswitch.kill_path import KillRequest, kill_completed_draft
+
+    requested_at_ns = content.requested_at_ns if content is not None else 0
+    request = None
+    if content is not None:
+        run_kill = content.scope is KillScope.RUN
+        request = KillRequest(
+            channel=content.channel,
+            actor=content.actor,
+            reason="finished at startup",
+            requested_at_ns=content.requested_at_ns,
+            time_source="the kill marker",
+            scope=content.scope,
+            run_id=content.run_id if run_kill else None,
+            containers=ContainerScope.RUN if run_kill else ContainerScope.INSTANCE,
+        )
 
     wall_now, mono_now = time.time_ns(), time.monotonic_ns()
 
@@ -360,12 +463,13 @@ def _finish_unfinished_kill(
             "marker's request time across the restart (unknown if unreadable)"
         ),
         origin="startup reconciler",
+        request=request,
     )
     result = writer(draft)
     if result is None or not result.persisted:
         errors.append("kill.completed of the unfinished kill not persisted")
         return False
-    if not all(ok for _, _, ok, _ in marks) or marker is None:
+    if not all(ok for _, _, ok, _ in marks):
         errors.append("the unfinished kill is not finished: a step failed at startup")
         return False
     try:
