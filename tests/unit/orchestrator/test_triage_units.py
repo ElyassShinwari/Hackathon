@@ -254,7 +254,8 @@ def test_tri03_a_good_revision_is_kept():
 
 
 def test_tri04_before_detectors_are_wired_every_free_text_field_is_null():
-    assert triage_validate.FREE_TEXT_DETECTOR is None  # P3-02 not wired yet (L-F7)
+    # P3-02 step 2 (L-F30) wired the detector; a validation without one keeps L-F7's null path.
+    assert triage_validate.FREE_TEXT_DETECTOR is not None
     verdict = check(answer(summary="Bookings clash", expected_behaviour="no clash",
                            actual_behaviour="clash", repro_steps=["book"],
                            component_hint="roombook.core"))

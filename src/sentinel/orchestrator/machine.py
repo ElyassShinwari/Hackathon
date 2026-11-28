@@ -1528,11 +1528,17 @@ class Orchestrator:
         return check
 
     def _report_checks(self, run_id: str) -> report_hooks.Checks:
-        """The installed checks with the real secret scan of this run's redactor and the run's
-        flagged-span check (15 L-G31; P3-14)."""
-        return replace(report_hooks.current(),
-                       secret_scan=report_hooks.secret_scan_from_redactor(self._redactor),  # type: ignore[arg-type]
-                       flagged_span=self._flagged_span(run_id))
+        """The installed checks with the real secret scan of this run's redactor, and P3-02's
+        per-run checks (`policy.detectors.report_checks`: the one flagged-span definition and the
+        free-text check of step 8b), with the flagged-span check ORed with an installed one
+        (15 L-G31, L-E15; P3-14; P3-02 step 2 item 3)."""
+        from sentinel.policy.detectors import report_checks
+
+        base = replace(report_hooks.current(),
+                       secret_scan=report_hooks.secret_scan_from_redactor(self._redactor))  # type: ignore[arg-type]
+        checks = report_checks(self._table.work_item(run_id), tuple(self._table.flags(run_id)),
+                               base=base)
+        return replace(checks, flagged_span=self._flagged_span(run_id))
 
     def _stop_facts(self, run_id: str, end: _End | None = None) -> StopFacts:
         """The one place the REPORTING templates' input is built (L-F8). A triage stop maps the

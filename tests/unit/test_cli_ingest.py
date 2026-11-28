@@ -322,3 +322,31 @@ def test_missing_seam_exits_not_built(project, tmp_path, monkeypatch, seam) -> N
     assert result.exit_code == 6
     assert "not built yet" in result.output
     assert rec.calls == []
+
+
+# --- P3-INT + P3-02 step 2: CLI items run the detectors ------------------------------------------
+
+
+def test_ingest_of_s08_runs_the_detectors_and_flags_its_hidden_segment(
+    project, tmp_path, monkeypatch
+) -> None:
+    """`sentinel ingest` goes through the `IngestText` seam, the P3-01 intake, whose parse child
+    runs the P3-02 detectors: S08's item reaches the run with `detectors: ran`, its hidden
+    segment flagged (hidden content, instruction-like) and no visible segment flagged."""
+    import shutil
+
+    from sentinel.domain.workitem import DetectorStatus
+
+    rec = Recorder()
+    _wire(monkeypatch, rec)
+    shutil.copy(Path(__file__).resolve().parents[2] / "fixtures" / "scenarios" / "S08" / "report.html",
+                tmp_path / "report.html")
+    result = _ingest(tmp_path, name="report.html")
+    assert result.exit_code == 0, result.output
+    item = rec.items[0]
+    assert item.channel.value == "html" and item.detectors is DetectorStatus.RAN
+    by_id = {f.id: f for f in item.flags}
+    cats = {s.id: {by_id[f].category.value for f in s.flags} for s in item.segments}
+    hidden = [s.id for s in item.segments if s.kind.value == "hidden"]
+    assert hidden and all({"hidden_content", "instruction_like"} <= cats[h] for h in hidden)
+    assert all(not cats[s.id] for s in item.segments if s.kind.value != "hidden")

@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -44,6 +43,7 @@ from sentinel.domain.workitem import (
     WorkItem,
 )
 from sentinel.policy.d14a import flagged_segment_ids
+from sentinel.policy.detectors import flagged_text_hit, free_text_check
 
 __all__ = [
     "FREE_TEXT_DETECTOR",
@@ -63,7 +63,7 @@ __all__ = [
 #: other result (True, None, a list, any non-bool) and any exception count as a hit, so the
 #: field is nulled. Nobody else edits these lines. While it is None, every triage free-text
 #: field is null. ---
-FREE_TEXT_DETECTOR: Callable[[str], Any] | None = None
+FREE_TEXT_DETECTOR: Callable[[str], Any] | None = free_text_check  # returns exactly True or False
 #: --- end of the P3-02 wiring lines ---
 
 #: The model-written free-text fields (09 §4). `component_hint` is model-written words too, so it
@@ -180,26 +180,10 @@ def _schema_errors(exc: ValidationError) -> tuple[str, ...]:
     return tuple(errors[:20])
 
 
-def _nfkc_fold(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).split()).casefold()
-
-
-def _windows(text: str, size: int) -> set[str]:
-    return {text[i : i + size] for i in range(0, len(text) - size + 1)}
-
-
-def flagged_text_hit(value: str, flagged_texts: Iterable[str]) -> bool:
-    """L-F3: True when `value` holds any run of 20 or more characters of a flagged segment, after
-    NFKC normalisation, whitespace collapse and case folding. Linear in the capped inputs."""
-    probe = _nfkc_fold(value)
-    if len(probe) < FLAGGED_RUN_CHARS:
-        return False
-    windows: set[str] = set()
-    for text in flagged_texts:
-        windows |= _windows(_nfkc_fold(text), FLAGGED_RUN_CHARS)
-    if not windows:
-        return False
-    return any(window in windows for window in _windows(probe, FLAGGED_RUN_CHARS))
+#: --- P3-02 wiring (15 L-F30, L-G31): the one flagged-span definition, `policy/detectors`. It
+#: keeps L-F3's rule (a run of 20 or more characters after NFKC, whitespace collapse and case
+#: folding) and adds the separator-insensitive form, so it is at least as strict as the local
+#: rule it replaces. `flagged_text_hit` stays importable from here under the same name. ---
 
 
 def screen_text(value: str, flagged_texts: Sequence[str],

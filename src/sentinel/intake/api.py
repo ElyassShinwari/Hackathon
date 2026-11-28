@@ -67,6 +67,7 @@ from sentinel.intake.runner import run_child
 from sentinel.intake.text import IngestRefused, _store
 from sentinel.killswitch.children import ProcessGroupRegistry, parse_children
 from sentinel.killswitch.stop_request import KillEngaged
+from sentinel.policy.detectors import flags_from_signals, unscanned_warnings
 from sentinel.policy.redactor import MAX_INPUT_CHARS
 
 __all__ = ["ingest_path", "normalise", "normalise_text"]
@@ -283,6 +284,7 @@ def _build(
     signals: list[InjectionSignal] = []
     ran = bool(answer.get("detectors_ran"))
     by_id = {s.id: s for s in segments}
+    dropped = False
     if ran and isinstance(answer.get("signals"), list):
         for sig in answer["signals"][:2000]:
             try:
@@ -290,6 +292,7 @@ def _build(
                 if not (
                     segment.range.start <= int(sig["start"]) <= int(sig["end"]) <= ref.length_chars
                 ):
+                    dropped = True
                     continue
                 signals.append(
                     InjectionSignal(
@@ -299,7 +302,25 @@ def _build(
                     )
                 )
             except (KeyError, TypeError, ValueError, ValidationError):
+                dropped = True
                 warnings.append(_warning("child_output_invalid", "body", "signal"))
+
+    # --- P3-02 step 2 wiring (15 L-F30 as extended by the lead; P3-02r H3; L-G36) ---
+    # Every signal becomes a segment flag (category = kind, one per segment and category) and
+    # every over-cap segment a `detector_unscanned` warning. The item says `detectors: ran`
+    # only when that succeeded and no signal was lost, never while a hit is dropped.
+    unscanned: tuple[ParseWarning, ...] = ()
+    if ran:
+        try:
+            wired_segments, wired_flags = flags_from_signals(segments, signals, flags)
+            unscanned = unscanned_warnings(wired_segments, signals)
+            segments, flags = list(wired_segments), list(wired_flags)
+        except Exception:  # noqa: BLE001 (the hook's output could not be applied: say so)
+            ran = False
+            warnings.append(_warning("detector_wiring_failed", "body", ""))
+        if dropped:
+            ran = False
+    # --- end of the P3-02 step 2 wiring ---
 
     def _red(value: Any, limit: int) -> str | None:
         if not isinstance(value, str) or not value:
@@ -318,7 +339,7 @@ def _build(
         canonical_text=ref,
         segments=tuple(segments),
         attachments=_attachments(answer.get("attachments"), settings, limits, redactor),
-        parse_warnings=tuple(warnings[: limits.max_warnings + 2]),
+        parse_warnings=tuple(warnings[: limits.max_warnings + 2]) + unscanned,
         injection_signals=tuple(signals),
         flags=tuple(flags),
         truncated=bool(answer.get("truncated")),
