@@ -112,6 +112,7 @@ from sentinel.domain.tools import (
     permit_request_for_tool,
 )
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
+from sentinel.killswitch.inflight import InFlightRegistry
 from sentinel.killswitch.stop_request import RUN_STOP_DIR_NAME
 from sentinel.policy import rules
 from sentinel.policy.engine import PolicyEngine, UncountableDenyError, WriteCheck, decide
@@ -512,6 +513,7 @@ class ToolGate:
         host_stop_file: Path | None = None,
         kill_thread_alive: Callable[[], bool] | None = None,
         recheck_seam: Callable[[GateRequest], object] | None = None,
+        inflight: InFlightRegistry | None = None,
     ) -> None:
         """P4-02 (16 L-I1: three changes only):
         - steps 2 and 7 also read the run's own kill scope, its per-run kill request (L-I12),
@@ -522,6 +524,10 @@ class ToolGate:
         - `recheck_seam`: the K13 fault seam between steps 6 and 7, called with the request
           right before the kill re-check. Test-only: production passes None (the P4-05 seam
           rule: constructor-injected, no global, no configuration key).
+        - `inflight` (the lead's fourth change under L-I1, P4-02r M4): the kill switch's
+          in-flight call registry; each call is registered when its execution starts and
+          unregistered when it ends, so the kill report gives each pending call a fate
+          (L-I35). Production passes `KillSwitch.inflight`.
         """
         required = {
             "events": events,
@@ -557,6 +563,7 @@ class ToolGate:
         self._run_stop_dir = self._stop_file.parent / RUN_STOP_DIR_NAME
         self._kill_thread_alive = kill_thread_alive
         self._recheck_seam = recheck_seam
+        self._inflight = inflight
         self._budget = budget
         self._hooks = run_hooks
         self._sandbox = sandbox
@@ -726,6 +733,14 @@ class ToolGate:
         )
 
     # --- steps 2, 3 and 7 -------------------------------------------------------------------------
+
+    def _begin_call(self, run_id: str, action: str) -> int | None:
+        """Register an execution that starts now (M4); in memory, no I/O."""
+        return None if self._inflight is None else self._inflight.begin(run_id, action)
+
+    def _end_call(self, call_id: int | None, *, ok: bool) -> None:
+        if call_id is not None and self._inflight is not None:
+            self._inflight.end(call_id, ok=ok)
 
     def _liveness_reason(self) -> str | None:
         """L-I14: a dead kill thread denies every action; None while it is alive (or when this
@@ -1276,7 +1291,10 @@ class ToolGate:
                 self._permits.retire(permit)
             return stopped("Not executed: the audit trail is unavailable.")
         t0 = time.monotonic()
+        result: Any = None
+        call_id: int | None = None
         try:
+            call_id = self._begin_call(ctx.run_id, tool_name.value)
             result = tool.execute(ctx, step.args, permit=permit, cancel=token)  # type: ignore[arg-type]
             error_name = None
         except Exception as exc:  # a tool that raises leaves an unknown state: stop the run
@@ -1285,6 +1303,10 @@ class ToolGate:
         finally:
             if permit is not None:
                 self._permits.retire(permit)
+            self._end_call(
+                call_id,
+                ok=isinstance(result, ToolResult) and result.result_class is ResultClass.OK,
+            )
         duration_ms = int((time.monotonic() - t0) * 1000)
         if not isinstance(result, ToolResult):
             self._log_result(
@@ -1687,8 +1709,12 @@ class ToolGate:
                 "Not executed: the audit trail is unavailable.",
             )
         t0 = time.monotonic()
+        call_id: int | None = None
+        returned = False
         try:
+            call_id = self._begin_call(request.run_id, action)
             result = execute(permit)
+            returned = True
         except BaseException as exc:
             self._log_result(
                 request.run_id,
@@ -1703,6 +1729,7 @@ class ToolGate:
         finally:
             if permit is not None:
                 self._permits.retire(permit)
+            self._end_call(call_id, ok=returned)
         duration_ms = int((time.monotonic() - t0) * 1000)
         if request.action is CodeAction.COMMIT and isinstance(result, CommitResult):
             # P3-12r H1: the tree of each gated commit, so a later push is bound to it.
