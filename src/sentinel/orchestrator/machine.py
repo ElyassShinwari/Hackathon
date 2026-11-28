@@ -1703,10 +1703,13 @@ class Orchestrator:
             lambda: (diff_secrets.diff_entropy_hits(cand.diff_text, self._redactor),  # type: ignore[arg-type]
                      code_patterns.pol09_flag_items_all(final.changed())))
         state = self._table.state(run_id)
+        # V5 runs once per fix attempt: a location the run already flagged is not flagged again.
+        have = {(f.category, f.location.kind, f.location.ref) for f in self._table.flags(run_id)}
         flags: list[Flag] = []
         for ref in dict.fromkeys(hit.hunk_ref for hit in hits):
-            flags.append(entropy.hunk_entropy_flag(self._table.new_flag_id(run_id), ref))
-        if items:
+            if (FlagCategory.ENTROPY_SECRET, FlagLocationKind.HUNK, ref) not in have:
+                flags.append(entropy.hunk_entropy_flag(self._table.new_flag_id(run_id), ref))
+        if items and (FlagCategory.IDENTITY_COMPARISON, FlagLocationKind.RUN, "POL-09") not in have:
             flags.append(Flag(id=self._table.new_flag_id(run_id),
                               category=FlagCategory.IDENTITY_COMPARISON,
                               location=FlagLocation(kind=FlagLocationKind.RUN, ref="POL-09"),

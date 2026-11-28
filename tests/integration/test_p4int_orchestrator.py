@@ -293,8 +293,11 @@ def test_v5_flags_an_entropy_hunk_and_a_pol09_identity_comparison(tmp_path):
     cand = _Candidate(tree_id="c" * 40, diff_text=diff, evidence_paths=("roombook/core.py",),
                       delta_paths=("roombook/core.py",))
     asyncio.run(h.orch._v5_flags(run_id, cand, final))  # noqa: SLF001
+    asyncio.run(h.orch._v5_flags(run_id, cand, final))  # noqa: SLF001 - the next attempt's V5
     flags = [e["data"]["flag"] for e in h.events(run_id)
              if e["type"] == EventType.FLAG_RAISED.value]
+    assert len(flags) == len({(f["category"], f["location"]["kind"], f["location"]["ref"])
+                              for f in flags})  # one flag per location, not one per attempt
     assert {(f["category"], f["location"]["kind"]) for f in flags} >= {
         ("entropy_secret", "hunk")}
     assert h.orch._table.take_issued_flag_ids(run_id) == []  # noqa: SLF001
