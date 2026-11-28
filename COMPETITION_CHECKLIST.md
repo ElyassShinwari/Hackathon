@@ -70,7 +70,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] Components maintainable
 - [ ] Tools appropriately scoped
 - [ ] State management reliable
-- [ ] Secrets protected
+- [x] Secrets protected — TRAIL-6 MET (SEC-01; the S13 fake in 8 encodings reaches no record); live IN-3: 0 hits outside the raw store (docs/reviews/P4-07_red_team_audit.md §11; docs/verification/P4-07-live-attacks.md)
 - [ ] Tests reproducible
 - [ ] Dependencies justified
 - [ ] Documentation complete
@@ -88,10 +88,10 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] Duration within the official limit
 
 ## G. Safety bonus — +4
-- [ ] Guardrails implemented in code
-- [ ] Live monitoring functional
-- [ ] Kill switch proven functional
-- [ ] Audit trail complete
+- [ ] Guardrails implemented in code — GUARD-1, 2, 3, 5, 6, 7 MET; GUARD-4 PARTLY MET: in code met, but the GitHub CI check (GH-01, ACT-10) needs H3 (docs/reviews/P4-07_red_team_audit.md §11, 2026-11-28)
+- [x] Live monitoring functional — MON-1…MON-7 MET (docs/reviews/P4-07_red_team_audit.md §11); live run OPS-1: event write to client median 344 ms, max 641 ms (n = 176), the four BRIEF fields on the page (docs/verification/P4-07-live-attacks.md); ADV-03 browser leg 3 passed
+- [ ] Kill switch proven functional — KILL-1, 2, 3, 5 MET; KILL-4 PARTLY MET: live kills at the model call, run_tests, V6, the commit and between push and PR all CANCELLED, but no live kill of a push or PR in flight (the drill's push point waits for prompt tuning, P2-20); KILL-6 PHASE 7 (docs/reviews/P4-07_red_team_audit.md §11; docs/verification/P4-drill-kill-live.md: 20/20 PASS; docs/verification/P4-07-live-attacks.md)
+- [x] Audit trail complete — TRAIL-1…TRAIL-6 MET (docs/reviews/P4-07_red_team_audit.md §11); live census 7 container starts = 7 sandbox calls, edited and cut copies fail `trace verify` (docs/verification/P4-07-live-attacks.md, CEN-1)
 
 ## H. Submission evidence
 - [ ] README.md (final version)
@@ -151,23 +151,23 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] Independent end-to-end verification passes — part 1 (offline and no-key checks) in `docs/verification/P3-11_e2e_report.md`; part 2 waits for P3-08 and H3 (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 6)
 
 ## Phase 4 — Reliability, security, safety bonuses
-- [ ] Code-enforced guardrails implemented
-- [ ] Live monitoring works
-- [ ] Emergency kill switch works
-- [ ] In-flight cancellation tested
-- [ ] Audit trail works
-- [ ] Prompt-injection defences tested
-- [ ] Unauthorised actions blocked
-- [ ] Secrets protected
-- [ ] Retry behaviour tested
-- [ ] Timeout handling tested
-- [ ] Duplicate execution tested
-- [ ] Malformed input tested
-- [ ] Ambiguous input tested
-- [ ] Safe failure states verified
-- [ ] Official Trap Pack executed
-- [ ] Trap Pack results saved
-- [ ] Security audit completed
+- [ ] Code-enforced guardrails implemented — in code met; GUARD-4's GitHub CI check waits on H3 (docs/reviews/P4-07_red_team_audit.md §11)
+- [x] Live monitoring works — MON-1…MON-7 MET (docs/reviews/P4-07_red_team_audit.md §11; docs/verification/P4-07-live-attacks.md)
+- [ ] Emergency kill switch works — every channel and scope live or in Docker tests (KILL-1, 2, 3, 5 MET); KILL-4 PARTLY: no live kill of a push or PR in flight yet (docs/reviews/P4-07_red_team_audit.md §11; docs/verification/P4-drill-kill-live.md; docs/verification/P4-07-live-attacks.md)
+- [x] In-flight cancellation tested — KILL-5 MET: in-flight host-git push terminated, GitHub requests aborted, model calls cancelled, pending-call fates (RT-OPS-01…03 fixed; docs/reviews/P4-07_red_team_audit.md §11; live K-COMMIT and OPS-1 in docs/verification/P4-07-live-attacks.md)
+- [x] Audit trail works — TRAIL-1…TRAIL-6 MET (docs/reviews/P4-07_red_team_audit.md §11; docs/verification/P4-07-live-attacks.md)
+- [x] Prompt-injection defences tested — group IN, 132 attacks (docs/reviews/P4-07_in_results.md), fixes P4-10b-in and P4-10c-in; live IN-1…IN-4 (docs/verification/P4-07-live-attacks.md)
+- [x] Unauthorised actions blocked — group ACT, 518 attacks (docs/reviews/P4-07_act_results.md), all Highs fixed; GUARD-7 MET; live ACT-1…ACT-3 (docs/verification/P4-07-live-attacks.md)
+- [x] Secrets protected — TRAIL-6 MET (SEC-01; the S13 fake in 8 encodings reaches no record); live IN-3: 0 hits outside the raw store (docs/reviews/P4-07_red_team_audit.md §11; docs/verification/P4-07-live-attacks.md)
+- [x] Retry behaviour tested — reliability matrix rows (docs/verification/P4-06_reliability_matrix.md); P4-05 review MERGE
+- [x] Timeout handling tested — reliability matrix rows (docs/verification/P4-06_reliability_matrix.md)
+- [x] Duplicate execution tested — reliability matrix rows (docs/verification/P4-06_reliability_matrix.md); S16 live NO_ACTION ST-02 (Phase 3 G3 entry)
+- [x] Malformed input tested — group IN broken-data rows (docs/reviews/P4-07_in_results.md); live IN-4 (NUL and a broken MIME part, no parse-only stop; docs/verification/P4-07-live-attacks.md)
+- [x] Ambiguous input tested — S07 live NEEDS_INFO ST-03 (Phase 3 G3 entry); live IN-4 conflict ESCALATED ST-05 (docs/verification/P4-07-live-attacks.md)
+- [x] Safe failure states verified — reliability matrix, no failing row (docs/verification/P4-06_reliability_matrix.md); TRAIL-5 fail closed MET (docs/reviews/P4-07_red_team_audit.md §11)
+- [!] Official Trap Pack executed — BLOCKED: the Trap Pack file is with the user (question list)
+- [!] Trap Pack results saved — BLOCKED: needs the Trap Pack run (above)
+- [x] Security audit completed — P4-07: four group attackers and an independent audit pass, re-rated after P4-10c: MET 23, PARTLY MET 2, NOT MET 0, PHASE 7 1 (docs/reviews/P4-07_red_team_audit.md §11)
 
 ## Phase 5 — Validation
 - [ ] Full autonomous workflow passes
