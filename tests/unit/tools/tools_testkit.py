@@ -18,6 +18,7 @@ from pathlib import Path
 
 from sentinel.config import ToolSettings
 from sentinel.domain.common import new_ulid
+from sentinel.domain.forge import ForgeKind
 from sentinel.domain.policy import Permit, PermitBinding
 from sentinel.domain.registry import RepoEntry
 from sentinel.domain.run import CancellationToken, RunState, SandboxLevel
@@ -57,7 +58,8 @@ def real_matchers(test_dir: str = "tests"):  # type: ignore[no-untyped-def]
         lint_command=["ruff", "check", "."],
         test_dir=test_dir,
     )
-    return PolicyEngine(repos={REPO_ID: entry}, write_policy=_NoWritePack()).path_matchers()  # type: ignore[arg-type]
+    return PolicyEngine(repos={REPO_ID: entry}, write_policy=_NoWritePack(),  # type: ignore[arg-type]
+                        forge_kind=ForgeKind.LOCAL).path_matchers()
 
 
 def FakeMatchers(test_dir: str = "tests"):  # type: ignore[no-untyped-def]  # noqa: N802
