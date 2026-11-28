@@ -298,9 +298,9 @@ class HostProcessRegistry:
         closing its HTTP client). Raises KillEngaged, after aborting, when the scope is already
         stopped. Returns the key for `unregister`."""
 
-        def run() -> bool:
-            abort()
-            return True
+        def run() -> str | bool:
+            said = abort()
+            return said if isinstance(said, str) and said else True
 
         key = self._add(_Entry(run, _label(label), scope))
         reason = scope.refusal()
@@ -325,10 +325,14 @@ class HostProcessRegistry:
         stopped = []
         for key, entry in entries:
             try:
-                if entry.abort():
-                    stopped.append(f"{entry.label} (#{key})")
+                said = entry.abort()
             except Exception:
-                stopped.append(f"{entry.label} (#{key}, abort raised)")
+                stopped.append(f"{entry.label} (#{key}): abort raised; NOT confirmed")
+                continue
+            if isinstance(said, str):
+                stopped.append(f"{entry.label} (#{key}): {said}")
+            elif said:
+                stopped.append(f"{entry.label} (#{key}): process group killed")
         return tuple(stopped)
 
     def kill_all(self) -> tuple[str, ...]:

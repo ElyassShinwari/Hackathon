@@ -126,7 +126,7 @@ def test_a_global_kill_kills_a_host_git_process_and_its_next_call_is_refused(
         assert isinstance(box[0], GitKilled), box
         assert isinstance(after[0], GitNotStarted), after
         assert any("host git" in k for k in outcome.host_killed)
-        assert "host process groups killed 1" in outcome.steps["containers_killed"].detail
+        assert "host processes and requests stopped 1" in outcome.steps["containers_killed"].detail
         assert "host git rev-parse" in outcome.report_text
         assert not host_processes().live()
     finally:

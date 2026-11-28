@@ -982,7 +982,7 @@ class KillPath:
             detail = (
                 f"killed {len(report.killed)}, remaining 0 ({report.scope.value}); "
                 f"parse process groups killed {len(outcome.children_killed)}; "
-                f"host process groups killed {len(outcome.host_killed)}"
+                f"host processes and requests stopped {len(outcome.host_killed)}"
             )
         elif report is not None and report.remaining:
             detail = f"{len(report.remaining)} container(s) remain after {sweeps} sweeps"
@@ -1405,8 +1405,8 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
     lines += [f"  {clean_text(c, 200)}" for c in outcome.children_killed] or ["  none"]
     lines += [
         "",
-        "host subprocesses killed (process groups, for example the local push; its ledger "
-        "INTENT is reported IN_DOUBT above):",
+        "host processes and outbound requests stopped (each line says what was confirmed; a "
+        "forge effect in flight stays IN_DOUBT above):",
     ]
     lines += [f"  {clean_text(c, 200)}" for c in outcome.host_killed] or ["  none"]
     lines += ["", "kept worktrees (inert files, kept after the kill; 14 L130):"]
