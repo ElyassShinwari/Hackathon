@@ -9,6 +9,7 @@ import hashlib
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -155,7 +156,8 @@ def build_manager(root: Path, writer: Any, engine: FakeEngine, state: Any, stop_
                 stop_file=stop_file,
                 writer=TerminalWriter(events=writer, index=writer.index, report_dir=reports),
                 adopt=adopt)
-    return RunManager(root / "data", deps, ManagerConfig(**config))
+    return RunManager(root / "data", deps,
+                      ManagerConfig(**{"day_cap_usd": Decimal("1000000"), **config}))
 
 
 def make_kit(tmp_path: Path, **config: Any) -> Kit:

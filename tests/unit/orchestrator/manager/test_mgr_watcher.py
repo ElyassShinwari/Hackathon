@@ -28,8 +28,7 @@ TRIGGER = Trigger(actor=Actor.SYSTEM, channel="inbox")
 
 
 def _ingest(repo: str):
-    def ingest(path: Path) -> WorkItem:
-        data = path.read_bytes()
+    def ingest(data: bytes, name: str) -> WorkItem:
         return make_item(data.decode("utf-8", "replace"), repo=repo, key=sha(data + b"eml"))
 
     return ingest
@@ -117,7 +116,10 @@ def test_nothing_is_read_while_kill_or_stop_file(tmp_path: Path) -> None:
     assert (inbox / "a.eml").exists()  # stays in the inbox (L-G7)
     kit.state.rearm_kill(kit.state.read_kill_switch().engaged_at, utc_now())
     _two_polls(w)
-    assert w.reads == 1  # read after the rearm, as a new trigger
+    assert w.reads == 0 and w.held == ["a.eml"]  # older than the rearm: held (L-G35, KS-I5)
+    (inbox / "b.eml").write_bytes(b"one")  # a human re-drops it: a new trigger
+    _two_polls(w)
+    assert w.reads == 1
     w.close()
 
 
@@ -131,7 +133,7 @@ def test_backpressure_one_note_per_episode(tmp_path: Path) -> None:
     for _ in range(4):
         w.poll_once()
     assert kit.manager.store.count("QUEUED") == 2
-    assert w.reads == 2  # it stopped reading at the cap
+    assert w.reads == 3  # two taken; the third was refused as full and the pass stopped
     notes = [n for n in kit.manager.store.notes() if n[0] == "backpressure"]
     assert len(notes) == 1  # one event per episode, not per poll
     w.close()

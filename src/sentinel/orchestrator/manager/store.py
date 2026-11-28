@@ -20,6 +20,7 @@ stale (brief item 4). Process liveness is the owner's PID plus its start time.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import sqlite3
 import threading
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS items (
     owner_pid     INTEGER,
     owner_start   TEXT,
     wait_noted    INTEGER NOT NULL DEFAULT 0,
+    kill_pending  INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );
@@ -84,44 +86,64 @@ def _now() -> str:
     return utc_now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def _stat_fields(pid: int) -> list[str] | None:
+def _boot_id() -> str:
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def _read_stat(pid: int) -> tuple[list[str] | None, str]:
+    """(fields, "ok") | (None, "gone") when /proc/<pid> certainly does not exist | (None,
+    "error") for any other failure. Only "gone" is evidence of death."""
     try:
         with open(f"/proc/{pid}/stat", "rb") as handle:
             data = handle.read().decode("ascii", "replace")
-        # The command name sits in parentheses and may hold spaces: split after the last ")".
-        return data[data.rindex(")") + 2 :].split()
+        return data[data.rindex(")") + 2 :].split(), "ok"
+    except FileNotFoundError:
+        return None, "gone"
+    except ProcessLookupError:
+        return None, "gone"
     except (OSError, ValueError):
-        return None
+        return None, "error"
 
 
 def process_start_token(pid: int) -> str:
-    """A string that identifies one incarnation of `pid` (its start time, `/proc/<pid>/stat`
-    field 22), so a reused PID is never mistaken for the old owner. Empty where /proc is absent
-    (liveness then rests on the PID alone; the PR notes the limit)."""
-    fields = _stat_fields(pid)
+    """Identifies one incarnation of `pid`: `<boot_id>/<start ticks>` (`/proc/<pid>/stat` field
+    22), so a reused PID or a PID from before a reboot is never mistaken for the old owner."""
+    fields, _ = _read_stat(pid)
     try:
-        return "" if fields is None else fields[19]
+        return "" if fields is None else f"{_boot_id()}/{fields[19]}"
     except IndexError:
         return ""
 
 
 def pid_alive(pid: int, start: str) -> bool:
-    """True when that exact process incarnation still exists. A zombie counts as dead."""
+    """False only on positive evidence of death: the process is gone (/proc says so AND
+    `kill(pid, 0)` agrees), it is a zombie, its start token differs, or it is from another
+    boot. Every failed or unclear read counts as ALIVE (fail safe, the L119 pattern): the
+    cost is a lock that waits, never a second run on a live repository (H4)."""
     if pid <= 0:
         return False
-    fields = _stat_fields(pid)
-    if fields is not None and len(fields) > 19:
+    fields, status = _read_stat(pid)
+    if status == "ok" and fields is not None and len(fields) > 19:
         if fields[0] == "Z":
             return False
-        return not start or fields[19] == start
-    if os.path.isdir("/proc/self"):  # /proc exists but this PID does not
-        return False
-    try:  # no /proc: the PID alone
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
+        if start:
+            boot, _, ticks = start.rpartition("/")
+            if boot and _boot_id() and boot != _boot_id():
+                return False
+            return ticks == fields[19]
         return True
+    if status == "gone":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True  # /proc says gone but the PID answers: another namespace; unclear = alive
     return True
 
 
@@ -147,6 +169,7 @@ class Item:
     owner_pid: int | None
     owner_start: str | None
     wait_noted: bool
+    kill_pending: bool = False
 
 
 def _item(row: sqlite3.Row) -> Item:
@@ -154,6 +177,7 @@ def _item(row: sqlite3.Row) -> Item:
     data.pop("created_at")
     data.pop("updated_at")
     data["wait_noted"] = bool(data["wait_noted"])
+    data["kill_pending"] = bool(data["kill_pending"])
     return Item(**data)
 
 
@@ -203,7 +227,16 @@ class ManagerStore:
             with contextlib.suppress(sqlite3.Error):
                 conn.execute("ROLLBACK")
             raise
-        conn.execute("COMMIT")
+        try:
+            conn.execute("COMMIT")
+        except BaseException:
+            # A failed COMMIT must not leave the write lock held by this thread's connection.
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("ROLLBACK")
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+            self._local.conn = None
+            raise
 
     # -- reads --------------------------------------------------------------------------------
 
@@ -281,3 +314,37 @@ class ManagerStore:
                     "VALUES (?,?,?,?,NULL)",
                     seen_key,
                 )
+
+
+LOCK_NAME = "manager.lock"
+
+
+class AlreadyRunning(RuntimeError):
+    """A second watcher was started on one data directory."""
+
+
+class InstanceLock:
+    """One watcher per data directory: an exclusive `flock`, released by the kernel when the
+    process dies, so a crash never leaves a stale lock."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self._path = Path(data_dir) / LOCK_NAME
+        self._fd: int | None = None
+
+    def acquire(self) -> None:
+        if self._fd is not None:
+            return
+        fd = os.open(self._path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise AlreadyRunning(
+                "another SENTINEL inbox watcher already runs on this data directory"
+            ) from None
+        self._fd = fd
+
+    def release(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None

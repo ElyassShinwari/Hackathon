@@ -97,6 +97,15 @@ class TerminalWriter:
     def read_run(self, run_id: str) -> Run | None:
         return self._index.read_run(run_id)
 
+    def close_orphans(self, work_item_id: str) -> None:
+        """A submit died between `create_run` and saving its item: close any open run of that
+        work item with ERROR (L5)."""
+        for run in self._index.list_runs():
+            if run.work_item_id == work_item_id and run.state is not RunState.ENDED:
+                self.end(run.id, Outcome.ERROR, ReasonCode.ST_13,
+                         "the submitting process died before the run was queued",
+                         notes=("recovery report written by the run manager",))
+
     def note(self, run_id: str, name: str, data: dict[str, Any]) -> bool:
         """A manager event in the run's own trace (L-G8): hashes, counts and rule IDs only
         (L64). `plan.updated` is the free-form type used until the lead adds `manager.*`

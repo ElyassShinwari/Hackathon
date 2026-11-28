@@ -73,7 +73,7 @@ def test_two_processes_one_data_dir_one_winner(tmp_path: Path) -> None:
 
 def test_crash_mid_run_then_recovery_reports_interrupted(tmp_path: Path) -> None:
     kit = make_kit(tmp_path)
-    queued = kit.manager.submit(make_item("waits behind the crashed run"), "judge")
+    queued = kit.manager.submit(make_item("waits elsewhere", repo="elsewhere"), "judge")
     child = _spawn("hold", tmp_path, kit.key_for_children())
     line = child.stdout.readline()
     assert line, child.stderr.read()

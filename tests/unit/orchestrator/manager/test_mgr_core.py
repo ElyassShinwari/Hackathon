@@ -306,13 +306,29 @@ def test_kill_gate_refuses_and_cancels_queue_without_manager_records(tmp_path: P
     _kill(kit)
     refused = kit.manager.submit(make_item("new"), "judge")
     assert refused.status is SubmitStatus.REFUSED_KILL and refused.exit_code == 3
-    assert kit.manager.admit_next() is None
+    assert kit.manager.admit_next() is None  # the backstop only blocks; it takes no run IDs
+    for q in queued:
+        assert kit.manager.state_of(q.item_id) == "QUEUED"
+    # the kill thread's hook still receives every ID (M5)
+    assert set(kit.manager.cancel_queued()) == {q.run_id for q in queued}
     for q in queued:
         assert kit.manager.state_of(q.item_id) == "CANCELLED"
-        run = kit.writer.index.read_run(q.run_id)
-        assert run.outcome is None  # the manager wrote no CANCELLED record (L29, L58)
+        assert kit.writer.index.read_run(q.run_id).outcome is None  # manager wrote no record
     kit.state.rearm_kill(kit.state.read_kill_switch().engaged_at, utc_now())
     assert kit.manager.admit_next() is None  # nothing starts by itself after a rearm
+    assert kit.engine.started == []
+
+
+def test_uncollected_kill_pending_items_are_cancelled_after_rearm(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    ids = {kit.manager.submit(make_item(f"q{i}", repo=f"r{i}"), "judge").run_id for i in range(12)}
+    _kill(kit)
+    assert kit.manager.admit_next() is None
+    kit.state.rearm_kill(kit.state.read_kill_switch().engaged_at, utc_now())
+    assert kit.manager.admit_next() is None
+    assert kit.manager.store.count("QUEUED") == 0
+    noted = {d for n, d in kit.manager.store.notes() if n == "kill_cancelled_queued"}
+    assert noted == ids  # every ID, none truncated
     assert kit.engine.started == []
 
 

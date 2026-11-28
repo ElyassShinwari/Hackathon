@@ -33,6 +33,7 @@ import contextlib
 import json
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -41,13 +42,15 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from sentinel.domain.common import utc_now
+from sentinel.domain.common import Actor, utc_now
 from sentinel.domain.run import Outcome, ReasonCode
 from sentinel.domain.seams import DEFAULT_TRIGGER, RunHandle, Trigger
 from sentinel.domain.workitem import WorkItem
 from sentinel.orchestrator.manager.store import (
+    InstanceLock,
     Item,
     ManagerStore,
+    _item,
     _now,
     pid_alive,
 )
@@ -98,10 +101,15 @@ class ManagerConfig:
     max_queue_per_sender: int = 10
     max_queue_per_channel: int = 25
     max_duplicate_records: int = 3  # intake.max_duplicate_records (L-G4)
-    #: The in-code daily cap (L46); None disables the manager's own check.
-    day_cap_usd: Decimal | None = None
+    #: The in-code daily cap (L46), the same figure `Budget` enforces. Required: a missing cap
+    #: would fail open (M7), so there is no default and None is refused.
+    day_cap_usd: Decimal = field(default=None)  # type: ignore[assignment]
+    #: Seconds between dead-owner sweeps inside `admit_next` (startup always sweeps; L10).
+    recover_interval_s: float = 5.0
 
     def __post_init__(self) -> None:
+        if self.day_cap_usd is None or not Decimal(self.day_cap_usd) > 0:
+            raise ValueError("ManagerConfig needs day_cap_usd > 0 (fail closed, M7)")
         if self.max_concurrency < 1 or self.max_queue < 1 or self.max_duplicate_records < 0:
             raise ValueError("manager limits must be positive")
 
@@ -113,10 +121,18 @@ class Deps:
     state_store: Any
     stop_file: Path
     writer: TerminalWriter
-    #: Rebuilds a startable handle for a QUEUED run that another (dead or exited) process
-    #: created: `entry.start_run` only knows runs created in its own process. None = such items
-    #: stay QUEUED (PR request: an `entry` function for this).
+    #: Optional override for adopting a QUEUED item whose creating process is gone. The default
+    #: re-creates the run through the public `create_run` from the persisted WorkItem JSON
+    #: (H3) and closes the orphan run record; `entry.start_run` only knows runs created in its
+    #: own process.
     adopt: Callable[[Item], RunHandle] | None = None
+    #: The kill switch's in-process flag (`killswitch.current().flag.is_engaged`): once it is
+    #: set it never clears in that process, so nothing is admitted that `start_run` could only
+    #: cancel (H2).
+    process_flag: Callable[[], bool] | None = None
+    #: Called with the run IDs of QUEUED items cancelled by a kill (the kill path writes their
+    #: CANCELLED records, M5).
+    on_cancelled: Callable[[tuple[str, ...]], None] | None = None
     today: Callable[[], date] = lambda: utc_now().date()
 
 
@@ -152,13 +168,26 @@ class RecoveryReport:
 
 
 class RunManager:
-    def __init__(self, data_dir: Path, deps: Deps, config: ManagerConfig | None = None) -> None:
-        self.config = config or ManagerConfig()
+    def __init__(self, data_dir: Path, deps: Deps, config: ManagerConfig) -> None:
+        self.config = config
         self.deps = deps
         self.store = ManagerStore(data_dir)
+        self.runner_lock = InstanceLock(self.store.data_dir)
         self._limit = self.config.max_concurrency
-        self._mutex = threading.Lock()  # guards _limit and _last_skip only
+        self._mutex = threading.Lock()  # guards _limit, _last_skip, _retry only
         self._last_skip: str | None = None
+        self._last_recover = time.monotonic()
+        self._retry: set[str] = set()  # items whose recovery failed here; this process retries
+
+    # -- runner lock (M10) ----------------------------------------------------------------------
+
+    def acquire_runner_lock(self) -> None:
+        """One runner per data directory, taken BEFORE any recovery. Idempotent; raises
+        `AlreadyRunning` for a second process."""
+        self.runner_lock.acquire()
+
+    def release_runner_lock(self) -> None:
+        self.runner_lock.release()
 
     # -- limit --------------------------------------------------------------------------------
 
@@ -177,13 +206,28 @@ class RunManager:
 
     # -- gates --------------------------------------------------------------------------------
 
-    def gate_refusal(self) -> str | None:
-        """Why nothing may start now, or None. Fresh reads each time; unreadable = refused."""
+    def kill_engaged(self) -> bool:
+        """The kill flag, the STOP file or the process flag. Unreadable = engaged."""
         from sentinel.killswitch import KillEngaged, refuse_if_stopped
 
+        flag = self.deps.process_flag
+        if flag is not None:
+            try:
+                if flag():
+                    return True
+            except Exception:
+                return True
         try:
             refuse_if_stopped(stop_file=self.deps.stop_file, state_store=self.deps.state_store)
         except KillEngaged:
+            return True
+        return False
+
+    _kill_refusal = kill_engaged  # earlier name, kept for the tests
+
+    def gate_refusal(self) -> str | None:
+        """Why nothing may start now, or None. Fresh reads each time; unreadable = refused."""
+        if self.kill_engaged():
             return "kill"
         try:
             stop = self.deps.state_store.read_budget_stop()
@@ -191,24 +235,21 @@ class RunManager:
             return "budget_stop_unreadable"
         if stop is not None and stop.engaged:
             return "budget_stop"
-        cap = self.config.day_cap_usd
-        if cap is not None:
-            try:
-                spent = self.deps.state_store.read_day_spend(self.deps.today()).usd
-            except Exception:
-                return "day_cap_unreadable"
-            if spent >= cap:
-                return "day_cap"
+        try:
+            spent = self.deps.state_store.read_day_spend(self.deps.today()).usd
+        except Exception:
+            return "day_cap_unreadable"
+        if spent >= Decimal(self.config.day_cap_usd):
+            return "day_cap"
         return None
 
-    def _kill_refusal(self) -> bool:
-        from sentinel.killswitch import KillEngaged, refuse_if_stopped
-
-        try:
-            refuse_if_stopped(stop_file=self.deps.stop_file, state_store=self.deps.state_store)
-        except KillEngaged:
-            return True
-        return False
+    def rearmed_at_ns(self) -> int | None:
+        """When the last `rearm` happened (ns since the epoch), or None if never. L-G35: the
+        watcher reads only files newer than this. Raises when the record is unreadable."""
+        record = self.deps.state_store.read_kill_switch()
+        if record is None or record.engaged or record.rearmed_at is None:
+            return None
+        return int(record.rearmed_at.timestamp() * 1_000_000_000)
 
     # -- submit -------------------------------------------------------------------------------
 
@@ -224,7 +265,7 @@ class RunManager:
         """The single admission path (inbox, `ingest`, GitHub). `work_item.repo_id` is the
         trusted binding (L-G28); nothing in report text reaches it. Returns at once; it never
         starts a run (`admit_next`/`run_item_now` do)."""
-        if self._kill_refusal():
+        if self.kill_engaged():
             return SubmitResult(SubmitStatus.REFUSED_KILL)
         cfg = self.config
         item_id = work_item.id
@@ -258,8 +299,8 @@ class RunManager:
                             and by_sender >= cfg.max_queue_per_sender)
                         or by_channel >= cfg.max_queue_per_channel
                     ):
-                        if seen_key is not None:
-                            self._mark_seen(conn, seen_key, None)
+                        # Not taken: the file is NOT marked seen, so it is read again once
+                        # the queue has room (H1; L-G4, L-G7).
                         return SubmitResult(SubmitStatus.REFUSED_FULL)
                     conn.execute("INSERT INTO keys (idem_key, first_item) VALUES (?,?)",
                                  (key, item_id))
@@ -299,11 +340,15 @@ class RunManager:
 
         handle_json = handle.model_dump_json()
         if role == "dup":
-            self._set_run(item_id, handle.run_id, handle_json, None)
+            self._set_run(item_id, handle.run_id, handle_json)
             self._close_duplicate(item_id, handle.run_id, first_item)
             return SubmitResult(SubmitStatus.DUPLICATE, item_id=item_id, run_id=handle.run_id,
                                 dup_of=first_item)
-        self._set_run(item_id, handle.run_id, handle_json, "QUEUED")
+        if not self._promote(item_id, handle.run_id, handle_json):
+            # A kill landed while `create_run` ran (M8): the item is CANCELLED, never QUEUED.
+            # The new run is open in the index; the kill path writes its CANCELLED record.
+            self._report_cancelled((handle.run_id,))
+            return SubmitResult(SubmitStatus.REFUSED_KILL, item_id=item_id, run_id=handle.run_id)
         self.deps.writer.note(handle.run_id, "queued", {
             "key_prefix": key[:16], "repo_id": work_item.repo_id,
             "channel": work_item.channel.value})
@@ -314,21 +359,36 @@ class RunManager:
     def _mark_seen(conn: sqlite3.Connection, seen_key: tuple[int, int, int, int],
                    item_id: str | None) -> None:
         conn.execute(
-            "INSERT OR IGNORE INTO seen_files (dev, ino, size, mtime_ns, item_id) VALUES (?,?,?,?,?)",
-            (*seen_key, item_id))
+            "INSERT OR IGNORE INTO seen_files (dev, ino, size, mtime_ns, item_id) "
+            "VALUES (?,?,?,?,?)", (*seen_key, item_id))
 
-    def _set_run(self, item_id: str, run_id: str, handle_json: str, state: str | None) -> None:
+    def _set_run(self, item_id: str, run_id: str, handle_json: str) -> None:
         with self.store.tx() as conn:
-            conn.execute(
-                "UPDATE items SET run_id=?, handle=?, state=COALESCE(?, state), updated_at=? "
-                "WHERE item_id=?", (run_id, handle_json, state, _now(), item_id))
+            conn.execute("UPDATE items SET run_id=?, handle=?, updated_at=? WHERE item_id=?",
+                         (run_id, handle_json, _now(), item_id))
+
+    def _promote(self, item_id: str, run_id: str, handle_json: str) -> bool:
+        """PENDING -> QUEUED, only if still PENDING and no kill is engaged, in one transaction."""
+        with self.store.tx() as conn:
+            engaged = self.kill_engaged()
+            new_state = "CANCELLED" if engaged else "QUEUED"
+            n = conn.execute(
+                "UPDATE items SET run_id=?, handle=?, state=?, outcome=?, updated_at=? "
+                "WHERE item_id=? AND state='PENDING'",
+                (run_id, handle_json, new_state, "CANCELLED" if engaged else None, _now(),
+                 item_id)).rowcount
+            if n != 1:
+                conn.execute("UPDATE items SET run_id=? WHERE item_id=?", (run_id, item_id))
+            return n == 1 and not engaged
 
     def _abandon(self, item_id: str, key: str, *, release_key: bool) -> None:
-        """`create_run` failed: no run exists. The key is released (a real report must never be
-        suppressed by a failed first attempt); duplicates already recorded against it stay."""
+        """`create_run` failed (or its process died): no usable run. The key and the file's
+        seen row are released, so a real report is never suppressed by a failed first attempt
+        and the file is read again (M2); duplicates already recorded against it stay."""
         with self.store.tx() as conn:
             conn.execute("UPDATE items SET state='FAILED', updated_at=? WHERE item_id=?",
                          (_now(), item_id))
+            conn.execute("DELETE FROM seen_files WHERE item_id=?", (item_id,))
             if release_key:
                 conn.execute("DELETE FROM keys WHERE idem_key=? AND first_item=?", (key, item_id))
 
@@ -361,111 +421,174 @@ class RunManager:
 
     def admit_next(self, only_item: str | None = None) -> Admission | None:
         """Atomically pick the oldest eligible QUEUED item and make it ACTIVE (it now holds its
-        repository), or return None. Never starts the run."""
-        self.recover_dead()
+        repository), or return None. Never starts the run. Items are taken in arrival order per
+        repository: an item that cannot be started yet (live creator elsewhere, adoption
+        failed) blocks its own repository for this pass and never blocks another one."""
+        self._maybe_recover()
         self._sync_ended_queued()
         refusal = self.gate_refusal()
         if refusal is not None:
             if refusal == "kill":
-                # Nothing may start by itself after a rearm (KS-I5, L-G22). The kill thread
-                # normally does this first; this is the backstop. The manager writes no
-                # CANCELLED record: the run IDs are kept in the system notes for the kill path.
-                ids = self.cancel_queued()
-                if ids:
-                    self.store.add_note("kill_cancelled_queued", ",".join(ids)[:200])
+                self._mark_kill_pending()
             self._skip_note(refusal)
             return None
+        self._sweep_kill_pending()
         self._skip_note(None)
+        excluded: set[str] = set()
+        while True:
+            chosen, waits = self._pick(only_item, excluded)
+            self._note_waits(waits)
+            if chosen is None:
+                return None
+            try:
+                handle, chosen = self._handle_for(chosen)
+            except Exception:
+                self._release_to_queue(chosen.item_id)
+                excluded.add(chosen.repo_id)
+                self._safe_note("adopt_failed", chosen.item_id)
+                continue
+            if chosen.run_id:
+                self.deps.writer.note(chosen.run_id, "admitted", {"repo_id": chosen.repo_id})
+            return Admission(item=chosen, handle=handle)
+
+    def _pick(self, only_item: str | None, excluded: set[str]
+              ) -> tuple[Item | None, list[tuple[Item, str]]]:
         waits: list[tuple[Item, str]] = []
-        chosen: Item | None = None
+        blocked = set(excluded)
         with self.store.tx() as conn:
+            if self.gate_refusal() is not None:  # the gates, again, inside the transaction (L1)
+                return None, waits
             active = int(conn.execute(
                 "SELECT COUNT(*) FROM items WHERE state='ACTIVE'").fetchone()[0])
             at_limit = active >= self.limit
-            rows = conn.execute(
-                "SELECT * FROM items WHERE state='QUEUED' ORDER BY seq").fetchall()
-            from sentinel.orchestrator.manager.store import _item
-
-            for row in rows:
+            for row in conn.execute("SELECT * FROM items WHERE state='QUEUED' ORDER BY seq"):
                 item = _item(row)
-                if only_item is not None and item.item_id != only_item:
+                if item.kill_pending or (only_item is not None and item.item_id != only_item):
                     continue
-                blocker = conn.execute(
-                    "SELECT run_id, item_id FROM items WHERE repo_id=? AND state='ACTIVE' "
-                    "ORDER BY seq LIMIT 1", (item.repo_id,)).fetchone()
+                mine = item.creator_pid == self.store.pid and item.creator_start == self.store.start
+                if not mine and pid_alive(item.creator_pid, item.creator_start):
+                    blocked.add(item.repo_id)  # another live process owns this run's slot
+                    continue
                 why = None
-                if blocker is not None:
-                    why = f"repository active run {blocker['run_id'] or blocker['item_id']}"
-                elif at_limit:
-                    why = f"concurrency limit {self.limit}"
+                if item.repo_id in blocked:
+                    why = "an older item of this repository is waiting"
+                else:
+                    blocker = conn.execute(
+                        "SELECT run_id, item_id FROM items WHERE repo_id=? AND state='ACTIVE' "
+                        "ORDER BY seq LIMIT 1", (item.repo_id,)).fetchone()
+                    if blocker is not None:
+                        why = f"repository active run {blocker['run_id'] or blocker['item_id']}"
+                    elif at_limit:
+                        why = f"concurrency limit {self.limit}"
                 if why is not None:
+                    blocked.add(item.repo_id)
                     if not item.wait_noted:
-                        conn.execute("UPDATE items SET wait_noted=1 WHERE item_id=?",
-                                     (item.item_id,))
                         waits.append((item, why))
                     continue
-                if item.creator_pid != self.store.pid or item.creator_start != self.store.start:
-                    if self.deps.adopt is None:
-                        continue  # stays QUEUED: no way to start a run another process made
                 conn.execute(
                     "UPDATE items SET state='ACTIVE', owner_pid=?, owner_start=?, updated_at=? "
                     "WHERE item_id=? AND state='QUEUED'",
                     (self.store.pid, self.store.start, _now(), item.item_id))
-                chosen = item
-                break
+                return item, waits
+        return None, waits
+
+    def _handle_for(self, item: Item) -> tuple[RunHandle, Item]:
+        """A startable handle. A run another process created cannot be started here
+        (`entry.start_run` only knows its own process's runs), so for an item whose creator is
+        gone the run is re-created through the public `create_run` from the persisted WorkItem
+        JSON, and the old, never-started run record is closed NO_ACTION with a note (H3)."""
+        if item.creator_pid == self.store.pid and item.creator_start == self.store.start:
+            return RunHandle.model_validate_json(item.handle or ""), item
+        if self.deps.adopt is not None:
+            return self.deps.adopt(item), item
+        work_item = WorkItem.model_validate_json(item.work_item)
+        trigger = Trigger(actor=Actor(item.trigger_actor), channel=item.trigger_chan)
+        handle = self.deps.create_run(work_item, item.profile, trigger)
+        with self.store.tx() as conn:
+            conn.execute(
+                "UPDATE items SET run_id=?, handle=?, creator_pid=?, creator_start=?, "
+                "updated_at=? WHERE item_id=?",
+                (handle.run_id, handle.model_dump_json(), self.store.pid, self.store.start,
+                 _now(), item.item_id))
+        if item.run_id:
+            self.deps.writer.end(
+                item.run_id, Outcome.NO_ACTION, None,
+                "this run never started: its creating process exited, so the item was "
+                "re-created as a new run",
+                notes=(f"superseded by run {handle.run_id}", "no automatic resume (02 §5)"))
+        updated = self.store.get(item.item_id)
+        return handle, updated or item
+
+    def _note_waits(self, waits: list[tuple[Item, str]]) -> None:
         for item, why in waits:
-            if item.run_id:  # POL-19 QUEUE, once per wait episode (L27, L62, L63)
-                self.deps.writer.note(item.run_id, "policy_queue", {
-                    "rule_id": POL19, "decision": "QUEUE", "blocked_by": why})
-        if chosen is None:
-            return None
-        try:
-            if chosen.creator_pid == self.store.pid and chosen.creator_start == self.store.start:
-                handle = RunHandle.model_validate_json(chosen.handle or "")
-            else:
-                assert self.deps.adopt is not None
-                handle = self.deps.adopt(chosen)
-        except Exception:
-            self._release_to_queue(chosen.item_id)
-            return None
-        if chosen.run_id:
-            self.deps.writer.note(chosen.run_id, "admitted", {"repo_id": chosen.repo_id})
-        return Admission(item=chosen, handle=handle)
+            with self.store.tx() as conn:
+                won = conn.execute("UPDATE items SET wait_noted=1 WHERE item_id=? AND "
+                                   "wait_noted=0", (item.item_id,)).rowcount
+            if won != 1 or not item.run_id:
+                continue
+            # POL-19 QUEUE, once per wait episode (L27, L62, L63); the flag is reset when the
+            # record could not be written, so a crash or failure never loses the episode (M9).
+            if not self.deps.writer.note(item.run_id, "policy_queue", {
+                    "rule_id": POL19, "decision": "QUEUE", "blocked_by": why}):
+                with self.store.tx() as conn:
+                    conn.execute("UPDATE items SET wait_noted=0 WHERE item_id=?", (item.item_id,))
 
     def _release_to_queue(self, item_id: str) -> None:
         with self.store.tx() as conn:
             conn.execute("UPDATE items SET state='QUEUED', owner_pid=NULL, owner_start=NULL, "
-                         "updated_at=? WHERE item_id=? AND state='ACTIVE'", (_now(), item_id))
+                         "wait_noted=0, updated_at=? WHERE item_id=? AND state='ACTIVE'",
+                         (_now(), item_id))
 
     def _skip_note(self, reason: str | None) -> None:
         with self._mutex:
             changed = reason != self._last_skip
             self._last_skip = reason
         if changed and reason is not None:
-            with contextlib.suppress(Exception):
-                self.store.add_note("admission_skipped", reason)
+            self._safe_note("admission_skipped", reason)
+
+    def _safe_note(self, name: str, detail: str) -> None:
+        with contextlib.suppress(Exception):
+            self.store.add_note(name, detail)
 
     def run_admitted(self, admission: Admission) -> Outcome:
-        """Run one admitted item in the calling thread; ALWAYS releases the repository."""
+        """Run one admitted item in the calling thread; the repository is released on EVERY
+        path, including KeyboardInterrupt and a failing error writer (M6)."""
         item = admission.item
-        outcome: Outcome
+        outcome = Outcome.ERROR
+        pending: BaseException | None = None
         try:
             outcome = self.deps.start_run(admission.handle)
-        except Exception as exc:
+        except BaseException as exc:
+            pending = None if isinstance(exc, Exception) else exc
             outcome = Outcome.ERROR
             if item.run_id:
-                self.deps.writer.end(
-                    item.run_id, Outcome.ERROR, ReasonCode.ST_13,
-                    f"the run raised {type(exc).__name__}",
-                    notes=("written by the run manager after start_run raised",))
-        self._finish(item.item_id, outcome)
+                with contextlib.suppress(Exception):
+                    self.deps.writer.end(
+                        item.run_id, Outcome.ERROR, ReasonCode.ST_13,
+                        f"the run raised {type(exc).__name__}",
+                        notes=("written by the run manager after start_run raised",))
+        finally:
+            self._finish(item.item_id, outcome)
+        if pending is not None:
+            raise pending
         return outcome
 
     def _finish(self, item_id: str, outcome: Outcome) -> None:
-        with self.store.tx() as conn:
-            conn.execute(
-                "UPDATE items SET state='DONE', outcome=?, updated_at=? "
-                "WHERE item_id=? AND state='ACTIVE'", (outcome.value, _now(), item_id))
+        delay = 0.05
+        for attempt in range(8):
+            try:
+                with self.store.tx() as conn:
+                    conn.execute(
+                        "UPDATE items SET state='DONE', outcome=?, updated_at=? "
+                        "WHERE item_id=? AND state='ACTIVE'", (outcome.value, _now(), item_id))
+                return
+            except sqlite3.Error:
+                if attempt == 7:
+                    with self._mutex:  # this process keeps ownership and retries at recovery
+                        self._retry.add(item_id)
+                    return
+                time.sleep(delay)
+                delay = min(delay * 2, 1.0)
 
     def run_item_now(self, item_id: str) -> tuple[bool, Outcome | None]:
         """`ingest`'s foreground path: admit this item only, run it, return (started, outcome).
@@ -496,27 +619,64 @@ class RunManager:
     # -- kill and recovery ----------------------------------------------------------------------
 
     def cancel_queued(self) -> tuple[str, ...]:
-        """For the kill thread (16 L-I38): mark every QUEUED item CANCELLED in the manager's
-        table and return their run IDs, so the kill thread writes their CANCELLED records. The
-        manager writes none itself."""
+        """For the kill thread (16 L-I38): mark every QUEUED item (and every first item still
+        PENDING) CANCELLED and return the run IDs, so the kill thread writes their CANCELLED
+        records. The manager writes none itself. It returns every ID, also those the backstop
+        already flagged, so no hand-off is lost (M5)."""
         with self.store.tx() as conn:
             rows = conn.execute(
-                "SELECT run_id FROM items WHERE state='QUEUED' ORDER BY seq").fetchall()
+                "SELECT run_id FROM items WHERE state='QUEUED' OR (state='PENDING' AND "
+                "dup_of IS NULL) ORDER BY seq").fetchall()
             conn.execute("UPDATE items SET state='CANCELLED', outcome='CANCELLED', updated_at=? "
-                         "WHERE state='QUEUED'", (_now(),))
+                         "WHERE state='QUEUED' OR (state='PENDING' AND dup_of IS NULL)",
+                         (_now(),))
         return tuple(r[0] for r in rows if r[0])
+
+    def _mark_kill_pending(self) -> None:
+        """Backstop under a kill: only blocks admission. The items stay QUEUED so the kill
+        thread's `cancel_queued()` still receives their run IDs (M5)."""
+        with self.store.tx() as conn:
+            conn.execute("UPDATE items SET kill_pending=1 WHERE state='QUEUED' AND kill_pending=0")
+
+    def _sweep_kill_pending(self) -> None:
+        """The kill is over (rearmed) and nobody collected these: CANCELLED, never started
+        (KS-I5), their IDs reported in full, one note each (no truncation)."""
+        if self.store.count("QUEUED") == 0:
+            return
+        with self.store.tx() as conn:
+            rows = conn.execute("SELECT run_id FROM items WHERE state='QUEUED' AND "
+                                "kill_pending=1 ORDER BY seq").fetchall()
+            if not rows:
+                return
+            conn.execute("UPDATE items SET state='CANCELLED', outcome='CANCELLED', updated_at=? "
+                         "WHERE state='QUEUED' AND kill_pending=1", (_now(),))
+        self._report_cancelled(tuple(r[0] for r in rows if r[0]))
+
+    def _report_cancelled(self, run_ids: tuple[str, ...]) -> None:
+        for run_id in run_ids:
+            self._safe_note("kill_cancelled_queued", run_id)
+        if run_ids and self.deps.on_cancelled is not None:
+            with contextlib.suppress(Exception):
+                self.deps.on_cancelled(run_ids)
+
+    def _maybe_recover(self) -> None:
+        now = time.monotonic()
+        if now - self._last_recover >= self.config.recover_interval_s:
+            self._last_recover = now
+            self.recover_dead()
 
     def recover_dead(self) -> RecoveryReport:
         """Free everything a dead process left behind (L-G7, L-G29). Safe to call often and
-        from several processes at once. Live owners are never touched."""
+        from several processes at once. Live or unclear owners are never touched (H4)."""
         report = RecoveryReport()
         conn = self.store.connection()
-        # 1. ACTIVE items: owner NULL or not alive.
         for row in conn.execute(
                 "SELECT item_id, run_id, owner_pid, owner_start FROM items WHERE state='ACTIVE'"
         ).fetchall():
             pid, start = row["owner_pid"], row["owner_start"]
-            if pid is not None and pid_alive(int(pid), start or ""):
+            with self._mutex:
+                retrying = row["item_id"] in self._retry
+            if not retrying and pid is not None and pid_alive(int(pid), start or ""):
                 continue
             with self.store.tx() as c:  # compare-and-set claim: one recoverer wins
                 won = c.execute(
@@ -525,22 +685,32 @@ class RunManager:
                     (self.store.pid, self.store.start, row["item_id"], pid, start)).rowcount
             if won != 1:
                 continue
+            outcome = Outcome.INTERRUPTED
             ok = True
             if row["run_id"]:
-                ok = self.deps.writer.end(
-                    row["run_id"], Outcome.INTERRUPTED, None,
-                    "the process that was running this run is gone; it is not resumed",
-                    notes=("recovery report: the owning process died before the run ended "
-                           "(15 L-G29); no automatic resume (02 §5)",))
+                ended = None
+                with contextlib.suppress(Exception):
+                    ended = self.deps.writer.read_run(row["run_id"])
+                if ended is not None and ended.outcome is not None:
+                    outcome = ended.outcome  # the run did end; only the item row was stale (L3)
+                else:
+                    ok = self.deps.writer.end(
+                        row["run_id"], Outcome.INTERRUPTED, None,
+                        "the process that was running this run is gone; it is not resumed",
+                        notes=("recovery report: the owning process died before the run ended "
+                               "(15 L-G29); no automatic resume (02 §5)",))
             if ok:
-                self._finish_interrupted(row["item_id"])
-                report.interrupted.append(row["run_id"] or row["item_id"])
+                with self._mutex:
+                    self._retry.discard(row["item_id"])
+                self._finish(row["item_id"], outcome)
+                if outcome is Outcome.INTERRUPTED:
+                    report.interrupted.append(row["run_id"] or row["item_id"])
             else:
+                # Keep this process as the owner (its own liveness now governs) and retry at
+                # the next sweep; never null the owner (H4).
+                with self._mutex:
+                    self._retry.add(row["item_id"])
                 report.failures.append(row["item_id"])
-                with self.store.tx() as c:  # release the claim so the next recovery retries
-                    c.execute("UPDATE items SET owner_pid=NULL, owner_start=NULL WHERE item_id=?",
-                              (row["item_id"],))
-        # 2. PENDING items whose creator died.
         for item in self.store.items("PENDING"):
             if pid_alive(item.creator_pid, item.creator_start):
                 continue
@@ -549,21 +719,20 @@ class RunManager:
                 report.duplicates_closed.append(item.item_id)
             else:
                 self._abandon(item.item_id, item.idem_key, release_key=item.dup_of is None)
+                with contextlib.suppress(Exception):
+                    self.deps.writer.close_orphans(item.item_id)
                 report.abandoned_pending.append(item.item_id)
         return report
-
-    def _finish_interrupted(self, item_id: str) -> None:
-        with self.store.tx() as conn:
-            conn.execute("UPDATE items SET state='DONE', outcome='INTERRUPTED', updated_at=? "
-                         "WHERE item_id=? AND state='ACTIVE'", (_now(), item_id))
 
     def startup(self) -> RecoveryReport:
         """Before accepting work (04 §7 startup). QUEUED items stay QUEUED, except under a
         persisted global kill, where they are CANCELLED so nothing starts by itself after a
         rearm (L-G29, KS-I5); their run IDs are returned for the kill thread to record."""
         report = self.recover_dead()
-        if self._kill_refusal():
-            report.cancelled_queued.extend(self.cancel_queued())
+        if self.kill_engaged():
+            ids = self.cancel_queued()
+            report.cancelled_queued.extend(ids)
+            self._report_cancelled(ids)
         return report
 
     # -- introspection (tests, status) ------------------------------------------------------------
