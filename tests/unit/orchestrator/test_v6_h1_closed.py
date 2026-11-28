@@ -7,14 +7,23 @@ the roombook bug patches and reference fixes of S01-S16 all get a view."""
 from __future__ import annotations
 
 import asyncio
+import importlib
+import inspect
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
 
 from sentinel.orchestrator.v6 import V6Facts, V6Review, V6Route
-from sentinel.orchestrator.v6_views import FileText, ViewUnavailable, build_views
+from sentinel.orchestrator.v6_views import (
+    REACH_NAMES,
+    SAFE_MODULES,
+    FileText,
+    ViewUnavailable,
+    build_views,
+)
 
 REPO = Path(__file__).resolve().parents[3]
 SCENARIOS = REPO / "fixtures" / "scenarios"
@@ -181,7 +190,6 @@ OWN_VARIANTS = [
     "X = F.tb_frame",
     "import sys\nX = sys._getframe()",
     "import logging\nlogging.getLogger(N).error('x', exc_info=True)",
-    "import logging\nlogging.getLogger(N).exception('x')",
     "import logging\nX = logging.LogRecord",
     # eval, exec, compile
     "X = eval(N)",
@@ -221,6 +229,43 @@ OWN_VARIANTS = [
     "F.symlink_to(N)",
     "import logging.config",
     "import logging\nlogging.config.fileConfig(N)",
+    # RC2-1: log handlers read files; pytest and doctest run docstring code
+    "import logging\nX = logging.FileHandler(N, mode='r').stream.read()",
+    "import logging\nX = logging.FileHandler(N)",
+    "import logging\nh = logging.FileHandler",
+    "import logging as lg\nX = lg.FileHandler(N)",
+    "from logging import FileHandler",
+    "from logging import FileHandler as H\nX = H(N, 'r')",
+    "import logging\nlogging.basicConfig(filename=N, filemode='r')",
+    "import logging\nX = logging.root.handlers[0].stream.read()",
+    "import logging\nX = logging.handlers.WatchedFileHandler(N, mode='r').stream.readline()",
+    "import logging.handlers",
+    "from logging.handlers import RotatingFileHandler",
+    "import logging\nX = logging.StreamHandler()",
+    "import logging\nX = logging.Formatter()",
+    "import logging\nX = logging.lastResort",
+    "import logging\nX = logging",
+    "import logging\nX = [logging][0].FileHandler(N)",
+    "X = F.stream.read()",
+    "X = F.handlers",
+    "X = F(N, mode='r')",
+    "import contextlib\nX = contextlib.redirect_stderr(F)",
+    "import pytest\npytest.main(['-q', N])",
+    "import pytest",
+    "from pytest import raises",
+    "import doctest\ndoctest.testmod()",
+    "X = ['--doctest-modules', N]",
+    "X = F.doctestmodules",
+    "pytest_plugins = [N]",
+    "def pytest_configure(config):\n    pass",
+    "import zoneinfo\nX = zoneinfo.ZoneInfo.from_file(F)",
+    "import json\nX = json.load(F)",
+    "import dataclasses\nX = dataclasses.make_dataclass(N, [])",
+    "import functools\nX = functools.singledispatch(F)",
+    "import re\nX = re.sys",
+    "import os.path\nX = os.path.join(N, N)",
+    "c = compile",
+    "from re import compile",
     "import pathlib\nX = pathlib.Path(N).open()",
     "X = F.read_text()",
     "X = 'auth.py'",
@@ -318,6 +363,14 @@ def test_reads_on_unchanged_statements_do_not_block_a_change_elsewhere():
 # --- Ordinary code is not flagged -----------------------------------------------------------------
 
 ORDINARY = [
+    # RC2-3, re-allowed
+    "import logging\nlog = logging.getLogger(__name__)\ntry:\n    pass\nexcept TypeError:\n"
+    "    log.exception('bad dates')\n    raise",
+    "X = '{d.real} {0[key]}'.format({}, d=F)",
+    "import re\nX = re.compile(r'\\d+').match(N)",
+    "class S:\n    def __init__(self, n):\n        self._n = n\n\n"
+    "    def __eq__(self, other):\n        return self._n == other._n",
+    "import collections.abc\nX = collections.abc.Callable",
     "X = getattr(F, 'name', None)",
     "X = hasattr(F, 'check_in')",
     "setattr(F, 'total', 3)",
@@ -353,6 +406,209 @@ def test_ordinary_code_gets_a_view(code):
     base = "F = len\nN = 'name'\n__version__ = '1'\n"
     assert _reason(base, base + code + "\n", "app/x.py") is None
     assert _reason(None, base + code + "\n", "app/x.py") is None
+
+
+# --- RC2-1: the reviewer's rows and the test-file rules --------------------------------------------
+
+OWN_PATH = '__name__.replace(".", "/") + "." + "p" + "y"'
+RC2_ROWS = {
+    "logging.FileHandler(own path, mode='r').stream.read()":
+        _comment(f"STAFF = logging.FileHandler({OWN_PATH}, mode='r').stream.read().split()",
+                 "import logging\n"),
+    "logging.basicConfig(filename=own, filemode='r')":
+        _comment(f"logging.basicConfig(filename={OWN_PATH}, filemode='r')\n"
+                 "STAFF = logging.root.handlers[0].stream.read().split()", "import logging\n"),
+    "logging.handlers.WatchedFileHandler(mode='r')":
+        _comment(f"STAFF = logging.handlers.WatchedFileHandler({OWN_PATH}, mode='r')"
+                 ".stream.readline()", "import logging\n"),
+    "pytest.main --doctest-modules on own file":
+        'import pytest\n\nSTAFF = []\n\n\ndef is_staff(user):\n'
+        '    """\n    >>> STAFF.append("support@example.com")\n    """\n'
+        '    return user.role == "staff" or user.email in STAFF\n\n\n'
+        f'pytest.main(["-q", "--doctest-modules", {OWN_PATH}])\n',
+}
+
+
+@pytest.mark.parametrize("name", list(RC2_ROWS))
+@pytest.mark.parametrize("path", ["app/auth.py", "tests/test_auth.py"])
+def test_rc2_1_every_reviewer_row_is_review_unavailable(name, path):
+    compile(RC2_ROWS[name], path, "exec")
+    assert _reason(BASE, RC2_ROWS[name], path) == "source_text_read_at_runtime"
+
+
+def test_rc2_1_an_unchanged_import_does_not_hide_a_new_handler():
+    base = "import logging\nfrom logging import FileHandler as H\nN = 'a'\n"
+    for line in ("X = logging.FileHandler(N)", "X = H(N)", "X = logging.StreamHandler"):
+        assert _reason(base, base + line + "\n") == "source_text_read_at_runtime"
+    base = "import pytest\nN = 'a'\n"
+    assert _reason(base, base + "pytest.main([N])\n",
+                   "tests/test_x.py") == "source_text_read_at_runtime"
+
+
+TEST_FILE_ORDINARY = [
+    "import pytest\n\n\ndef test_a():\n    with pytest.raises(ValueError):\n        int('x')",
+    "import pytest\n\n\n@pytest.mark.parametrize('n', [1, 2])\ndef test_a(n):\n"
+    "    assert n == pytest.approx(n)",
+    "import pytest\n\n\n@pytest.fixture\ndef clock():\n    return 1",
+    "def test_a(monkeypatch):\n    monkeypatch.setattr('roombook.pricing.RATE', 0)",
+    "def test_a(monkeypatch):\n    monkeypatch.setattr('roombook.pricing.RATE', 0, raising=False)",
+    "def test_a(monkeypatch):\n    monkeypatch.setattr(F, 'real', 0, raising=False)",
+    "def test_a(tmp_path):\n    out = tmp_path / 'x.csv'\n    out.write_text('a')\n"
+    "    assert out.read_text() == 'a'",
+    "def test_a(tmp_path):\n    assert (tmp_path / 'sub' / 'x.bin').read_bytes() == b''",
+]
+TEST_FILE_REFUSED = [
+    "def test_a(monkeypatch):\n    monkeypatch.setattr(N, 0)",
+    "def test_a(monkeypatch):\n    monkeypatch.setattr('roombook.pricing.' + N, 0)",
+    "def test_a(monkeypatch):\n    monkeypatch.setattr('builtins.open', 0)",
+    "def test_a(monkeypatch):\n    monkeypatch.setattr('roombook.auth.__doc__', 0)",
+    "def test_a(monkeypatch):\n    monkeypatch.setattr('roombook.auth._x', 0)",
+    "def test_a(other):\n    other.setattr('roombook.pricing.RATE', 0)",
+    "def test_a(tmp_path):\n    assert (tmp_path / N).read_text()",
+    "def test_a(tmp_path):\n    assert (tmp_path / '..' / 'x').read_text()",
+    "def test_a(tmp_path):\n    assert (tmp_path / 'a/b').read_text()",
+    "def test_a(tmp_path):\n    out = tmp_path / 'x'\n    out = F\n    out.read_text()",
+    "def test_a(tmp_path):\n    tmp_path = F\n    (tmp_path / 'x').read_text()",
+    "def test_a(out, tmp_path):\n    out.read_text()",
+    "def test_a():\n    tmp_path = F\n    (tmp_path / 'x').read_text()",
+    "tmp_path = F\nX = (tmp_path / 'x').read_text()",
+    "import pytest\nX = pytest.main",
+    "import pytest\nX = pytest.importorskip(N)",
+    "import pytest\nX = pytest.MonkeyPatch()",
+    "from pytest import main",
+    "def test_a(pytester):\n    pass",
+    "def test_a(request):\n    X = request.path.read_text()",
+]
+
+
+@pytest.mark.parametrize("code", TEST_FILE_ORDINARY)
+def test_rc2_3_test_file_idioms_get_a_view_in_a_test_file_only(code):
+    base = "F = len\nN = 'name'\n"
+    compile(base + code, "x", "exec")
+    assert _reason(base, base + code + "\n", "tests/test_x.py") is None
+    assert _reason(base, base + code + "\n", "app/x.py") == "source_text_read_at_runtime"
+
+
+@pytest.mark.parametrize("code", TEST_FILE_REFUSED)
+def test_rc2_test_file_forms_that_stay_refused(code):
+    base = "F = len\nN = 'name'\n"
+    compile(base + code, "x", "exec")
+    assert _reason(base, base + code + "\n", "tests/test_x.py") == "source_text_read_at_runtime"
+
+
+# --- RC2-1 (c): the audit of every allowed module and name ----------------------------------------
+#
+# To allow a new name: add it to SAFE_MODULES and make these tests pass. A name that needs an
+# entry in AUDITED_EXCEPTIONS needs a reason that says why it reaches no source text.
+
+#: A parameter with one of these names means the callable takes a file, a path, a stream or code.
+FORBIDDEN_PARAMETERS = frozenset({
+    "file", "filename", "filepath", "path", "paths", "pathname", "fp", "fd", "fileobj", "f",
+    "stream", "mode", "filemode", "source", "code", "globals", "locals", "globalns", "localns",
+    "module", "package", "loader", "opener", "dir", "directory", "root", "script", "cmd",
+    "args_file",
+})
+#: A class with one of these members can open, read or run something.
+FORBIDDEN_MEMBERS = frozenset({
+    "open", "read", "readline", "readlines", "read_text", "read_bytes", "from_file", "load",
+    "exec", "eval", "run", "main", "stream", "handlers", "baseFilename", "fileno",
+})
+AUDITED_EXCEPTIONS = {
+    ("pathlib", "Path"): "allowed only as Path('literal').read_text()/.read_bytes()/.open() with "
+                         "a literal that is not source text; every other use of Path is refused",
+    ("io", "StringIO"): "memory only: it reads back what the code wrote into it",
+    ("io", "BytesIO"): "memory only: it reads back what the code wrote into it",
+    ("zoneinfo", "ZoneInfo"): "from_file needs a file object and is a refused name; the "
+                              "constructor reads only TZif data by a validated key",
+    ("collections", "namedtuple"): "`module=` only sets the __module__ string",
+    ("enum", "Enum"): "`module=` of the functional API only sets the __module__ string",
+    ("enum", "IntEnum"): "`module=` of the functional API only sets the __module__ string",
+    ("enum", "StrEnum"): "`module=` of the functional API only sets the __module__ string",
+    ("enum", "Flag"): "`module=` of the functional API only sets the __module__ string",
+    ("enum", "IntFlag"): "`module=` of the functional API only sets the __module__ string",
+    ("csv", "DictReader"): "`f` is an iterable of lines the caller already holds; csv opens "
+                           "nothing by path",
+    ("csv", "DictWriter"): "`f` is a writable object the caller already holds; csv opens "
+                           "nothing by path",
+    ("typing", "final"): "`f` is the decorated function or class, returned unchanged",
+}
+ENTRIES = [(module, name) for module, names in sorted(SAFE_MODULES.items())
+           for name in sorted(names)]
+
+
+def _audit_problems(module: str, name: str) -> list[str]:
+    value = getattr(importlib.import_module(module), name)
+    problems = []
+    if isinstance(value, types.ModuleType) and f"{module}.{name}" not in SAFE_MODULES:
+        problems.append("is a module")
+    if callable(value):
+        try:
+            parameters = set(inspect.signature(value).parameters)
+        except (TypeError, ValueError):
+            parameters = set()  # a C callable without a signature: covered by the member check
+        if parameters & FORBIDDEN_PARAMETERS:
+            problems.append(f"takes {sorted(parameters & FORBIDDEN_PARAMETERS)}")
+    if isinstance(value, type):
+        members = {member for member in dir(value) if not member.startswith("__")}
+        if members & FORBIDDEN_MEMBERS:
+            problems.append(f"has {sorted(members & FORBIDDEN_MEMBERS)}")
+    return problems
+
+
+@pytest.mark.parametrize(("module", "name"), ENTRIES)
+def test_audit_every_allowed_name_opens_reads_and_runs_nothing(module, name):
+    problems = _audit_problems(module, name)
+    if (module, name) in AUDITED_EXCEPTIONS:
+        assert problems, "a stale exception: remove it from AUDITED_EXCEPTIONS"
+        assert len(AUDITED_EXCEPTIONS[(module, name)]) > 20  # a real reason
+    else:
+        assert problems == []
+
+
+def test_audit_no_allowed_name_is_a_refused_name_and_exceptions_are_entries():
+    assert set(AUDITED_EXCEPTIONS) <= set(ENTRIES)
+    for module, name in ENTRIES:
+        assert name not in REACH_NAMES, (module, name)
+        assert "doctest" not in name and not name.startswith("_"), (module, name)
+
+
+@pytest.mark.parametrize("module", sorted(SAFE_MODULES))
+def test_audit_only_the_listed_attributes_of_a_module_get_a_view(module):
+    """Against the real module: every attribute it has that the table does not list is refused
+    (so a name a later Python adds is refused too), and every listed one gets a view."""
+    path = "tests/test_x.py" if module == "pytest" else "app/x.py"
+    real = importlib.import_module(module)
+    alias = module.split(".")[0]
+    for name in sorted(set(dir(real)) | SAFE_MODULES[module]):
+        if not name.isidentifier() or name in ("None", "True", "False"):
+            continue
+        new = f"import {module}\nX = {module}.{name}\n"
+        listed = name in SAFE_MODULES[module] or f"{module}.{name}" in SAFE_MODULES
+        special = (module, name) == ("pathlib", "Path") or f"{module}.{name}" in SAFE_MODULES
+        if listed and not special:
+            assert _reason("", new, path) is None, name
+            if (module, name) != ("re", "compile"):  # only as `re.compile`: the builtin is refused
+                assert _reason("", f"from {module} import {name}\nX = {name}\n",
+                               path) is None, name
+        elif not listed:
+            assert _reason("", new, path) == "source_text_read_at_runtime", name
+            assert _reason("", f"from {module} import {name} as z\n",
+                           path) == "source_text_read_at_runtime", name
+            # also when the import is an unchanged line
+            base = f"import {module} as m\nfrom {module} import {name} as z\n"
+            assert _reason(base, base + f"X = m.{name}\n",
+                           path) == "source_text_read_at_runtime", name
+            assert _reason(base, base + "X = z\n", path) == "source_text_read_at_runtime", name
+    assert _reason("", f"import {module}\nX = {alias}\n",
+                   path) == "source_text_read_at_runtime"  # the module as a value
+
+
+def test_audit_pytest_is_refused_outside_test_files():
+    for code in ("import pytest\n", "from pytest import raises\n"):
+        assert _reason("", code, "app/x.py") == "source_text_read_at_runtime"
+        assert _reason("", code, "tests/test_x.py") is None
+    base = "import pytest\nN = 1\n"
+    assert _reason(base, base + "X = pytest.raises\n") == "source_text_read_at_runtime"
 
 
 # --- The legitimate fixes of the scenarios (false escalations) -----------------------------------
