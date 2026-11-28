@@ -13,10 +13,10 @@ Every output starts and ends with the REPLAY banner, and the banner repeats ever
 `SECTION_EVENTS` (20) events, the lead's reading of "a REPLAY label on every screen" (03 §12), so
 a pipe or a paged view never loses it. The header and the footer both show
 the provenance (SCRIPTED, LIVE, or `PROVENANCE UNKNOWN`) and the chain status (VERIFIED, FAILED,
-or `CHAIN NOT CHECKED` when no audit key is configured).
+or `CHAIN NOT CHECKED` when no audit key is configured or the trace is from another key).
 
 Exit codes: 0 the trace was rendered and its chain is not FAILED; 1 it was rendered and the chain
-FAILED; 2 it was rejected or could not be read (nothing was rendered).
+FAILED, or it was rendered up to a torn line (a defect, marked TORN LINE at byte N); 2 it was rejected or could not be read (nothing was rendered).
 """
 
 from __future__ import annotations
@@ -93,6 +93,9 @@ def _open_trace(path: Path, max_file_bytes: int) -> int:
 class _Trace:
     events: list[Event]
     raws: list[dict[str, Any]]
+    #: Byte offset of a torn line (14 L183; 16 L-I24): the final unterminated tail, or a line that
+    #: the next `trace.torn_tail` marker names. Nothing from it on is rendered (L-J19).
+    torn_offset: int | None = None
 
 
 def _parse_line(number: int, raw: bytes) -> tuple[Event, dict[str, Any]]:
@@ -126,8 +129,10 @@ def _read_trace(path: Path, max_file_bytes: int, max_line_bytes: int) -> _Trace:
     fd = _open_trace(path, max_file_bytes)
     events: list[Event] = []
     raws: list[dict[str, Any]] = []
+    torn_offset: int | None = None
     with os.fdopen(fd, "rb") as handle:
         number = 0
+        offset = 0
         while True:
             raw = handle.readline(max_line_bytes + 1)
             if not raw:
@@ -136,14 +141,36 @@ def _read_trace(path: Path, max_file_bytes: int, max_line_bytes: int) -> _Trace:
             if len(raw) > max_line_bytes:
                 raise _Rejected(f"line {number}: longer than the {max_line_bytes} byte cap")
             if not raw.endswith(b"\n"):
-                raise _Rejected(f"line {number}: torn last line (no newline)")
-            event, doc = _parse_line(number, raw)
+                if not events:
+                    raise _Rejected(f"line {number}: torn last line (no newline)")
+                torn_offset = offset  # the final unterminated tail: render up to it
+                break
+            try:
+                event, doc = _parse_line(number, raw)
+            except _Rejected:
+                # A malformed line is accepted only when the next line is the trace.torn_tail
+                # marker that names it (the writer's restart record, L-I24).
+                if not events or not _marker_names(handle.readline(max_line_bytes + 1), number):
+                    raise
+                torn_offset = offset
+                break
             events.append(event)
             raws.append(doc)
+            offset += len(raw)
     if not events:
         raise _Rejected("the trace is empty")
     _check_structure(events)
-    return _Trace(events, raws)
+    return _Trace(events, raws, torn_offset)
+
+
+def _marker_names(raw: bytes, torn_line: int) -> bool:
+    try:
+        event, _ = _parse_line(torn_line + 1, raw)
+    except _Rejected:
+        return False
+    return (
+        event.type is EventType.TRACE_TORN_TAIL and event.data.get("torn_line_number") == torn_line
+    )
 
 
 def _check_structure(events: list[Event]) -> None:
@@ -253,6 +280,8 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
     failed = chain.startswith("FAILED")
     total = len(trace.events)
     shown = trace.events[:MAX_EVENTS]
+    if trace.torn_offset is not None:
+        failed = True
     header = [
         f"trace: {safe_line(name, max_line=80)} ({total} events)",
         f"provenance: {provenance}",
@@ -270,6 +299,10 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
             print(safe_line(line, max_line=_LINE_WIDTH))
         if len(rendered) > MAX_LINES_PER_EVENT:
             _say(f"    ... truncated: {len(rendered) - MAX_LINES_PER_EVENT} more line(s)")
+    if trace.torn_offset is not None:
+        _say(
+            f"=== TORN LINE at byte {trace.torn_offset}: a crash left it; nothing from it on is shown ==="
+        )
     if total > len(shown):
         _say(f"... truncated: {total - len(shown)} more event(s) not shown (cap {MAX_EVENTS})")
     _say(f"end of trace ({len(shown)} of {total} events shown)")

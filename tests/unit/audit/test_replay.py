@@ -223,7 +223,6 @@ def reject_cases(env: Env) -> dict[str, bytes]:
         "duplicate key": dup,
         "non finite": nan,
         "empty": b"",
-        "torn last line": env.path.read_bytes() + b'{"seq": 5',
         "not an object": b"[1, 2]\n",
     }
 

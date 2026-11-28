@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from test_check import run_check
-from test_verify import Env
+from test_verify import Env, settings_for
 
 from sentinel.audit.check import Finding
 from sentinel.domain.events import WriteStatus
@@ -129,6 +129,11 @@ def test_aud08_kill9_during_append_leaves_a_torn_line_that_verify_and_check_name
     after = env.path.read_bytes()
     assert after.startswith(torn)
     assert b'"type":"trace.torn_tail"' in after.replace(b" ", b"")
+    capsys.readouterr()
+    assert replay_trace(env.path, settings_for(env.data, env.key)) == 1  # rendered, defect marked
+    shown = capsys.readouterr().out
+    assert f"TORN LINE at byte {len(good)}" in shown and "never acknowledged" not in shown
+    assert any(f"byte offset {len(good)}" in f.message for f in run_check(env.data, env.run_id))
     assert env.verify() == 1  # the torn line is still a detected defect
     out = capsys.readouterr().out
     assert "torn" in out
