@@ -17,10 +17,11 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sentinel.domain.common import utc_now
 from sentinel.domain.events import Event, EventScope, EventType, TraceHead
-from sentinel.domain.evidence import Evidence, LedgerEntry, LedgerStatus
+from sentinel.domain.evidence import Evidence, LedgerAction, LedgerEntry, LedgerStatus
 from sentinel.domain.run import Run
 from sentinel.storage.db import Database
 from sentinel.storage.layout import StorageLayout
@@ -44,7 +45,13 @@ def trace_id_of(event: Event) -> str:
 
 
 def _now() -> str:
-    return utc_now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return _stamp(utc_now())
+
+
+def _stamp(value: datetime) -> str:
+    """The stored form of a contract timestamp (`UtcDatetime`: UTC, milliseconds), so text
+    order is time order in SQL."""
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def apply_event(
@@ -284,6 +291,20 @@ class SqliteIndex:
         rows = self._db.connection().execute(
             "SELECT doc FROM ledger_facts WHERE idempotency_key = ? ORDER BY updated_at, status",
             (idempotency_key,),
+        )
+        return tuple(LedgerEntry.model_validate_json(row["doc"]) for row in rows)
+
+    def facts_since(self, action: LedgerAction, since: datetime) -> tuple[LedgerEntry, ...]:
+        """The newest entry of each status, for every key of `action`, created or updated at
+        or after `since`, oldest first (POL-12 check 8; RT-ACT-20). A key's newest entry is
+        among them whenever any entry of it was updated in the window, so check 8 sees both
+        its latest status and a COMMITTED entry in the window, whatever came after it. The
+        run records are not needed to find the key."""
+        stamp = _stamp(since)
+        rows = self._db.connection().execute(
+            "SELECT doc FROM ledger_facts WHERE action = ? AND (created_at >= ? "
+            "OR updated_at >= ?) ORDER BY updated_at, idempotency_key, status",
+            (action.value, stamp, stamp),
         )
         return tuple(LedgerEntry.model_validate_json(row["doc"]) for row in rows)
 

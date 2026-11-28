@@ -87,7 +87,8 @@ class RunTable:
         #: and POL-12 refuses every forge action (fail closed).
         self._evidence_source = evidence_source
         #: Where `pr_facts()` reads the forge ledger (P4-INT; L-I44, L239): P2-03's index
-        #: (`entry_by_key`, `latest_by_status`, `list_runs`, `entries_for_run`; RT-ACT-20).
+        #: (`entry_by_key`, `latest_by_status`, `facts_since`, `list_runs`, `entries_for_run`;
+        #: RT-ACT-20).
         #: None: the evidence source when it is that index; without one `pr_facts()` raises
         #: and POL-12 refuses (fail closed, L245).
         self._ledger_source = ledger_source
@@ -257,8 +258,10 @@ class RunTable:
         `open_pr` entries of every run saved within the rate window (a run that opened a PR in
         the window was saved after it). This key's entries are its latest one and the newest
         one of each status it carried (`latest_by_status`), so a later INTENT never hides a
-        COMMITTED entry (RT-ACT-20). Raises when the run is unknown or no ledger source is
-        wired; POL-12 then refuses (fail closed, L245)."""
+        COMMITTED entry (RT-ACT-20). Check 8 also reads the newest entry of each status of
+        every `open_pr` key updated in the window (`facts_since`), so a COMMITTED `open_pr`
+        in the window counts whatever came after it. Raises when the run is unknown or no
+        ledger source with these readers is wired; POL-12 then refuses (fail closed, L245)."""
         from sentinel.domain.common import utc_now
         from sentinel.domain.evidence import LedgerAction
         from sentinel.policy import forge_rules
@@ -269,10 +272,11 @@ class RunTable:
             self._evidence_source)
         entry_by_key = getattr(source, "entry_by_key", None)
         latest_by_status = getattr(source, "latest_by_status", None)
+        facts_since = getattr(source, "facts_since", None)
         list_runs = getattr(source, "list_runs", None)
         entries_for_run = getattr(source, "entries_for_run", None)
-        if not (callable(entry_by_key) and callable(latest_by_status) and callable(list_runs)
-                and callable(entries_for_run)):
+        if not (callable(entry_by_key) and callable(latest_by_status) and callable(facts_since)
+                and callable(list_runs) and callable(entries_for_run)):
             raise LookupError("no forge ledger source is wired into the run table")
         now = utc_now()
         since = now - forge_rules.PR_RATE_WINDOW
@@ -286,6 +290,7 @@ class RunTable:
             if run.updated_at >= since:
                 entries.extend(e for e in entries_for_run(run.id)
                                if e.action is LedgerAction.OPEN_PR)
+        entries.extend(facts_since(LedgerAction.OPEN_PR, since))
         return forge_rules.pr_facts_from_ledger(entries, work_item_id=work_item_id, now=now)
 
     # --- ReadWorkItemSource (P2-06a's read_work_item, L22) ---------------------------------
