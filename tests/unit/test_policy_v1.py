@@ -529,7 +529,6 @@ def test_escalate_outranks_a_deny_from_the_same_write(tmp_path) -> None:
     ("state", "part"),
     [
         (RunState.REPRODUCING, "repro_evidence"),
-        (RunState.REPRODUCING, "summary"),  # arrives with P3-05 (L22)
         (RunState.FIXING, "excerpt"),  # the fixer never gets the excerpt (03 §6)
     ],
 )
@@ -554,6 +553,9 @@ def test_read_work_item_outside_reproducing_and_fixing_is_pol01(tmp_path, state)
         (RunState.REPRODUCING, "excerpt"),
         (RunState.FIXING, "repro_evidence"),
         (RunState.FIXING, "previous_attempt"),
+        # `summary` arrived with P3-05 in both states (L22; P3-LC contract addition).
+        (RunState.REPRODUCING, "summary"),
+        (RunState.FIXING, "summary"),
     ],
 )
 def test_read_work_item_own_parts_run(tmp_path, state, part) -> None:

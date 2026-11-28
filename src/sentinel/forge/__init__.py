@@ -11,6 +11,8 @@ from sentinel.forge.errors import (
     ForgeRefused,
     ForgeUnsupported,
 )
+from sentinel.forge.github import GithubForge
+from sentinel.forge.github_api import GithubApi
 from sentinel.forge.local import LocalForge, make_local_forge
 
 __all__ = [
@@ -21,6 +23,8 @@ __all__ = [
     "ForgeLedgerFailed",
     "ForgeRefused",
     "ForgeUnsupported",
+    "GithubApi",
+    "GithubForge",
     "LocalForge",
     "make_local_forge",
 ]

@@ -1,0 +1,15 @@
+# SENTINEL run summary
+
+- Work item: 01JD0000000000000000000001
+- Run: 01JD0000000000000000000002
+- Outcome: CANCELLED
+- Stop reason: ST-12: The kill switch ended the run.
+- Rules: POL-12, POL-25
+- Risk level: low
+- Attempts: reproduce 1 of 2, fix 1 of 3
+
+The run was cancelled by the kill switch.
+
+The kill report holds the details.
+- Trace: trace/01JD0000000000000000000002
+- Chain head: seq 42, hash dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
