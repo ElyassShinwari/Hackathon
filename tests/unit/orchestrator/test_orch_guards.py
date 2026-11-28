@@ -251,6 +251,11 @@ def test_a_rehash_mismatch_from_run_tests_escalates(tmp_path):
 
 
 def test_v5_deny_returns_to_fixing_and_is_not_counted(tmp_path):
+    """P3-12r H3 (15 L-E9, L-E33): the gated `workspace_diff` and `read_file_at_tree` results
+    are now redacted and taint-checked, so a registered value the fixer wrote into the source
+    taints the run when the FIXING -> VERIFYING guard reads the diff: ESCALATED POL-15 at the
+    exposure, before V5. Nothing is counted, nothing is committed, and the value reaches no
+    event (L64). V5's own POL-10 on the diff stays as the second layer (16 L-I5)."""
     h = make_harness(tmp_path)
     script = reproduce_turns(Script())
     leaked = FIX_NEW + f"  # {h.secret}"
@@ -259,11 +264,11 @@ def test_v5_deny_returns_to_fixing_and_is_not_counted(tmp_path):
     script.turn(("edit_source", {"path": SOURCE_PATH, "old_text": leaked, "new_text": FIX_NEW}))
     script.turn(("finish_state", finish_fix()))
     run_id, outcome = h.run(script)
-    assert outcome is Outcome.FIXED
-    v5 = [e for e in h.evidence(run_id) if e["kind"] == "policy_passed"]
-    assert [e["status"] for e in v5] == ["failed", "passed"]
-    assert "V5 (diff policy): POL-10 DENY" in " ".join(_guard_texts(h))
-    assert h.writer.index.read_run(run_id).security_deny_count == 0  # 16 L-I5: not counted
+    assert outcome is Outcome.ESCALATED
+    assert h.outcome_event(run_id)["rule_ids"] == ["POL-15"]
+    assert h.of_type(run_id, "taint.set")[0]["data"]["action"] == "workspace_diff"
+    assert h.writer.index.read_run(run_id).security_deny_count == 0  # never counted
+    assert "commit" not in [e["data"]["action"] for e in h.of_type(run_id, "tool.started")]
     # The secret never reached the trace or a blob (L64).
     trace = h.writer.layout.trace_path(run_id).read_text()
     assert h.secret not in trace
