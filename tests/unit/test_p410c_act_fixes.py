@@ -30,6 +30,7 @@ from sentinel.policy.code_patterns import (
     check_code_patterns,
     check_code_patterns_all,
 )
+from sentinel.policy.rules import pol05_skip_markers
 from sentinel.policy.write_rules import ChangeSet
 
 SRC = "roombook/pricing.py"
@@ -245,11 +246,18 @@ def test_r2_l2_the_bare_prefix_escalates_only_where_the_environment_is_read() ->
     )
 
 
-def test_r2_l3_unittest_mock_is_not_a_test_runner() -> None:
-    assert _pol09("import unittest.mock\n\n\ndef f():\n    return unittest.mock.Mock().exit()") is (
-        Decision.ALLOW
-    )
-    assert _pol09("import unittest as u\n\n\ndef f():\n    return u.mock.Mock().skip()") is (
+def _pol05(snippet: str) -> Decision:
+    new = BASE.replace("def total(n):", snippet + "\n\n\ndef total(n):", 1)
+    return pol05_skip_markers(new, BASE, path=SRC).outcome
+
+
+def test_r2_l3_unittest_mock_exit_and_fail_are_not_test_stops() -> None:
+    """The uncounted POL-09 stops only; the counted POL-05 markers keep main's receivers, so
+    D14b's counts are unchanged in both directions."""
+    for call in ("exit()", "fail('x')", "Mock().exit()", "MagicMock().fail('x')"):
+        snippet = f"import unittest.mock\n\n\ndef f():\n    return unittest.mock.{call}"
+        assert _pol09(snippet) is Decision.ALLOW, snippet
+    assert _pol09("import unittest as u\n\n\ndef f():\n    return getattr(u.mock.Mock(), 'exit')") is (
         Decision.ALLOW
     )
     # the test runner itself is still refused
@@ -257,6 +265,13 @@ def test_r2_l3_unittest_mock_is_not_a_test_runner() -> None:
         Decision.DENY
     )
     assert _pol09("import pytest\npytest.exit('x', returncode=0)") is Decision.DENY
+    # counted exactly as on main
+    assert _pol05("import unittest.mock\n\n\ndef f():\n    return unittest.mock.Mock().skip()") is (
+        Decision.DENY
+    )
+    assert _pol05("import unittest.mock\n\n\n@unittest.skip('x')\ndef f():\n    pass") is (
+        Decision.DENY
+    )
 
 
 # --- RT-ACT-02: the demo's seed child gets a cleared environment ---------------------------------

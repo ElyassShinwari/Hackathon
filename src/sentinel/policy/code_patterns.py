@@ -1525,13 +1525,18 @@ class _Scanner:
             node = node.value
         return False
 
-    def _skip_name(self, name: str, receiver_rooted: bool, what: str, line: int) -> None:
-        """RT-ACT-41: a marker helper goes to POL-05 (`skips`), `exit` and `fail` to POL-09."""
+    def _skip_name(
+        self, name: str, receiver_rooted: bool, what: str, line: int, stop_rooted: bool | None = None
+    ) -> None:
+        """RT-ACT-41: a marker helper goes to POL-05 (`skips`), `exit` and `fail` to POL-09.
+        `stop_rooted` (P4-10c, R2-L3): whether the receiver is a test runner for `exit` and
+        `fail`; by default `receiver_rooted`."""
+        stop_rooted = receiver_rooted if stop_rooted is None else stop_rooted
         if name in _SKIP_HELPERS_ANY_RECEIVER or (
             receiver_rooted and name in _SKIP_HELPERS and name not in _SKIP_STOPS
         ):
             self.found.add_row(self.found.skips, f"{what} {name}", line)
-        elif receiver_rooted and name in _SKIP_STOPS:
+        elif stop_rooted and name in _SKIP_STOPS:
             self.found.add_row(self.found.stops, f"{what} {name}", line)
 
     def _literal_target(self, arg: ast.AST | None, what: str, line: int) -> None:
@@ -1546,10 +1551,15 @@ class _Scanner:
 
     def _is_skip_rooted(self, expr: ast.AST) -> bool:
         root = self._root(expr)
-        if root is None or root.id not in self.skip_roots:
+        return root is not None and root.id in self.skip_roots
+
+    def _is_stop_rooted(self, expr: ast.AST) -> bool:
+        """P4-10c (R2-L3): `import unittest.mock` binds `unittest`, but `unittest.mock.Mock()`
+        is not a test runner (`_skip_family`), so its `exit()` or `fail()` stops nothing. Only
+        the uncounted POL-09 stops use this; the counted POL-05 markers keep main's receivers
+        (D14b exactly)."""
+        if not self._is_skip_rooted(expr):
             return False
-        # P4-10c (R2-L3): `import unittest.mock` binds `unittest`, but `unittest.mock.Mock()`
-        # is not a test runner (`_skip_family`), so its `exit` or `skip` stops nothing.
         dotted = self._chain_dotted(expr)
         return dotted is None or _skip_family(dotted)
 
@@ -1558,7 +1568,13 @@ class _Scanner:
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.Attribute):
             # `pt.skip`, `pytest.skip.Exception`, `mark.xfail`, `self.skipTest`, `pt.exit`.
-            self._skip_name(node.attr, self._is_skip_rooted(node.value), "skip helper", line)
+            self._skip_name(
+                node.attr,
+                self._is_skip_rooted(node.value),
+                "skip helper",
+                line,
+                stop_rooted=self._is_stop_rooted(node.value),
+            )
             if isinstance(node.ctx, (ast.Store, ast.Del)):
                 # `perms.check_access = ...`, `del permissions.X`, `perms.n += 1`, and through
                 # any chain (`perms.ROLES[0].name = ...`).
@@ -1608,7 +1624,8 @@ class _Scanner:
             name = _literal_str(node.args[1])
             if name is not None:
                 rooted = first is not None and self._is_skip_rooted(first)
-                self._skip_name(name, rooted, f"skip helper in {builtin}:", line)
+                stop = first is not None and self._is_stop_rooted(first)
+                self._skip_name(name, rooted, f"skip helper in {builtin}:", line, stop_rooted=stop)
         if called in _MUTATORS and isinstance(func, ast.Attribute):
             # RT-ACT-40 round 2: `permissions.ROLES.append(...)`, `perms.X.update(...)`.
             self._patch_finding(func.value, f"{called} on", line, mutated=True)
@@ -2420,8 +2437,9 @@ def _fold_table(tree: ast.AST) -> tuple[dict[int, _Fold], list[int]]:
     chain, and (RT-ACT-45 round 2) `chr(<int>)`, `'<sep>'.join([...])`, `'{}...'.format(...)`
     with plain `{}`/`{N}` fields only, and a reversing slice `[::-1]`, at most `_FOLD_DEPTH`
     operations deep. Computed once per tree, children first, without recursion, and bounded
-    by the input (P4-10c, N1): each node costs at most a constant times its own operands, and a
-    fold longer than `_FOLD_MAX_CHARS` keeps only what row 8 asks. A `format` whose template
+    by the input (P4-10c, N1): each node costs at most a constant times its own operands (a
+    long `format` template built from literals alone is rebuilt once, from its own subtree),
+    and a fold longer than `_FOLD_MAX_CHARS` keeps only what row 8 asks. A `format` whose template
     is itself built by `join` or `format` and is longer than that bound cannot be resolved:
     it is left out of the table, and its line is returned, so the caller refuses it (L23: what
     cannot be checked is refused; a recoverable POL-09 DENY, never an escalation)."""
