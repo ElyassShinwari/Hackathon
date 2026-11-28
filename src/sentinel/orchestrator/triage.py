@@ -43,6 +43,7 @@ from sentinel.domain.triage import (
 from sentinel.domain.workitem import (
     UNSUPPORTED_FORMAT_WARNING,
     Channel,
+    DetectorStatus,
     Flag,
     FlagCategory,
     FlagLocation,
@@ -274,9 +275,13 @@ async def run_triage(
     """
     if detector is None:
         detector = triage_validate.FREE_TEXT_DETECTOR
+    # P3-02 step 2 (P3-02r S2-H1; 15 L-F7, L-G36): the detectors count as wired only when this
+    # item's own intake detectors ran. Otherwise every free-text field stays null, exactly as
+    # before the wiring, and the record says the item's real status, `not_built`.
+    wired = detector is not None and item.detectors is DetectorStatus.RAN
     out = progress if progress is not None else TriageOutcome(None, None, 0, 0)
     out.risk = max_risk(out.risk, current_risk)
-    out.detectors_not_built = detector is None
+    out.detectors_not_built = not wired
     messages: list[dict[str, Any]] = [{"role": "user", "content": first_user_turn}]
     known: list[Flag] = list(flags)
     needs_info_reprompted = False
@@ -299,7 +304,7 @@ async def run_triage(
         else:
             validation = triage_validate.validate(
                 extract_text(answer.content), item, known, bound_repo, detector=detector,
-                detectors_wired=detector is not None)
+                detectors_wired=wired)
         if not validation.valid:
             if out.reprompts < MAX_REPROMPTS:
                 out.reprompts += 1

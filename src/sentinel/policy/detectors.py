@@ -13,11 +13,10 @@ Entry points (pure functions: no I/O, no events, no model, no network, no clock,
   (L-E34). At most 2,000 signals (the hook's cap). It never raises: a failure inside one segment
   flags that segment `unscanned`; a row without a valid segment ID or range cannot carry a signal
   and is skipped, and input that is not a text and a list of rows gives no signal (P3-02r L4).
-- **The name `scan` is bound only in Step 2 (P3-02r H3; 15 L-G36).** Intake turns signals into
-  segment flags only once its two wiring calls (`flags_from_signals`, `unscanned_warnings` in
-  `intake/api.py`) land. Until then the hook finds no `scan`, stays a no-op, and every WorkItem
-  honestly says `detectors: not_built`, so an item never says `ran` while its visible hits are
-  dropped. Step 2 adds `scan = scan_segments` here together with those two calls.
+- **The name `scan` is bound in Step 2 (P3-02r H3; 15 L-G36, L-F30)**, together with intake's
+  two wiring calls (`flags_from_signals`, `unscanned_warnings` in `intake/api.py`): every signal
+  becomes a segment flag and every over-cap segment a parse warning, and an item says
+  `detectors: ran` only when that succeeded, never while its hits are dropped.
 - `free_text_check(text)`: True when a short free text (a triage free-text field, a model-derived
   template slot) holds a detector hit (L-F7, L-F30, L-E15, L-G31). It returns hits only; the
   caller nulls the field or omits the slot and raises a "triage field" or "template slot" flag,
@@ -84,6 +83,8 @@ __all__ = [
     "flagged_text_hit",
     "flags_from_signals",
     "free_text_check",
+    "report_checks",
+    "scan",
     "scan_segments",
     "unscanned_warnings",
 ]
@@ -460,13 +461,18 @@ def _all_unscanned(canonical_text: Any, segments: Any) -> list[dict[str, Any]]:
 def scan_segments(
     canonical_text: str, segments: Iterable[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The intake entry point (L-E1), bound to the hook's name `scan` in Step 2 (see the module
-    docstring, P3-02r H3). Deterministic: the same input gives the same signals in the same
-    order. Never raises."""
+    """The intake entry point (L-E1), bound to the hook's name `scan` (see the module docstring,
+    P3-02r H3). Deterministic: the same input gives the same signals in the same order. Never
+    raises."""
     try:
         return _scan(canonical_text, segments)
     except Exception:  # noqa: BLE001 (fail closed, never a crash: 04 §4.7)
         return _all_unscanned(canonical_text, segments)
+
+
+#: The name P3-01's parse-child hook looks up (`intake/parse.DETECTOR_ENTRY`): bound in Step 2,
+#: with the intake wiring that turns the signals into segment flags (L-F30, P3-02r H3).
+scan = scan_segments
 
 
 # --- the free-text check (L-F7, L-E15, L-G31) -------------------------------------------------
@@ -593,6 +599,22 @@ def flagged_span_check(work_item: WorkItem, flags: Iterable[Flag] = ()) -> Calla
     """The flagged-span check bound to one run's work item and flags (L-G31): for P3-06b's
     `Checks.flagged_span`, P3-12's `OutboundContext.flagged_span` and P3-05's validator."""
     return FlaggedSpanIndex(flagged_segment_texts(work_item, flags))
+
+
+def report_checks(work_item: WorkItem, flags: Iterable[Flag] = (), base: Any = None) -> Any:
+    """P3-06b's `report.hooks.Checks` for one run (L-G31, L-E15): this flagged-span check bound
+    to the run's work item and flags, and the free-text check, on top of `base` (the installed
+    defaults when None, so the secret scan installed by `wiring` stays). The flagged-span check
+    needs the run's flagged segments, so it cannot be a process-wide default."""
+    from dataclasses import replace  # noqa: PLC0415 (light; keeps report out of the parse child)
+
+    from sentinel.report import hooks  # noqa: PLC0415
+
+    return replace(
+        hooks.current() if base is None else base,
+        flagged_span=flagged_span_check(work_item, flags),
+        free_text=free_text_check,
+    )
 
 
 # --- intake-side helpers ---------------------------------------------------------------------

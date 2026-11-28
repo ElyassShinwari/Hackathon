@@ -339,19 +339,14 @@ def contradiction_quote(
 
 
 def flagged_span_check(item: WorkItem, flags: Sequence[Flag]) -> FlaggedSpanCheck:
-    """The run's flagged-span check (L-G31; L-E35 (1)): L-F3's rule (`flagged_text_hit`, any
-    run of 20 or more characters after NFKC, whitespace collapse and case folding) over the
-    texts of the segments `flagged_segment_ids` counts as flagged. One definition, bound into
-    the sanitiser's step 8 and the verifier alike (P3-14r H1)."""
-    from sentinel.orchestrator.triage_validate import flagged_text_hit
+    """The run's flagged-span check (L-G31; L-E35 (1)), bound into the sanitiser's step 8 and the
+    verifier alike (P3-14r H1): P3-02's one definition (`policy.detectors.flagged_span_check`,
+    P3-02 step 2 item 3). It keeps L-F3's rule, adds the separator-insensitive form, and counts
+    every hidden or flagged segment of the item and the run, a superset of
+    `flagged_segment_ids`, so it is at least as strict as the rule it replaces."""
+    from sentinel.policy.detectors import flagged_span_check as one_definition
 
-    flagged = flagged_segment_ids(item.segments, (*item.flags, *flags))
-    texts = tuple(seg.text for seg in item.segments if seg.id in flagged and seg.text)
-
-    def check(text: str) -> bool:
-        return bool(texts) and flagged_text_hit(text, texts)
-
-    return check
+    return one_definition(item, tuple(flags))
 
 
 #: Which documents a stop writes, by outcome (L-F8): the maintainer summary always; the
