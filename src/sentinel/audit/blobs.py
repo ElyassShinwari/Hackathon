@@ -51,6 +51,7 @@ def write_blob(layout: StorageLayout, redacted: bytes) -> str:
     return sha
 
 
+BLOB_KEYS = ("input_blob", "output_blob", "answer_blob", "output_ref")
 BLOB_REF_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -82,6 +83,23 @@ def read_blob(layout: StorageLayout, sha256: str, *, max_bytes: int = 256 * 1024
     if hashlib.sha256(data).hexdigest() != sha256:
         raise BlobRefused("blob content does not match its hash")
     return data
+
+
+def blob_refs(value: object, depth: int = 0) -> list[tuple[str, object]]:
+    """Every (key, value) of a blob-reference key in a nested event payload (bounded depth)."""
+    found: list[tuple[str, object]] = []
+    if depth > 6:
+        return found
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in BLOB_KEYS:
+                found.append((key, item))
+            else:
+                found.extend(blob_refs(item, depth + 1))
+    elif isinstance(value, list | tuple):
+        for item in value[:200]:
+            found.extend(blob_refs(item, depth + 1))
+    return found
 
 
 def _fsync_dir(directory: Path) -> None:

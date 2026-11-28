@@ -33,8 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from sentinel.audit.blobs import BlobRefused, read_blob, write_blob
-from sentinel.audit.check import _blob_refs
+from sentinel.audit.blobs import BlobRefused, blob_refs, read_blob, write_blob
 from sentinel.audit.safeio import UnsafeFile, open_regular
 from sentinel.storage.layout import StorageLayout
 
@@ -153,7 +152,7 @@ def _referenced_blobs(data: bytes, source: StorageLayout) -> dict[str, bytes]:
         except ValueError:
             continue
         if isinstance(doc, dict):
-            refs.update(v for _, v in _blob_refs(doc.get("data")) if isinstance(v, str))
+            refs.update(v for _, v in blob_refs(doc.get("data")) if isinstance(v, str))
     blobs: dict[str, bytes] = {}
     for ref in sorted(refs):
         try:

@@ -32,7 +32,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Final
 
-from sentinel.audit.blobs import BlobRefused, read_blob
+from sentinel.audit.blobs import BlobRefused, blob_refs, read_blob
 from sentinel.audit.safeio import UnsafeFile, open_regular
 from sentinel.audit.verify import _read_lines
 from sentinel.domain.events import Event, EventType
@@ -49,7 +49,6 @@ _KILL_TYPES: Final = {
 }
 _RESULT_TYPES: Final = {EventType.TOOL_FINISHED, EventType.TOOL_FAILED}
 _HEARTBEAT_GAP_S: Final = 120
-_BLOB_KEYS: Final = ("input_blob", "output_blob", "answer_blob", "output_ref")
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _MAX_REPORT_BYTES: Final = 256 * 1024
 _REQUIRED_EVIDENCE: Final = (
@@ -72,7 +71,6 @@ _LEGAL: Final = {
     RunState.REPORTING: {RunState.ENDED},
     RunState.ENDED: set(),
 }
-_BLOB_KEYS: Final = ("input_blob", "output_blob", "answer_blob", "output_ref")
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _MAX_REPORT_BYTES: Final = 256 * 1024
 _REQUIRED_EVIDENCE: Final = (
@@ -336,30 +334,13 @@ def _ledger(events: list[Event], why: str | None) -> list[Finding]:
     return out
 
 
-def _blob_refs(value: object, depth: int = 0) -> list[tuple[str, object]]:
-    """Every (key, value) of a blob-reference key in a nested event payload (bounded depth)."""
-    found: list[tuple[str, object]] = []
-    if depth > 6:
-        return found
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key in _BLOB_KEYS:
-                found.append((key, item))
-            else:
-                found.extend(_blob_refs(item, depth + 1))
-    elif isinstance(value, list | tuple):
-        for item in value[:200]:
-            found.extend(_blob_refs(item, depth + 1))
-    return found
-
-
 def _blobs(events: list[Event], layout: StorageLayout) -> list[Finding]:
     out: list[Finding] = []
     for event in events:
         expected = {EventType.LLM_REQUEST: "input_blob", EventType.LLM_RESPONSE: "output_blob"}.get(
             event.type
         )
-        refs = _blob_refs(event.data)
+        refs = blob_refs(event.data)
         if expected is not None and not any(k == expected and v for k, v in refs):
             out.append(Finding("WARN", event.seq, f"{event.type.value}: no {expected}"))
         for name, ref in refs:
