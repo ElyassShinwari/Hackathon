@@ -335,6 +335,10 @@ class _Guard:
     accepted: bool
     text: str
     payload: Any = None
+    #: Tool output for the model only, already inside the run's untrusted-data block (P3-FIX-V4).
+    #: It follows `text` in the `finish_state` result and never reaches a loop detail or
+    #: `previous_attempt`, which stay code-written (09 §5).
+    data: str = ""
 
 
 @dataclass
@@ -1000,22 +1004,32 @@ class Orchestrator:
             worktree=handle,
             node_ids=(signature.test_id,),
         )
+        lint: _Guard | None = None
+        outcome: CodeActionOutcome[Any] | None = None
         try:
-            outcome = await self._code(
-                run_id,
-                RunState.REPRODUCING,
-                CodeAction.V1_RERUN,
-                {"test_id": signature.test_id, "test_file": test_file,
-                 "tree_id": evidence_tree.tree_id},
-                lambda permit: self._sandbox.run(
-                    request, permit=permit, cancel=self._table.cancellation_token(run_id)),
-                typed=request,
-                model_supplied=frozenset({"test_id", "test_file"}),
-            )
+            # (4a) P3-FIX-V4: V4's lint on the same tree first. The test is frozen only once it
+            # passes; a rejection costs no V1 run and records no V1 evidence.
+            lint = await self._lint_before_freeze(run_id, handle, evidence_tree.tree_id,
+                                                  test_file)
+            if lint is None:
+                outcome = await self._code(
+                    run_id,
+                    RunState.REPRODUCING,
+                    CodeAction.V1_RERUN,
+                    {"test_id": signature.test_id, "test_file": test_file,
+                     "tree_id": evidence_tree.tree_id},
+                    lambda permit: self._sandbox.run(
+                        request, permit=permit, cancel=self._table.cancellation_token(run_id)),
+                    typed=request,
+                    model_supplied=frozenset({"test_id", "test_file"}),
+                )
         except BaseException:
             await self._release_quietly(run_id, RunState.REPRODUCING, handle)
             raise
         await self._release(run_id, RunState.REPRODUCING, handle, failed=False)
+        if lint is not None:
+            return lint
+        assert outcome is not None
         if not outcome.executed:
             # A counted POL-11 DENY of the model's test_id goes back to the model (L28).
             return _Guard(False, f"code's re-run was refused: {outcome.end_reason}")
@@ -1079,6 +1093,47 @@ class Orchestrator:
         except ValueError:
             return None
         return None if change is None else change.new
+
+    async def _lint_before_freeze(
+        self, run_id: str, handle: WorktreeHandle, tree_id: str, test_file: str
+    ) -> _Guard | None:
+        """P3-FIX-V4: V4's own lint (the same action, the repository's configured command and
+        configuration, the same sandbox path, a gate-issued permit) on the V1 evidence tree, the
+        base tree plus the test file, before the test is frozen. The fixer may not edit tests,
+        so a test with a lint finding could never pass V4.
+
+        A finding in the test file is a recoverable guard rejection, never a counted DENY
+        (L28): the reproducer gets the lint output back as data (redacted by the gate's
+        after-step, capped, inside the run's untrusted-data block) and rewrites the test within
+        its own turn, rejection and attempt limits. Returns None when the test may be frozen. A
+        failure that does not name the test file (a base file's finding, a ruff error, a
+        timeout) is left to V4, which still lints the whole final tree. A sandbox fault or a
+        cancellation ends the run as in V4. No evidence is recorded here: V4's `lint_passed`
+        stays bound to the final diff hash."""
+        state = RunState.REPRODUCING
+        label = "the lint of the regression test"
+        request = SandboxRunRequest(run_id=run_id, action=SandboxAction.V4_LINT,
+                                    kind=RunKind.LINT, worktree=handle)
+        # Nothing here is model-supplied, so a refusal is code-derived: the run ends (L28).
+        result: SandboxRunResult = await self._code_or_error(
+            run_id, state, CodeAction.V4_LINT, {"tree_id": tree_id, "node_ids": []},
+            lambda permit: self._sandbox.run(
+                request, permit=permit, cancel=self._table.cancellation_token(run_id)),
+            typed=request,
+        )
+        self._check_sandbox_result(result, label)
+        if not checks.lint_names_file(result, test_file):
+            return None
+        capped = cap_text(checks.run_text(result), FEEDBACK_MAX_CHARS)[0]
+        nonce = self._table.run_nonce(run_id)
+        return _Guard(
+            False,
+            f"the lint that V4 runs on the final diff reports findings in {test_file} (exit "
+            f"{result.exit_code}): the test is frozen only once it passes this lint, so rewrite "
+            "it with write_new_test and call finish_state again",
+            data="Captured lint output (capped):\n"
+            + untrusted_block(nonce, "tool.output", capped, tool=SandboxAction.V4_LINT.value),
+        )
 
     async def _static_symbol_check(
         self,
@@ -1755,7 +1810,8 @@ class Orchestrator:
                     guard, loop_result = await self._finish(
                         run_id, state, call, outcome, repro, turn_outcome)
                     if guard is not None:
-                        overrides[outcome.tool_use_id or ""] = guard.text
+                        overrides[outcome.tool_use_id or ""] = (
+                            f"{guard.text}\n{guard.data}" if guard.data else guard.text)
                         if not guard.accepted and loop_result is None:
                             rejections += 1
                             if rejections > loop.guard_rejections:
