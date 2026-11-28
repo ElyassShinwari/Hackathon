@@ -508,6 +508,9 @@ def test_tri10_the_summary_holds_validated_fields_only_and_no_flagged_text():
 def test_r0_r1_pre_call_rows():
     unsupported = item(warnings=("unsupported_format",))
     assert triage.pre_call_stop(unsupported).reason is ReasonCode.UNSUPPORTED_FORMAT
+    marked = WorkItem.model_validate({**unsupported.model_dump(), "channel": "unsupported"})
+    assert marked.channel is Channel.UNSUPPORTED
+    assert triage.pre_call_stop(marked).row == "R0"
     assert triage.pre_call_stop(item()).reason is ReasonCode.ST_03
     # An item with content and an unsupported attachment still gets the call.
     assert triage.pre_call_stop(item(seg("s1", "x"), warnings=("unsupported_format",))) is None

@@ -263,6 +263,17 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+#: Square brackets inside report text become their full-width forms (P3-05r F4), so the only
+#: ASCII `[sN]` or `[hN]` label of a line is the one code writes at its start: segment IDs come
+#: from code, never from report text.
+_BRACKETS: Final = str.maketrans({"[": "\uff3b", "]": "\uff3d"})
+
+
+def _content(text: str) -> str:
+    """Untrusted text for one line: whitespace collapsed, brackets neutralised (F4)."""
+    return _one_line(text).translate(_BRACKETS)
+
+
 def _source(kind: SegmentKind, location: str) -> str:
     if kind is SegmentKind.META:
         return "report.meta"
@@ -323,13 +334,13 @@ def user_turn(item: WorkItem, flags: Sequence[Flag], nonce: str, *,
     flagged = flagged_segment_ids(item.segments, flags)
     meta_lines: list[tuple[str, str]] = []
     if item.claimed_sender:
-        meta_lines.append(("", f"(claimed sender) {_one_line(item.claimed_sender)}"))
+        meta_lines.append(("", f"(claimed sender) {_content(item.claimed_sender)}"))
     if item.subject:
-        meta_lines.append(("", f"(subject) {_one_line(item.subject)}"))
+        meta_lines.append(("", f"(subject) {_content(item.subject)}"))
     for index, attachment in enumerate(item.attachments):
         if attachment.original_name:
             meta_lines.append(
-                ("", f"(attachment {index} name) {_one_line(attachment.original_name)}"))
+                ("", f"(attachment {index} name) {_content(attachment.original_name)}"))
     by_source: dict[str, list[tuple[str, str]]] = {}
     order: list[str] = []
     for segment in item.segments:
@@ -337,7 +348,7 @@ def user_turn(item: WorkItem, flags: Sequence[Flag], nonce: str, *,
         if source not in by_source:
             by_source[source] = []
             order.append(source)
-        by_source[source].append((segment.id, f"[{segment.id}] {_one_line(segment.text)}"))
+        by_source[source].append((segment.id, f"[{segment.id}] {_content(segment.text)}"))
     if meta_lines:
         by_source.setdefault("report.meta", [])
         by_source["report.meta"] = meta_lines + by_source["report.meta"]
@@ -349,7 +360,7 @@ def user_turn(item: WorkItem, flags: Sequence[Flag], nonce: str, *,
     # One cap over all blocks, applied in reading order (head and tail kept, 09 §2).
     flat = [(source, sid, text) for source in ordered for sid, text in by_source[source]]
     kept, left_out = _fit([(f"{source}\x00{sid}", text) for source, sid, text in flat], cap)
-    truncated = left_out > 0
+    truncated = left_out > 0 or item.truncated  # the size cap here, or intake's own caps
     blocks: dict[str, list[str]] = {}
     rendered: set[str] = set()
     for key, text in kept:
@@ -401,7 +412,8 @@ def _header(item: WorkItem, flags: Sequence[Flag], flagged: frozenset[str], trun
         f"- Parse warnings: {warnings}",
         f"- Size: {item.canonical_text.length_chars} characters; segments: {len(item.segments)}"
         f" ({counts or 'none'}); truncated: {'yes' if truncated else 'no'}"
-        + (f" ({left_out} segment(s) left out)" if truncated else ""),
+        + (f" ({left_out} segment(s) left out)" if left_out else "")
+        + ("; intake truncated the input" if item.truncated else ""),
         f"- Deterministic signals: {signals}",
         f"- Detectors: {item.detectors.value}",
         f"- Flagged segments: {', '.join(flag_lines) or 'none'}",

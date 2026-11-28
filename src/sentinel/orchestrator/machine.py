@@ -119,7 +119,12 @@ from sentinel.domain.tools import (
     Workspace,
     WorkspaceDiff,
 )
-from sentinel.domain.triage import MissingInformation, TriageResult
+from sentinel.domain.triage import (
+    MissingInformation,
+    TriageResult,
+    TriageStopFacts,
+    render_summary,
+)
 from sentinel.domain.workitem import (
     Flag,
     FlagCategory,
@@ -693,11 +698,18 @@ class Orchestrator:
             return flag_id
 
         drained: list[str] = []
+        progress = triage.TriageOutcome(None, None, 0, 0, risk=run.risk)
         try:
             result = await triage.run_triage(
                 item=item, flags=self._table.flags(run_id), bound_repo=run.repo_id,
                 first_user_turn=turn.text, call_model=call_model, new_flag_id=new_flag_id,
-                current_risk=run.risk)
+                current_risk=run.risk, progress=progress)
+        except _RunEnded as stopped:
+            # P3-05r F6: a later call ended the run (R2). The earlier valid answers' flags, risk
+            # and a `triage.result` are recorded first (L27; TRI-11), then the stop propagates.
+            self._table.take_issued_flag_ids(run_id)
+            self._record_triage_stop(run_id, progress, stopped.end)
+            raise
         finally:
             # Triage flag IDs are code-allocated here, not by a gate DENY: drain them so the
             # gate's counted-DENY flags keep their own IDs (L27). Never raised from here, so an
@@ -718,13 +730,29 @@ class Orchestrator:
                                  f"{result.route.detail}", triage.stop_notes(facts)))
         assert result.result is not None
         self._memory[run_id].triage = result.result
-        self._table.set_triage_summary(run_id, triage.render_summary(result.result))
+        self._table.set_triage_summary(run_id, render_summary(result.result))
+        self._table.set_claim_segments(run_id, tuple(result.result.claim_segments))
         self._transition(
             run_id,
             RunState.REPRODUCING,
             f"triage {result.route.row}: {len(result.result.claim_segments)} claim segment(s); "
             "D14 (a) does not hold",
         )
+
+    def _record_triage_stop(self, run_id: str, progress: triage.TriageOutcome,
+                            end: _End) -> None:
+        """Best effort, for a stop raised inside the triage call (R2): never for a cancelled or
+        claimed run (the kill path writes its records, review R1-02), and never replacing the
+        stop that is in flight."""
+        if (self._table.cancellation_token(run_id).is_cancelled()
+                or self._table.state(run_id) is RunState.ENDED):
+            return
+        progress.end_outcome, progress.end_reason = end.outcome, end.reason
+        progress.end_detail = end.detail
+        try:
+            self._record_triage(run_id, progress)
+        except _RunEnded:
+            pass
 
     def _record_triage(self, run_id: str, result: triage.TriageOutcome) -> None:
         """Flags (each with `flag.raised`, L27), risk (never lowered) and `triage.result`."""
@@ -749,7 +777,7 @@ class Orchestrator:
                            warnings=tuple(result.warnings), notes=tuple(result.notes))
 
     def _triage_event(self, run_id: str, result: triage.TriageOutcome | None,
-                      facts: triage.TriageStopFacts | None, *, reprompts: int, calls: int,
+                      facts: TriageStopFacts | None, *, reprompts: int, calls: int,
                       flags: tuple[Flag, ...], risk: Any, warnings: tuple[Any, ...],
                       notes: tuple[str, ...]) -> None:
         """`triage.result` (P3-05 TRI-11): the validated result, the re-prompt count, the flags
@@ -1661,8 +1689,9 @@ class Orchestrator:
 
     def _d14_check(self, run_id: str) -> None:
         """D14 (b) and (c) as 03 §4 states them for P0: ESCALATED at the third counted security
-        DENY (POL-24) and at a taint exposure (POL-15). P3-12 adds the approval path and the full
-        gate re-check; (a) cannot hold for Phase 2's code-only triage (L51)."""
+        DENY (POL-24) and at a taint exposure (POL-15). D14 (a) is decided at triage, on the
+        model-cited claim segment IDs (R4, P3-05); P3-12 adds the PROPOSING re-check of all three
+        and the approval path (L-E7)."""
         run = self._table.run(run_id)
         if run.taint:
             raise _RunEnded(_End(Outcome.ESCALATED, ReasonCode.ST_09, ("POL-15",),

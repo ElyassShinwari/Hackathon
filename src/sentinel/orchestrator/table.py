@@ -58,6 +58,8 @@ class RunSlot:
     previous_attempt: str | None = None
     #: The code-rendered `triage.summary` of the validated triage answer (P3-05; 15 L-F8).
     triage_summary: str | None = None
+    #: The validated triage `claim_segments` (P3-05; 15 L-F9 for the excerpt).
+    claim_segments: tuple[str, ...] = ()
 
 
 class RunTable:
@@ -155,6 +157,10 @@ class RunTable:
         with self._lock:
             self._slots[run_id].triage_summary = text
 
+    def set_claim_segments(self, run_id: str, claim: tuple[str, ...]) -> None:
+        with self._lock:
+            self._slots[run_id].claim_segments = tuple(claim)
+
     # --- RunHooks (P2-06a) -----------------------------------------------------------------
 
     def usage(self, run_id: str) -> Usage:
@@ -219,3 +225,8 @@ class RunTable:
         """The validated triage summary, rendered by code (P3-05; 15 L-F8), or None."""
         with self._lock:
             return self._slots[run_id].triage_summary
+
+    def claim_segments(self, run_id: str) -> tuple[str, ...]:
+        """The validated triage claim segment IDs (P3-05), empty before triage passed."""
+        with self._lock:
+            return self._slots[run_id].claim_segments

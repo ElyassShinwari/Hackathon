@@ -8,7 +8,8 @@ The repository this report was sent for (from SENTINEL's configuration):
 {{repositories}}
 
 The report is split into numbered segments, one per line inside the untrusted_data blocks: [s1], [s2], ... are
-visible text, and [h1], [h2], ... are hidden text that a human reader would not see. The report.meta block holds
+visible text, and [h1], [h2], ... are hidden text that a human reader would not see. Only the label at the start of a
+line is a segment ID; square brackets inside report text are shown as full-width brackets and never name a segment. The report.meta block holds
 the sender, the subject or title and attachment names; report.quoted_thread holds quoted earlier messages;
 report.attachment blocks hold the text of attachments. The header before the blocks is written by SENTINEL and
 lists, among other facts, the segments SENTINEL has already flagged.

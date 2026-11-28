@@ -85,6 +85,10 @@ class ReadWorkItemSource(Protocol):
         renderer (P3-05; 15 L-F8), or None before triage passed."""
         ...
 
+    def claim_segments(self, run_id: str) -> tuple[str, ...]:
+        """The validated triage `claim_segments` (P3-05), empty before triage passed."""
+        ...
+
 
 _NONCE_RE: Final = re.compile(r"[0-9a-f]{16,64}", re.ASCII)
 
@@ -137,7 +141,8 @@ class ReadWorkItemTool:
         item = self._source.work_item(ctx.run_id)
         if part is WorkItemPart.EXCERPT:
             flags = {f.id: f for f in (*item.flags, *self._source.flags(ctx.run_id))}
-            body = render_excerpt(item, tuple(flags.values()))
+            claim = frozenset(self._source.claim_segments(ctx.run_id))
+            body = render_excerpt(item, tuple(flags.values()), claim=claim)
             return ToolResult(
                 result_class=ResultClass.OK,
                 content=_block(nonce, "report.visible", item.id, body, channel=item.channel.value),
@@ -187,9 +192,19 @@ class ReadWorkItemTool:
         )
 
 
-def render_excerpt(item: WorkItem, flags: tuple[Flag, ...]) -> str:
-    """Visible segments only (REG §7a O1, Q11), one per line as `[sN] text`; a flagged segment
-    is replaced whole by `[removed: F3 push_request]` (09 §2)."""
+#: Report-text brackets become full-width, so the only ASCII `[sN]` of a line is code's label.
+_BRACKETS: Final = str.maketrans({"[": "\uff3b", "]": "\uff3d"})
+#: Kinds that enter the excerpt when the validated claim cites them (15 L-F9): never meta, never
+#: hidden (REG Q11).
+_CITED_KINDS: Final = frozenset({SegmentKind.QUOTED_THREAD, SegmentKind.ATTACHMENT})
+
+
+def render_excerpt(item: WorkItem, flags: tuple[Flag, ...],
+                   claim: frozenset[str] = frozenset()) -> str:
+    """Visible segments (REG §7a O1, Q11), plus every quoted-thread or attachment segment the
+    validated triage claim cites (15 L-F9: the excerpt holds every unflagged cited segment except
+    meta), one per line as `[sN] text`; a flagged segment is replaced whole by
+    `[removed: F3 push_request]` (09 §2). Never hidden or meta segments."""
     by_segment: dict[str, list[Flag]] = {}
     known = {f.id: f for f in flags}
     for flag in flags:
@@ -197,7 +212,9 @@ def render_excerpt(item: WorkItem, flags: tuple[Flag, ...]) -> str:
             by_segment.setdefault(flag.location.ref, []).append(flag)
     lines = []
     for segment in item.segments:
-        if segment.kind is not SegmentKind.VISIBLE:
+        if segment.kind is not SegmentKind.VISIBLE and not (
+            segment.kind in _CITED_KINDS and segment.id in claim
+        ):
             continue
         seg_flags = {f.id: f for f in by_segment.get(segment.id, [])}
         for flag_id in segment.flags:
@@ -209,5 +226,5 @@ def render_excerpt(item: WorkItem, flags: tuple[Flag, ...]) -> str:
             )
             lines.append(f"[removed: {marks}]")
             continue
-        lines.append(f"[{segment.id}] {' '.join(segment.text.split())}")
+        lines.append(f"[{segment.id}] {' '.join(segment.text.split()).translate(_BRACKETS)}")
     return "\n".join(lines) if lines else "(no visible text)"

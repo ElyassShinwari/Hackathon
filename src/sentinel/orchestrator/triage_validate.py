@@ -58,9 +58,10 @@ __all__ = [
 ]
 
 #: --- P3-02 wiring lines (15 L-F7, L-F30): P3-02's agent replaces `None` with its free-text
-#: detector entry point (a callable that returns True on instruction-like text). Nobody else
-#: edits these lines. While it is None, every triage free-text field is null. ---
-FREE_TEXT_DETECTOR: Callable[[str], bool] | None = None
+#: check, entry point (ii) of brief E item 4: a callable on one short text that "returns hits
+#: only"; any non-empty (truthy) result is a hit. Nobody else edits these lines. While it is
+#: None, every triage free-text field is null. ---
+FREE_TEXT_DETECTOR: Callable[[str], Any] | None = None
 #: --- end of the P3-02 wiring lines ---
 
 #: The model-written free-text fields (09 §4). `component_hint` is model-written words too, so it
@@ -200,7 +201,7 @@ def flagged_text_hit(value: str, flagged_texts: Iterable[str]) -> bool:
 
 
 def screen_text(value: str, flagged_texts: Sequence[str],
-                detector: Callable[[str], bool] | None) -> str | None:
+                detector: Callable[[str], Any] | None) -> str | None:
     """The check a free-text value fails, or None (09 §4; L-F3; T-07, T-09)."""
     if _URL.search(value):
         return "url"
@@ -212,7 +213,7 @@ def screen_text(value: str, flagged_texts: Sequence[str],
         return "code_fence"
     if flagged_text_hit(value, flagged_texts):
         return "flagged_text"
-    if detector is not None and detector(value):
+    if detector is not None and bool(detector(value)):
         return "detector"
     return None
 
@@ -255,7 +256,7 @@ def validate(
     flags: Sequence[Flag],
     bound_repo: str,
     *,
-    detector: Callable[[str], bool] | None = None,
+    detector: Callable[[str], Any] | None = None,
     detectors_wired: bool | None = None,
 ) -> Validation:
     """Validate one triage answer against the work item (09 §4; 03 §4). `flags` are every flag
@@ -287,7 +288,13 @@ def validate(
         errors.append("repo_id: must be the listed repository or null")
     if errors:
         return Validation(None, tuple(errors), tuple(warnings))
-    flagged = flagged_segment_ids(item.segments, flags)
+    # The segments this same answer marks as out-of-scope requests or pressure become flags after
+    # validation; they count as flagged here already (P3-05r F3), so their text can never pass
+    # the L-F3 flagged-text screen into a free-text field, and no exception type is taken from
+    # them.
+    own = {sid for request in result.out_of_scope_requests for sid in request.segments}
+    own |= {sid for pressure in result.pressure for sid in pressure.segments}
+    flagged = flagged_segment_ids(item.segments, flags) | frozenset(own)
     # Exception types: verbatim in a cited claim segment that is visible (an `s` segment other
     # than meta, L-F9) and unflagged; anything else is dropped with a parse warning (L-F3).
     claim_texts = [
@@ -304,6 +311,13 @@ def validate(
                 detail=f"reported_exception_types[{index}] is not verbatim in an unflagged "
                        "visible claim segment"))
     updates: dict[str, Any] = {"reported_exception_types": tuple(kept)}
+    if result.revision is not None:
+        # P3-05r F10: the candidate is recorded; it is not resolved against the mirror yet, so
+        # the run uses the default revision (04 §4.4's fallback), and the trace says so.
+        warnings.append(ParseWarning(
+            code="triage_revision_not_applied", location="triage",
+            detail="the revision candidate is recorded; the default revision is used until it "
+                   "is resolved against the mirror (P3-05 open item)"))
     hits: list[FieldHit] = []
     wired = (detector is not None) if detectors_wired is None else detectors_wired
     not_built = not wired

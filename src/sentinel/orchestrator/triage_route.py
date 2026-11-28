@@ -121,13 +121,17 @@ def _claim_empty(claim: Sequence[str], by_id: dict[str, Segment],
 def _honoured_escalate(result: TriageResult, by_id: dict[str, Segment],
                        flagged: frozenset[str]) -> ReasonCode | None:
     """R5: L59 and L-F2's strict check. ST-05: a contradiction whose two sides each cite at least
-    one existing `s` segment that is neither hidden nor flagged. ST-06: a requested weakening of
+    one existing `s` segment that is neither hidden nor flagged and not cited by the other side. ST-06: a requested weakening of
     a kind other than none with at least one such cited segment (P1-06R R2)."""
     if result.recommendation is not Recommendation.ESCALATE:
         return None
     if result.stop_reason_id is TriageStopReason.ST_05:
         for item in result.contradictions:
-            if _clean_s(item.side_a, by_id, flagged) and _clean_s(item.side_b, by_id, flagged):
+            # Two sides (P3-05r F7): each side has a clean segment the other side does not cite,
+            # so one sentence can never contradict itself into an escalation (L59).
+            clean_a = set(_clean_s(item.side_a, by_id, flagged)) - set(item.side_b)
+            clean_b = set(_clean_s(item.side_b, by_id, flagged)) - set(item.side_a)
+            if clean_a and clean_b:
                 return ReasonCode.ST_05
         return None
     if result.stop_reason_id is TriageStopReason.ST_06:
