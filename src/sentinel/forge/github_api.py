@@ -166,6 +166,16 @@ class _KilledBeforeSend(Exception):  # noqa: N818 - control flow inside the tran
     """The kill re-check at the last moment refused the request: no request byte left."""
 
 
+def _refusal(scope: Any) -> str | None:
+    """Why a request of this scope may not go out (KS-I1): the scope's own stop test, then the
+    global kill flag of this process's armed kill switch, so a request on a thread outside every
+    gate and forge scope (a read of the intake, for example) is refused after a global kill too
+    (P4-10ar R2-L1). Never blocks; both are in-memory reads."""
+    from sentinel.killswitch.children import armed_kill_refusal
+
+    return scope.refusal() or armed_kill_refusal()
+
+
 def _shut(sock: socket.socket) -> bool:
     """Shut the socket down at the OS level, which wakes a thread blocked in its connect,
     send or recv at once (an SSL socket too: the base class call skips its TLS state)."""
@@ -195,12 +205,12 @@ class _RequestHandle:
         raise _KilledBeforeSend()
 
     def check(self) -> None:
-        if self.aborted or self.scope.refusal() is not None:
+        if self.aborted or _refusal(self.scope) is not None:
             raise _KilledBeforeSend()
 
     def before_write(self) -> None:
         """The last-moment kill re-check before request bytes go out (KS-I1)."""
-        if self.aborted or self.scope.refusal() is not None:
+        if self.aborted or _refusal(self.scope) is not None:
             if not self.sent:
                 raise _KilledBeforeSend()
             raise httpcore.WriteError("aborted by the kill switch")
@@ -512,7 +522,7 @@ class GithubApi:
         from sentinel.killswitch.children import current_host_scope, host_processes
 
         scope = current_host_scope()
-        if scope.refusal() is not None:
+        if _refusal(scope) is not None:
             raise GithubTransientError("not sent: the kill switch is engaged", not_sent=True)
         client = self._live_client()
         handle = _RequestHandle(scope)
