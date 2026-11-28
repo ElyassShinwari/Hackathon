@@ -609,9 +609,10 @@ def test_construction_limits() -> None:
 
 # --- ReDoS (T-07): adversarial input at the capped size, within a fixed time limit -----------
 
-#: The fixed limit per input. Measured on the development host at about 0.08 s per input; a
-#: backtracking pattern would take many seconds or never finish at this size.
-REDOS_LIMIT_S = 1.0
+#: The fixed limit per input. Measured on the development host at about 0.08 s per input when
+#: idle; with parallel test runs the same input took over 1 s, so the bound is 5 s. A
+#: backtracking pattern would take far longer than that, or never finish, at this size.
+REDOS_LIMIT_S = 5.0
 
 
 def _adversarial(size: int) -> dict[str, str]:
@@ -715,15 +716,26 @@ def _best_close(text: str, runs: int = 3) -> float:
     return best
 
 
+def _interleaved(fn, small: str, large: str, runs: int = 5) -> tuple[float, float]:
+    """Best of `runs` for each size, measured alternately, so both sizes see the same load."""
+    best_small = best_large = float("inf")
+    for _ in range(runs):
+        start = time.perf_counter()
+        fn(small)
+        best_small = min(best_small, time.perf_counter() - start)
+        start = time.perf_counter()
+        fn(large)
+        best_large = min(best_large, time.perf_counter() - start)
+    return max(best_small, 1e-4), best_large
+
+
 def test_redos_time_grows_linearly() -> None:
     """Four times the input must cost far less than sixteen times the time (quadratic)."""
     red = _redactor_for_redos()
     small = _adversarial(MAX_INPUT_CHARS // 4)
     large = _adversarial(MAX_INPUT_CHARS)
     for name in small:
-        t_small = max(_best_of(red, small[name]), 1e-4)
-        t_large = _best_of(red, large[name])
+        t_small, t_large = _interleaved(red.redact, small[name], large[name])
         assert t_large / t_small < 10, f"{name}: {t_small:.4f} s -> {t_large:.4f} s"
-        c_small = max(_best_close(small[name]), 1e-4)
-        c_large = _best_close(large[name])
+        c_small, c_large = _interleaved(close_private_key_blocks, small[name], large[name])
         assert c_large / c_small < 10, f"close {name}: {c_small:.4f} s -> {c_large:.4f} s"
