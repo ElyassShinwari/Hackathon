@@ -101,14 +101,16 @@ def test_t1_pr_record_commit_tree_equals_diff_hash_and_ledger_is_committed(
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == final
-    # The ledger: COMMITTED for the push and the PR, in the index and in the trace.
+    # The ledger: COMMITTED for the push and the PR, in the index and in the trace, then the
+    # FIXED reply draft (P3-14, L228: a gated local file, never sent, POL-13).
     entries = {e.action.value: e for e in
                open_trace_reader(env.settings).entries_for_run(s01_run.run_id)}
     assert entries["push_branch"].status.value == "COMMITTED"
     assert entries["open_pr"].status.value == "COMMITTED"
+    assert entries["write_reply_draft"].status.value == "COMMITTED"
     committed = [e.data["entry"]["action"] for e in events
                  if e.type is EventType.LEDGER_COMMITTED]
-    assert committed == ["push_branch", "open_pr"]
+    assert committed == ["push_branch", "open_pr", "write_reply_draft"]
 
 
 def test_t1_the_fix_is_in_the_committed_tree(s01_run, events) -> None:
@@ -142,8 +144,11 @@ def test_t1_l15_run_created_is_the_trigger_and_no_human_acts_after_it(s01_run, e
 def test_t1_l15_negative_control_one_inserted_operator_event_fails(s01_run, events) -> None:
     """The check is not vacuous: the same check on a copy of the trace with one inserted
     operator event (seq > 1) fails. No event type is exempted."""
-    check_no_human_action(events)
-    for index in (3, 10, len(events) // 2, len(events) - 15):
+    window = check_no_human_action(events)
+    # Indices inside the L15 window (after the trigger, through open_pr's ledger.committed);
+    # since P3-14 the trace continues after it with the reply draft and the stop documents.
+    last = len(window)  # the window is events[1 : end + 1], so `end` (open_pr's commit) == len(window)
+    for index in (3, 10, last // 2, last - 2):
         tampered = copy.deepcopy(list(events))
         tampered[index] = tampered[index].model_copy(update={"actor": Actor.OPERATOR})
         assert tampered[index].seq > 1
