@@ -20,14 +20,21 @@ Sources: 03 §9; 04 §6, POL-12; 00 §7 H3; REG T-05, T-10, T-11; 15 L-H19, L-H2
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import re
+import socket
+import ssl
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 from urllib.parse import quote, urlsplit
 
+import httpcore
 import httpx
+from httpcore._backends.sync import SyncStream
 from pydantic import SecretStr
 
 from sentinel.forge.errors import ForgeFailed, ForgeRefused
@@ -152,6 +159,192 @@ def _compile(template: str, repo: str) -> re.Pattern[str]:
     return re.compile(pattern)
 
 
+# --- The kill path's handle on a request in flight (RT-OPS-03; 16 L-K14 KILL-5) ---------------
+
+
+class _KilledBeforeSend(Exception):  # noqa: N818 - control flow inside the transport
+    """The kill re-check at the last moment refused the request: no request byte left."""
+
+
+def _shut(sock: socket.socket) -> bool:
+    """Shut the socket down at the OS level, which wakes a thread blocked in its connect,
+    send or recv at once (an SSL socket too: the base class call skips its TLS state)."""
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        return False
+    return True
+
+
+class _RequestHandle:
+    """One request's sockets and whether a request byte may have left (`sent`)."""
+
+    def __init__(self, scope: Any) -> None:
+        self.scope = scope
+        self._lock = threading.Lock()
+        self._socks: list[socket.socket] = []
+        self.aborted = False
+        self.sent = False
+
+    def add(self, sock: socket.socket) -> None:
+        with self._lock:
+            if not self.aborted:
+                self._socks.append(sock)
+                return
+        _shut(sock)
+        raise _KilledBeforeSend()
+
+    def check(self) -> None:
+        if self.aborted or self.scope.refusal() is not None:
+            raise _KilledBeforeSend()
+
+    def before_write(self) -> None:
+        """The last-moment kill re-check before request bytes go out (KS-I1)."""
+        if self.aborted or self.scope.refusal() is not None:
+            if not self.sent:
+                raise _KilledBeforeSend()
+            raise httpcore.WriteError("aborted by the kill switch")
+        self.sent = True  # from here on bytes may leave: the outcome can be unknown
+
+    def abort(self) -> str:
+        """The kill path's abort; returns what was confirmed, for the kill report."""
+        with self._lock:
+            self.aborted = True
+            socks = list(self._socks)
+        shut = sum(1 for sock in socks if _shut(sock))
+        if not self.sent:
+            return "stopped before any request byte was sent (provably not sent)"
+        if shut:
+            return "aborted in flight (socket shut down); outcome IN_DOUBT; the server may have acted"
+        return "abort NOT confirmed (no socket shut down); outcome IN_DOUBT; the server may have acted"
+
+
+_CURRENT: contextvars.ContextVar[_RequestHandle | None] = contextvars.ContextVar(
+    "sentinel_github_request", default=None
+)
+
+
+class _KillableStream(httpcore.NetworkStream):
+    """httpcore's sync stream, with the request's kill re-check and its socket registered."""
+
+    def __init__(self, inner: httpcore.NetworkStream, handle: _RequestHandle) -> None:
+        self._inner = inner
+        self._handle = handle
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._inner.read(max_bytes, timeout)
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        if buffer:
+            self._handle.before_write()
+        self._inner.write(buffer, timeout)
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        # The handshake runs on a socket the kill path already holds, so a kill aborts it too.
+        raw = self._inner.get_extra_info("socket")
+        try:
+            self._handle.check()
+            tls = ssl_context.wrap_socket(
+                raw, server_hostname=server_hostname, do_handshake_on_connect=False
+            )
+            self._handle.add(tls)
+            tls.settimeout(timeout)
+            tls.do_handshake()
+        except _KilledBeforeSend:
+            self.close()
+            raise
+        except TimeoutError as exc:
+            self.close()
+            raise httpcore.ConnectTimeout(exc) from exc
+        except OSError as exc:
+            self.close()
+            raise httpcore.ConnectError(exc) from exc
+        return _KillableStream(SyncStream(tls), self._handle)
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._inner.get_extra_info(info)
+
+
+class _KillableBackend(httpcore.NetworkBackend):
+    """httpcore's sync backend, but every socket is registered with the request's handle
+    BEFORE it connects, so a kill aborts a connect in progress as well (RT-OPS-03)."""
+
+    def __init__(self) -> None:
+        self._plain = httpcore.SyncBackend()
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.NetworkStream:
+        handle = _CURRENT.get()
+        if handle is None:  # outside `GithubApi._send`: httpcore's own behaviour
+            return self._plain.connect_tcp(host, port, timeout, local_address, socket_options)
+        handle.check()
+        last: OSError | None = None
+        try:
+            infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except OSError as exc:
+            raise httpcore.ConnectError(exc) from exc
+        for family, kind, proto, _name, address in infos:
+            sock = socket.socket(family, kind, proto)
+            try:
+                handle.add(sock)
+                sock.settimeout(timeout)
+                if local_address is not None:
+                    sock.bind((local_address, 0))
+                for option in socket_options or ():
+                    sock.setsockopt(*option)
+                sock.connect(address)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except _KilledBeforeSend:
+                sock.close()
+                raise
+            except TimeoutError as exc:
+                sock.close()
+                raise httpcore.ConnectTimeout(exc) from exc
+            except OSError as exc:
+                sock.close()
+                if handle.aborted:
+                    raise _KilledBeforeSend() from None
+                last = exc
+                continue
+            return _KillableStream(SyncStream(sock), handle)
+        raise httpcore.ConnectError(last or OSError("no address to connect to"))
+
+    def connect_unix_socket(self, *args: Any, **kwargs: Any) -> httpcore.NetworkStream:
+        raise httpcore.ConnectError("unix sockets are not used for the GitHub API")
+
+    def sleep(self, seconds: float) -> None:
+        self._plain.sleep(seconds)
+
+
+class KillableTransport(httpx.HTTPTransport):
+    """The production transport of `GithubApi`: httpx's own, with one fresh connection per
+    request (no keep-alive, so a socket belongs to exactly one request) and the killable
+    network backend above. Fails at construction if httpx no longer has the pool it uses."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            trust_env=False, retries=0, limits=httpx.Limits(max_keepalive_connections=0)
+        )
+        pool = getattr(self, "_pool", None)
+        if not isinstance(pool, httpcore.ConnectionPool) or not hasattr(pool, "_network_backend"):
+            raise RuntimeError("httpx changed: the kill path cannot hold the request sockets")
+        pool._network_backend = _KillableBackend()
+
+
 class GithubApi:
     """`request` is the only way out. One instance per repository and token."""
 
@@ -177,19 +370,47 @@ class GithubApi:
             (method, template, _compile(template, owner_repo))
             for method, template in ALLOWED_ENDPOINTS
         )
-        self._client = httpx.Client(
+        self._transport = transport
+        self._timeout_s = float(timeout_s)
+        self._client_lock = threading.Lock()
+        self._owner_closed = False
+        self._killable = False
+        self._client = self._new_client()
+
+    def _new_client(self) -> httpx.Client:
+        transport = self._transport if self._transport is not None else KillableTransport()
+        self._killable = isinstance(transport, KillableTransport)
+        return httpx.Client(
             transport=transport,
-            timeout=httpx.Timeout(timeout_s),
+            timeout=httpx.Timeout(self._timeout_s),
             follow_redirects=False,
             trust_env=False,
         )
+
+    def _live_client(self) -> httpx.Client:
+        """The client, rebuilt if a kill closed it (the next call after a run kill)."""
+        with self._client_lock:
+            if self._owner_closed:
+                raise GithubTransientError("the API client is closed", not_sent=True)
+            if self._client.is_closed:
+                self._client = self._new_client()
+            return self._client
+
+    def _abort(self, client: httpx.Client) -> str:
+        """The fallback abort for a transport that is not a `KillableTransport` (test doubles):
+        close the client. Not confirmed for a real socket, and the report says so."""
+        with contextlib.suppress(Exception):
+            client.close()
+        return "client closed (abort not confirmed for this transport); outcome IN_DOUBT"
 
     @property
     def owner_repo(self) -> str:
         return self._owner_repo
 
     def close(self) -> None:
-        self._client.close()
+        with self._client_lock:
+            self._owner_closed = True
+            self._client.close()
 
     # ------------------------------------------------------------------ the request function
 
@@ -286,11 +507,61 @@ class GithubApi:
         payload: dict[str, str] | None,
         cap: int,
     ) -> tuple[int, httpx.Headers, bytes]:
+        # RT-OPS-03 (KS-I1, KILL-5): re-checked immediately before the send (a stopped scope
+        # sends nothing), and registered with the kill path while in flight, which aborts it.
+        from sentinel.killswitch.children import current_host_scope, host_processes
+
+        scope = current_host_scope()
+        if scope.refusal() is not None:
+            raise GithubTransientError("not sent: the kill switch is engaged", not_sent=True)
+        client = self._live_client()
+        handle = _RequestHandle(scope)
+        abort = handle.abort if self._killable else (lambda: self._abort(client))
+        registry = host_processes()
         try:
-            request = self._client.build_request(
+            key = registry.register_abort(abort, f"GitHub API {method}", scope)
+        except Exception:
+            raise GithubTransientError("not sent: the kill switch is engaged", not_sent=True) from None
+        var = _CURRENT.set(handle)
+        try:
+            answer = self._send_on(client, method, url, headers=headers, params=params,
+                                   payload=payload, cap=cap)
+        except _KilledBeforeSend:
+            raise GithubTransientError(
+                "not sent: the kill switch is engaged", not_sent=True
+            ) from None
+        except Exception:
+            if scope.killed or handle.aborted:
+                # Aborted by the kill path. Nothing left only if no request byte went out.
+                raise GithubTransientError(
+                    "aborted by the kill switch", not_sent=self._killable and not handle.sent
+                ) from None
+            raise
+        finally:
+            _CURRENT.reset(var)
+            registry.unregister(key)
+        if scope.killed or handle.aborted:
+            # An answer that arrives after the kill is never acted on: the outcome is unknown
+            # (a POST stays IN_DOUBT), KS-I1, KS-I3.
+            raise GithubTransientError("aborted by the kill switch")
+        return answer
+
+    def _send_on(
+        self,
+        client: httpx.Client,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        params: dict[str, str],
+        payload: dict[str, str] | None,
+        cap: int,
+    ) -> tuple[int, httpx.Headers, bytes]:
+        try:
+            request = client.build_request(
                 method, url, headers=headers, params=params or None, json=payload
             )
-            response = self._client.send(request, stream=True, follow_redirects=False)
+            response = client.send(request, stream=True, follow_redirects=False)
             try:
                 chunks: list[bytes] = []
                 size = 0
@@ -310,6 +581,9 @@ class GithubApi:
             raise GithubTransientError("timeout") from None
         except httpx.HTTPError:
             raise GithubTransientError("transport error") from None
+        except RuntimeError:
+            # httpx refuses a send on a client the kill path closed: an unknown outcome.
+            raise GithubTransientError("aborted by the kill switch") from None
 
     def _follow_log_hop(self, location: str | None) -> GithubResponse:
         """One credential-free hop to an allowlisted log host; a second redirect is refused."""

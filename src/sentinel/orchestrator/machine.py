@@ -165,6 +165,7 @@ from sentinel.orchestrator.limits import (
 from sentinel.orchestrator.recovery import refuse_resume
 from sentinel.orchestrator.report import (
     DRAFT_NAMES,
+    ENTROPY_SLOT_SUFFIX,
     ProposalText,
     ReportFacts,
     TemplateRefused,
@@ -708,12 +709,25 @@ class Orchestrator:
         if self._kill_switch is not None:
             from sentinel.killswitch import KillEngaged, RunRegistration
 
+            def cancel_tasks() -> None:
+                """Step 3 of the kill path: signal only, never awaited (P2-16 reading 3). A run
+                whose task is already done, or whose loop has already closed, has nothing left
+                to cancel: that is success, never a failed step (P4-02b drill F1; P4-10a). Any
+                other error still raises, so step 3 reports it."""
+                if main.done():
+                    return
+                try:
+                    loop.call_soon_threadsafe(main.cancel)
+                except RuntimeError:
+                    if loop.is_closed():
+                        return
+                    raise
+
             registration = RunRegistration(
                 run_id=run_id,
                 token=self._table.cancellation_token(run_id),
                 current_state=lambda: self._kill_view_state(run_id),
-                # Step 3 of the kill path: signal only, never awaited (P2-16 reading 3).
-                cancel_tasks=lambda: loop.call_soon_threadsafe(main.cancel),
+                cancel_tasks=cancel_tasks,
                 provenance=self._table.slot(run_id).provenance,
                 # P4-02 call site 2 (P4-05r I1; L-I13): every run is watched from its
                 # registration, so a stall before the first beat is seen, and the watchdog's
@@ -1234,8 +1248,9 @@ class Orchestrator:
         so a test with a lint finding could never pass V4.
 
         A finding in the test file is a recoverable guard rejection, never a counted DENY
-        (L28): the reproducer gets the lint output back as data (redacted by the gate's
-        after-step, capped, inside the run's untrusted-data block) and rewrites the test within
+        (L28): the reproducer gets the lint output back as data (redacted as untrusted text,
+        entropy detector included, by the gate's `redact_for_model`, P4-INTr M1; capped; inside
+        the run's untrusted-data block) and rewrites the test within
         its own turn, rejection and attempt limits. Returns None when the test may be frozen. A
         failure that does not name the test file (a base file's finding, a ruff error, a
         timeout) is left to V4, which still lints the whole final tree. A sandbox fault or a
@@ -1255,7 +1270,9 @@ class Orchestrator:
         self._check_sandbox_result(result, label)
         if not checks.lint_names_file(result, test_file):
             return None
-        capped = cap_text(checks.run_text(result), FEEDBACK_MAX_CHARS)[0]
+        masked = await self._for_model(run_id, state, checks.run_text(result),
+                                       SandboxAction.V4_LINT.value)
+        capped = cap_text(masked, FEEDBACK_MAX_CHARS)[0]
         nonce = self._table.run_nonce(run_id)
         return _Guard(
             False,
@@ -1555,7 +1572,10 @@ class Orchestrator:
                     diff_hash=cand.tree_id, exit_code=result.exit_code,
                     output_ref=text_ref, ts=utc_now()))
                 if not passed:
-                    capped = cap_text(text, FEEDBACK_MAX_CHARS)[0]
+                    # P4-INTr M1: the fixer's copy is redacted as untrusted text (entropy
+                    # included); the evidence blob above keeps the stream the check read.
+                    masked = await self._for_model(run_id, state, text, action.value)
+                    capped = cap_text(masked, FEEDBACK_MAX_CHARS)[0]
                     why = ("timed out" if result.timed_out else report_problem
                            or f"exit {result.exit_code}")
                     nonce = self._table.run_nonce(run_id)
@@ -1868,7 +1888,8 @@ class Orchestrator:
         facts = replace(facts, outcome=Outcome.FIXED, reason=None, evidence=tuple(memory.evidence))
         try:
             text = self._proposal_text(run_id, facts)
-            names = [*flag_worthy(text.findings), *self._code_only_slots(text)]
+            names = [*flag_worthy(text.findings), *self._code_only_slots(text),
+                     *(f"{slot}{ENTROPY_SLOT_SUFFIX}" for slot in text.entropy_masked)]
             if names:
                 await asyncio.to_thread(self._flag_slots, run_id, RunState.PROPOSING, names)
                 facts = replace(facts, flags=tuple(self._table.flags(run_id)))
@@ -1912,9 +1933,15 @@ class Orchestrator:
 
     def _flag_slots(self, run_id: str, state: RunState, slots: Sequence[str]) -> None:
         """A flag with the location "template slot" for each omitted or refused slot (L-E15);
-        it never counts for D14 (a) (L-F27). The PR still ships."""
+        it never counts for D14 (a) (L-F27). The PR still ships. A name with the entropy
+        suffix is a slot whose entropy-only string was masked (P4-INTr M2): its flag has the
+        category `entropy_secret` (risk raised; never a decision, L-I5, L-I6)."""
         for name in dict.fromkeys(slots):
-            flag = slot_flag(self._table.new_flag_id(run_id), name)
+            flag = slot_flag(self._table.new_flag_id(run_id), name.removesuffix(
+                ENTROPY_SLOT_SUFFIX))
+            if name.endswith(ENTROPY_SLOT_SUFFIX):
+                flag = Flag(id=flag.id, category=FlagCategory.ENTROPY_SECRET,
+                            location=flag.location, source=FlagSource.ENTROPY_REDACTION)
             self._table.take_issued_flag_ids(run_id)
             self._table.add_flags(run_id, [flag])
             self._write(run_id, state, EventType.FLAG_RAISED, Actor.SYSTEM,
@@ -2571,6 +2598,23 @@ class Orchestrator:
 
     async def _ablob(self, run_id: str, text: str) -> str | None:
         return await asyncio.to_thread(self._blob, run_id, text)
+
+    async def _for_model(self, run_id: str, state: RunState, text: str, source: str) -> str:
+        """Sandbox output that goes to a model as data, redacted as untrusted text by the gate
+        (P4-INTr M1; P4-10a item 3), off the loop. If it cannot be redacted, or its entropy
+        flag cannot be recorded, the run ends ERROR (fail closed)."""
+        result = await asyncio.to_thread(self._gate.redact_for_model, run_id, state, text, source)
+        if result is None:
+            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, ("POL-18",),
+                                 "sandbox output for the model was not redacted or its entropy "
+                                 "flag was not recorded: fail closed"))
+        masked, flags = result
+        if flags:
+            # P4-10ar M1: the run-level flag joins the run's flags and record, as a model tool
+            # result's does; its ID is never a counted-DENY flag ID (as V5's flags, P4-INT).
+            self._table.discard_issued_flag_ids(run_id, {f.id for f in flags})
+            await self._update_after_actions(run_id, list(flags), False)
+        return masked
 
     async def _must_blob(self, run_id: str, text: str) -> str:
         """A blob stored before the event that references it; one that is not stored (a full

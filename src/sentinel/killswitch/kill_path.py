@@ -101,6 +101,8 @@ LATER_WRITE_WAIT_S: Final = 0.200
 #: The most the kill path waits for all later writes together, so a stuck writer ends the
 #: kill path in bounded time; unconfirmed writes stay queued in order and are reported.
 LATER_WRITES_BUDGET_S: Final = 1.0
+#: asyncio's own message when a closed loop is asked to schedule (`BaseEventLoop._check_closed`).
+_LOOP_CLOSED: Final = "Event loop is closed"
 #: The longest the kill path waits for the ledger read of step 5.
 LEDGER_READ_WAIT_S: Final = 1.0
 #: The label kill is retried once when it raised or reported containers that remain (KS-I2).
@@ -186,8 +188,13 @@ class KillRequest:
     run_id: str | None = None
     #: The container sweep this request asks for (14 L139): `run` exactly for a run kill.
     containers: ContainerScope = ContainerScope.INSTANCE
+    #: The `request_id` of the `KillReceipt` that `request_kill` returned (L-I50; P4-10a item
+    #: 7), written into `kill.requested`; None for channels that issue no receipt.
+    request_id: str | None = None
 
     def __post_init__(self) -> None:
+        if self.request_id is not None and not is_ulid(self.request_id):
+            raise ValueError("a kill request ID is a ULID")
         if self.scope is KillScope.RUN:
             if self.run_id is None or not is_ulid(self.run_id):
                 raise ValueError("a run kill names the run's ULID")
@@ -272,8 +279,12 @@ class KillOutcome:
     report_text: str = ""
     failures: list[str] = field(default_factory=list)
     completed_event_written: bool = False
+    #: kill.completed was DEFERRED by the audit writer (trace lock busy): pending, in order.
+    completed_event_deferred: bool = False
     #: Parse-child process groups killed at step 4 (P2-16b; 15 L-G6).
     children_killed: tuple[str, ...] = ()
+    #: Host subprocess groups (git, for example the local push) killed at step 4 (P4-10a; K15).
+    host_killed: tuple[str, ...] = ()
     #: Worktrees of the affected runs that remain on disk (14 L130; R1b-07).
     kept_worktrees: tuple[str, ...] = ()
     #: Ledger entries of the affected runs already COMMITTED: reported as done, with the
@@ -322,7 +333,13 @@ class KillOutcome:
 
     @property
     def ok(self) -> bool:
-        return all(s.ok for s in self.steps.values()) and len(self.steps) == len(STEP_NAMES)
+        """Every step ok, and the SQLite record and kill.requested/kill.acknowledged not failed
+        (P4-02r K1; a write still queued or deferred is pending, not failed)."""
+        return (
+            all(s.ok for s in self.steps.values())
+            and len(self.steps) == len(STEP_NAMES)
+            and self.record_events_persisted is not False
+        )
 
 
 # --- The ordered writer -----------------------------------------------------------------------------
@@ -548,6 +565,7 @@ def kill_requested_draft(request: KillRequest, *, origin: str) -> EventDraft:
         actor=request.actor,
         reason=request.reason,
         requested_at=ns_to_datetime(request.requested_at_ns),
+        request_id=request.request_id,
     )
     return EventDraft(
         scope=EventScope.SYSTEM,
@@ -588,6 +606,12 @@ def kill_completed_draft(
         containers_killed=containers.killed if containers else (),
         containers_remaining=containers.remaining if containers else (),
         measured_how=clean_text(measured_how, _MEASURED_HOW_MAX),
+        # KS-I6 as fields (contract A2; P4-10a item 7): None only where this writer does not
+        # know the value, never a guess.
+        channel=request.channel if request is not None else None,
+        scope=request.scope if request is not None else None,
+        run_id=request.run_id if request is not None else None,
+        instance_id=instance_id if instance_id else None,
     )
     failed = [s.step for s in steps if not s.ok]
     # KS-I6: channel, scope, instance and the number killed, in the one line the contract has
@@ -623,6 +647,18 @@ def _persisted(result: WriteResult | None) -> bool:
     return result is not None and result.persisted
 
 
+def write_status(result: WriteResult | None) -> str:
+    """One of "persisted", "deferred" (queued in order for a bounded retry: pending, never a
+    failure; contract A7) or "failed" (a raising sink, None, included)."""
+    if result is None:
+        return "failed"
+    if result.persisted:
+        return "persisted"
+    if getattr(result, "deferred", False):
+        return "deferred"
+    return "failed"
+
+
 # --- The kill path ------------------------------------------------------------------------------------
 
 
@@ -633,6 +669,9 @@ class _RecordStep:
     persisted_mono_ns: int | None = None
     requested_written: bool = False
     acknowledged_written: bool = False
+    #: `write_status` of kill.requested and kill.acknowledged (a deferred one is pending).
+    requested_status: str = "failed"
+    acknowledged_status: str = "failed"
 
 
 class KillPath:
@@ -849,11 +888,13 @@ class KillPath:
             except Exception as exc:
                 result.error = f"SQLite kill record not persisted: {type(exc).__name__}"
             result.persisted_mono_ns = time.monotonic_ns()
-            result.requested_written = _persisted(write_event(self._event_sink, requested))
+            result.requested_status = write_status(write_event(self._event_sink, requested))
+            result.requested_written = result.requested_status == "persisted"
             ack = kill_acknowledged_draft(
                 persisted=file_ok, latency_ms=ack_latency, origin=self._origin
             )
-            result.acknowledged_written = _persisted(write_event(self._event_sink, ack))
+            result.acknowledged_status = write_status(write_event(self._event_sink, ack))
+            result.acknowledged_written = result.acknowledged_status == "persisted"
             return result
 
         return self._writer.submit(persist)
@@ -862,15 +903,25 @@ class KillPath:
         outcome.step3_started_mono_ns = time.monotonic_ns()
         errors = []
         signalled = 0
+        ended = 0
         for run in runs:
             if run.cancel_tasks is None:
                 continue
             try:
                 run.cancel_tasks()
                 signalled += 1
+            except RuntimeError as exc:
+                if str(exc) == _LOOP_CLOSED:
+                    # P4-02b F1 / RT-OPS-04: the run's loop has closed, so its tasks have
+                    # ended: nothing is left to cancel, which is not a failed step.
+                    ended += 1
+                    continue
+                errors.append(f"{run.run_id}: {type(exc).__name__}")
             except Exception as exc:
                 errors.append(f"{run.run_id}: {type(exc).__name__}")
         detail = f"{signalled} run(s) signalled; never awaited"
+        if ended:
+            detail += f"; {ended} run(s) already ended (event loop closed)"
         if errors:
             detail = f"cancel signal failed for {', '.join(errors)}"
             outcome.failures.append(f"step 3: {detail}")
@@ -884,6 +935,19 @@ class KillPath:
         # a container that is already being removed can still be listed for a moment, so two
         # back-to-back sweeps could report a false "remaining".
         request = outcome.request
+        host_error = ""
+        try:
+            # Host git processes (the local push, fetches, reads) in flight: every one for a
+            # global kill, the run's own for a run kill (P4-10a; K15; 16 L-K14 KILL-5).
+            from sentinel.killswitch.children import host_processes
+
+            if request.is_run_kill:
+                assert request.run_id is not None
+                outcome.host_killed = host_processes().kill_run(request.run_id)
+            else:
+                outcome.host_killed = host_processes().kill_all()
+        except Exception as exc:
+            host_error = f"host processes not killed: {type(exc).__name__}"
         if self._children is not None and not request.is_run_kill:
             try:
                 outcome.children_killed = self._children.kill_all()
@@ -913,16 +977,17 @@ class KillPath:
             time.sleep(delay)
             delay = min(delay * 2, 0.5)
         outcome.containers = report
-        ok = report is not None and not report.remaining and not error
+        ok = report is not None and not report.remaining and not error and not host_error
         if ok and report is not None:
             detail = (
                 f"killed {len(report.killed)}, remaining 0 ({report.scope.value}); "
-                f"parse process groups killed {len(outcome.children_killed)}"
+                f"parse process groups killed {len(outcome.children_killed)}; "
+                f"host processes and requests stopped {len(outcome.host_killed)}"
             )
         elif report is not None and report.remaining:
             detail = f"{len(report.remaining)} container(s) remain after {sweeps} sweeps"
         else:
-            detail = error or "label kill failed"
+            detail = error or host_error or "label kill failed"
         if not ok:
             outcome.failures.append(f"step 4: {detail}")
         outcome.steps["containers_killed"] = StepResult(
@@ -1064,27 +1129,54 @@ class KillPath:
         self, outcome: KillOutcome, record_job: Job[_RecordStep] | None, budget_end: int
     ) -> None:
         """Step 2's SQLite record and events, written after the file (K14: a failed or slow
-        record is named in the report; the kill never waited on it)."""
-        landed = record_job is not None and self._wait(record_job, budget_end)
+        record is named in the report; the kill never waited on it).
+
+        P4-02r K1 (P4-10a item 6): a SQLite record, kill.requested or kill.acknowledged that
+        FAILED fails step 2 (`record_persisted` not ok, so `ok` is False and kill.completed lists
+        the step); the step keeps the time of the durable small-file record. A write that is
+        still queued, or that the audit writer DEFERRED for a busy trace lock (contract A7), is
+        pending: it lands in order, so it is named, never counted as failed. The record job is
+        first in the writer's queue, so it gets the rest of the later-writes budget."""
+        remaining = max(0.0, (budget_end - time.monotonic_ns()) / 1e9)
+        landed = record_job is not None and record_job.wait(remaining)
         result = record_job.result if landed and record_job is not None else None
         if result is None:
-            outcome.record_events_persisted = False
+            outcome.record_events_persisted = None  # pending: still queued in order
             outcome.failures.append(
                 "step 2: the SQLite kill record, kill.requested and kill.acknowledged were not "
                 "confirmed in time (still queued in order)"
             )
             return
-        problems = [result.error] if result.error else []
-        if not result.requested_written:
-            problems.append("kill.requested not persisted")
-        if not result.acknowledged_written:
-            problems.append("kill.acknowledged not persisted")
-        outcome.record_events_persisted = not problems
-        if problems:
-            outcome.failures.append("step 2: " + "; ".join(problems))
-        else:
+        failed = [result.error] if result.error else []
+        pending: list[str] = []
+        for name, status in (
+            ("kill.requested", result.requested_status),
+            ("kill.acknowledged", result.acknowledged_status),
+        ):
+            if status == "failed":
+                failed.append(f"{name} not persisted")
+            elif status == "deferred":
+                pending.append(f"{name} deferred (trace lock busy; queued in order)")
+        step = outcome.steps.get("record_persisted")
+        if failed:
+            outcome.record_events_persisted = False
+            outcome.failures.append("step 2: " + "; ".join([*failed, *pending]))
+            outcome.steps["record_persisted"] = StepResult(
+                "record_persisted",
+                step.mono_ns if step is not None else None,
+                False,
+                (f"{step.detail}; " if step is not None else "") + "FAILED: " + "; ".join(failed),
+            )
+            return
+        if pending:
+            outcome.record_events_persisted = None
+            if step is not None:
+                step.detail += "; pending: " + "; ".join(pending)
+            return
+        outcome.record_events_persisted = True
+        if step is not None and not outcome.request.is_run_kill:  # a run kill has no SQLite row
             at = outcome.ms_after_request(result.persisted_mono_ns)
-            outcome.steps["record_persisted"].detail += f"; SQLite record at {at} ms"
+            step.detail += f"; SQLite record at {at} ms"
 
     def _settle_pending(self, outcome: KillOutcome, budget_end: int) -> None:
         """Give the calls in flight at the close a short bounded time to end, then record one
@@ -1150,11 +1242,14 @@ class KillPath:
                 self._clear_in_progress(outcome)
 
         clear_job = self._writer.submit(clear_marker)
-        outcome.completed_event_written = self._wait(job, budget_end) and _persisted(job.result)
-        if not outcome.completed_event_written:
-            outcome.failures.append("step 7: kill.completed not confirmed")
-        else:
+        landed = self._wait(job, budget_end)
+        status = write_status(job.result) if landed else "pending"
+        outcome.completed_event_written = status == "persisted"
+        outcome.completed_event_deferred = status == "deferred"
+        if status == "persisted":
             self._wait(clear_job, budget_end)
+        elif status != "deferred":  # a deferred write is pending, in order (contract A7)
+            outcome.failures.append("step 7: kill.completed not confirmed")
         digest = sha256_hex(text.encode("utf-8"))
         for run in runs:
             result = next((r for r in outcome.runs if r.run_id == run.run_id), None)
@@ -1308,6 +1403,12 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
     )
     lines += ["", "parse children killed (process groups, 04 §7 step 4):"]
     lines += [f"  {clean_text(c, 200)}" for c in outcome.children_killed] or ["  none"]
+    lines += [
+        "",
+        "host processes and outbound requests stopped (each line says what was confirmed; a "
+        "forge effect in flight stays IN_DOUBT above):",
+    ]
+    lines += [f"  {clean_text(c, 200)}" for c in outcome.host_killed] or ["  none"]
     lines += ["", "kept worktrees (inert files, kept after the kill; 14 L130):"]
     for path in outcome.kept_worktrees:
         lines.append(f"  {clean_text(path, 400)}")

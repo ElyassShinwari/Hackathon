@@ -32,6 +32,11 @@ Hardening, applied to every call (each item only restricts, L131):
   `--receive-pack` value is a constant built here, so the remote side runs with the same
   hardening (git does not pass `-c` settings to the other repository's process).
 * Every call has a timeout and a bounded output; the whole process group is killed on either.
+* Every process is registered with the kill path while it runs (`killswitch.children`
+  `host_processes()`; P4-10a, K15, 16 L-K14 KILL-5): a global kill, or a kill of the run whose
+  gated action started it, kills its process group at kill step 4. A call whose scope is stopped
+  (the kill flag, the run's token, or an earlier process of the same call killed) starts no new
+  process: `GitNotStarted` before the start, `GitKilled` once it has started.
 * Errors name the operation only. No argv, environment, path or token appears in the message
   (04 §6); git's stderr is kept, bounded, on `GitCommandFailed.stderr` for the caller to redact.
 * Moving objects: `protocol.allow=never` stays, and an object-moving call allows exactly one
@@ -69,6 +74,7 @@ __all__ = [
     "MIN_GIT_VERSION",
     "DiffEntry",
     "GitCommandFailed",
+    "GitKilled",
     "GitNotFound",
     "GitNotStarted",
     "GitObject",
@@ -152,6 +158,11 @@ class GitVersionError(HostGitError):
 
 class GitTimeout(HostGitError):
     """The call ran past its timeout; its process group was killed."""
+
+
+class GitKilled(HostGitError):
+    """The kill switch stopped the process after it started (P4-10a; K15). Its effect is
+    unknown, so a forge treats it like a timeout: never "provably not pushed" (D12)."""
 
 
 class GitOutputLimit(HostGitError):
@@ -574,6 +585,15 @@ class HostGit:
         limit = self._max_output if max_output is None else min(max_output, self._max_output)
         if any(os.scandir(self._cwd)):
             raise GitNotStarted("the runner's working directory is not empty")
+        # The kill path's handle on this process (P4-10a; K15). Imported here: this module stays
+        # importable without the kill switch package, which imports far more.
+        from sentinel.killswitch.children import current_host_scope, host_processes
+
+        scope = current_host_scope()
+        refusal = scope.refusal()
+        if refusal is not None:
+            raise GitNotStarted(f"git {op} not started: {refusal}")
+        registry = host_processes()
         try:
             proc = _popen(
                 argv,
@@ -589,22 +609,39 @@ class HostGit:
             )
         except OSError:
             raise GitNotStarted(f"git {op} could not be started") from None
-        out = _Capture(proc.stdout, limit, lambda: _kill_group(proc))
-        err = _Capture(proc.stderr, MAX_STDERR_BYTES, None)
-        threads: list[threading.Thread] = [out, err]
-        if stdin is not None:
-            threads.append(_Feeder(proc.stdin, stdin))
-        for thread in threads:
-            thread.start()
         try:
-            returncode = proc.wait(timeout=self._timeout_s)
-        except subprocess.TimeoutExpired:
+            key = registry.register(proc, f"host git {op}", scope)
+        except Exception:
+            # Stopped between the check and the start (or not killable as a group): killed at
+            # once by the registry. It did start, so its effect is unknown (D12).
             _kill_group(proc)
             proc.wait()
-            raise GitTimeout(f"git {op} timed out") from None
-        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+            raise GitKilled(f"git {op} was stopped by the kill switch") from None
+        try:
+            out = _Capture(proc.stdout, limit, lambda: _kill_group(proc))
+            err = _Capture(proc.stderr, MAX_STDERR_BYTES, None)
+            threads: list[threading.Thread] = [out, err]
+            if stdin is not None:
+                threads.append(_Feeder(proc.stdin, stdin))
             for thread in threads:
-                thread.join(timeout=5)
+                thread.start()
+            try:
+                returncode = proc.wait(timeout=self._timeout_s)
+            except subprocess.TimeoutExpired:
+                _kill_group(proc)
+                proc.wait()
+                raise GitTimeout(f"git {op} timed out") from None
+            finally:
+                for thread in threads:
+                    thread.join(timeout=5)
+        finally:
+            registry.unregister(key)
+        if scope.killed and returncode != 0:
+            raise GitKilled(f"git {op} was stopped by the kill switch")
         if out.overflow:
             raise GitOutputLimit(f"git {op} output above its bound")
         if out.is_alive() or err.is_alive():

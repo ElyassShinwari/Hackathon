@@ -64,6 +64,7 @@ from sentinel.killswitch.kill_path import (
     load_dependencies,
     ns_to_datetime,
     write_event,
+    write_status,
 )
 
 #: The STOP file is read only up to this size; anything larger is still a STOP.
@@ -369,6 +370,7 @@ def execute_stop(
     requested_at_ns: int | None = None,
     host_stop_file: Path | None = None,
     channel: KillChannel = KillChannel.CLI,
+    request_id: str | None = None,
 ) -> StopReport:
     """The body of `stop` with its dependencies passed in (the test seam). For
     `ALL_INSTANCES`, `host_stop_file` is the host-level STOP file to write (L-I28); tests pass
@@ -389,6 +391,7 @@ def execute_stop(
         requested_at_ns=requested_at_ns,
         time_source="the stop call",
         containers=scope,
+        request_id=request_id,
     )
 
     def ms(mono_ns: int) -> int:
@@ -510,7 +513,10 @@ def execute_stop(
             request=request,
         )
         job = writer.submit(lambda: write_event(sink, completed))
-        if not (job.wait(STOP_FINISH_WAIT_S) and job.result is not None and job.result.persisted):
+        landed = job.wait(STOP_FINISH_WAIT_S)
+        if not landed or write_status(job.result) == "failed":
+            # A DEFERRED write is pending, in order (contract A7): the writer retries it and
+            # reports it at exit if it never lands; it is not reported as unconfirmed here.
             errors.append("kill.completed not confirmed")
     writer.close()
 
@@ -553,6 +559,7 @@ def execute_run_stop(
     deps: Dependencies,
     requested_at_ns: int | None = None,
     channel: KillChannel = KillChannel.CLI,
+    request_id: str | None = None,
 ) -> StopReport:
     """The body of `stop <run>` with its dependencies passed in (the test seam).
 
@@ -578,6 +585,7 @@ def execute_run_stop(
         scope=KillScope.RUN,
         run_id=run_id,
         containers=ContainerScope.RUN,
+        request_id=request_id,
     )
 
     def ms(mono_ns: int) -> int:
@@ -670,7 +678,10 @@ def execute_run_stop(
             request=request,
         )
         job = writer.submit(lambda: write_event(sink, completed))
-        if not (job.wait(STOP_FINISH_WAIT_S) and job.result is not None and job.result.persisted):
+        landed = job.wait(STOP_FINISH_WAIT_S)
+        if not landed or write_status(job.result) == "failed":
+            # A DEFERRED write is pending, in order (contract A7): the writer retries it and
+            # reports it at exit if it never lands; it is not reported as unconfirmed here.
             errors.append("kill.completed not confirmed")
     writer.close()
     return StopReport(

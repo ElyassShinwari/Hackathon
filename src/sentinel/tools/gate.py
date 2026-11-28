@@ -29,6 +29,7 @@ nothing after it runs. Forge actions get POL-12 and the binding D14 re-check at 
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
@@ -112,6 +113,7 @@ from sentinel.domain.tools import (
     permit_request_for_tool,
 )
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
+from sentinel.killswitch.children import host_call_scope
 from sentinel.killswitch.inflight import InFlightRegistry
 from sentinel.killswitch.stop_request import RUN_STOP_DIR_NAME
 from sentinel.policy import rules
@@ -438,6 +440,17 @@ def _section_is_secret(line: str) -> bool:
     return any(rules.is_secret_path(p) for p in paths if p != "/dev/null")
 
 
+def _lf_lines(text: str) -> list[str]:
+    """Lines as git writes them: split on "\n" only, each keeping its "\n" (RT-ACT-60).
+    `str.splitlines` also splits on "\r", U+2028, U+2029, U+0085 and other separators, so a
+    separator inside repository text could forge a header line and a false taint (D14 (c))."""
+    parts = text.split("\n")
+    lines = [part + "\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
 def filter_git_history(text: str) -> tuple[str, int]:
     """The gate's copy of the POL-03 filter on `git_history` output (13 §2 L20; T-20): every
     diff section that names a POL-03 path on either side is replaced by a marker. Returns the
@@ -450,7 +463,7 @@ def filter_git_history(text: str) -> tuple[str, int]:
     withheld = 0
     secret_section = False
     in_header = False
-    for line in text.splitlines(keepends=True):
+    for line in _lf_lines(text):
         if line.startswith(_HEADER_PREFIXES):
             secret_section = _section_is_secret(line)
             in_header = True
@@ -755,6 +768,24 @@ class ToolGate:
     def _end_call(self, call_id: int | None, *, ok: bool) -> None:
         if call_id is not None and self._inflight is not None:
             self._inflight.end(call_id, ok=ok)
+
+    def _host_scope(self, run_id: str) -> contextlib.AbstractContextManager[object]:
+        """The scope of the host processes this action starts (P4-10a; K15): a kill kills them
+        at its step 4, and once the flag or the run's token is set no new one starts. In
+        memory only; it changes nothing in the gate's order (it wraps the execute itself)."""
+
+        try:
+            token = self._hooks.cancellation_token(run_id)
+        except Exception:
+            token = None  # `stopped` then refuses every process of this action (fail closed)
+
+        def stopped() -> bool:
+            if self._kill_flag.is_engaged():
+                return True
+            return token is None or token.is_cancelled()
+
+        # With the run's token, its cancel (kill step 1) kills the action's processes at once.
+        return host_call_scope(run_id, stopped, token)
 
     def _liveness_reason(self) -> str | None:
         """L-I14: a dead kill thread denies every action; None while it is alive (or when this
@@ -1309,7 +1340,8 @@ class ToolGate:
         call_id: int | None = None
         try:
             call_id = self._begin_call(ctx.run_id, tool_name.value)
-            result = tool.execute(ctx, step.args, permit=permit, cancel=token)  # type: ignore[arg-type]
+            with self._host_scope(ctx.run_id):
+                result = tool.execute(ctx, step.args, permit=permit, cancel=token)  # type: ignore[arg-type]
             error_name = None
         except Exception as exc:  # a tool that raises leaves an unknown state: stop the run
             result = None
@@ -1584,6 +1616,29 @@ class ToolGate:
             return self._redactor.redact(text, untrusted=False)  # type: ignore[call-arg]
         return self._redactor.redact(text)
 
+    def redact_for_model(
+        self, run_id: str, state: Any, text: str, source: str
+    ) -> tuple[str, tuple[Flag, ...]] | None:
+        """P4-INTr M1 (P4-10a item 3): output of a code-started sandbox run that the
+        orchestrator hands to a model as data (the V2-V4 failure feedback to the fixer, the V4
+        lint before freeze to the reproducer) gets exactly the redaction a model tool result
+        gets at step (a): the gate's redactor in its default, untrusted form (registered
+        values, provider patterns and the entropy detector), and the one run-level entropy flag
+        (L-I31) through the same once-per-run path. Only this copy is masked; the streams the
+        checks read stay as they are (V1 and V5 hashes; L-I6). Returns the masked text and the
+        flags raised (the run-level flag, the first time only), which the caller adds to the
+        run's flags (P4-10ar M1); None when the redaction failed or the flag could not be
+        written: the caller ends the run (fail closed)."""
+        try:
+            redaction = self._redactor.redact(text)
+            masked = redaction.text
+        except Exception:
+            return None
+        flagged, flags = self._entropy_flag(run_id, state, redaction, source)
+        if not flagged or not isinstance(masked, str):
+            return None
+        return masked, flags
+
     # --- model calls (ModelCallGate; 13 §2 L28, L36) ------------------------------------------
 
     def admit_model_attempt(self, attempt: ModelAttempt) -> ModelAdmission:
@@ -1814,7 +1869,8 @@ class ToolGate:
         returned = False
         try:
             call_id = self._begin_call(request.run_id, action)
-            result = execute(permit)
+            with self._host_scope(request.run_id):
+                result = execute(permit)
             returned = True
         except BaseException as exc:
             self._log_result(

@@ -349,7 +349,11 @@ def test_request_kill_raises_when_not_persisted_and_the_gate_is_already_closed(
     assert rig.switch.flag.is_engaged(), "fail closed: step 1 ran before the persistence"
     outcome = rig.switch.wait_done(DONE_S)
     assert outcome is not None and run.token.is_cancelled()
-    assert outcome.steps["containers_killed"].ok and outcome.steps["record_persisted"].ok
+    assert outcome.steps["containers_killed"].ok
+    # The small file made the record durable (its time stays); the failed SQLite copy fails
+    # step 2, so the outcome and kill.completed say so (P4-02r K1, P4-10a).
+    step = outcome.steps["record_persisted"]
+    assert step.mono_ns is not None and not step.ok and not outcome.ok
     assert "SQLite kill record not persisted" in outcome.report_text
 
 
@@ -566,7 +570,10 @@ def test_k14_audit_disk_full_the_kill_goes_on_and_the_report_names_it(tmp_path: 
         assert outcome is not None
         assert rig.switch.flag.is_engaged() and run.token.is_cancelled()  # the gate closed
         assert rig.killer.calls and outcome.steps["containers_killed"].ok
-        assert outcome.steps["record_persisted"].ok  # the small-file record (K10 fix)
+        # The small-file record is durable (K10 fix), so step 2 keeps its time; the failed
+        # kill.requested/kill.acknowledged fail the step and the outcome (P4-02r K1, P4-10a).
+        assert outcome.steps["record_persisted"].mono_ns is not None
+        assert not outcome.steps["record_persisted"].ok and not outcome.ok
         assert "kill.requested not persisted" in outcome.report_text
         assert rig.store.record is not None  # the SQLite record still landed
         assert len(full.refused) == 2

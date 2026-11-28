@@ -27,8 +27,8 @@ and the caller (the gate) does not run the action (fail closed; K14). Error clas
     deferred           NOT a failure report (P4-04r R-MED-1): a kill-path system-trace write
                        found the lock busy within its 0.2 s bound; it is queued and written in
                        order, and its final status follows (`deferred_results`, the log, and
-                       the exit report). The contract has no third status, so this result's
-                       status reads FAILED; a `WriteStatus.DEFERRED` is requested from the lead
+                       the exit report). Its status is `WriteStatus.DEFERRED` (contract A7;
+                       P4-10a); `persisted` is False, so a caller still fails closed
     retry_queue_full   the deferred-write queue is full: this write fails closed, visibly
     disk_full, io_error, db_error, internal_error, blob_not_text, invalid_blob
 
@@ -292,7 +292,10 @@ class EventWriter:
             )
             self._retry_thread.start()
         log.warning("a system-trace write was deferred: the trace lock is busy (%s)", kind)
-        return _failed("deferred")
+        # Contract A7 (P4-10a item 7): DEFERRED, not FAILED: queued in order for a bounded
+        # retry; `persisted` is still False, so every caller that needs a persisted write
+        # still fails closed.
+        return WriteResult(status=WriteStatus.DEFERRED, error_class="deferred")
 
     def _retry_loop(self) -> None:
         while True:

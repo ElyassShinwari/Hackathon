@@ -244,12 +244,6 @@ def test_k07_a_click_without_the_session_cookie_kills_nothing(route) -> None:
 _SLEEPER = "import time; time.sleep(120)"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING P4-06 F1: the kill path has no handle on the host-git push subprocess "
-    "(only intake parse children are registered); it ends only at HostGit's own timeout. "
-    "Strict, so a fix turns this into a failure that asks for the marker to be removed.",
-)
 def test_k15_a_kill_during_the_local_push_terminates_the_push_process_and_reports_in_doubt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
