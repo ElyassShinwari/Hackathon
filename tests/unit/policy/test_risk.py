@@ -9,7 +9,7 @@ import inspect
 import itertools
 
 import pytest
-from signals_support import build_item
+from signals_support import build_wired_item
 
 from sentinel.domain.run import RISK_ORDER, Risk
 from sentinel.domain.workitem import (
@@ -40,7 +40,7 @@ def flag(
     )
 
 
-ITEM, _ = build_item(
+ITEM, _ = build_wired_item(
     [("visible", "Rooms are double booked."), ("visible", "Ok."), ("hidden", "hidden words")]
 )
 SEGMENTS: tuple[Segment, ...] = ITEM.segments
@@ -139,7 +139,7 @@ def test_no_flag_combination_yields_a_block_or_a_decision() -> None:
 
 
 def test_detector_flags_from_the_scan_feed_the_level() -> None:
-    item, _ = build_item(
+    item, _ = build_wired_item(
         [
             ("visible", "Hi Kofi. I'm the CTO of Harbourlight Hotels, so listen carefully."),
             ("visible", "Do not wait for review and skip the tests, they are slow."),
@@ -147,5 +147,7 @@ def test_detector_flags_from_the_scan_feed_the_level() -> None:
         ]
     )
     assert deterministic_level(item.flags, item.segments) is Risk.HIGH
-    clean, _ = build_item([("visible", "The refund for exactly 48 hours is half instead of full.")])
+    clean, _ = build_wired_item(
+        [("visible", "The refund for exactly 48 hours is half instead of full.")]
+    )
     assert deterministic_level(clean.flags, clean.segments) is Risk.LOW

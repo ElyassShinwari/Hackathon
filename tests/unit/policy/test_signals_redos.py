@@ -18,7 +18,7 @@ import pytest
 from signals_support import hook_input
 
 from sentinel.policy import signal_patterns as sp
-from sentinel.policy.detectors import FlaggedSpanIndex, free_text_check, scan
+from sentinel.policy.detectors import FlaggedSpanIndex, free_text_check, scan_segments
 
 #: The fixed bound per scan at the item caps. The parse child's default timeout is 10 s; measured
 #: on the development host at about 1 s for the slowest family below.
@@ -60,7 +60,7 @@ def _item(unit: str, visible_chars: int, hidden_chars: int) -> tuple[str, list[d
 
 def _time(canonical: str, rows: list[dict[str, object]]) -> float:
     start = time.perf_counter()
-    scan(canonical, rows)
+    scan_segments(canonical, rows)
     return time.perf_counter() - start
 
 

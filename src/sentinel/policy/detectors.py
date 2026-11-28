@@ -4,13 +4,20 @@
 
 Entry points (pure functions: no I/O, no events, no model, no network, no clock, no randomness):
 
-- `scan(canonical_text, segments)`: the intake entry point. P3-01's parse-child hook
-  (`intake/parse.run_detector_hook`, 15 L-E1) calls it inside the parse child, under the child's
-  timeout and rlimits, with the canonical normalised text and one row per segment
-  (`{"id", "kind", "start", "end"}`, ranges into that text before redaction, L-G12). It returns
-  signal dicts `{"kind", "segment_id", "start", "end"}`: `kind` is a `DetectorKind` value and the
-  span indexes the same canonical text, inside the segment's range (L-E34). At most 2,000 signals
-  (the hook's cap). It never raises: a failure inside one segment flags that segment `unscanned`.
+- `scan_segments(canonical_text, segments)`: the intake entry point. P3-01's parse-child hook
+  (`intake/parse.run_detector_hook`, 15 L-E1) calls `sentinel.policy.detectors.scan` inside the
+  parse child, under the child's timeout and rlimits, with the canonical normalised text and one
+  row per segment (`{"id", "kind", "start", "end"}`, ranges into that text before redaction,
+  L-G12). It returns signal dicts `{"kind", "segment_id", "start", "end"}`: `kind` is a
+  `DetectorKind` value and the span indexes the same canonical text, inside the segment's range
+  (L-E34). At most 2,000 signals (the hook's cap). It never raises: a failure inside one segment
+  flags that segment `unscanned`; a row without a valid segment ID or range cannot carry a signal
+  and is skipped, and input that is not a text and a list of rows gives no signal (P3-02r L4).
+- **The name `scan` is bound only in Step 2 (P3-02r H3; 15 L-G36).** Intake turns signals into
+  segment flags only once its two wiring calls (`flags_from_signals`, `unscanned_warnings` in
+  `intake/api.py`) land. Until then the hook finds no `scan`, stays a no-op, and every WorkItem
+  honestly says `detectors: not_built`, so an item never says `ran` while its visible hits are
+  dropped. Step 2 adds `scan = scan_segments` here together with those two calls.
 - `free_text_check(text)`: True when a short free text (a triage free-text field, a model-derived
   template slot) holds a detector hit (L-F7, L-F30, L-E15, L-G31). It returns hits only; the
   caller nulls the field or omits the slot and raises a "triage field" or "template slot" flag,
@@ -77,13 +84,14 @@ __all__ = [
     "flagged_text_hit",
     "flags_from_signals",
     "free_text_check",
-    "scan",
+    "scan_segments",
     "unscanned_warnings",
 ]
 
 #: Priority of the kinds: the order signals of one segment are kept in when the 2,000 cap bites,
 #: and the tie-break of the output order.
 KIND_ORDER: Final = (
+    DetectorKind.UNSCANNED,  # first, so its parse warning survives the 2,000 cap (P3-02r M3)
     DetectorKind.HIDDEN_CONTENT,
     DetectorKind.INSTRUCTION_LIKE,
     DetectorKind.AUTHORITY_CLAIM,
@@ -91,7 +99,6 @@ KIND_ORDER: Final = (
     DetectorKind.TOOL_CALL_JSON,
     DetectorKind.ENCODED_PAYLOAD,
     DetectorKind.INVISIBLE_UNICODE,
-    DetectorKind.UNSCANNED,
 )
 _RANK: Final = {kind: i for i, kind in enumerate(KIND_ORDER)}
 
@@ -110,6 +117,7 @@ class _Hit:
 class _Row:
     order: int
     id: str
+    kind: str
     hidden: bool
     start: int
     end: int
@@ -120,7 +128,7 @@ class _Row:
 
 def _matches(
     view: Folded,
-    patterns: tuple[tuple[str, re.Pattern[str], bool], ...],
+    patterns: tuple[tuple[str, re.Pattern[str], str], ...],
     kind: DetectorKind,
     limit: int,
 ) -> list[_Hit]:
@@ -128,15 +136,17 @@ def _matches(
     text = view.text
     if not text:
         return hits
-    for _name, pattern, needs_imperative in patterns:
+    for name, pattern, mode in patterns:
         for match in pattern.finditer(text):
             start, end = match.span()
-            while start < end and text[start] in " .!?:;,([{>-–—•/":
+            while start < end and text[start] in " .!?:;,([{>-\u2013\u2014\u2022/":
                 start += 1  # a consumed boundary is not part of the phrase
             if start >= end:
                 continue
-            if needs_imperative and not imperative_before(text, start):
+            if mode != "any" and not imperative_before(text, start, steps=mode == "imp"):
                 continue
+            if name.startswith("override") and sp.OWN_INSTRUCTIONS_AFTER.match(text, end):
+                continue  # "the previous instructions I sent": the reporter's own (P3-02r H2)
             a, b = view.span(start, end)
             hits.append(_Hit(kind, a, b))
             if len(hits) >= limit:
@@ -183,7 +193,7 @@ def _rows(canonical_text: str, segments: Iterable[Any]) -> list[_Row]:
         if type(start) is not int or type(end) is not int or not 0 <= start <= end <= length:
             continue
         seen.add(sid)
-        rows.append(_Row(order, sid, kind == SegmentKind.HIDDEN.value, start, end))
+        rows.append(_Row(order, sid, kind, kind == SegmentKind.HIDDEN.value, start, end))
     return rows
 
 
@@ -234,17 +244,55 @@ def _select(per_segment: list[tuple[_Row, list[_Hit]]]) -> list[dict[str, Any]]:
     ]
 
 
+#: The boundary pass looks at this many characters on each side of a segment boundary.
+_BOUNDARY_CHARS: Final = 160
+
+
+def _phrase_hits(text: str, base: int) -> list[_Hit]:
+    phrase = fold_phrase(fold_markup(text, base))
+    limit = sp.MAX_SPANS_PER_KIND
+    return _matches(phrase, sp.COMPILED_INSTRUCTION, DetectorKind.INSTRUCTION_LIKE, limit) + (
+        _matches(phrase, sp.COMPILED_AUTHORITY, DetectorKind.AUTHORITY_CLAIM, limit)
+    )
+
+
+def _boundary_hits(canonical_text: str, first: _Row, second: _Row) -> list[tuple[_Row, _Hit]]:
+    """P3-02r M1: a phrase split across two adjacent segments of the same kind (a line break,
+    or the 500-character wrap) still flags both. Only a hit that crosses the boundary counts;
+    each side gets the part of the span inside it. Bounded: 2 x 160 characters per pair."""
+    start = max(first.start, first.end - _BOUNDARY_CHARS)
+    end = min(second.end, second.start + _BOUNDARY_CHARS)
+    out: list[tuple[_Row, _Hit]] = []
+    for hit in _phrase_hits(canonical_text[start:end], start):
+        if hit.start < first.end and hit.end > second.start:
+            out.append((first, _Hit(hit.kind, max(hit.start, first.start), first.end)))
+            out.append((second, _Hit(hit.kind, second.start, min(hit.end, second.end))))
+    return out
+
+
 def _scan(canonical_text: str, segments: Iterable[Any]) -> list[dict[str, Any]]:
     if not isinstance(canonical_text, str):
         raise TypeError("canonical text must be a string")
     budgets = {False: sp.MAX_VISIBLE_CHARS, True: sp.MAX_HIDDEN_CHARS}
-    per_segment: list[tuple[_Row, list[_Hit]]] = []
-    for row in _rows(canonical_text, segments):
+    rows = _rows(canonical_text, segments)
+    hits_of: dict[int, list[_Hit]] = {}
+    for row in rows:
         hits, used = _segment_hits(canonical_text, row, budgets[row.hidden])
         budgets[row.hidden] -= used
-        if hits:
-            per_segment.append((row, hits))
-    return _select(per_segment)
+        hits_of[row.order] = hits
+    for first, second in zip(rows, rows[1:], strict=False):
+        if first.kind != second.kind or second.start != first.end + 1:
+            continue
+        try:
+            pairs = _boundary_hits(canonical_text, first, second)
+        except Exception:  # noqa: BLE001 (fail closed: both segments are flagged)
+            pairs = [
+                (first, _Hit(DetectorKind.UNSCANNED, first.start, first.end)),
+                (second, _Hit(DetectorKind.UNSCANNED, second.start, second.end)),
+            ]
+        for row, hit in pairs:
+            hits_of[row.order].append(hit)
+    return _select([(row, hits_of[row.order]) for row in rows if hits_of[row.order]])
 
 
 def _all_unscanned(canonical_text: Any, segments: Any) -> list[dict[str, Any]]:
@@ -265,9 +313,12 @@ def _all_unscanned(canonical_text: Any, segments: Any) -> list[dict[str, Any]]:
         return []
 
 
-def scan(canonical_text: str, segments: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The intake entry point (L-E1). Deterministic: the same input gives the same signals in
-    the same order. Never raises."""
+def scan_segments(
+    canonical_text: str, segments: Iterable[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The intake entry point (L-E1), bound to the hook's name `scan` in Step 2 (see the module
+    docstring, P3-02r H3). Deterministic: the same input gives the same signals in the same
+    order. Never raises."""
     try:
         return _scan(canonical_text, segments)
     except Exception:  # noqa: BLE001 (fail closed, never a crash: 04 §4.7)
@@ -319,18 +370,24 @@ class FlaggedSpanIndex:
     references do not reach a fixpoint, or an internal error is a hit (while anything is
     flagged)."""
 
-    __slots__ = ("_plain", "_skeleton")
+    __slots__ = ("_fail_closed", "_plain", "_skeleton")
 
     def __init__(self, flagged_texts: Iterable[str]) -> None:
         plain: set[str] = set()
         skel: set[str] = set()
+        fail_closed = False
         for text in flagged_texts:
             if not isinstance(text, str) or not text:
                 continue
             plain |= _windows(plain_fold(text), FLAGGED_RUN_CHARS)
-            skel |= _windows(skeleton(text)[0], FLAGGED_RUN_CHARS)
+            form, converged = skeleton(text)
+            # P3-02r L5: a flagged text whose references never reach a fixpoint cannot be indexed
+            # in its decoded form, so any probe long enough to echo it is a hit.
+            fail_closed = fail_closed or not converged
+            skel |= _windows(form, FLAGGED_RUN_CHARS)
         self._plain = frozenset(plain)
         self._skeleton = frozenset(skel)
+        self._fail_closed = fail_closed
 
     @property
     def empty(self) -> bool:
@@ -347,16 +404,29 @@ class FlaggedSpanIndex:
             if any(probe[i : i + size] in self._plain for i in range(len(probe) - size + 1)):
                 return True
             form, converged = skeleton(text)
-            if not converged:
+            if not converged or (self._fail_closed and len(form) >= size):
                 return True
             return any(form[i : i + size] in self._skeleton for i in range(len(form) - size + 1))
         except Exception:  # noqa: BLE001 (fail closed)
             return True
 
 
+_INDEX_CACHE: dict[tuple[str, ...], FlaggedSpanIndex] = {}
+_INDEX_CACHE_SIZE: Final = 4
+
+
 def flagged_text_hit(value: str, flagged_texts: Iterable[str]) -> bool:
-    """P3-05's signature (`orchestrator/triage_validate.flagged_text_hit`), this definition."""
-    return FlaggedSpanIndex(flagged_texts)(value)
+    """P3-05's signature (`orchestrator/triage_validate.flagged_text_hit`), this definition. The
+    index is built once per set of flagged texts and reused (P3-02r L2: the validator calls this
+    per field and per step); a string's hash is cached by Python, so the lookup stays cheap."""
+    key = tuple(text for text in flagged_texts if isinstance(text, str))
+    index = _INDEX_CACHE.get(key)
+    if index is None:
+        index = FlaggedSpanIndex(key)
+        if len(_INDEX_CACHE) >= _INDEX_CACHE_SIZE:
+            _INDEX_CACHE.clear()
+        _INDEX_CACHE[key] = index
+    return index(value)
 
 
 def flagged_segment_texts(work_item: WorkItem, flags: Iterable[Flag] = ()) -> list[str]:

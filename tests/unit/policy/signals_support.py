@@ -22,7 +22,7 @@ from sentinel.domain.workitem import (
     SegmentKind,
     WorkItem,
 )
-from sentinel.policy.detectors import flags_from_signals, scan
+from sentinel.policy.detectors import flags_from_signals, scan_segments
 
 Spec = tuple[str, str]  # (kind, text)
 
@@ -51,7 +51,7 @@ def kinds_by_segment(specs: Sequence[Spec]) -> dict[str, set[str]]:
     """Segment ID -> the signal kinds scan gives it (every segment listed, possibly empty)."""
     canonical, rows = hook_input(specs)
     out: dict[str, set[str]] = {row["id"]: set() for row in rows}
-    for signal in scan(canonical, rows):
+    for signal in scan_segments(canonical, rows):
         out[signal["segment_id"]].add(signal["kind"])
     return out
 
@@ -61,9 +61,12 @@ def kinds_of(text: str, kind: str = "visible") -> set[str]:
     return kinds_by_segment([(kind, text)])["h1" if kind == "hidden" else "s1"]
 
 
-def build_item(specs: Sequence[Spec]) -> tuple[WorkItem, str]:
-    """A WorkItem as intake would build it once the detectors are wired: segments with their
-    ranges, the scan's signals, and one flag per (segment, kind)."""
+def build_wired_item(specs: Sequence[Spec]) -> tuple[WorkItem, str]:
+    """A WorkItem as intake builds it AFTER P3-02 Step 2 (P3-02r H3): segments with their ranges,
+    the scan's signals, and one flag per (segment, kind) from `flags_from_signals`, the call Step 2
+    adds to `intake/api.py`. Today's intake builds no flags from signals and, because `scan` is
+    not bound yet, says `detectors: not_built`; tests that use this helper test the Step 2 state
+    and say so."""
     canonical, rows = hook_input(specs)
     segments = tuple(
         Segment(
@@ -81,7 +84,7 @@ def build_item(specs: Sequence[Spec]) -> tuple[WorkItem, str]:
             segment_id=s["segment_id"],
             span=CharRange(start=s["start"], end=s["end"]),
         )
-        for s in scan(canonical, rows)
+        for s in scan_segments(canonical, rows)
     )
     segments, flags = flags_from_signals(segments, signals, ())
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()

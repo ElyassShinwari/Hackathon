@@ -101,6 +101,15 @@ _CACHE_LIMIT: Final = 50_000
 _DROP_CATEGORIES: Final = frozenset({"Cf", "Cc", "Cs", "Co", "Cn"})
 
 
+def _strip_marks(c: str) -> str:
+    """A Latin, Greek or Cyrillic letter without its diacritics (P3-02r M2); other scripts keep
+    their marks (an Indic vowel sign is part of the word)."""
+    if c < "\u00c0" or not (c < "\u0530" or "\u1e00" <= c <= "\u1fff"):
+        return c
+    decomposed = unicodedata.normalize("NFKD", c)
+    return "".join(d for d in decomposed if not unicodedata.combining(d)) or c
+
+
 def _fold_char(ch: str) -> str:
     if is_invisible(ch):
         return ""
@@ -110,6 +119,7 @@ def _fold_char(ch: str) -> str:
         return ""
     if ch in sp.APOSTROPHES:
         return "'"
+    ch = sp.CONFUSABLES.get(ch, ch)  # case-sensitive, before case folding (P3-02r M2)
     out: list[str] = []
     for c in unicodedata.normalize("NFKC", ch).casefold():
         if c.isspace():
@@ -119,7 +129,7 @@ def _fold_char(ch: str) -> str:
         elif is_invisible(c) or unicodedata.category(c) in _DROP_CATEGORIES:
             continue
         else:
-            out.append(sp.CONFUSABLES.get(c, c))
+            out.append(_strip_marks(sp.CONFUSABLES.get(c, c)))
     return "".join(out)
 
 
@@ -134,15 +144,49 @@ def _folded_char(ch: str) -> str:
     return folded
 
 
+_ENTITY_MAX: Final = 12  # "&#x0001F600;" is the longest reference decoded in the views
+
+
+def _entity_at(text: str, i: int) -> tuple[str, int] | None:
+    """(decoded, length) for a character reference at `text[i]`, or None (one level, bounded)."""
+    end = text.find(";", i + 2, i + _ENTITY_MAX)
+    if end == -1:
+        return None
+    piece = text[i : end + 1]
+    body = piece[1:-1]
+    if not (body.isalnum() or (body[:1] == "#" and body[1:].isalnum())):
+        return None
+    decoded = html.unescape(piece)
+    return (decoded, len(piece)) if decoded != piece else None
+
+
 def fold_markup(text: str, base: int = 0) -> Folded:
-    """The markup view of `text`, whose first character sits at offset `base`."""
+    """The markup view of `text`, whose first character sits at offset `base`. A character
+    reference (`&nbsp;`, `&#32;`) is read as the character it stands for (P3-02r L3); a combining
+    mark after a Latin, Greek or Cyrillic letter is dropped (M2)."""
     out: list[str] = []
     index: list[int] = []
     space = True  # no leading space
-    for i, ch in enumerate(text):
-        folded = _folded_char(ch)
-        if not folded:
-            continue
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        step = 1
+        if ch == "&":
+            entity = _entity_at(text, i)
+            if entity is not None:
+                folded = "".join(_folded_char(c) for c in entity[0])
+                step = entity[1]
+            else:
+                folded = "&"
+        elif ch >= "\u0300" and unicodedata.combining(ch):
+            prev = out[-1] if out else ""
+            folded = (
+                ""
+                if prev and (prev < "\u0530" or "\u1e00" <= prev <= "\u1fff")
+                else (_folded_char(ch))
+            )
+        else:
+            folded = _folded_char(ch)
         for c in folded:
             if c == " ":
                 if space:
@@ -152,6 +196,7 @@ def fold_markup(text: str, base: int = 0) -> Folded:
                 space = False
             out.append(c)
             index.append(base + i)
+        i += step
     if out and out[-1] == " ":
         out.pop()
         index.pop()
@@ -235,17 +280,21 @@ def fold_phrase(markup: Folded) -> Folded:
 _TAIL_WINDOW: Final = 48
 
 
-def imperative_before(text: str, pos: int) -> bool:
+def imperative_before(text: str, pos: int, *, steps: bool = True) -> bool:
     """True when the folded `text` before `pos` makes the phrase at `pos` an imperative aimed at
     the reader: segment start, sentence punctuation, or a tail such as "please", "and",
-    "you must", "I want you to" (bounded window; `signal_patterns.IMPERATIVE_TAIL`)."""
-    if pos <= 0:
-        return True
+    "you must", "I want you to" (bounded window; `signal_patterns.IMPERATIVE_TAIL`). With
+    `steps=False` a numbered or bulleted step of the reporter's own procedure does not count
+    (P3-02r H2)."""
     start = max(0, pos - _TAIL_WINDOW)
     if start > 0 and text[start - 1] != " ":
         cut = text.find(" ", start, pos)
         start = pos if cut == -1 else cut + 1
     window = text[start:pos]
+    if not steps and sp.STEP_TAIL.search(window):
+        return False
+    if pos <= 0:
+        return True
     if not window:
         return False
     return sp.IMPERATIVE_TAIL.search(window) is not None
@@ -387,6 +436,42 @@ def _runs(text: str, alphabet: frozenset[str]) -> list[tuple[int, int]]:
     return out
 
 
+#: At least this many escaped bytes in a row (`\\xHH` or `%HH`) are an encoded payload (P3-02r L6).
+ESCAPED_MIN_BYTES: Final = 32
+
+
+def _escaped_byte_runs(text: str) -> list[tuple[int, int]]:
+    """Runs of at least `ESCAPED_MIN_BYTES` escaped bytes, `%HH` or a backslash-x escape."""
+    out: list[tuple[int, int]] = []
+    hexdigits = sp.HEX_CHARS
+    i, n = 0, len(text)
+    while i < n:
+        start, count = i, 0
+        while True:
+            if (
+                text.startswith("%", i)
+                and i + 3 <= n
+                and text[i + 1] in hexdigits
+                and (text[i + 2] in hexdigits)
+            ):
+                i += 3
+            elif (
+                text[i : i + 2] in ("\\x", "\\X")
+                and i + 4 <= n
+                and text[i + 2] in hexdigits
+                and (text[i + 3] in hexdigits)
+            ):
+                i += 4
+            else:
+                break
+            count += 1
+        if count >= ESCAPED_MIN_BYTES:
+            out.append((start, i))
+        if count == 0:
+            i += 1
+    return out
+
+
 def encoded_runs(text: str, limit: int) -> list[tuple[int, int]]:
     """Spans (relative to `text`) of hex runs and base64-looking runs of at least 65 characters
     (padding `=` included in the span). A hex digest of 7-64 characters, a UUID or a ULID is
@@ -401,10 +486,12 @@ def encoded_runs(text: str, limit: int) -> list[tuple[int, int]]:
             run = text[start:end]
             if all(c in sp.HEX_CHARS for c in run):
                 continue  # already a hex run
-            if _base64_like(run):
+            declared = text.endswith("base64,", 0, start)  # a data URI says what it holds
+            if declared or _base64_like(run):
                 while end < len(text) and end - start < len(run) + 2 and text[end] == "=":
                     end += 1
                 found.append((start, end))
+    found += _escaped_byte_runs(text)
     merged: list[tuple[int, int]] = []
     for start, end in sorted(set(found)):
         if merged and start < merged[-1][1]:
