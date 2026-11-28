@@ -22,8 +22,9 @@ that does not exist takes the same path with an `UnknownTool` action: its POL-01
 kill or budget stop before it, is logged like any other block (14 L208 (6), L211).
 
 The gate decides and reports; the orchestrator (P2-08) acts on `end_run`. The kill thread writes
-CANCELLED (L58); P2-08's handler writes ERROR. Taint consequences are P3-12's; the gate records
-the facts and writes `taint.set`.
+CANCELLED (L58); P2-08's handler writes ERROR. The gate records the taint facts, writes
+`taint.set`, then the POL-15 decision at the exposure (P3-12): the call stops, ESCALATED, and
+nothing after it runs. Forge actions get POL-12 and the binding D14 re-check at step 5 (P3-12).
 """
 
 from __future__ import annotations
@@ -103,7 +104,9 @@ from sentinel.domain.tools import (
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
 from sentinel.policy import rules
 from sentinel.policy.engine import PolicyEngine, UncountableDenyError, WriteCheck, decide
+from sentinel.policy.forge_rules import FORGE_EFFECT_ACTIONS
 from sentinel.policy.redactor import Redacted
+from sentinel.policy.taint import AFTER_STEP_NOTE, pol15_taint
 from sentinel.tools.permits import PermitIssuer
 
 __all__ = [
@@ -731,6 +734,15 @@ class ToolGate:
             request, GateStage.KILL_RECHECK, [rules.pol18_kill(kill)], Outcome.CANCELLED
         )
 
+    def _taint_block(self, request: GateRequest, taint: Sequence[ToolFact]) -> _Block | None:
+        """P3-12, the after-step call: with a taint fact recorded, ESCALATE POL-15 at the
+        exposure, as a `policy.decision` naming the after-step (03 §4 (c); 09 §3; L63). Whoever
+        started the action (L-E9). None when this result set no taint."""
+        if not taint:
+            return None
+        outcome = pol15_taint(request.action, taint)  # type: ignore[arg-type]
+        return self._block(request, GateStage.POLICY, [outcome], None, AFTER_STEP_NOTE)
+
     # --- model tool calls --------------------------------------------------------------------
 
     def run_model_turn(self, ctx: RunContext, calls: Sequence[ModelToolCall]) -> TurnOutcome:
@@ -1204,6 +1216,8 @@ class ToolGate:
                     Outcome.ERROR,
                     taint_facts=tuple(taint),
                 )
+        # (d') P3-12: the POL-15 decision at the exposure, before the log (L20, L63).
+        exposure = self._taint_block(request, taint)
         # (e) Log the result, with the content as a blob.
         blob_ref = self._blob_ref(text)
         logged = blob_ref is not None and self._log_result(
@@ -1251,6 +1265,20 @@ class ToolGate:
                     )
         final = result.model_copy(update={"content": text, "truncated": truncated})
         other_facts = tuple(f for f in result.facts if f.kind is not FactKind.HUNK_WITHHELD)
+        if exposure is not None:
+            # The run stops at the exposure: nothing after this call runs (03 §4 (c); L21).
+            return ToolCallOutcome(
+                call.tool_use_id,
+                tool_name.value,
+                CallStatus.STOPPED,
+                tuple(decisions + exposure.decisions),
+                text,
+                True,
+                exposure.end_run,
+                final,
+                tuple(taint),
+                other_facts,
+            )
         return ToolCallOutcome(
             call.tool_use_id,
             tool_name.value,
@@ -1408,6 +1436,9 @@ class ToolGate:
                     else None,
                 )
             )
+        if request.action in FORGE_EFFECT_ACTIONS:
+            # P3-12: POL-12 and the binding D14 re-check on every forge action (15 L-E10).
+            outcomes.extend(self._engine.proposal_rules(request, typed_request, self._hooks))
         decision = decide(request, GateStage.POLICY, outcomes)
         if not self._log_decision(decision):
             return refused(self._audit_failure(request, GateStage.DECISION_LOG, "policy.decision"))
@@ -1483,6 +1514,8 @@ class ToolGate:
                     "the audit trail failed after the action",
                     tuple(taint),
                 )
+        # P3-12: the POL-15 decision at the exposure, before the log (L20, L63; L-E9).
+        exposure = self._taint_block(request, taint)
         if not self._log_result(
             request.run_id,
             request.state,
@@ -1498,6 +1531,15 @@ class ToolGate:
                 result,
                 Outcome.ERROR,
                 "the audit trail failed after the action",
+                tuple(taint),
+            )
+        if exposure is not None:
+            return CodeActionOutcome(
+                (decision, *exposure.decisions),
+                True,
+                result,
+                exposure.end_run,
+                exposure.model_text,
                 tuple(taint),
             )
         return CodeActionOutcome((decision,), True, result, None, "", tuple(taint))

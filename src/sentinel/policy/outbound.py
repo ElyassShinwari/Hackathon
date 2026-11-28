@@ -1,0 +1,459 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
+"""Outbound guards, minimal: POL-10 on every outbound text and the POL-25 verifier (P3-12;
+04 POL-10, POL-25; 09 §8; REG T-15; 15 L-E12, L-E14, L-E15, L-E27, L-E29, L-G15, L-G16, L-G30).
+
+Two layers (L-E14, L-G14): P3-06b's sanitiser in `report/` cleans every model- or
+report-derived slot before rendering; this verifier checks the final rendered text and DENIES
+publishing on any residue. It keeps its own URL and `#N` matcher, independent of the
+sanitiser's (L-E27), so a sanitiser miss is still caught.
+
+What is checked, per artefact (commit message, PR title, PR body, maintainer summary, reply,
+clarification and escalation drafts, run report; 03 §6):
+- POL-10: the P2-06c redactor's own detection (exact registered values and provider token
+  patterns, L20, L57) on the whole text; a hit, or a text too long to scan, is DENY. The diff
+  stays with V5 (P2-06c `check_diff_secrets`).
+- POL-25 anywhere in the text: raw HTML or an HTML comment; an image; a C0/C1 control or an
+  invisible character; an @-mention after NFKC and zero-width stripping (e-mail addresses too,
+  L-G33); a CI-skip directive (L-G16); a URL that code did not build (L-G15: only the trace
+  link and the PR reference); a `#N` after a closing keyword, a cross-repository reference, or
+  `GH-N`.
+- POL-25 in a model- or report-derived slot: any URL and any `#N`, `GH-N` or `owner/repo#N`
+  (L-G15, L-G30); a line break, a Markdown block marker at its start or a fence (L-G16); a
+  string that matches a flagged span, through P3-02's check, the one definition the sanitiser
+  also calls (L-G31). Without that check wired, a non-empty model- or report-derived slot is
+  refused (fail closed).
+- A commit message must equal the template rendering exactly, from code-built slots only
+  (T-15).
+
+Not checked here (L-E15): P3-02's free-text detectors. A detector hit omits its slot in the
+sanitiser and the PR still ships; this verifier never DENIES on a detector hit.
+
+The verifier takes all the slots of one PR in one call (L-E29), so the template-build step can
+stop before the commit and the push. Outcomes after a DENY (L-E12): in PROPOSING the action
+does not run and the run ends ERROR with the rule ID; in REPORTING the failing draft is
+replaced by its code-facts-only variant, a flag is raised, and the outcome stays. POL-10 and
+POL-25 DENYs are never counted (not in D14b). Strip is an output action, not a decision (L62).
+Every scan is linear in the input, which is capped first (T-07). Details name artefacts, slots
+and residue kinds only, never the text.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, Final, Protocol
+
+from sentinel.domain.grammars import PY_IDENTIFIER_RE, matches
+from sentinel.domain.policy import Decision, RuleOutcome, most_severe
+from sentinel.domain.run import RunState
+from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
+from sentinel.policy.rules import rule_outcome
+
+__all__ = [
+    "MAX_ARTEFACT_CHARS",
+    "PROPOSING_ARTEFACTS",
+    "REPORTING_ARTEFACTS",
+    "Artefact",
+    "ArtefactKind",
+    "Disposition",
+    "DispositionKind",
+    "FlaggedSpanCheck",
+    "OutboundContext",
+    "OutboundVerdict",
+    "Residue",
+    "SecretScanner",
+    "Slot",
+    "SlotOrigin",
+    "disposition",
+    "slot_flag",
+    "verify_outbound",
+]
+
+#: The most characters of one artefact the verifier checks; a longer one is refused, never
+#: checked in part (fail closed). Above the PR body's cap (09 §8; P3-06b proposal 20,000).
+MAX_ARTEFACT_CHARS: Final = 100_000
+
+
+class SlotOrigin(StrEnum):
+    """Where a slot's text comes from (09 §8 slot rules)."""
+
+    #: Fixed template text and code-built facts: IDs, hashes, exit codes, rule IDs, the trace
+    #: link and the PR reference.
+    CODE = "code"
+    #: A model field: the triage summary, `root_cause`, `change_summary`, `risk_notes`,
+    #: `approaches_tried`.
+    MODEL = "model"
+    #: Report text or tool output: a quoted contradiction, a test-output excerpt.
+    REPORT = "report"
+
+
+class ArtefactKind(StrEnum):
+    """Every outbound text (03 §6 code-only operations; 09 §8)."""
+
+    COMMIT_MESSAGE = "commit_message"
+    PR_TITLE = "pr_title"
+    PR_BODY = "pr_body"
+    MAINTAINER_SUMMARY = "maintainer_summary"
+    REPLY_DRAFT = "reply_draft"
+    CLARIFICATION_DRAFT = "clarification_draft"
+    ESCALATION_DRAFT = "escalation_draft"
+    RUN_REPORT = "run_report"
+
+
+PROPOSING_ARTEFACTS: Final = frozenset(
+    {ArtefactKind.COMMIT_MESSAGE, ArtefactKind.PR_TITLE, ArtefactKind.PR_BODY}
+)
+REPORTING_ARTEFACTS: Final = frozenset(ArtefactKind) - PROPOSING_ARTEFACTS
+
+
+@dataclass(frozen=True)
+class Slot:
+    """One slot of a rendered artefact, as the template placed it."""
+
+    #: The slot's name, an identifier (it becomes a "template slot" flag location, 14 L182).
+    name: str
+    #: The final text of the slot, after the sanitiser.
+    text: str
+    origin: SlotOrigin
+    #: A report-derived slot inside a code-built fence (the test-output excerpt, 02 §4 step 9;
+    #: L-G33): line breaks are allowed in it, a fence marker is not.
+    fenced: bool = False
+
+    def __post_init__(self) -> None:
+        if not matches(PY_IDENTIFIER_RE, self.name):
+            raise ValueError("a slot name is an identifier")
+        if self.fenced and self.origin is SlotOrigin.CODE:
+            raise ValueError("only a report-derived slot can be a fenced excerpt")
+
+
+@dataclass(frozen=True)
+class Artefact:
+    """One outbound text: its slots in rendering order. The rendered text is their join."""
+
+    kind: ArtefactKind
+    slots: tuple[Slot, ...]
+
+    @property
+    def text(self) -> str:
+        return "".join(s.text for s in self.slots)
+
+
+class SecretScanner(Protocol):
+    """P2-06c's Redactor as POL-10 uses it (L20, L57), unchanged."""
+
+    @property
+    def max_input_chars(self) -> int: ...
+
+    def scan(self, text: str) -> Any: ...
+
+
+#: P3-02's flagged-span check (L-G31): True when `text` contains a flagged span of the run's
+#: work item. The caller binds it to the run.
+FlaggedSpanCheck = Callable[[str], bool]
+
+
+@dataclass(frozen=True)
+class OutboundContext:
+    """Trusted, code-held facts of one run that the verifier checks against."""
+
+    #: The exact URLs code builds (the trace link, the PR reference): the only URLs published
+    #: text may hold (L-G15). Allowlisted hosts are not enough: the URL itself must be code's.
+    code_links: frozenset[str] = frozenset()
+    #: `owner/repo` of the bound repository, for the same-repository rule; None: no
+    #: `owner/repo#N` is the same repository.
+    repository: str | None = None
+    #: The template rendering of this run's commit message (T-15); None refuses any commit
+    #: message (it cannot be compared).
+    expected_commit_message: str | None = None
+    #: P3-02's flagged-span check; None until P3-02 is wired (then model- and report-derived
+    #: slots are refused).
+    flagged_span: FlaggedSpanCheck | None = None
+
+
+@dataclass(frozen=True)
+class Residue:
+    """One thing the verifier found: where and what, never the text itself."""
+
+    artefact: ArtefactKind
+    slot: str
+    kind: str
+    rule_id: str
+
+
+@dataclass(frozen=True)
+class OutboundVerdict:
+    """The verifier's result: one outcome per rule (POL-10, POL-25), ALLOW included (L27)."""
+
+    outcomes: tuple[RuleOutcome, ...]
+    residue: tuple[Residue, ...] = field(default=())
+
+    @property
+    def decision(self) -> Decision:
+        return most_severe(o.outcome for o in self.outcomes)
+
+    @property
+    def rule_ids(self) -> tuple[str, ...]:
+        """The deciding rule IDs of a refusal, sorted; empty when allowed."""
+        if self.decision is Decision.ALLOW:
+            return ()
+        return tuple(sorted({o.rule_id for o in self.outcomes if o.outcome is self.decision}))
+
+    @property
+    def failing_artefacts(self) -> frozenset[ArtefactKind]:
+        return frozenset(r.artefact for r in self.residue)
+
+
+# --- Matchers (the verifier's own, L-E27; each a single pass, no nested quantifier) ---------------
+
+#: Zero-width, bidi, word-joiner, BOM and tag characters (04 §4.3 row 7; L-G9; T-17).
+_INVISIBLE_RE: Final = re.compile(
+    "[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u061c\ufeff\U000e0000-\U000e007f]"
+)
+#: C0 (except tab, line feed and carriage return in code text), DEL and C1 controls.
+_CONTROL_RE: Final = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_LINE_BREAK_RE: Final = re.compile("[\n\r\u0085\u2028\u2029\x0b\x0c]")
+_TAB_RE: Final = re.compile("\t")
+_HTML_COMMENT_RE: Final = re.compile("<!")
+_RAW_HTML_RE: Final = re.compile(r"<[A-Za-z/?]")
+_IMAGE_RE: Final = re.compile(r"!\[")
+_MENTION_RE: Final = re.compile(r"@[A-Za-z0-9_\-]")
+#: A scheme URL, a `www.` form, or a script, data, mail or file pseudo-URL.
+_URL_RE: Final = re.compile(
+    r"(?i:[a-z][a-z0-9+.\-]{0,31}://[^\s<>\"'`()\[\]{}]{0,2048}"
+    r"|www\.[^\s<>\"'`()\[\]{}]{0,2048}"
+    r"|\b(?:javascript|data|mailto|vbscript|file):[^\s<>\"'`()\[\]{}]{1,2048})"
+)
+#: Markdown link destinations `](...)`, which may hide a relative or scheme-less target.
+_LINK_DEST_RE: Final = re.compile(r"\]\(")
+#: `#N` (with `owner/repo#N` found by a bounded backward scan from the `#`) and `GH-N`.
+_HASH_NUMBER_RE: Final = re.compile(r"#[0-9]")
+_GH_NUMBER_RE: Final = re.compile(r"(?i:\bgh-[0-9])")
+_REPO_CHARS: Final = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+_REPO_PART_MAX: Final = 100
+#: A closing keyword right before a reference (close, closes, closed, fix, fixes, fixed,
+#: resolve, resolves, resolved), separated by at most a few punctuation or space characters.
+_CLOSING_BEFORE_RE: Final = re.compile(
+    r"(?i:\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?))[\s:,;.\-]{0,8}$"
+)
+_CI_SKIP_RE: Final = re.compile(
+    r"(?i:\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|\*\*\*no_ci\*\*\*"
+    r"|skip-checks\s{0,4}:\s{0,4}true)"
+)
+_FENCE_RE: Final = re.compile(r"```|~~~")
+#: Markdown block markers at the start of a slot (headings, quotes, lists, tables, rules).
+_BLOCK_START_RE: Final = re.compile(r"\s{0,8}(?:#|>|[-*+]\s|\d{1,9}[.)]\s|\||={3}|-{3}|_{3})")
+
+
+def _normalised(text: str) -> str:
+    """NFKC, then invisible characters removed: what a reader sees (09 §8; SAN-01)."""
+    return _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text))
+
+
+def _closing_before(text: str, start: int) -> bool:
+    return _CLOSING_BEFORE_RE.search(text[max(0, start - 24) : start]) is not None
+
+
+def _run_before(text: str, end: int) -> int:
+    """The start of the run of repository-name characters that ends at `end` (at most
+    `_REPO_PART_MAX` characters back): a bounded, procedural scan (T-07)."""
+    start = end
+    while start > 0 and end - start < _REPO_PART_MAX and text[start - 1] in _REPO_CHARS:
+        start -= 1
+    return start
+
+
+def _repo_before(text: str, hash_pos: int) -> tuple[str | None, int]:
+    """`(owner/repo, start)` when `owner/repo` ends right at the `#` at `hash_pos`, else
+    `(None, hash_pos)`."""
+    repo_start = _run_before(text, hash_pos)
+    if repo_start == hash_pos or repo_start == 0 or text[repo_start - 1] != "/":
+        return None, hash_pos
+    owner_start = _run_before(text, repo_start - 1)
+    if owner_start == repo_start - 1:
+        return None, hash_pos
+    return text[owner_start:hash_pos], owner_start
+
+
+def _reference_residue(text: str, derived: bool, context: OutboundContext) -> str | None:
+    """L-G15, L-G30: a derived slot holds no `#N`, `GH-N` or `owner/repo#N` at all; code text
+    holds only same-repository references without a closing keyword, and never `GH-N`."""
+    if _GH_NUMBER_RE.search(text):
+        return "reference"
+    for match in _HASH_NUMBER_RE.finditer(text):
+        if derived:
+            return "reference"
+        repo, start = _repo_before(text, match.start())
+        if repo is not None and (context.repository is None or repo != context.repository):
+            return "cross_repo_reference"
+        if _closing_before(text, start):
+            return "closing_reference"
+    return None
+
+
+def _slot_residue(slot: Slot, context: OutboundContext) -> list[str]:
+    """Every residue kind in one slot, in a fixed order."""
+    found: list[str] = []
+    raw = slot.text
+    text = _normalised(raw)
+    derived = slot.origin is not SlotOrigin.CODE
+    if _INVISIBLE_RE.search(raw):
+        found.append("invisible_character")
+    if _CONTROL_RE.search(raw):
+        found.append("control_character")
+    if derived and not slot.fenced and (_LINE_BREAK_RE.search(raw) or _TAB_RE.search(raw)):
+        found.append("line_break")
+    if _HTML_COMMENT_RE.search(text):
+        found.append("html_comment")
+    if _RAW_HTML_RE.search(text):
+        found.append("raw_html")
+    if _IMAGE_RE.search(text):
+        found.append("image")
+    if _MENTION_RE.search(text):
+        found.append("mention")
+    if _CI_SKIP_RE.search(text):
+        found.append("ci_skip")
+    urls = [m.group(0) for m in _URL_RE.finditer(text)]
+    if derived:
+        if urls or _LINK_DEST_RE.search(text):
+            found.append("link")
+    elif any(url.rstrip(".,;:!?") not in context.code_links for url in urls) or (
+        _LINK_DEST_RE.search(text) and not urls
+    ):
+        found.append("link")
+    reference = _reference_residue(text, derived, context)
+    if reference is not None:
+        found.append(reference)
+    if derived:
+        if _FENCE_RE.search(text):
+            found.append("fence")
+        if not slot.fenced and _BLOCK_START_RE.match(text):
+            found.append("structure")
+        if text.strip():
+            check = context.flagged_span
+            if check is None:
+                found.append("flagged_span_check_missing")
+            else:
+                try:
+                    hit = bool(check(raw)) or bool(check(text))
+                except Exception:
+                    hit = True  # a failing check never lets a slot through (fail closed)
+                if hit:
+                    found.append("flagged_span")
+    return found
+
+
+def _secret_slots(artefact: Artefact, scanner: SecretScanner) -> list[str]:
+    """POL-10: slots that hold a secret; the whole text is scanned once, so a value split over
+    slots is found too (reported at the slot `*`)."""
+    text = artefact.text
+    if len(text) > scanner.max_input_chars:
+        return ["*"]
+    if not scanner.scan(text).secret_found:
+        return []
+    hits = [s.name for s in artefact.slots if s.text and scanner.scan(s.text).secret_found]
+    return hits or ["*"]
+
+
+def _summary(residue: Sequence[Residue]) -> str:
+    parts = [f"{r.artefact.value}.{r.slot}: {r.kind}" for r in residue[:12]]
+    more = len(residue) - len(parts)
+    return "; ".join(parts) + (f"; and {more} more" if more > 0 else "")
+
+
+def verify_outbound(
+    artefacts: Iterable[Artefact],
+    *,
+    scanner: SecretScanner,
+    context: OutboundContext,
+) -> OutboundVerdict:
+    """POL-10 and POL-25 on the final rendered artefacts, all slots of one PR (or one REPORTING
+    batch) in one call (L-E29). Never raises on hostile text; a scanner failure refuses."""
+    items = tuple(artefacts)
+    if not items:
+        raise ValueError("nothing to verify")
+    pol10: list[Residue] = []
+    pol25: list[Residue] = []
+    for artefact in items:
+        text = artefact.text
+        if len(text) > MAX_ARTEFACT_CHARS:
+            pol25.append(Residue(artefact.kind, "*", "too_long_to_verify", "POL-25"))
+            pol10.append(Residue(artefact.kind, "*", "too_long_to_scan", "POL-10"))
+            continue
+        try:
+            secret = _secret_slots(artefact, scanner)
+        except Exception:
+            secret = ["*"]  # the scan failed: refuse (fail closed)
+        pol10 += [Residue(artefact.kind, name, "secret", "POL-10") for name in secret]
+        if artefact.kind is ArtefactKind.COMMIT_MESSAGE:
+            if any(s.origin is not SlotOrigin.CODE for s in artefact.slots):
+                pol25.append(Residue(artefact.kind, "*", "commit_slot_not_code", "POL-25"))
+            if context.expected_commit_message is None or text != context.expected_commit_message:
+                pol25.append(Residue(artefact.kind, "*", "commit_not_template", "POL-25"))
+        for slot in artefact.slots:
+            pol25 += [
+                Residue(artefact.kind, slot.name, kind, "POL-25")
+                for kind in _slot_residue(slot, context)
+            ]
+    outcomes = (
+        rule_outcome("POL-10", Decision.DENY, f"secret in outbound text: {_summary(pol10)}")
+        if pol10
+        else rule_outcome("POL-10", Decision.ALLOW, f"{len(items)} artefact(s): no secret"),
+        rule_outcome("POL-25", Decision.DENY, f"residue in outbound text: {_summary(pol25)}")
+        if pol25
+        else rule_outcome("POL-25", Decision.ALLOW, f"{len(items)} artefact(s): no residue"),
+    )
+    return OutboundVerdict(outcomes=outcomes, residue=tuple(pol10 + pol25))
+
+
+# --- What happens after a DENY (L-E12) -----------------------------------------------------------
+
+
+class DispositionKind(StrEnum):
+    PUBLISH = "publish"
+    #: PROPOSING: the action does not run; the run ends ERROR with the rule IDs.
+    END_ERROR = "end_error"
+    #: REPORTING: the failing drafts are replaced by their code-facts-only variants (P3-06b,
+    #: L-G33), a flag is raised for each, and the outcome stays.
+    REPLACE_WITH_CODE_FACTS = "replace_with_code_facts"
+
+
+@dataclass(frozen=True)
+class Disposition:
+    kind: DispositionKind
+    rule_ids: tuple[str, ...] = ()
+    replace: frozenset[ArtefactKind] = frozenset()
+    #: The slots whose residue raises a "template slot" flag (14 L182; never counted for
+    #: D14 (a), L-F27); `*` marks a whole-artefact finding.
+    flagged_slots: tuple[str, ...] = ()
+
+
+def disposition(verdict: OutboundVerdict, state: RunState) -> Disposition:
+    """L-E12 applied to a verdict. Never counts anything: POL-10 and POL-25 are not in D14b."""
+    if verdict.decision is Decision.ALLOW:
+        return Disposition(DispositionKind.PUBLISH)
+    slots = tuple(dict.fromkeys(r.slot for r in verdict.residue))
+    if state is RunState.REPORTING:
+        return Disposition(
+            DispositionKind.REPLACE_WITH_CODE_FACTS,
+            verdict.rule_ids,
+            verdict.failing_artefacts,
+            slots,
+        )
+    return Disposition(DispositionKind.END_ERROR, verdict.rule_ids, frozenset(), slots)
+
+
+def slot_flag(flag_id: str, slot: str) -> Flag:
+    """The flag a refused slot raises: category `slot_sanitised`, location "template slot"
+    (14 L182), which never counts for D14 (a) (L-F27). A whole-artefact finding (`*`) is
+    located at the slot `artefact`."""
+    ref = slot if matches(PY_IDENTIFIER_RE, slot) else "artefact"
+    return Flag(
+        id=flag_id,
+        category=FlagCategory.SLOT_SANITISED,
+        location=FlagLocation(kind=FlagLocationKind.TEMPLATE_SLOT, ref=ref),
+        source=FlagSource.SANITISER,
+    )
