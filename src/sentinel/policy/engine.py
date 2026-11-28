@@ -27,6 +27,7 @@ from typing import Any, Final, Protocol
 
 from sentinel.domain.actions import ToolName
 from sentinel.domain.common import Requester
+from sentinel.domain.forge import CommitRequest, ForgeKind, OpenPrRequest
 from sentinel.domain.policy import (
     Decision,
     GateRequest,
@@ -39,7 +40,7 @@ from sentinel.domain.policy import (
 )
 from sentinel.domain.registry import RepoEntry
 from sentinel.domain.tools import EditSourceInput, FactKind, PreparedWrite, RunContext, ToolFact
-from sentinel.policy import rules
+from sentinel.policy import d14_gate, forge_rules, rules
 from sentinel.policy.write_rules import DEFAULT_LIMITS, ChangeSet, DiffLimits
 from sentinel.policy.write_rules import check_write as pack_check_write
 
@@ -199,11 +200,24 @@ def decide(
 class PolicyEngine:
     """Step 5 of the gate for model tools and code-started actions (13 §4 P2-06a item 4)."""
 
-    def __init__(self, *, repos: Mapping[str, RepoEntry], write_policy: WritePolicy) -> None:
+    def __init__(
+        self,
+        *,
+        repos: Mapping[str, RepoEntry],
+        write_policy: WritePolicy,
+        forge_kind: ForgeKind,
+    ) -> None:
         if write_policy is None:
             raise ValueError("the write-policy pack is a required argument (L57)")
         self._repos = dict(repos)
         self._write_policy = write_policy
+        #: The configured forge (`settings.forge.kind`), required with no default (P3-12r M2):
+        #: POL-12 refuses a `not_built` V6 on the GitHub forge always (15 L-E11).
+        self._forge_kind = ForgeKind(forge_kind)
+
+    @property
+    def forge_kind(self) -> ForgeKind:
+        return self._forge_kind
 
     def path_matchers(self) -> rules.PolicyPathMatchers:
         """The adapter the repo tools take (`tools.base.PathMatchers`, P2-06b; 14 L135): the
@@ -225,6 +239,73 @@ class PolicyEngine:
             for fact in facts
             if fact.kind is FactKind.FORBIDDEN_TARGET
         ]
+
+    def proposal_rules(
+        self,
+        request: GateRequest,
+        typed: Any,
+        hooks: Any,
+        *,
+        committed_tree: str | None = None,
+    ) -> list[RuleOutcome]:
+        """Gate step 5 of a forge action (P3-12; 03 §3.1 step 5 "the D14 gate for external
+        actions"; 15 L-E10): POL-12 on the typed request, then the binding D14 re-check, POL-14,
+        POL-24 and POL-15, from the run table's code-held facts (`hooks`). Facts that cannot be
+        read make every rule ERROR: no external action runs (fail closed).
+
+        POL-12 (2) reads the run's recorded evidence through `hooks.evidence(run_id)` on every
+        forge action (P3-12r H1); without it, or without evidence for the current diff hash,
+        it denies. The current diff hash is the commit's expected tree, the open_pr tree, or for
+        a push the tree of this run's gated commit of that commit ID (`committed_tree`, which
+        the gate recorded; None: not made through the gate, refused). An open_pr is held to the
+        same push rules on every forge kind, because the GitHub forge pushes inside it (P3-04
+        N2): its commit must be this run's gated commit of the PR's tree."""
+        try:
+            run = hooks.run(request.run_id)
+            if run.id != request.run_id:
+                raise ValueError("the run table returned another run")
+        except Exception as exc:
+            why = f"run facts unreadable ({type(exc).__name__}): fail closed"
+            return [
+                rules.rule_outcome(rule_id, Decision.ERROR, why)
+                for rule_id in ("POL-12", *d14_gate.D14_RULES)
+            ]
+        try:
+            evidence: tuple[Any, ...] | None = tuple(hooks.evidence(request.run_id))
+        except Exception:
+            evidence = None  # no hook or an unreadable record: no evidence (fail closed)
+        if isinstance(typed, OpenPrRequest):
+            diff_hash: str | None = typed.tree_id
+        elif isinstance(typed, CommitRequest):
+            diff_hash = typed.expected_tree
+        else:
+            diff_hash = committed_tree
+        entry = self._repos.get(run.repo_id)
+        facts = forge_rules.ForgeFacts(
+            state=run.state,
+            action=request.action,  # type: ignore[arg-type]
+            run_id=run.id,
+            work_item_id=run.work_item_id,
+            repo_id=run.repo_id,
+            default_branch=None if entry is None else entry.default_branch,
+            forge_kind=self._forge_kind,
+            evidence=evidence,
+            diff_hash=diff_hash,
+            committed_tree=committed_tree,
+        )
+        outcomes = [forge_rules.pol12_forge(facts, typed)]
+        if run.state is not request.state:
+            outcomes.append(
+                rules.rule_outcome(
+                    "POL-12", Decision.DENY, "(1) the run table's state differs from the request"
+                )
+            )
+        try:
+            outcomes += d14_gate.d14_outcomes(d14_gate.d14_facts_from_hooks(hooks, request.run_id))
+        except Exception as exc:
+            why = f"D14 facts unreadable ({type(exc).__name__}): fail closed"
+            outcomes += [rules.rule_outcome(r, Decision.ERROR, why) for r in d14_gate.D14_RULES]
+        return outcomes
 
     def test_dir(self, repo_id: str) -> str:
         """The repository's configured test directory (04 POL-04; 03 §11). An unknown

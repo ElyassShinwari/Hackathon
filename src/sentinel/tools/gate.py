@@ -22,8 +22,9 @@ that does not exist takes the same path with an `UnknownTool` action: its POL-01
 kill or budget stop before it, is logged like any other block (14 L208 (6), L211).
 
 The gate decides and reports; the orchestrator (P2-08) acts on `end_run`. The kill thread writes
-CANCELLED (L58); P2-08's handler writes ERROR. Taint consequences are P3-12's; the gate records
-the facts and writes `taint.set`.
+CANCELLED (L58); P2-08's handler writes ERROR. The gate records the taint facts, writes
+`taint.set`, then the POL-15 decision at the exposure (P3-12): the call stops, ESCALATED, and
+nothing after it runs. Forge actions get POL-12 and the binding D14 re-check at step 5 (P3-12).
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -47,7 +48,14 @@ from sentinel.domain.budget import (
     ModelAttempt,
     Reservation,
 )
-from sentinel.domain.common import Actor, ContractModel, Requester, request_hash, sha256_hex
+from sentinel.domain.common import (
+    POL24_THRESHOLD,
+    Actor,
+    ContractModel,
+    Requester,
+    request_hash,
+    sha256_hex,
+)
 from sentinel.domain.events import (
     EventDraft,
     EventScope,
@@ -60,6 +68,7 @@ from sentinel.domain.events import (
     ToolResultData,
     ToolStartedData,
 )
+from sentinel.domain.forge import CommitResult, OpenPrRequest, PushRequest
 from sentinel.domain.policy import (
     Decision,
     GateRequest,
@@ -98,12 +107,15 @@ from sentinel.domain.tools import (
     Tool,
     ToolFact,
     ToolResult,
+    WorkspaceDiff,
     permit_request_for_tool,
 )
 from sentinel.domain.workitem import Flag, FlagCategory, FlagLocation, FlagLocationKind, FlagSource
 from sentinel.policy import rules
 from sentinel.policy.engine import PolicyEngine, UncountableDenyError, WriteCheck, decide
+from sentinel.policy.forge_rules import FORGE_EFFECT_ACTIONS
 from sentinel.policy.redactor import Redacted
+from sentinel.policy.taint import AFTER_STEP_NOTE, pol15_taint
 from sentinel.tools.permits import PermitIssuer
 
 __all__ = [
@@ -330,6 +342,7 @@ def _strip_git_prefix(token: str) -> str:
 
 
 def _line_names_secret(line: str) -> bool:
+    """The conservative token check, kept for a header whose paths cannot be parsed."""
     return any(rules.is_secret_path(_strip_git_prefix(tok)) for tok in line.split())
 
 
@@ -342,18 +355,90 @@ _PATH_LINE_PREFIXES: Final = (
     "copy from ",
     "copy to ",
 )
+_C_ESCAPES: Final = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 34, "\\": 92}
+
+
+def _c_unquote(text: str) -> tuple[str, str] | None:
+    """Git's C-quoted path at the start of `text` (`"..."` with backslash escapes): the path and
+    the rest after the closing quote, or None when it is not well formed."""
+    if not text.startswith('"'):
+        return None
+    out = bytearray()
+    i = 1
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            return out.decode("utf-8", "surrogateescape"), text[i + 1 :]
+        if ch == "\\" and i + 1 < len(text):
+            nxt = text[i + 1]
+            if nxt in _C_ESCAPES:
+                out.append(_C_ESCAPES[nxt])
+                i += 2
+                continue
+            digits = text[i + 1 : i + 4]
+            if len(digits) == 3 and all(c in "01234567" for c in digits):
+                out.append(int(digits, 8) & 0xFF)
+                i += 4
+                continue
+            return None
+        out += ch.encode("utf-8", "surrogateescape")
+        i += 1
+    return None
+
+
+def _one_path(rest: str) -> str:
+    """A path that runs to the end of the line, C-quoted or plain, without its `a/` or `b/`."""
+    rest = rest.rstrip("\r\n")
+    quoted = _c_unquote(rest)
+    path = quoted[0] if quoted is not None else rest.rstrip("\t")
+    return path[2:] if path.startswith(("a/", "b/")) else path
+
+
+def _header_paths(line: str) -> list[str] | None:
+    """The paths a section header names (P3-12r M7, git's quoting instead of whitespace
+    splitting): `diff --git a/X b/Y` and `diff --cc X`. None when the plain form is ambiguous
+    (a rename with spaces in a name): the caller then falls back to the token check."""
+    if line.startswith(("diff --cc ", "diff --combined ")):
+        return [_one_path(line.split(" ", 2)[2])]
+    rest = line[len("diff --git ") :].rstrip("\r\n")
+    first = _c_unquote(rest)
+    if first is not None:
+        a_path, after = first
+        second = after[1:] if after.startswith(" ") else None
+        if second is None:
+            return None
+        return [_one_path(a_path), _one_path(second)]
+    if rest.startswith("a/") and len(rest) % 2 == 1:
+        half = (len(rest) - 1) // 2
+        a_part, b_part = rest[:half], rest[half + 1 :]
+        if rest[half] == " " and b_part.startswith("b/") and a_part[2:] == b_part[2:]:
+            return [a_part[2:]]
+    return None
+
+
+def _section_is_secret(line: str) -> bool:
+    paths = _header_paths(line)
+    if paths is None:
+        return _line_names_secret(line)  # ambiguous: the conservative check (fail closed)
+    return any(rules.is_secret_path(p) for p in paths if p != "/dev/null")
 
 
 def filter_git_history(text: str) -> tuple[str, int]:
     """The gate's copy of the POL-03 filter on `git_history` output (13 §2 L20; T-20): every
     diff section that names a POL-03 path on either side is replaced by a marker. Returns the
-    filtered text and the number of sections withheld (each one is a `hunk_withheld` fact)."""
+    filtered text and the number of sections withheld (each one is a `hunk_withheld` fact).
+
+    Path lines (`---`, `+++`, rename and copy lines) count only in a section's header, between
+    its `diff` line and its first `@@` hunk line; inside a hunk, `--- comment` is content, never
+    a path (P3-12r M7: no taint without an actual exposure, INC-004)."""
     out: list[str] = []
     withheld = 0
     secret_section = False
+    in_header = False
     for line in text.splitlines(keepends=True):
         if line.startswith(_HEADER_PREFIXES):
-            secret_section = _line_names_secret(line)
+            secret_section = _section_is_secret(line)
+            in_header = True
             if secret_section:
                 withheld += 1
                 out.append(_WITHHELD_MARKER + "\n")
@@ -362,11 +447,16 @@ def filter_git_history(text: str) -> tuple[str, int]:
             continue
         if secret_section:
             continue
-        if line.startswith(_PATH_LINE_PREFIXES) and _line_names_secret(line):
-            secret_section = True
-            withheld += 1
-            out.append(_WITHHELD_MARKER + "\n")
-            continue
+        if in_header and line.startswith("@@"):
+            in_header = False
+        elif in_header and line.startswith(_PATH_LINE_PREFIXES):
+            prefix = next(p for p in _PATH_LINE_PREFIXES if line.startswith(p))
+            path = _one_path(line[len(prefix) :])
+            if path != "/dev/null" and rules.is_secret_path(path):
+                secret_section = True
+                withheld += 1
+                out.append(_WITHHELD_MARKER + "\n")
+                continue
         out.append(line)
     return "".join(out), withheld
 
@@ -459,6 +549,8 @@ class ToolGate:
         #: Per run: test files this run's `write_new_test` created, with their last content
         #: (REG Q7: it may overwrite only those).
         self._created: dict[str, dict[str, str]] = {}
+        #: Per run: commit ID -> tree ID of the commits made through this gate (P3-12r H1).
+        self._commits: dict[str, dict[str, str]] = {}
 
     # --- events -----------------------------------------------------------------------------
 
@@ -530,15 +622,51 @@ class ToolGate:
                 )
             except Exception:
                 return False
-            return self._write(
+            if not self._write(
                 decision.run_id,
                 decision.state,
                 EventType.FLAG_RAISED,
                 Actor.POLICY,
                 f"counted security DENY {count} ({counted_rule})",
                 FlagRaisedData(flag=flag, rule_id=counted_rule).model_dump(mode="json"),
-            )
+            ):
+                return False
+            if count == POL24_THRESHOLD:
+                return self._log_pol24(decision, count, counted_rule)
         return True
+
+    def _log_pol24(self, deny: PolicyDecision, count: int, counted_rule: str) -> bool:
+        """P3-12r M6: the counted DENY that reaches the threshold gets its own `policy.decision`,
+        ESCALATE POL-24 naming the triggering rule (04 POL-24; L27, L62, L63). It only records
+        the decision: the run's end stays P2-08's (`_d14_check`, 14 L214 (1)), and nothing is
+        counted twice (an ESCALATE never counts)."""
+        outcome = rules.rule_outcome(
+            "POL-24",
+            Decision.ESCALATE,
+            f"D14 (b): counted security DENY {count} of {POL24_THRESHOLD}, at {counted_rule}",
+        )
+        escalate = PolicyDecision(
+            decision=Decision.ESCALATE,
+            stage=deny.stage,
+            run_id=deny.run_id,
+            state=deny.state,
+            requester=deny.requester,
+            action=deny.action,
+            model_supplied=deny.model_supplied,
+            rules=(outcome,),
+            full_reason=f"stage {deny.stage.value} | POL-24 ESCALATE: {outcome.detail}",
+            short_reason=rules.SHORT_REASONS["POL-24"],
+            counted=False,
+            code_derived_deny=False,
+        )
+        return self._write(
+            escalate.run_id,
+            escalate.state,
+            EventType.POLICY_DECISION,
+            Actor.POLICY,
+            f"ESCALATE {_action_label(escalate.action)} at {escalate.stage.value}: POL-24",
+            escalate.model_dump(mode="json"),
+        )
 
     def _log_result(
         self,
@@ -730,6 +858,15 @@ class ToolGate:
         return self._block(
             request, GateStage.KILL_RECHECK, [rules.pol18_kill(kill)], Outcome.CANCELLED
         )
+
+    def _taint_block(self, request: GateRequest, taint: Sequence[ToolFact]) -> _Block | None:
+        """P3-12, the after-step call: with a taint fact recorded, ESCALATE POL-15 at the
+        exposure, as a `policy.decision` naming the after-step (03 §4 (c); 09 §3; L63). Whoever
+        started the action (L-E9). None when this result set no taint."""
+        if not taint:
+            return None
+        outcome = pol15_taint(request.action, taint)  # type: ignore[arg-type]
+        return self._block(request, GateStage.AFTER_STEP, [outcome], None, AFTER_STEP_NOTE)
 
     # --- model tool calls --------------------------------------------------------------------
 
@@ -1204,6 +1341,8 @@ class ToolGate:
                     Outcome.ERROR,
                     taint_facts=tuple(taint),
                 )
+        # (d') P3-12: the POL-15 decision at the exposure, before the log (L20, L63).
+        exposure = self._taint_block(request, taint)
         # (e) Log the result, with the content as a blob.
         blob_ref = self._blob_ref(text)
         logged = blob_ref is not None and self._log_result(
@@ -1251,6 +1390,20 @@ class ToolGate:
                     )
         final = result.model_copy(update={"content": text, "truncated": truncated})
         other_facts = tuple(f for f in result.facts if f.kind is not FactKind.HUNK_WITHHELD)
+        if exposure is not None:
+            # The run stops at the exposure: nothing after this call runs (03 §4 (c); L21).
+            return ToolCallOutcome(
+                call.tool_use_id,
+                tool_name.value,
+                CallStatus.STOPPED,
+                tuple(decisions + exposure.decisions),
+                text,
+                True,
+                exposure.end_run,
+                final,
+                tuple(taint),
+                other_facts,
+            )
         return ToolCallOutcome(
             call.tool_use_id,
             tool_name.value,
@@ -1408,6 +1561,27 @@ class ToolGate:
                     else None,
                 )
             )
+        if request.action in FORGE_EFFECT_ACTIONS:
+            # P3-12: POL-12 and the binding D14 re-check on every forge action (15 L-E10). A push,
+            # and an open_pr (the GitHub forge pushes inside it, P3-04 N2), is bound to the tree
+            # of this run's gated commit (P3-12r H1).
+            committed_tree = None
+            if isinstance(typed_request, PushRequest | OpenPrRequest):
+                with self._lock:
+                    committed = self._commits.get(request.run_id, {})
+                    committed_tree = committed.get(typed_request.commit_id)
+            outcomes.extend(
+                self._engine.proposal_rules(
+                    request, typed_request, self._hooks, committed_tree=committed_tree
+                )
+            )
+            # POL-10 and POL-25 on the text the action carries (P3-LC; L-E29; P3-12r L2, R1).
+            outcomes.extend(self._outbound_carried(request, typed_request))
+        if request.action is CodeAction.READ_FILE_AT_TREE:
+            # POL-03 on the path of a gated read at a tree (P3-12r H3): counted per L28 when the
+            # path is model-supplied, as for every file tool.
+            path = request.arguments.get("path")
+            outcomes.append(rules.pol03_secret_path(path if isinstance(path, str) else "", "path"))
         decision = decide(request, GateStage.POLICY, outcomes)
         if not self._log_decision(decision):
             return refused(self._audit_failure(request, GateStage.DECISION_LOG, "policy.decision"))
@@ -1460,6 +1634,10 @@ class ToolGate:
             if permit is not None:
                 self._permits.retire(permit)
         duration_ms = int((time.monotonic() - t0) * 1000)
+        if request.action is CodeAction.COMMIT and isinstance(result, CommitResult):
+            # P3-12r H1: the tree of each gated commit, so a later push is bound to it.
+            with self._lock:
+                self._commits.setdefault(request.run_id, {})[result.commit_id] = result.tree_id
         result, taint = self._after_code_action(request, result)
         if taint is None:
             return CodeActionOutcome(
@@ -1483,6 +1661,8 @@ class ToolGate:
                     "the audit trail failed after the action",
                     tuple(taint),
                 )
+        # P3-12: the POL-15 decision at the exposure, before the log (L20, L63; L-E9).
+        exposure = self._taint_block(request, taint)
         if not self._log_result(
             request.run_id,
             request.state,
@@ -1500,13 +1680,44 @@ class ToolGate:
                 "the audit trail failed after the action",
                 tuple(taint),
             )
+        if exposure is not None:
+            return CodeActionOutcome(
+                (decision, *exposure.decisions),
+                True,
+                result,
+                exposure.end_run,
+                exposure.model_text,
+                tuple(taint),
+            )
         return CodeActionOutcome((decision,), True, result, None, "", tuple(taint))
 
     def _after_code_action(
         self, request: GateRequest, result: R
     ) -> tuple[R, list[ToolFact] | None]:
-        """Step 9 for sandbox runs: redact both streams and record the taint facts (L20; 04 §4.5
-        (c): sandbox output is a taint source). Other results are typed facts from code."""
+        """Step 9 for code-started results (L20; 04 §4.5 (c); 15 L-E9): sandbox runs (both
+        streams), and the gated repository reads, `read_file_at_tree` bytes and the
+        `workspace_diff` text (P3-12r H3), are redacted and their taint facts recorded, so no
+        repository content reaches a later step or a model unredacted. Other results are typed
+        facts from code."""
+        if isinstance(result, bytes | bytearray):
+            try:
+                text = bytes(result).decode("utf-8", "surrogateescape")
+                redacted = self._redactor.redact(text)
+                data = redacted.text.encode("utf-8", "surrogateescape")
+            except Exception:
+                return result, None
+            if redacted.facts.truncated:
+                return result, None  # P3-12r R5: a cut copy would hide the tail: fail closed
+            return data, _taint_of(redacted.facts.facts)  # type: ignore[return-value]
+        if isinstance(result, WorkspaceDiff):
+            try:
+                redacted = self._redactor.redact(result.diff_text)
+            except Exception:
+                return result, None
+            if redacted.facts.truncated:
+                return result, None  # P3-12r R5: V5 must never scan a cut diff: fail closed
+            copy = result.model_copy(update={"diff_text": redacted.text})
+            return copy, _taint_of(redacted.facts.facts)  # type: ignore[return-value]
         if not isinstance(result, SandboxRunResult):
             return result, []
         found: set[FactKind] = set()
@@ -1520,12 +1731,82 @@ class ToolGate:
                 return result, None
             found |= head.facts.facts | tail.facts.facts
             streams[name] = stream.model_copy(update={"head": head.text, "tail": tail.text})
-        taint = [
-            ToolFact(kind=kind)
-            for kind in (FactKind.REGISTERED_SECRET, FactKind.PROVIDER_TOKEN)
-            if kind in found
+        return result.model_copy(update=streams), _taint_of(found)  # type: ignore[return-value]
+
+    def _outbound_carried(self, request: GateRequest, typed: Any) -> list[RuleOutcome]:
+        """POL-10 and POL-25 at gate step 5 on the rendered text a forge request carries (P3-LC:
+        the commit message, the PR title and body; brief item 5 "gate step 5 still checks the
+        text that action carries"; L-E35 (2); P3-12r R1). Each text is one code slot of
+        `outbound.verify_outbound`: the "anywhere" rules and the POL-10 views, through the same
+        verifier the template-build step uses. The commit message must equal the report
+        renderer's template for this run's trusted IDs (T-15). Code-built links are the ones the
+        run table records (`code_links`, P3-14); none recorded means every URL is refused.
+        A hit, or a check that fails, is DENY publishing, never counted (not in D14b); the slot
+        omission stays in the template builder (L-E15)."""
+        from sentinel.policy.outbound import (
+            Artefact,
+            ArtefactKind,
+            OutboundContext,
+            Slot,
+            SlotOrigin,
+            verify_outbound,
+        )
+
+        kinds = {"message": ArtefactKind.COMMIT_MESSAGE, "title": ArtefactKind.PR_TITLE,
+                 "body": ArtefactKind.PR_BODY}  # fmt: skip
+        artefacts = [
+            Artefact(kinds[name], (Slot(name, value, SlotOrigin.CODE),))
+            for name in CARRIED_TEXT_FIELDS
+            if isinstance(value := getattr(typed, name, None), str)
         ]
-        return result.model_copy(update=streams), taint  # type: ignore[return-value]
+        if not artefacts:
+            return [
+                rules.allow("POL-10", "no carried text"),
+                rules.allow("POL-25", "no carried text"),
+            ]
+        try:
+            from sentinel.report.renderers import render_commit_message
+
+            run = self._hooks.run(request.run_id)
+            expected = render_commit_message(run.work_item_id, run.id)
+            source = getattr(self._hooks, "code_links", None)
+            links = frozenset(source(request.run_id)) if callable(source) else frozenset()
+            verdict = verify_outbound(
+                artefacts,
+                scanner=_RedactorScanner(self._redactor),
+                context=OutboundContext(code_links=links, expected_commit_message=expected),
+            )
+        except Exception as exc:
+            why = f"the outbound check failed ({type(exc).__name__}): fail closed"
+            return [
+                rules.rule_outcome("POL-10", Decision.DENY, why),
+                rules.rule_outcome("POL-25", Decision.DENY, why),
+            ]
+        return list(verdict.outcomes)
+
+
+class _RedactorScanner:
+    """The gate's redactor as POL-10's scanner (L20, L57): its own detection, unchanged."""
+
+    def __init__(self, redactor: Redactor) -> None:
+        self._redactor = redactor
+        self.max_input_chars = int(getattr(redactor, "max_input_chars", 1_048_576))
+
+    def scan(self, text: str) -> Any:
+        return self._redactor.redact(text).facts
+
+
+#: Free-text fields a forge request may carry (P3-LC); a contract test fails if another appears.
+CARRIED_TEXT_FIELDS: Final = ("message", "title", "body")
+
+
+def _taint_of(found: Iterable[FactKind]) -> list[ToolFact]:
+    kinds = set(found)
+    return [
+        ToolFact(kind=kind)
+        for kind in (FactKind.REGISTERED_SECRET, FactKind.PROVIDER_TOKEN)
+        if kind in kinds
+    ]
 
 
 def _code_summary(action: str, result: Any) -> str:

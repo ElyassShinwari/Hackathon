@@ -119,6 +119,13 @@ SHORT_REASONS: Final[Mapping[str, str]] = {
     "POL-09": "the new code uses a forbidden pattern",
     "POL-10": "the change holds secret-like content",
     "POL-11": "an argument does not match its grammar",
+    # P3-12: the forge rules, the D14 gate and the outbound verifier (code actions; the model
+    # sees these only if a model-requested action ever reaches them).
+    "POL-12": "external actions run only from PROPOSING, with V1-V6 evidence, on sentinel/<ULID>",
+    "POL-14": "the flagged text overlaps the bug claim (D14 a)",
+    "POL-15": "sensitive data was read (D14 c): no external action",
+    "POL-24": "three counted security denials in this run (D14 b)",
+    "POL-25": "the outbound text holds content the output rules refuse",
     "POL-16": "the run's budget is exhausted",
     "POL-18": "the run was stopped",
     "POL-21": "the worktree differs from the tool-made edits",
