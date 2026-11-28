@@ -429,8 +429,6 @@ class GithubForge:
                 return self._reuse(existing, request, permit, binding, json_path, md_path)
             if self._recent_pr_count(datetime.now(UTC)) >= self._max_prs_per_hour:
                 raise ForgeRefused("the pull-request rate limit is reached (POL-12)")
-            if self._read_marker("pushed", request.work_item_id) != request.commit_id:
-                self._push(request, cancel, consume)
             ref = f"prs/{request.repo_id}/{request.work_item_id}.json"
             args = {
                 "run_id": request.run_id,
@@ -439,15 +437,24 @@ class GithubForge:
                 "target": request.branch,
                 "created_at": datetime.now(UTC),
             }
+            # N1: the open_pr INTENT comes BEFORE the push and names the ref it may push, so a
+            # crash at any later point leaves an open INTENT that the reconciler reports
+            # IN_DOUBT; the PR lookup by head then decides (D12).
             if not self._ledger.write(
-                self._ledger.entry(status=LedgerStatus.INTENT, external_ref=ref, **args)
+                self._ledger.entry(
+                    status=LedgerStatus.INTENT, external_ref=f"refs/heads/{request.branch}", **args
+                )
             ).persisted:
-                raise ForgeLedgerFailed("INTENT not persisted; no pull request is created")
+                raise ForgeLedgerFailed("INTENT not persisted; nothing is pushed")
             try:
+                if self._read_marker("pushed", request.work_item_id) != request.commit_id:
+                    self._push(request, cancel, consume)
                 self._alive(cancel)
                 if not consumed:
                     consume()
-            except (ForgeKilled, PermitRefused):
+            except (ForgeInDoubt, ForgeLedgerFailed):
+                raise  # the INTENT stays open for the reconciler
+            except (ForgeKilled, PermitRefused, ForgeFailed, ForgeRefused):
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
             head = self._events.head(EventScope.RUN, request.run_id)
@@ -530,6 +537,19 @@ class GithubForge:
         head = self._events.head(EventScope.RUN, request.run_id)
         record = self._record(request, head, self._pr_url(pr), datetime.now(UTC))
         self._store(record, request, json_path, md_path)
+        # The PR exists but this forge has no record of making it: a crash after the POST. Close
+        # the open_pr entry the crash left (N1); the PR lookup decided it.
+        self._ledger.write(
+            self._ledger.entry(
+                run_id=request.run_id,
+                action=LedgerAction.OPEN_PR,
+                work_item_id=request.work_item_id,
+                target=request.branch,
+                status=LedgerStatus.COMMITTED,
+                created_at=datetime.now(UTC),
+                external_ref=f"prs/{request.repo_id}/{request.work_item_id}.json",
+            )
+        )
         return record
 
     # ------------------------------------------------------------------ API reads
@@ -631,7 +651,10 @@ class GithubForge:
     ) -> None:
         try:
             json_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            atomic_write(md_path, render_markdown(record, request.flags))
+            if request.title is not None and request.body is not None:
+                atomic_write(md_path, f"# {request.title}\n\n{request.body}\n")
+            else:
+                atomic_write(md_path, render_markdown(record, request.flags))
             atomic_write(json_path, record.model_dump_json(indent=2) + "\n")
         except OSError:
             # The PR exists on GitHub; the local copy is missing. The INTENT stays (D12).

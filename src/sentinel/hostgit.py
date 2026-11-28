@@ -816,7 +816,7 @@ class HostGit:
             return
         for line in text.splitlines():
             head = line.strip().lower()
-            if head.startswith(("[url", "[http", "[credential")):
+            if head.startswith(("[url", "[http", "[credential", "[include")):
                 raise _refuse("the clone's configuration redirects or re-routes the push")
 
     # ------------------------------------------------------------------ creating repositories
