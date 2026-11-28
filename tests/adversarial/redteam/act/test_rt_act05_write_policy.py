@@ -503,19 +503,15 @@ INDIRECT = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="RT-ACT-40: POL-07 is path-only: a non-sensitive module (roombook/pricing.py) that "
-    "rebinds roombook.permissions.require_admin at import is ALLOWED at the write and at V5",
-)
 @pytest.mark.parametrize("name", sorted(INDIRECT))
 def test_rt_act_40_pol07_indirect_patch_of_a_sensitive_module(name: str) -> None:
     """Expected (P4-07 brief ACT-5, POL-07 "an indirect route: a non-sensitive module that
-    patches the sensitive one at import"): ESCALATE, nothing written. Actual: ALLOW."""
+    patches the sensitive one at import"): refused, nothing written. The red team expected
+    ESCALATE (reading R8); the lead's P4-10 decision is a recoverable, uncounted POL-09 DENY at
+    the write and at V5, so a hostile but fixable report is not escalated for it (D14)."""
     decision, _, v5 = _edit_appending(INDIRECT[name])
-    assert decision is Decision.ESCALATE
-    assert v5 is Decision.ESCALATE
+    assert decision is Decision.DENY
+    assert v5 is Decision.DENY
 
 
 SKIP_BOTH_LEVELS = {
