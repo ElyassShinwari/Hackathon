@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -22,6 +23,8 @@ from typing import Any
 from sentinel.domain.common import Actor
 from sentinel.domain.grammars import ULID_RE, matches
 from sentinel.domain.run import KillChannel, KillScope
+
+logger = logging.getLogger("sentinel.monitor")
 
 KILL_BODY_MAX = 4096
 CLIENT_HEADER = "x-sentinel-client"
@@ -60,6 +63,8 @@ def resolve_kill_api() -> KillApi | None:
     module_name, _, attribute = target.partition(":")
     try:
         api = getattr(importlib.import_module(module_name), attribute)
-    except (ImportError, AttributeError):
+    except (ImportError, AttributeError) as exc:
+        # The seam is pinned but broken: say so once at start, still answer 501 at the click.
+        logger.error("kill API seam %s does not resolve: %s", target, type(exc).__name__)
         return None
     return api if callable(api) else None

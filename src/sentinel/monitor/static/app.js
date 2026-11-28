@@ -53,6 +53,7 @@ function show(id, value) {
 
 // A long value is capped, marked "truncated" and followed by the hash of the full value.
 function setCapped(node, value) {
+  const raw = typeof value === "string" ? value : value === null || value === undefined ? "" : String(value);
   const full = text(value);
   if (full.length <= CAP) {
     node.textContent = full;
@@ -62,7 +63,7 @@ function setCapped(node, value) {
   node.textContent = head + " [truncated, " + full.length + " chars]";
   if (window.crypto && window.crypto.subtle) {
     window.crypto.subtle
-      .digest("SHA-256", new TextEncoder().encode(full))
+      .digest("SHA-256", new TextEncoder().encode(raw))
       .then((buf) => {
         const hex = Array.from(new Uint8Array(buf))
           .map((b) => b.toString(16).padStart(2, "0"))
@@ -109,7 +110,7 @@ function emptyState() {
     state: "-",
     outcome: null,
     reason: "",
-    steps: 0,
+    steps: null,
     tools: 0,
     decisions: 0,
     blocked: 0,
@@ -123,6 +124,7 @@ function emptyState() {
     killRequested: false,
     killCompleted: false,
     maxSteps: null,
+    maxTools: null,
     heartbeats: 0,
     usage: null,
     limits: null,
@@ -147,8 +149,8 @@ function renderBudget() {
   const cost = st.settled !== null ? usd(st.settled) : "no cost event yet";
   show(
     "s-budget",
-    "time " + text(u.wall_seconds) + "/" + text(l.max_wall_seconds) + " s, steps " + st.steps +
-      "/" + text(l.max_steps) + ", tokens " +
+    "time " + text(u.wall_seconds) + "/" + text(l.max_wall_seconds) + " s, steps " + (st.steps === null ? "-" : st.steps) +
+      "/" + text(l.max_steps) + ", tool calls " + st.tools + "/" + text(l.max_tool_calls) + ", tokens " +
       (Number(u.input_tokens || 0) + Number(u.output_tokens || 0)) + "/" + text(l.max_tokens) +
       ", cost " + cost + " of " + usd(l.max_usd)
   );
@@ -157,7 +159,7 @@ function renderBudget() {
 function render() {
   show("s-state", st.state);
   show("s-outcome", st.outcome ? st.outcome + (st.reason ? " (" + st.reason + ")" : "") : "-");
-  show("s-step", st.maxSteps ? st.steps + " of " + st.maxSteps : String(st.steps));
+  show("s-step", st.steps === null ? "-" : st.steps + " of " + text(st.maxSteps) + " model calls");
   renderBudget();
   show("s-tools", st.tools + ", heartbeats " + st.heartbeats);
   show("s-decisions", st.decisions + " (" + st.blocked + " blocked)");
@@ -224,7 +226,6 @@ function summarise(event) {
     st.active = null;
   } else if (type === "tool.requested") {
     st.tools += 1;
-    st.steps += 1;
   } else if (type === "tool.started") {
     st.active = { action: text(data.action), ts: event.ts };
   } else if (type === "tool.finished" || type === "tool.failed") {
@@ -342,6 +343,7 @@ async function loadDetail() {
     const limits = run.limits || {};
     const usage = run.usage || {};
     st.maxSteps = limits.max_steps || null;
+    st.steps = Number.isInteger(usage.steps) ? usage.steps : null;
     show("s-sandbox", run.sandbox_level);
     show("s-risk", text(run.risk) + ", taint " + text(run.taint) + ", security DENYs " + text(run.security_deny_count));
     st.usage = usage;

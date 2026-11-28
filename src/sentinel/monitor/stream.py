@@ -110,6 +110,14 @@ async def run_stream(
     last_sent = clock()
     terminal = False
     last_ts = None
+    if after > 0:  # a reconnect reads no old event, so seed the quiet time from the stored one
+        try:
+            seed = await asyncio.to_thread(
+                source.events_since, EventScope.RUN, run_id, after - 1, 1
+            )
+            last_ts = seed[0].ts if seed else None
+        except Exception:
+            return
     while True:
         try:
             final = await asyncio.to_thread(_is_final, source, run_id)
@@ -159,7 +167,11 @@ async def run_stream(
 def system_snapshot(source: TraceReader, stop_files: tuple[Any, ...] = ()) -> dict[str, Any]:
     """The newest instance-level events (L-J21) and the presence of the STOP files, as JSON.
     Polled by the page, so a tab holds no second long-lived connection."""
-    batch = source.events_since(EventScope.SYSTEM, None, 0, SYSTEM_MAX * 20)
+    window = SYSTEM_MAX * 20
+    head = getattr(source, "head", None)
+    newest = head(EventScope.SYSTEM).seq if head is not None else 0
+    # The newest window, not the oldest: a long-lived data directory must still show a new kill.
+    batch = source.events_since(EventScope.SYSTEM, None, max(0, newest - window), window)
     kept = [e for e in batch if e.type in SYSTEM_TYPES][-SYSTEM_MAX:]
     now = int(time.time() * 1000)
     return {

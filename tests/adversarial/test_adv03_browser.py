@@ -277,7 +277,7 @@ def test_adv03_browser_hostile_events_render_inert(live: Live) -> None:
             page.wait_for_function(
                 "() => document.getElementById('conn').textContent === 'run closed'"
             )
-            assert page.locator("#events tr").count() >= len(HOSTILE) + 5
+            assert page.locator("#events tr").count() == len(HOSTILE) + 5
 
             # 1. nothing executed
             assert page.evaluate("window.__pwned") == 0

@@ -684,3 +684,46 @@ def test_l8_get_on_the_kill_route_names_post(env: Env, client: TestClient) -> No
     login(client, env)
     r = client.get("/api/kill")
     assert r.status_code == 405 and r.headers["allow"] == "POST"
+
+
+def test_n1_the_system_view_shows_the_newest_events_past_1000(env: Env) -> None:
+    filler = system_draft(EventType.KILL_REARMED, {"scope": "kill", "rearmed_by": "cli"})
+    for _ in range(1005):
+        assert env.writer.write(filler).status.value == "persisted"
+    kill = system_draft(
+        EventType.KILL_REQUESTED,
+        {
+            "channel": "dashboard",
+            "scope": "global",
+            "actor": "operator",
+            "reason": "x",
+            "requested_at": utc_now().isoformat(),
+        },
+    )
+    assert env.writer.write(kill).status.value == "persisted"
+    snap = stream.system_snapshot(open_trace_reader(env.settings), ())
+    assert snap["events"][-1]["type"] == "kill.requested" and snap["events"][-1]["seq"] == 1006
+
+
+def test_n2_steps_and_tool_calls_are_counted_apart() -> None:
+    js = (MONITOR_DIR / "static" / "app.js").read_text()
+    assert "st.steps += 1" not in js
+    assert "usage.steps" in js and "max_tool_calls" in js
+
+
+def test_n4_a_broken_pinned_seam_logs_once_and_answers_501(env: Env, monkeypatch, caplog) -> None:
+    from sentinel.domain.seams import SEAM_PATHS
+
+    monkeypatch.setitem(SEAM_PATHS, "request_kill", "p403_no_such_module:request_kill")
+    with caplog.at_level("ERROR", logger="sentinel.monitor"):
+        app = create_app(env.settings, reader=open_trace_reader(env.settings))
+    assert sum("does not resolve" in r.getMessage() for r in caplog.records) == 1
+    with TestClient(app, base_url=f"http://127.0.0.1:{PORT}") as c:
+        login(c, env)
+        assert post_kill(c, {"scope": "global"}).status_code == 501
+
+
+def test_l1_a_reconnect_seeds_the_quiet_time_from_the_stored_event(env: Env) -> None:
+    run_id = _unclosed_run(env)
+    chunks = asyncio.run(_drive(env, run_id, after=2, ticks=[1.0]))
+    assert _statuses(chunks)  # seeded from event 2 without error
