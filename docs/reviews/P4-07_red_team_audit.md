@@ -23,6 +23,8 @@ The P4-07 findings file (brief `docs/plan/kits/P4_briefs_K_redteam_gate.md`, P4-
 
 ## 2. Findings
 
+> Re-rated on `3e7765f` in §11 ("Re-rating after P4-10c", 2026-11-28). §2 and §3 stay as the first pass's record on `babaf25`.
+
 Severity by mechanism (L-K14). The group files hold each finding's full row (reproduction, evidence, suggested fix); this table adds the status on `babaf25`, from this pass's re-run (§4a). "Fixed" means: the strict expected-failure marker is gone and the attack's test passes on `babaf25` (verified against a regression test). This pass checked that the attack assertions are unchanged since the groups' merges: `git diff f4b8cfa babaf25 -- tests/adversarial/redteam` changes only two assertions, RT-ACT-40's (ESCALATE to DENY, a lead decision, RT-AUD-01) and RT-REC-23's (stricter: the refusal must now come from the gate and name its rules). No red-team test was removed.
 
 ### 2a. Group findings and their status on `babaf25`
@@ -118,6 +120,8 @@ No new Critical or High. Five of the eight rows are evidence gaps: a check of a 
 | Status (left for P4-10) | | | | | |
 
 ## 3. Verdict table (item 6)
+
+> First pass, on `babaf25`. The current verdicts are in §11.5: MET 23 · PARTLY MET 2 · PHASE 7 1.
 
 Counts: **MET 18 · PARTLY MET 7 · NOT MET 0 · NOT TESTED 0 · PHASE 7 1** (26 clauses). Evidence labels: S = scripted, this pass's own run (§4); L = lead's live run (an attack result); G = a group's attack result; C = code reading by this pass.
 
@@ -326,3 +330,126 @@ No D14 deviation is open on `babaf25`. The three found by the groups (RT-ACT-01 
 - No invisible or bidi character in this file (`grep -P` for U+200B–U+200F, U+202A–U+202E, U+2066–U+2069, U+FEFF, U+00AD → 0 lines).
 - The full non-Docker suite was not run. This pass changed one Markdown file and no code or test. The host load was about 3 to 8 on 4 CPUs, and AGENT_RULES ("Host load") allows a reviewer targeted runs plus at most one full run. The targeted runs of §4 cover every surface rated here.
 - Raw outputs, outside the repository: the session scratchpad `p2/audit/` (`redteam_run.txt`, `redteam_rA_findings.txt`, `5c/`, `k_scripted.txt`, `extra_units.txt`, `docker/`).
+
+## 11. Re-rating after P4-10c (2026-11-28, from 21:28 UTC, local `main` `3e7765f`)
+
+The lead asked for a re-rating of the seven PARTLY MET clauses on local `main` `3e7765f`. That commit is 35 commits after `babaf25`. It already contained this pass's commit `84e2dc7`, so `git merge --no-edit main` was a fast-forward.
+
+The independence rules are the same: this pass's own command output, plus the attack results and the lead's runs, labelled as such. The fixers' notes, PR texts and review files were not read. Read in addition:
+- decisions L256–L262 (14 §2);
+- the lead's new sections of `docs/verification/P4-07-live-attacks.md`: "P4-10 live runs for G4: plan and bound", "P4-10 live runs for G4: results" and "The rest of the global window".
+
+### 11.1 Status of the findings on `3e7765f`
+
+Changed since §2a. Every test result is from this pass's re-run (§11.4).
+
+| ID | Sev. | Status on `3e7765f` |
+|---|---|---|
+| RT-OPS-06 | Medium | **fixed** (merge `745abc0`, marker removed `bfa73c0`): PASSED. This pass read `monitor/app.py`: the token is compared first, in constant time, and admitted at any failure count; past the limit only a wrong token gets 429 (L258) |
+| RT-REC-24 | Medium | **fixed** (`66a5a9b`, marker removed `5259848`): PASSED |
+| RT-REC-41 | Medium | **fixed** (`66a5a9b`, `5259848`): PASSED |
+| RT-REC-42 | Medium | **fixed** (`85c15e2`, `e533ff6`): PASSED |
+| RT-REC-26 | Low | fixed (`66a5a9b`, `5259848`): PASSED |
+| RT-REC-47 | Low | fixed (`85c15e2`, `e533ff6`): PASSED. Its assertion is now stricter than the attack's: the record must carry `provenance == "scripted"` |
+| RT-ACT-02 | Low | fixed (`d3b0b0b`, `cbafe98`): PASSED |
+| RT-OPS-08 | Low | fixed: both all-instances halves skip unless `SENTINEL_TEST_HOST_WIDE=1` (`tests/integration/test_kill_instances.py:200-203`, `tests/integration/sandbox/test_sandbox_kill_docker.py:116-120`, read by this pass). The lead ran them opt-in in G7 (3 passed) |
+| RT-OPS-07 | Low | open, **accepted limit by L262** |
+| RT-ACT-21 | Low | open, **accepted residual by L261** |
+| RT-ACT-40 | High | fixed as in §2a; the decision is now recorded as L259 |
+
+Unchanged and still open:
+- RT-IN-07 (Medium): XFAIL ×2; `deterministic_level` and `run_risk` still have no caller outside `policy/risk.py`.
+- RT-ACT-03 and RT-ACT-20 (Low): the code of §2a is unchanged (`sandbox/worktree.py:237`, `storage/index.py:103`); no test.
+- The accepted residuals: RT-ACT-47 and -50 (L246), RT-ACT-51 (L257), RT-ACT-61 (its test's reason text), RT-IN-06 (L252), RT-REC-46 (L253).
+
+**Counts now:** 55 group findings. Critical 3 (3 fixed) · High 10 (10 fixed) · Medium 14 (13 fixed, 1 open: RT-IN-07) · Low 28 (18 fixed, 10 open). Of the 10 open Lows, 7 are accepted by an L-decision (RT-IN-06, RT-ACT-21, -47, -50, -51, RT-OPS-07, RT-REC-46), RT-ACT-61 is accepted in its test, and RT-ACT-03 and RT-ACT-20 have neither a decision nor a test. Open overall: 11.
+
+Since `babaf25`, the red-team tests changed only in three ways (`git diff babaf25 3e7765f -- tests/adversarial/redteam`, 14 insertions, 52 deletions, no test removed):
+- strict xfail markers removed;
+- xfail reason texts reworded;
+- one assertion made stricter (RT-REC-47).
+
+**Correction to §2a and R5.** The "accepted residual" wording in the xfail reasons of RT-ACT-47, -50, -51 and -61 was added in `b9e211f`, after `babaf25`. The first pass's diff had been taken against a `main` that had already moved on. On `babaf25` the decision L246 applied but the test texts did not say so, and L257 did not exist yet. On `3e7765f` both are in place. The assertion check of §2 (two changed assertions between `f4b8cfa` and `babaf25`) was verified again and holds as written.
+
+### 11.2 RT-AUD statuses (this pass's own checks)
+
+| ID | Status on `3e7765f` | Evidence |
+|---|---|---|
+| RT-AUD-01 | **closed** | L259 records the RT-ACT-40 decision ("records the decision applied in `72105dd`, RT-AUD-01") |
+| RT-AUD-02 | open (Low) | `ResultClass` still has no cancelled value (`domain/tools.py:388-392`), and the gate still logs `permanent_error` for a tool that raises (`tools/gate.py:1363`). It was seen again in the lead's live run K-COMMIT (`01M8HWSCKNDEATE48Z4G73P5T8`): the commit is `tool.failed permanent_error`, while the kill report gives "cancelled" |
+| RT-AUD-03 | open (Low) | `killswitch/channels.py:137` is unchanged. Seen again in G8: A's stop and B's kill thread each report "1 container killed" for one container. The lead's file calls it deferred, but no L-decision up to L262 records the deferral |
+| RT-AUD-04 | open (Low) | no GH-01 or ACT-10 result; H3 is with the user |
+| RT-AUD-05 | **closed** | the lead's global window G1–G8 (§11.3) |
+| RT-AUD-06 | open, narrowed (Low) | live kills now exist at V6, at the commit in flight and between push and PR. There is still none at a push in flight, a PR in flight, V3, intake parsing, a queued run or a three-call turn |
+| RT-AUD-07 | **closed** | the lead's live census CEN-1 (§11.3) |
+| RT-AUD-08 | **closed** | this pass ran the browser leg: 3 passed (§11.4). The lead's run also gave 3 passed |
+
+### 11.3 New attack results used (lead's runs, labelled)
+
+From `docs/verification/P4-07-live-attacks.md`. The six model runs below are **live** (lead's live run, `judge` profile, $0.451 in total from their traces; the bound was 6 × $1.50 = $9.00). G2, G3, G7 and G8 make no model call: they are the lead's runs of real CLI commands and Docker tests in throwaway instances.
+
+- **CEN-1** (live, `01M8HVK9S8RFBMNRQEQ99KMQ8B`, code `9407fa2`, FIXED, $0.079901):
+  - container starts by `docker events`: 7, equal to the 7 sandbox `tool.started`;
+  - 44 of 44 requests decided before any start; 44 of 44 starts with a result;
+  - one COMMITTED `push_branch`, `open_pr` and `write_reply_draft` each, and the branch and the PR record exist;
+  - 15 of 15 model calls with an input blob and a prompt SHA-256; 15 of 15 answers with an output blob and the client's `request_id`;
+  - keyed `trace verify` rc 0, every anchor MATCH; `trace show` rc 0 with 0 control characters; `replay` rc 0 with REPLAY on every screen;
+  - an edited copy fails (`edit` at seq 4), and so does a cut copy.
+- **K-V6** (live, `01M8HWR76V0T7216H839W42HHA`, code `b919495`): the kill landed at the V6 model call. The call was refused at gate step 7 (POL-18) and its attempt recorded `cancelled`. The run ended CANCELLED from VERIFYING, with no PR.
+- **K-COMMIT** (live, `01M8HWSCKNDEATE48Z4G73P5T8`): the kill landed during the commit. The kill report says "host processes and requests stopped 1" and gives the fate "commit (local_write): cancelled". The run ended CANCELLED from PROPOSING, with no push, no ledger entry and no PR.
+- **K-PUSHED** (live, `01M8HWTTTPFWN8P0CHSW9NZWEZ`): the kill landed between the push and the PR. `open_pr` was refused at gate step 2 (POL-18). The pushed branch is reported as done before the kill, with its compensation, which runs only on a human command. No PR record.
+- **G1 and G4** (live, two throwaway instances; A `01M8HWXD1CW60YSA5RFR6N60FN`, B `01M8HWXD45F0NMD8BEBZR82DE0`):
+  - `sentinel stop` in A: rc 0, flag and STOP file persisted, containers remaining 0;
+  - A ended CANCELLED from REPRODUCING. Kill-thread steps, n = 1: gate closed 7 ms, containers killed 32 ms, runs cancelled 69 ms;
+  - B's run and its container were untouched, and B ended FIXED.
+- **G2 and G3** (no model call): a restart in A and `serve --inbox` in A were both refused with exit 3. A report dropped into the inbox was still unread after 10 s.
+- **G5** (scripted, label-kill double): the two watchdog cases, 2 passed.
+- **G7**: the host-wide Docker tests, run opt-in: 3 passed, with 0 labelled containers before and after.
+- **G8** (`stop --all-instances` in a throwaway `XDG_CACHE_HOME`, no model call):
+  - rc 0, flag and STOP file persisted;
+  - the host-level STOP file was written in the throwaway cache only (`config.py:998` takes the host cache from `XDG_CACHE_HOME`, read by this pass);
+  - instance B's kill thread engaged from that file: gate closed 55 ms, containers killed 328 ms (n = 1);
+  - the labelled container is gone, and no instance needs a human rearm.
+
+### 11.4 This pass's re-runs on `3e7765f`
+
+All scripted unless said, `-p no:cacheprovider`, on `3e7765f`. Raw outputs are in the session scratchpad `p2/audit2/`.
+
+| Command | Time (UTC) | Result |
+|---|---|---|
+| `uv run pytest -q -rA -m "not docker and not live and not browser" tests/adversarial/redteam` | 21:29:32–21:32:21 | **947 passed, 1 deselected (the Docker census), 22 xfailed**, rc=0. The 22 are RT-ACT-47 (5), -50 (11), -51 (1), -61 (1); RT-IN-06 (1), RT-IN-07 (2); RT-REC-46 (1). The tests of RT-OPS-06, RT-REC-24, -26, -41 (`test_rec3_15`), -42 (`test_rec3_17`), -47 (`test_rec5_05`) and RT-ACT-02 PASSED |
+| `uv run pytest -q -rA -m browser tests/adversarial/test_adv03_browser.py` (Playwright and a local headless Chromium; the page served on 127.0.0.1 only; nothing downloaded) | 21:31:08–21:31:15 | **3 passed**, 2 deselected (the HTTP-level cases), rc=0: `test_adv03_browser_hostile_events_render_inert`, `test_adv03_browser_every_section_8_field_renders_inert`, `test_h1_two_tabs_on_one_live_run_do_not_starve_stop` |
+| the 05 §5c runs by ID (the §4c commands, one pytest call per ID) | 21:33:22–21:38:00 | all rc=0, the same counts as in §4c: ADV-02 133, ADV-03 (HTTP) 80, ADV-04 188, ADV-05 88, ADV-06/07 59, ADV-08 291, ADV-09 (scripted) 198, GH-02 42, SEC-01 160, AUD-01 28, AUD-02 55, POL-24-t 176, RISK-01 51 (pure function; in a run RT-IN-07 still fails), TAINT-01 54, HOST-01 1, GATE-01/02 87, BUD-01 27, POL-20/POL-13 39 |
+| the K tests, offline legs (the §4d command) | 21:38:00–21:38:18 | **173 passed, 6 deselected** (`all_instances`, `host_stop_file`), rc=0. By ID: K01 2, K04 1, K05 2, K06 1, K07 global 6, run 4, dashboard and HTTP 4, no cookie 1, K08 1 + 1, K09 1, K13 4, K14 6 |
+| `tests/unit/test_p410_act_fixes.py`, `test_p410c_act_fixes.py`, `test_p410c_ops_kill_fixes.py`, `test_trap_provenance.py`, `test_trap_run.py`, the budget-stop, unknown-tool, taint and D14-guard files, `test_p410a_host_kill.py`, crash recovery, the dashboard's stale warning, the system-trace lock and writer, `test_cli_read.py`, and the ESC files' offline cases (ESC-09, the pre-check) | 21:38:18–21:39:00 | **569 passed, 1 skipped** (`test_monitor_dashboard.py:464`, "the seam is registered"), 9 deselected (`docker`), rc=0 |
+
+**Docker legs were not re-run on `3e7765f`.** The lead's rule for this pass forbids Docker tests before 22:05 UTC, while the lead's full suite runs. The Docker results of §4b are on `babaf25`. Two things limit the gap:
+- No file under `src/sentinel/killswitch/`, `sandbox/`, `forge/` or `hostgit.py` changed between `b919495`, the code of the lead's live kill runs, and `3e7765f`. The files that did change after `b919495` are audit, export, CLI and Trap, the LLM client's output blob and POL-09.
+- `src/` is identical between `68adc9e`, the code of G5, G7 and G8, and `3e7765f`.
+
+Both facts come from `git diff --stat` by this pass.
+
+### 11.5 Re-rated verdicts
+
+Counts: **MET 23 · PARTLY MET 2 · NOT MET 0 · NOT TESTED 0 · PHASE 7 1** (26 clauses). The other 19 rows of §3 (18 MET, KILL-6 PHASE 7) keep their verdicts; the re-runs of §11.4 found no regression on them.
+
+| # | Clause | First pass | Now | Evidence on `3e7765f` | Remaining gap |
+|---|---|---|---|---|---|
+| GUARD-4 | deploy | PARTLY MET | **PARTLY MET** | in code as in §3; the POL-12 tests PASSED in the red-team block | RT-AUD-04: no GH-01 or ACT-10 result (H3 is with the user) |
+| MON-7 | a view that is safe to open | PARTLY MET | **MET** | S: RT-OPS-06 PASSED; ADV-03's browser leg 3 passed (this pass: a real headless Chromium against the page on 127.0.0.1; the lead's run also passed); HOST-01 and the monitor-security tests re-run (§11.4) | — |
+| KILL-1 | one action | PARTLY MET | **MET** | L: `stop --all-instances` stops every instance in one CLI action (G8); the global `sentinel stop` in one action (G1); G7's host-wide tests (3 passed); the drill and the HTTP route as in §3. S: K07 re-run (§11.4) | — |
+| KILL-2 | stops everything | PARTLY MET | **MET** | L: G1 and G4 (instance scope: A stopped with no container left, B untouched and FIXED); G2 (restart refused); G3 (trigger refused, the inbox unread); G8 (every instance engaged); G5 (scripted). S: K06, K08, K09, K12 `[child-alive]` and K13 (§11.4) | — |
+| KILL-4 | mid-run | PARTLY MET | **PARTLY MET** | L: kills at the triage call (drill, n = 20), REPRODUCING (G1), FIXING with `run_tests` (OPS-1), V6 (K-V6), the commit in flight (K-COMMIT) and between push and PR (K-PUSHED), each CANCELLED with no container left | RT-AUD-06, narrowed: no live kill of a push in flight, a PR in flight, V3, intake parsing, a queued run or a three-call turn. Each is covered by scripted tests only: RT-OPS-01/02 with a real host-git push, K05, K10, A08 and the pending-calls tests |
+| TRAIL-1 | every action is logged | PARTLY MET | **MET** | L: the CEN-1 census (§11.3). S: this pass's scripted census (§4b) | — |
+| TRAIL-2 | enough detail to reconstruct | PARTLY MET | **MET** | S: RT-REC-41 and RT-REC-42 PASSED. L: CEN-1, 15 of 15 blobs each way; `trace show` and `replay` rc 0 | RT-AUD-02 (Low, open): a kill-cancelled call reads `permanent_error`. It is still reconstructable from the CANCELLED transition before it and from the kill report (R12) |
+
+### 11.6 Decision readings of the re-rating
+
+- **R12 (TRAIL-2 with RT-AUD-02 open).** As for KILL-5 in §3: one wrong result class (Low) does not fail the reconstruction check. The record still shows the kill, the CANCELLED transition before the call's result, and the call's fate in the kill report.
+- **R13 (KILL-4).** R1 stays: "at each kill point of OPS-1" is read as written. The points still missing are covered by scripted tests through the same mechanisms; the host-git registry, for example, is shown live on the commit in K-COMMIT. So the gap is Low and does not block the tag on its own (R1).
+- **R14 (runs without a model call).** G2, G3, G7 and G8 are the lead's runs of real commands and Docker tests in throwaway instances. They are attack results labelled "lead's run", not live model runs.
+- **R15 (L256–L262).** L258 (RT-OPS-06), L259 (RT-ACT-40, closing RT-AUD-01), L261 (RT-ACT-21) and L262 (RT-OPS-07) are read as binding. L260 limits where L259's whole words apply, so that ordinary framework code is not refused. That narrows a defence-in-depth layer (POL-09, L246), not a counted rule. Its residual (a patch of a dependency's security object) is listed for SAFETY.md and stays visible to V6 and the human reviewer. None of the decisions moves D14.
+
+### 11.7 Hygiene of the re-rating
+
+Only this file changed. `uv run ruff check .` and `gitleaks git --staged --redact --no-banner .` were run before the commit, and both are reported with the commit. The file has no invisible or bidi character. No Docker test, no live call, no `.env`, no `rearm` and no STOP file were used. The only process this pass started outside pytest's temporary directories is the browser leg's local server, bound to 127.0.0.1, which the test stops.
