@@ -103,6 +103,7 @@ from sentinel.domain.run import (
     KillFlag,
     Outcome,
     ReasonCode,
+    Risk,
     Run,
     RunState,
     SandboxLevel,
@@ -184,6 +185,7 @@ from sentinel.orchestrator.triage_route import RouteKind
 from sentinel.orchestrator.v6 import V6Facts, V6Review, V6Route, header_checks, mode_facts
 from sentinel.policy import rules
 from sentinel.policy.outbound import slot_flag
+from sentinel.policy.risk import deterministic_level, run_risk
 from sentinel.policy.write_rules import (
     ChangeSet,
     DiffLimits,
@@ -566,6 +568,8 @@ class Orchestrator:
             },
             sandbox_level=SandboxLevel.DOCKER,
             flags=tuple(work_item.flags),
+            # RT-IN-07 (RISK-01; REG O2): the intake flags' deterministic level from the start.
+            risk=deterministic_level(work_item.flags, work_item.segments),
             created_at=now,
             updated_at=now,
             scripted=provenance is Provenance.SCRIPTED,
@@ -969,6 +973,14 @@ class Orchestrator:
         except _RunEnded:
             pass
 
+    def _risk_after_flags(self, run_id: str, model_risk: Risk | None = None) -> Risk:
+        """RISK-01 (04 §4.5; REG §7a O2; RT-IN-07): max(the run's risk so far, the deterministic
+        level of every flag the run holds, `model_risk`). It never returns less than the
+        run's risk, and it is only recorded (run record, `triage.result`, the reports): no
+        route, decision, state or outcome reads it (D14; risk never blocks in P0)."""
+        return run_risk(self._table.run(run_id).risk, self._table.flags(run_id),
+                        self._table.work_item(run_id).segments, model_risk)
+
     async def _record_triage(self, run_id: str, result: triage.TriageOutcome) -> None:
         """Flags (each with `flag.raised`, L27), risk (never lowered) and `triage.result`."""
         for flag in result.flags_added:
@@ -978,7 +990,9 @@ class Orchestrator:
         if result.flags_added:
             self._table.add_flags(run_id, list(result.flags_added))
         run = self._table.run(run_id)
-        risk = triage.max_risk(run.risk, result.risk)
+        # RT-IN-07: max(the run's risk, the deterministic level of all its flags, triage's
+        # `model_risk`), so a model answer of "low" never lowers what the flags say.
+        risk = self._risk_after_flags(run_id, result.risk)
         changes: dict[str, Any] = {}
         if result.flags_added:
             changes["flags"] = tuple(self._table.flags(run_id))
@@ -1893,7 +1907,9 @@ class Orchestrator:
                      *(f"{slot}{ENTROPY_SLOT_SUFFIX}" for slot in text.entropy_masked)]
             if names:
                 await asyncio.to_thread(self._flag_slots, run_id, RunState.PROPOSING, names)
-                facts = replace(facts, flags=tuple(self._table.flags(run_id)))
+                # RT-IN-07: the slot flags may raise the risk; the body shows the same level.
+                facts = replace(facts, flags=tuple(self._table.flags(run_id)),
+                                risk=self._table.run(run_id).risk)
                 text = self._proposal_text(run_id, facts, text)
         except TemplateRefused as exc:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
@@ -1945,6 +1961,9 @@ class Orchestrator:
                             location=flag.location, source=FlagSource.ENTROPY_REDACTION)
             self._table.take_issued_flag_ids(run_id)
             self._table.add_flags(run_id, [flag])
+            risk = self._risk_after_flags(run_id)  # RT-IN-07: any flag is at least medium
+            if risk is not self._table.run(run_id).risk:
+                self._table.update_run(run_id, risk=risk)
             self._write(run_id, state, EventType.FLAG_RAISED, Actor.SYSTEM,
                         f"template slot flag {flag.id}",
                         FlagRaisedData(flag=flag).model_dump(mode="json"))
@@ -2247,6 +2266,9 @@ class Orchestrator:
         changes: dict[str, Any] = {}
         if flags:
             changes["flags"] = tuple(self._table.flags(run_id))
+            risk = self._risk_after_flags(run_id)  # RT-IN-07: a counted DENY flag is high
+            if risk is not run.risk:
+                changes["risk"] = risk
         if slot.deny_count != run.security_deny_count:
             changes["security_deny_count"] = slot.deny_count
         if taint and not run.taint:
@@ -2952,6 +2974,9 @@ class Orchestrator:
                 run_id, RunState.ENDED, EventType.REPORT_WRITTEN, Actor.SYSTEM,
                 f"report written ({end.outcome.value})",
                 {"path": str(path), "sha256": digest, "outcome": end.outcome.value,
+                 # RT-IN-07 review F-3: the run's final risk, after every flag (the stop
+                 # documents' slot flags included); `run.outcome` is a closed contract.
+                 "risk": self._table.run(run_id).risk.value,
                  "report_check": report_check,
                  "template_checks_absent": list(memory.checks_absent),
                  **({"documents": documents} if end.outcome is not Outcome.CANCELLED
