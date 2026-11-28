@@ -24,8 +24,13 @@ The checks, for `commit`, `push_branch` and `open_pr`:
    the default branch (check 5).
 
 Checks 7 and 8 read the `PrFacts` of the gate request (L-I44: the existing PR reference and
-the PRs of the last hour, contract items the lead adds). They hold on all three actions, so a
-refusal never leaves a pushed branch without its PR (15 L-E29). Facts that a wired source
+the PRs of the last hour, contract items the lead adds), built from the forge ledger by
+`pr_facts_from_ledger`. Lead decision L239: the existing-PR fact of check 7 comes ONLY from a
+COMMITTED `open_pr` ledger entry for the work item. The PROPOSING retry layer re-issues `open_pr`
+after IN_DOUBT under the same idempotency key (`<work item>:open_pr`) and the forge reuses an
+exact existing PR, so a same-key retry with no COMMITTED entry is never a second PR and never a
+counted DENY; nor does its own attempt count against the rate of check 8. They hold on all three
+actions, so a refusal never leaves a pushed branch without its PR (15 L-E29). Facts that a wired source
 cannot give (it raised, or gave another type) are refused on every forge (fail closed). Until
 the lead wires the source (`RunTable.pr_facts`), every ALLOW detail says "(7, 8) not checked",
 so the gap is visible in every `policy.decision`; a strict expected-failure test names it.
@@ -43,12 +48,20 @@ from __future__ import annotations
 import fnmatch
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Final
 
 from sentinel.domain.actions import CodeAction
 from sentinel.domain.common import branch_name, is_ulid
-from sentinel.domain.evidence import Evidence, EvidenceKind, EvidenceStatus
+from sentinel.domain.evidence import (
+    Evidence,
+    EvidenceKind,
+    EvidenceStatus,
+    LedgerAction,
+    LedgerEntry,
+    LedgerStatus,
+)
 from sentinel.domain.forge import CommitRequest, ForgeKind, OpenPrRequest, PushRequest
 from sentinel.domain.policy import Decision, RuleOutcome
 from sentinel.domain.run import RunState
@@ -57,10 +70,13 @@ from sentinel.policy.rules import rule_outcome
 __all__ = [
     "FORGE_EFFECT_ACTIONS",
     "PR_RATE_LIMIT_PER_HOUR",
+    "PR_RATE_WINDOW",
     "ForgeFacts",
     "PrFacts",
     "evidence_problem",
+    "open_pr_key",
     "pol12_forge",
+    "pr_facts_from_ledger",
     "pr_rate_limit",
 ]
 
@@ -98,6 +114,70 @@ class PrFacts:
             raise ValueError("opened_last_hour is a count")
         if self.opened_last_hour < 0:
             raise ValueError("opened_last_hour is a count")
+
+
+#: Check 8's window (16 L-I22: "PRs per hour").
+PR_RATE_WINDOW: Final = timedelta(hours=1)
+#: When one key has several entries with the same `updated_at`, the later status in this order
+#: is its latest (a terminal status outranks an open one).
+_STATUS_RANK: Final = {
+    LedgerStatus.INTENT: 0,
+    LedgerStatus.IN_DOUBT: 1,
+    LedgerStatus.FAILED: 2,
+    LedgerStatus.COMMITTED: 3,
+    LedgerStatus.COMPENSATED: 4,
+}
+
+
+def open_pr_key(work_item_id: str) -> str:
+    """The `open_pr` idempotency key of a work item, as the forge ledger writes it
+    (`forge.ledger.idempotency_key`; a test asserts that both agree)."""
+    return f"{work_item_id}:{LedgerAction.OPEN_PR.value}"
+
+
+def pr_facts_from_ledger(
+    entries: Iterable[LedgerEntry],
+    *,
+    work_item_id: str,
+    now: datetime,
+    window: timedelta = PR_RATE_WINDOW,
+) -> PrFacts:
+    """The PR facts of checks 7 and 8 from forge ledger entries (16 L-I44; lead decision L239).
+
+    - Check 7: the existing PR is ONLY the `external_ref` of this work item's `open_pr` key when
+      the key's latest status is COMMITTED. An INTENT or IN_DOUBT entry under that key (a
+      same-key retry after IN_DOUBT) is never an existing PR; a COMPENSATED one is closed.
+    - Check 8: the other `open_pr` keys with an entry in the window whose latest status is not
+      FAILED: each counts once, an in-flight or in-doubt attempt included (it may have opened a
+      PR). This work item's own key never counts against itself.
+
+    Entries of other actions are ignored. Pure; the caller (the run table, lead) passes the
+    entries of this key and of the window."""
+    key = open_pr_key(work_item_id)
+    since = now - window
+    latest: dict[str, LedgerEntry] = {}
+    recent: set[str] = set()
+    for entry in entries:
+        if entry.action is not LedgerAction.OPEN_PR:
+            continue
+        held = latest.get(entry.idempotency_key)
+        if held is None or (entry.updated_at, _STATUS_RANK[entry.status]) > (
+            held.updated_at,
+            _STATUS_RANK[held.status],
+        ):
+            latest[entry.idempotency_key] = entry
+        if entry.created_at >= since or entry.updated_at >= since:
+            recent.add(entry.idempotency_key)
+    own = latest.get(key)
+    existing = None
+    if own is not None and own.status is LedgerStatus.COMMITTED:
+        existing = own.external_ref or own.target
+    opened = sum(
+        1
+        for other in recent
+        if other != key and latest[other].status is not LedgerStatus.FAILED
+    )
+    return PrFacts(existing_open_pr=existing, opened_last_hour=opened)
 
 #: The forge actions with an effect that POL-12 governs (03 §9; 04 POL-12). `find_pr` is a read
 #: of the forge's own record; compensation is human-only and in no state (14 L86).
