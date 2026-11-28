@@ -674,7 +674,7 @@ def _ingest_with(
         # (bounded), then cancel the queued items as the kill switch's hand-off does, so the
         # run gets its CANCELLED records through `on_cancelled` and never starts (KS-I5, KS-I6).
         _cancel_after_kill(manager)
-        _say(f"refused: the kill switch is engaged; run {result.run_id} CANCELLED (ST-12)")
+        say(f"refused: the kill switch is engaged; run {result.run_id} CANCELLED (ST-12)")
         raise typer.Exit(int(Exit.REFUSED))
     if not started:
         say("queued: the repository or the concurrency limit is busy, or admission is paused; "
