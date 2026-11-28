@@ -1,0 +1,41 @@
+## Summary
+
+- Triage summary (model-written, not verified): No summary available.
+
+The fix is verified against a regression test: the test failed on the original code and passes with the change.
+
+## Regression test
+
+- Test file: tests/test_total.py
+- Test ID: tests/test_total.py::test_total
+- Failure signature: exception type AssertionError
+
+## Evidence
+
+- V1 regression test fails on the original code: passed, exit code 1, test file hash cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, at 2026-11-27T20:00:00+00:00
+- V2 same test file passes with the fix: passed, exit code 0, tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, test file hash cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, at 2026-11-27T20:00:00+00:00
+- V3 full test suite: passed, exit code 0, tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, at 2026-11-27T20:00:00+00:00
+- V4 lint: passed, exit code 0, tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, at 2026-11-27T20:00:00+00:00
+- V5 policy check of the diff: passed, exit code 0, tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, at 2026-11-27T20:00:00+00:00
+- V6 not run (Phase 2 build)
+
+## Agent's explanation (model-written, not verified)
+
+- Root cause: not provided
+- Change summary: not provided
+
+## Risk notes
+
+- Risk level: low
+- The security review noted a possible network access.
+
+## Flags (category and location only)
+
+- segment h1: hidden text was ignored
+
+## Trace
+
+- Trace: trace/01JD0000000000000000000002
+- Chain head: seq 42, hash dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+
+A person reviews this proposal and decides. SENTINEL does not merge, deploy or send anything.
