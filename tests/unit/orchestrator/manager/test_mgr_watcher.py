@@ -114,9 +114,11 @@ def test_nothing_is_read_while_kill_or_stop_file(tmp_path: Path) -> None:
         channel=KillChannel.CLI, engaged_at=utc_now()))
     assert _two_polls(w) == 0 and w.reads == 0
     assert (inbox / "a.eml").exists()  # stays in the inbox (L-G7)
+    time.sleep(0.05)  # the held file is clearly older than the rearm
     kit.state.rearm_kill(kit.state.read_kill_switch().engaged_at, utc_now())
     _two_polls(w)
     assert w.reads == 0 and w.held == ["a.eml"]  # older than the rearm: held (L-G35, KS-I5)
+    time.sleep(0.05)
     (inbox / "b.eml").write_bytes(b"one")  # a human re-drops it: a new trigger
     _two_polls(w)
     assert w.reads == 1

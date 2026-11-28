@@ -126,6 +126,7 @@ def test_h2_files_from_before_the_rearm_are_held(tmp_path):
     assert kit.engine.started == [] and w.reads == 0
     assert w.held == ["dropped-during-kill.eml"]
     assert [n for n in kit.manager.store.notes() if n[0] == "held_after_rearm"]
+    time.sleep(0.05)
     (inbox / "redropped.eml").write_bytes(b"report dropped while stopped")  # a human re-drops
     end = time.monotonic() + 5
     while not kit.engine.started and time.monotonic() < end:
