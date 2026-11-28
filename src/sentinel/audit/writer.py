@@ -100,7 +100,7 @@ _DEFAULT_MAX_RUN_BLOB_BYTES: Final = 512 * 1024 * 1024
 _SYSTEM_LOCK_TIMEOUT_S: Final = 0.2
 #: A system-trace write that timed out is retried, never dropped, for at most this long.
 _SYSTEM_RETRY_TOTAL_S: Final = 30.0
-_SYSTEM_RETRY_EVERY_S: Final = 0.25
+_SYSTEM_RETRY_EVERY_S: Final = 0.05
 
 
 class _Refused(Exception):
@@ -196,11 +196,18 @@ class EventWriter:
         reported FAILED at once, so the kill thread stays inside its record budget, and is then
         retried in the background until it is persisted or `system_retry_total_s` is over; it is
         never dropped silently (P4-04r M4; 16 L-I16, L-J22)."""
+        is_system = isinstance(draft, EventDraft) and draft.run_id is None
+        if is_system:
+            with self._retry_lock:
+                waiting = bool(self._retry_queue)
+            if waiting:  # keep the order: an earlier system write is still waiting for the lock
+                self._schedule_retry(draft)
+                return _failed("lock_timeout")
         result = self._write_once(draft)
         if (
             result.status is WriteStatus.FAILED
             and result.error_class == "lock_timeout"
-            and draft.run_id is None
+            and is_system
         ):
             self._schedule_retry(draft)
         return result
@@ -222,9 +229,10 @@ class EventWriter:
                     self._retry_thread = None
                     return
                 draft, deadline = self._retry_queue[0]
-            time.sleep(_SYSTEM_RETRY_EVERY_S)
             result = self._write_once(draft)
             persisted = result.status is WriteStatus.PERSISTED
+            if not persisted and result.error_class == "lock_timeout":
+                time.sleep(_SYSTEM_RETRY_EVERY_S)
             expired = time.monotonic() >= deadline
             if persisted or expired or result.error_class != "lock_timeout":
                 with self._retry_lock:

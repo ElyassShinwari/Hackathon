@@ -155,4 +155,5 @@ def test_system_trace_lock_held_gives_up_inside_the_kill_budget(tmp_path: Path) 
         os.close(fd)
     assert result.error_class == "lock_timeout"
     assert elapsed < 0.5  # the 200 ms budget plus scheduling slack; it never waits unbounded
-    assert w.write(system_event("after")).persisted  # the kill path continues
+    assert w.wait_for_retries(5)  # the queued record lands once the lock is free
+    assert w.write(system_event("after")).persisted  # and the kill path continues
