@@ -109,9 +109,16 @@ def test_nothing_is_read_while_kill_or_stop_file(tmp_path: Path) -> None:
     kit.stop_file.write_text("x")
     assert _two_polls(w) == 0 and w.reads == 0
     kit.stop_file.unlink()
-    kit.state.engage_kill(KillSwitchRecord(
-        scope=KillScope.GLOBAL, engaged=True, reason="t", actor="operator",
-        channel=KillChannel.CLI, engaged_at=utc_now()))
+    kit.state.engage_kill(
+        KillSwitchRecord(
+            scope=KillScope.GLOBAL,
+            engaged=True,
+            reason="t",
+            actor="operator",
+            channel=KillChannel.CLI,
+            engaged_at=utc_now(),
+        )
+    )
     assert _two_polls(w) == 0 and w.reads == 0
     assert (inbox / "a.eml").exists()  # stays in the inbox (L-G7)
     time.sleep(0.05)  # the held file is clearly older than the rearm
@@ -179,8 +186,7 @@ def test_single_instance_per_data_dir(tmp_path: Path) -> None:
     kit = make_kit(tmp_path)
     w1 = _watcher(kit, tmp_path / "inbox")
     other = kit.new_manager()
-    w2 = Watcher(other, tmp_path / "inbox2", _ingest("roombook"), profile="judge",
-                 trigger=TRIGGER)
+    w2 = Watcher(other, tmp_path / "inbox2", _ingest("roombook"), profile="judge", trigger=TRIGGER)
     with pytest.raises(AlreadyRunning):
         w2.start()
     w1.close()

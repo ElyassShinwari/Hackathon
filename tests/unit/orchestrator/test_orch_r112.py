@@ -97,14 +97,24 @@ _HEAD = "import pytest\n\nfrom roombook.reservations import BookingConflictError
         ("from pytest import mark\n\n\n@mark.skip\ndef test_x():\n    pass\n", "decorators"),
         ("@pytest.mark.xfail\ndef test_x():\n    pass\n", "decorators"),
         ("@pytest.fixture\ndef helper():\n    pass\n", "decorator"),
-        ("@pytest.mark.parametrize('a', [pytest.param(1, marks=pytest.mark.xfail)])\n"
-         "def test_x(a):\n    pass\n", "pytest.param"),
+        (
+            "@pytest.mark.parametrize('a', [pytest.param(1, marks=pytest.mark.xfail)])\n"
+            "def test_x(a):\n    pass\n",
+            "pytest.param",
+        ),
         ("def test_x():\n    pytest.raises(ValueError, int, 'x')\n", "pytest.raises"),
-        ("def test_x():\n    with pytest.raises(ValueError, int, 'x'):\n        pass\n",
-         "one exception class"),
-        ("def test_x():\n    with pytest.raises(ValueError, check=bool):\n        pass\n",
-         "one exception class"),
-        ("def test_x():\n    with pytest.warns(UserWarning):\n        pass\n", "with pytest.raises"),
+        (
+            "def test_x():\n    with pytest.raises(ValueError, int, 'x'):\n        pass\n",
+            "one exception class",
+        ),
+        (
+            "def test_x():\n    with pytest.raises(ValueError, check=bool):\n        pass\n",
+            "one exception class",
+        ),
+        (
+            "def test_x():\n    with pytest.warns(UserWarning):\n        pass\n",
+            "with pytest.raises",
+        ),
         # Process exits and the dynamic builtins.
         ("def test_x():\n    exit(0)\n", "exit"),
         ("def test_x():\n    quit()\n", "quit"),
@@ -126,18 +136,32 @@ _HEAD = "import pytest\n\nfrom roombook.reservations import BookingConflictError
         ("def test_x():\n    assert ().__class__\n", "__class__"),
         ("def test_x():\n    assert Calendar()._bookings == []\n", "_bookings"),
         ("def test_x():\n    g = (b for b in [])\n    assert g.gi_frame\n", "gi_frame"),
-        ("def test_x():\n    g = (b for b in [])\n    assert g.gi_frame.f_globals\n",
-         "reaches frames"),
-        ("def test_x():\n    with pytest.raises(BookingConflictError) as info:\n"
-         "        Calendar()\n    assert info.tb\n", "info.tb"),
-        ("def test_x():\n    with pytest.raises(BookingConflictError) as info:\n"
-         "        Calendar()\n    assert info.traceback\n", "info.traceback"),
-        ("def helper(x):\n    return x\n\n\n"
-         "def test_x():\n    with pytest.raises(BookingConflictError) as info:\n"
-         "        Calendar()\n    helper(info)\n", "bound by pytest.raises"),
+        (
+            "def test_x():\n    g = (b for b in [])\n    assert g.gi_frame.f_globals\n",
+            "reaches frames",
+        ),
+        (
+            "def test_x():\n    with pytest.raises(BookingConflictError) as info:\n"
+            "        Calendar()\n    assert info.tb\n",
+            "info.tb",
+        ),
+        (
+            "def test_x():\n    with pytest.raises(BookingConflictError) as info:\n"
+            "        Calendar()\n    assert info.traceback\n",
+            "info.traceback",
+        ),
+        (
+            "def helper(x):\n    return x\n\n\n"
+            "def test_x():\n    with pytest.raises(BookingConflictError) as info:\n"
+            "        Calendar()\n    helper(info)\n",
+            "bound by pytest.raises",
+        ),
         # Global and nonlocal statements.
         ("def test_x():\n    global Calendar\n", "global and nonlocal"),
-        ("def test_x():\n    n = 1\n\n    def inner():\n        nonlocal n\n", "global and nonlocal"),
+        (
+            "def test_x():\n    n = 1\n\n    def inner():\n        nonlocal n\n",
+            "global and nonlocal",
+        ),
         # Fixtures, which can touch the environment or the runner.
         ("def test_x(request):\n    pass\n", "fixtures are not allowed"),
         ("def test_x(pytestconfig):\n    pass\n", "fixtures are not allowed"),
@@ -145,8 +169,10 @@ _HEAD = "import pytest\n\nfrom roombook.reservations import BookingConflictError
         ("def test_x(capsys):\n    pass\n", "fixtures are not allowed"),
         ("def test_x(tmp_path):\n    pass\n", "fixtures are not allowed"),
         ("def test_x(*, request):\n    pass\n", "fixtures are not allowed"),
-        ("@pytest.mark.parametrize('a', [1])\ndef test_x(a, request):\n    pass\n",
-         "fixtures are not allowed"),
+        (
+            "@pytest.mark.parametrize('a', [1])\ndef test_x(a, request):\n    pass\n",
+            "fixtures are not allowed",
+        ),
         # Module-level code other than imports and definitions.
         ("Calendar()\n", "module-level Expr"),
         ("if True:\n    pass\n", "module-level If"),
@@ -168,14 +194,19 @@ _HEAD = "import pytest\n\nfrom roombook.reservations import BookingConflictError
         ("from roombook.export import io\n", "names of modules"),
         ("from roombook import export\n\n\ndef test_x():\n    assert export.io\n", "io"),
         ("import roombook.export\n\n\ndef test_x():\n    assert roombook.export.csv\n", "csv"),
-        ("import roombook\n\n\ndef helper(x):\n    return x\n\n\n"
-         "def test_x():\n    helper(roombook)\n", "roombook.<name>"),
+        (
+            "import roombook\n\n\ndef helper(x):\n    return x\n\n\n"
+            "def test_x():\n    helper(roombook)\n",
+            "roombook.<name>",
+        ),
         ("from roombook.reservations import _private\n", "private"),
         ("from . import x\n", "relative"),
         ("from roombook.reservations import *\n", "star"),
         ("import datetime\n\n\ndef test_x():\n    assert datetime.sys\n", "attribute sys"),
-        ("import datetime\n\n\ndef test_x():\n    assert datetime.datetime_CAPI\n",
-         "datetime.datetime_CAPI is not an allowed name"),
+        (
+            "import datetime\n\n\ndef test_x():\n    assert datetime.datetime_CAPI\n",
+            "datetime.datetime_CAPI is not an allowed name",
+        ),
         ("from collections import abc\n", "abc from collections"),
         ("import string\n", "imports string"),
         ("import operator\n", "imports operator"),
@@ -209,8 +240,12 @@ def test_r1_12_registered_packages_bound_the_imports():
 
 def test_r1_12_the_s01_reference_test_passes_the_vetting():
     assert checks.regression_test_problem(S01_REFERENCE.read_text(encoding="utf-8")) is None
-    assert checks.regression_test_problem(
-        S01_REFERENCE.read_text(encoding="utf-8"), packages=("roombook",)) is None
+    assert (
+        checks.regression_test_problem(
+            S01_REFERENCE.read_text(encoding="utf-8"), packages=("roombook",)
+        )
+        is None
+    )
 
 
 S01_STYLE = '''"""Regression test for the reported double booking."""
@@ -294,8 +329,12 @@ def test_r1_12_v3_with_the_reviewers_exit_0_output_is_not_a_pass():
         (pytest_pass_report(3, "no tests ran"), None, "not a list of counts"),
         ("", None, "no collection line"),
         ("collected 3 items\n", None, "no final summary"),
-        (pytest_pass_report(3) + "!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!\n",
-         None, "interrupted"),
+        (
+            pytest_pass_report(3)
+            + "!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!\n",
+            None,
+            "interrupted",
+        ),
     ],
 )
 def test_r1_12_pytest_pass_problem_fails_closed(out, expected, why):
@@ -350,8 +389,10 @@ def test_r1_12_v3_exit_0_with_a_failed_test_in_pytests_summary_fails_v3(tmp_path
     assert suites[0]["exit_code"] == 0  # the exit code alone said "passed"
     result = h.requests()[-1]["messages"][-1]["content"][-1]
     assert result["type"] == "tool_result"
-    assert ("Verification failed at V3 (the full test suite): pytest's report shows the session "
-            "was interrupted or ended early") in result["content"]
+    assert (
+        "Verification failed at V3 (the full test suite): pytest's report shows the session "
+        "was interrupted or ended early"
+    ) in result["content"]
 
 
 def test_r1_12_v2_needs_exactly_the_targeted_test_passed(tmp_path):
@@ -364,8 +405,10 @@ def test_r1_12_v2_needs_exactly_the_targeted_test_passed(tmp_path):
     v2 = [e["status"] for e in h.evidence(run_id) if e["kind"] == "repro_passed"]
     assert v2 == ["failed", "passed"]
     result = h.requests()[-1]["messages"][-1]["content"][-1]
-    assert "Verification failed at V2 (the regression test): pytest's final summary is not " \
-           "exactly 1 passed test(s)" in result["content"]
+    assert (
+        "Verification failed at V2 (the regression test): pytest's final summary is not "
+        "exactly 1 passed test(s)" in result["content"]
+    )
 
 
 def test_r1_12_a_third_party_import_is_refused_by_the_static_check(tmp_path):

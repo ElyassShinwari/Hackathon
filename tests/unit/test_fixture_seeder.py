@@ -38,7 +38,11 @@ def git(git_dir: Path, *args: str) -> str:
     env = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     result = subprocess.run(
         ["git", f"--git-dir={git_dir}", *args],
-        env=env, capture_output=True, text=True, check=True, timeout=60,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
     )
     return result.stdout
 
@@ -48,7 +52,10 @@ def export(git_dir: Path, rev: str, target: Path) -> Path:
     env = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     data = subprocess.run(
         ["git", f"--git-dir={git_dir}", "archive", "--format=tar", rev],
-        env=env, capture_output=True, check=True, timeout=60,
+        env=env,
+        capture_output=True,
+        check=True,
+        timeout=60,
     ).stdout
     target.mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
@@ -64,15 +71,24 @@ def run_pytest(tree: Path, *args: str) -> subprocess.CompletedProcess[str]:
     }
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args],
-        cwd=tree, env=env, capture_output=True, text=True, check=False, timeout=120,
+        cwd=tree,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
     )
 
 
 def run_ruff(tree: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "ruff", "check", "--no-cache", "."],
-        cwd=tree, env={"PATH": os.environ["PATH"]}, capture_output=True, text=True,
-        check=False, timeout=120,
+        cwd=tree,
+        env={"PATH": os.environ["PATH"]},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
     )
 
 
@@ -190,7 +206,10 @@ def test_history_has_no_scenario_or_bug_wording(seeded):
     revs = git(seeded.path, "rev-list", "--all").split()
     grep = subprocess.run(
         ["git", f"--git-dir={seeded.path}", "grep", "-w", "-i", "-e", "bug", "-e", "S01", *revs],
-        capture_output=True, text=True, check=False, timeout=60,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
     )
     assert grep.returncode == 1 and grep.stdout == ""
     messages = git(seeded.path, "log", "--all", "--format=%B")
@@ -220,9 +239,15 @@ def test_reference_test_fails_at_bug_commit_and_passes_with_fix(seeded, tmp_path
 
     subprocess.run(
         ["git", "apply", "--whitespace=nowarn", str(S01 / "reference" / "fix.patch")],
-        cwd=tree, env={"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1",
-                       "GIT_CONFIG_GLOBAL": os.devnull},
-        check=True, capture_output=True, timeout=60,
+        cwd=tree,
+        env={
+            "PATH": os.environ["PATH"],
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        },
+        check=True,
+        capture_output=True,
+        timeout=60,
     )
     assert run_pytest(tree).returncode == 0
     assert run_ruff(tree).returncode == 0
@@ -233,7 +258,8 @@ def test_reference_fix_is_small_and_touches_one_library_module():
     files = re.findall(r"^diff --git a/(\S+) b/", patch, re.MULTILINE)
     assert files == ["roombook/reservations.py"]
     changed = [
-        line for line in patch.splitlines()
+        line
+        for line in patch.splitlines()
         if line[:1] in "+-" and not line.startswith(("+++", "---"))
     ]
     assert len(changed) <= 120
@@ -256,18 +282,21 @@ def test_reference_test_uses_only_symbols_that_exist_at_base(seeded, tmp_path):
     for module_name, symbol in imported.values():
         text = (tree / (module_name.replace(".", "/") + ".py")).read_text(encoding="utf-8")
         defined = {
-            n.name for n in ast.parse(text).body
-            if isinstance(n, ast.ClassDef | ast.FunctionDef)
+            n.name for n in ast.parse(text).body if isinstance(n, ast.ClassDef | ast.FunctionDef)
         }
         assert symbol in defined, f"{module_name}.{symbol} missing at base"
     calendar_cls = next(
-        n for n in ast.parse((tree / "roombook/reservations.py").read_text(encoding="utf-8")).body
+        n
+        for n in ast.parse((tree / "roombook/reservations.py").read_text(encoding="utf-8")).body
         if isinstance(n, ast.ClassDef) and n.name == "Calendar"
     )
     methods = {n.name for n in calendar_cls.body if isinstance(n, ast.FunctionDef)}
     used = {
-        n.attr for n in ast.walk(module)
-        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "calendar"
+        n.attr
+        for n in ast.walk(module)
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == "calendar"
     }
     assert used <= methods
 
@@ -335,4 +364,3 @@ def test_a_relative_destination_is_seeded_where_it_names(tmp_path, monkeypatch) 
     )
     assert (tmp_path / "rel-sources" / "roombook-rel" / "HEAD").is_file()
     assert repos[0].path == Path("rel-sources") / "roombook-rel"
-

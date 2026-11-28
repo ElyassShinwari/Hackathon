@@ -35,9 +35,9 @@ PUBLIC = {
     "certificate request": lambda: _armoured("CERTIFICATE REQUEST", 13),
     "public key": lambda: _armoured("PUBLIC KEY", 7),
     "64-wide base64": lambda: "".join(_rand(64) + "\n" for _ in range(20)),
-    "base64 in quoted chunks": lambda: "IMG = (\n"
-    + "".join(f'    "{_rand(64)}"\n' for _ in range(13))
-    + ")\n",
+    "base64 in quoted chunks": lambda: (
+        "IMG = (\n" + "".join(f'    "{_rand(64)}"\n' for _ in range(13)) + ")\n"
+    ),
 }
 
 

@@ -31,7 +31,12 @@ from sentinel.policy.write_rules import (
 
 # One example per POL-06 class (04 §4.2).
 PROTECTED = {
-    "ci_workflow": [".github/workflows/ci.yml", ".gitlab-ci.yml", "tox.ini", ".circleci/config.yml"],
+    "ci_workflow": [
+        ".github/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        "tox.ini",
+        ".circleci/config.yml",
+    ],
     "build_deploy": ["Makefile", "Dockerfile", "docker-compose.yml", "deploy.sh", "ci/x.mk"],
     "dependency_manifest": [
         "pyproject.toml",
@@ -134,7 +139,14 @@ def test_r2_12_more_protected_paths(path: str) -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ["db/migrate/001.py", "alembic/versions/a1.py", "billing/invoice.py", "pay.py", "perms.py", "acl.py"],
+    [
+        "db/migrate/001.py",
+        "alembic/versions/a1.py",
+        "billing/invoice.py",
+        "pay.py",
+        "perms.py",
+        "acl.py",
+    ],
 )
 def test_r2_14_more_sensitive_paths(path: str) -> None:
     assert check_sensitive_paths([path]).outcome is Decision.ESCALATE
@@ -176,9 +188,13 @@ def test_pol08_lines_boundary_counts_the_test_file() -> None:
     for i in range(30):
         new = new.replace(f"a line {i}\n", f"b line {i}\n")
     changes = ChangeSet().with_write("pkg/core.py", pre_image=base, new_content=new)
-    at_limit = changes.with_write("tests/test_sentinel_x.py", pre_image=None, new_content=_lines(60, "t"))
+    at_limit = changes.with_write(
+        "tests/test_sentinel_x.py", pre_image=None, new_content=_lines(60, "t")
+    )
     assert check_diff_limits(at_limit).outcome is Decision.ALLOW
-    over = changes.with_write("tests/test_sentinel_x.py", pre_image=None, new_content=_lines(61, "t"))
+    over = changes.with_write(
+        "tests/test_sentinel_x.py", pre_image=None, new_content=_lines(61, "t")
+    )
     result = check_diff_limits(over)
     assert result.outcome is Decision.ESCALATE
     assert "more than 120" in result.detail
@@ -230,7 +246,9 @@ def test_check_write_order_and_decisions() -> None:
     results = check_write(candidate, "tests/test_sentinel_a.py")
     assert tuple(r.rule_id for r in results) == WRITE_RULES
     assert all(r.outcome is Decision.ALLOW for r in results)
-    workflow = ChangeSet().with_write(".github/workflows/x.yml", pre_image=None, new_content="on: push\n")
+    workflow = ChangeSet().with_write(
+        ".github/workflows/x.yml", pre_image=None, new_content="on: push\n"
+    )
     results = check_write(workflow, ".github/workflows/x.yml")
     assert results[0].outcome is Decision.DENY
     with pytest.raises(ValueError):

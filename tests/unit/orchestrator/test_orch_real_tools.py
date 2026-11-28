@@ -73,8 +73,9 @@ class GitSandbox(FakeSandbox):
         self.registry.consume(permit, binding_for(CodeAction.PREPARE_FROM_REVISION, request))
         base = {path: text.encode() for path, text in BASE_FILES.items()}
         assert self.trees_dir is not None
-        self.env = KIT.make_env(self.trees_dir / "git", [base], run_id=request.run_id,
-                                repo_id=request.repo_id)
+        self.env = KIT.make_env(
+            self.trees_dir / "git", [base], run_id=request.run_id, repo_id=request.repo_id
+        )
         return self.env.handle
 
     def prepare_from_tree(self, request, *, permit, cancel) -> WorktreeHandle:
@@ -90,8 +91,9 @@ class GitSandbox(FakeSandbox):
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(data)
         self.prepared.append(request.tree_id)
-        return request.base.model_copy(update={"path": str(target),
-                                               "checked_out_tree": request.tree_id})
+        return request.base.model_copy(
+            update={"path": str(target), "checked_out_tree": request.tree_id}
+        )
 
 
 def _real_tools(*, settings, engine, sandbox, issuer, tmp):
@@ -105,8 +107,9 @@ def _real_tools(*, settings, engine, sandbox, issuer, tmp):
         ToolName.REPO_READ: RepoRead(cfg, matchers, health),
         ToolName.REPO_SEARCH: RepoSearch(cfg, matchers, health),
         ToolName.GIT_HISTORY: GitHistory(cfg, matchers, git),
-        ToolName.WRITE_NEW_TEST: WriteNewTest(cfg, matchers, health, issuer.registry, git,
-                                              "tests", writes),
+        ToolName.WRITE_NEW_TEST: WriteNewTest(
+            cfg, matchers, health, issuer.registry, git, "tests", writes
+        ),
         ToolName.EDIT_SOURCE: EditSource(cfg, matchers, health, issuer.registry, writes),
         ToolName.RUN_TESTS: RunTests(sandbox, issuer.registry, matchers, health, git, writes),
     }
@@ -129,9 +132,17 @@ def test_real_tools_and_git_run_ends_fixed_and_the_verified_tree_is_in_git(tmp_p
     assert (worktree / TEST_PATH).read_text() == TEST_CONTENT
     assert FIX_NEW in (worktree / SOURCE_PATH).read_text()
     evidence = {e["kind"]: e for e in h.evidence(run_id)}
-    assert [evidence[k]["status"] for k in (
-        "repro_failed", "repro_passed", "suite_passed", "lint_passed", "policy_passed",
-        "review_passed")] == ["passed"] * 5 + ["not_built"]
+    assert [
+        evidence[k]["status"]
+        for k in (
+            "repro_failed",
+            "repro_passed",
+            "suite_passed",
+            "lint_passed",
+            "policy_passed",
+            "review_passed",
+        )
+    ] == ["passed"] * 5 + ["not_built"]
     # The evidence tree in git holds exactly base + the test file + the fix (L66).
     tree = evidence["policy_passed"]["diff_hash"]
     runner: HostGit = env.runner
@@ -141,8 +152,10 @@ def test_real_tools_and_git_run_ends_fixed_and_the_verified_tree_is_in_git(tmp_p
     assert FIX_NEW in runner.read_file_at_tree(env.git_dir, tree, SOURCE_PATH).decode()
     # V1 ran on base + test only: the source in V1's tree is the base source.
     v1_tree = evidence["repro_failed"]["diff_hash"]
-    assert runner.read_file_at_tree(env.git_dir, v1_tree, SOURCE_PATH).decode() == \
-        BASE_FILES[SOURCE_PATH]
+    assert (
+        runner.read_file_at_tree(env.git_dir, v1_tree, SOURCE_PATH).decode()
+        == BASE_FILES[SOURCE_PATH]
+    )
     # V2-V4 ran on a fresh worktree materialised from the evidence tree.
     assert tree in h.sandbox.prepared
 

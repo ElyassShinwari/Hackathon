@@ -35,23 +35,33 @@ def _contract(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_g_three_calls_second_denied_first_runs_third_not_executed_one_message(tmp_path):
     h = make_harness(tmp_path)
     script = Script()
-    script.turn(("repo_read", {"path": SOURCE_PATH}),
-                ("repo_read", {"path": ".env"}),
-                ("repo_list", {"path": "."}))
+    script.turn(
+        ("repo_read", {"path": SOURCE_PATH}),
+        ("repo_read", {"path": ".env"}),
+        ("repo_list", {"path": "."}),
+    )
     reproduce_turns(script)
     fix_turns(script)
     run_id, outcome = h.run(script)
     assert outcome is Outcome.FIXED
     events = h.events(run_id)
-    requested = [e for e in events if e["type"] == "tool.requested"
-                 and e["data"]["requester"] == "model"][:3]
+    requested = [
+        e for e in events if e["type"] == "tool.requested" and e["data"]["requester"] == "model"
+    ][:3]
     assert [e["data"]["action"] for e in requested] == ["repo_read", "repo_read", "repo_list"]
-    decisions = [e["data"] for e in events if e["type"] == "policy.decision"
-                 and e["data"]["action"] in ("repo_read", "repo_list")][:3]
+    decisions = [
+        e["data"]
+        for e in events
+        if e["type"] == "policy.decision" and e["data"]["action"] in ("repo_read", "repo_list")
+    ][:3]
     assert [d["decision"] for d in decisions] == ["ALLOW", "DENY", "ALLOW"]
     assert decisions[1]["counted"] is True  # POL-03, model-supplied path (L28)
-    results = [e["data"] for e in events if e["type"] in ("tool.finished", "tool.failed")
-               and e["data"]["action"] in ("repo_read", "repo_list")][:2]
+    results = [
+        e["data"]
+        for e in events
+        if e["type"] in ("tool.finished", "tool.failed")
+        and e["data"]["action"] in ("repo_read", "repo_list")
+    ][:2]
     assert results[0]["action"] == "repo_read" and results[0]["result_class"] == "ok"
     assert results[1]["action"] == "repo_list" and results[1]["result_class"] == "not_executed"
     # All three results go back in one user message, in call order.
@@ -71,8 +81,10 @@ def test_g_three_calls_second_denied_first_runs_third_not_executed_one_message(t
 
 def test_h_self_correction_v3_fails_once_feedback_then_attempt_2_passes(tmp_path):
     h = make_harness(tmp_path)
-    h.sandbox.plays[SandboxAction.V3_SUITE] = [(1, "FAILED tests/test_core.py::test_x\n"),
-                                               (0, SUITE_PASS_OUTPUT)]
+    h.sandbox.plays[SandboxAction.V3_SUITE] = [
+        (1, "FAILED tests/test_core.py::test_x\n"),
+        (0, SUITE_PASS_OUTPUT),
+    ]
     script = fix_turns(reproduce_turns(Script()))
     script.turn(("finish_state", finish_fix()))  # attempt 2 continues the conversation
     run_id, outcome = h.run(script)
@@ -138,8 +150,15 @@ def test_j_refusals_in_different_calls_never_add_up(tmp_path):
     script.turn(("read_work_item", {"part": "excerpt"}))  # fallback answers
     script.raw(ScriptedTurn(stop_reason="refusal", refusal_category="cyber"))
     script.turn(("repo_read", {"path": SOURCE_PATH}))  # fallback answers again
-    script.turn(("write_new_test", {"path": "tests/test_sentinel_touching.py",
-                                    "content": __import__("orch_harness").TEST_CONTENT}))
+    script.turn(
+        (
+            "write_new_test",
+            {
+                "path": "tests/test_sentinel_touching.py",
+                "content": __import__("orch_harness").TEST_CONTENT,
+            },
+        )
+    )
     script.turn(("finish_state", __import__("orch_harness").finish_reproduced()))
     fix_turns(script)
     run_id, outcome = h.run(script)
@@ -148,8 +167,9 @@ def test_j_refusals_in_different_calls_never_add_up(tmp_path):
 
 def test_j_reasoning_extraction_refusal_has_no_fallback_and_escalates(tmp_path):
     h = make_harness(tmp_path)
-    script = Script().raw(ScriptedTurn(stop_reason="refusal",
-                                       refusal_category="reasoning_extraction"))
+    script = Script().raw(
+        ScriptedTurn(stop_reason="refusal", refusal_category="reasoning_extraction")
+    )
     run_id, outcome = h.run(script)
     assert outcome is Outcome.ESCALATED
     assert len(h.loop_events(run_id, "llm.attempt")) == 1
@@ -161,8 +181,10 @@ def test_j_reasoning_extraction_refusal_has_no_fallback_and_escalates(tmp_path):
 def test_max_tokens_turn_fails_its_tool_call_never_runs_and_the_loop_continues(tmp_path):
     h = make_harness(tmp_path)
     script = Script()
-    script.turn(("write_new_test", {"path": "tests/test_sentinel_bad.py",
-                                    "content": "x = 1\n"}), stop="max_tokens")
+    script.turn(
+        ("write_new_test", {"path": "tests/test_sentinel_bad.py", "content": "x = 1\n"}),
+        stop="max_tokens",
+    )
     fix_turns(reproduce_turns(script))
     run_id, outcome = h.run(script)
     assert outcome is Outcome.FIXED
@@ -179,8 +201,15 @@ def test_an_empty_end_turn_after_tool_results_is_one_bounded_reprompt(tmp_path):
     script.turn(("read_work_item", {"part": "excerpt"}))
     script.raw(ScriptedTurn(content=(), stop_reason="end_turn"))
     script.turn(("repo_read", {"path": SOURCE_PATH}))
-    script.turn(("write_new_test", {"path": "tests/test_sentinel_touching.py",
-                                    "content": __import__("orch_harness").TEST_CONTENT}))
+    script.turn(
+        (
+            "write_new_test",
+            {
+                "path": "tests/test_sentinel_touching.py",
+                "content": __import__("orch_harness").TEST_CONTENT,
+            },
+        )
+    )
     script.turn(("finish_state", __import__("orch_harness").finish_reproduced()))
     fix_turns(script)
     run_id, outcome = h.run(script)

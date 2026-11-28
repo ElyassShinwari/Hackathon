@@ -40,8 +40,9 @@ def _contract(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _decisions(h, run_id: str, action: str) -> list[dict]:
-    return [e["data"] for e in h.of_type(run_id, "policy.decision")
-            if e["data"]["action"] == action]
+    return [
+        e["data"] for e in h.of_type(run_id, "policy.decision") if e["data"]["action"] == action
+    ]
 
 
 # --- R1-01 -------------------------------------------------------------------------------------
@@ -50,7 +51,8 @@ def _decisions(h, run_id: str, action: str) -> list[dict]:
 def test_r1_01_a_test_that_prints_is_refused_before_code_runs_it(tmp_path):
     h = make_harness(tmp_path)
     spoof = TEST_CONTENT.replace(
-        "def test_", "def helper():\n    print('x.py:1: AssertionError')\n\n\ndef test_")
+        "def test_", "def helper():\n    print('x.py:1: AssertionError')\n\n\ndef test_"
+    )
     script = Script()
     script.turn(("write_new_test", {"path": TEST_PATH, "content": spoof}))
     script.turn(("finish_state", finish_reproduced()))
@@ -91,12 +93,18 @@ class _SlowKiller:
 def _kill_run(tmp_path, mode: str):
     def factory(**parts):
         return KillSwitch(
-            stop_file=parts["settings"].stop_file, state_store=parts["store"],
+            stop_file=parts["settings"].stop_file,
+            state_store=parts["store"],
             event_sink=_SlowClose(parts["writer"], 1.0) if mode == "close" else parts["writer"],
-            label_killer=_SlowKiller(parts["sandbox"], 0.6) if mode == "killer"
+            label_killer=_SlowKiller(parts["sandbox"], 0.6)
+            if mode == "killer"
             else parts["sandbox"],
-            ledger_reader=parts["writer"].index, report_dir=parts["tmp"] / "kill-reports",
-            flag=parts["flag"], poll_s=0.05, exit_fn=lambda code: None)
+            ledger_reader=parts["writer"].index,
+            report_dir=parts["tmp"] / "kill-reports",
+            flag=parts["flag"],
+            poll_s=0.05,
+            exit_fn=lambda code: None,
+        )
 
     h = make_harness(tmp_path, kill_switch_factory=factory)
     h.orch._config = OrchestratorConfig(**{**h.orch._config.__dict__, "kill_wait_seconds": 0.3})
@@ -149,19 +157,23 @@ def test_r1_02_a_slow_kill_path_is_still_the_only_writer_of_cancelled(tmp_path, 
 
 def test_r1_04_one_call_left_runs_one_and_stops_the_rest(tmp_path):
     h = make_harness(tmp_path)
-    script = Script().turn(("repo_read", {"path": SOURCE_PATH}),
-                           ("repo_read", {"path": SOURCE_PATH}),
-                           ("repo_read", {"path": SOURCE_PATH}))
+    script = Script().turn(
+        ("repo_read", {"path": SOURCE_PATH}),
+        ("repo_read", {"path": SOURCE_PATH}),
+        ("repo_read", {"path": SOURCE_PATH}),
+    )
     model = ScriptedModel([triage_turn(), *script.steps])
     h.models.append(model)
     handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
     run = h.table.run(handle.run_id)
-    h.table.update_run(handle.run_id,
-                       limits=run.limits.model_copy(update={"max_tool_calls": 1}).model_dump())
+    h.table.update_run(
+        handle.run_id, limits=run.limits.model_copy(update={"max_tool_calls": 1}).model_dump()
+    )
     outcome = h.orch.start_run(handle)
     assert outcome is Outcome.BUDGET_EXHAUSTED
-    started = [e for e in h.of_type(handle.run_id, "tool.started")
-               if e["data"]["action"] == "repo_read"]
+    started = [
+        e for e in h.of_type(handle.run_id, "tool.started") if e["data"]["action"] == "repo_read"
+    ]
     assert len(started) == 1
     reads = _decisions(h, handle.run_id, "repo_read")
     assert [d["decision"] for d in reads] == ["ALLOW", "BUDGET_EXHAUSTED", "BUDGET_EXHAUSTED"]
@@ -201,14 +213,16 @@ def test_r1_05_v2_commit_and_reads_mark_model_supplied_values(tmp_path, monkeypa
 
 def test_r1_07_a_turn_ending_at_the_budget_still_records_its_denies_and_escalates(tmp_path):
     h = make_harness(tmp_path)
-    script = Script().turn(*[("repo_read", {"path": ".env"})] * 3,
-                           ("repo_read", {"path": SOURCE_PATH}))
+    script = Script().turn(
+        *[("repo_read", {"path": ".env"})] * 3, ("repo_read", {"path": SOURCE_PATH})
+    )
     model = ScriptedModel([triage_turn(), *script.steps])
     h.models.append(model)
     handle = h.orch.create_run(h.work_item(), "judge", model_adapter=model)
     run = h.table.run(handle.run_id)
-    h.table.update_run(handle.run_id,
-                       limits=run.limits.model_copy(update={"max_tool_calls": 3}).model_dump())
+    h.table.update_run(
+        handle.run_id, limits=run.limits.model_copy(update={"max_tool_calls": 3}).model_dump()
+    )
     outcome = h.orch.start_run(handle)
     assert outcome is Outcome.ESCALATED  # L62: D14 (b) outranks the budget stop
     data = h.outcome_event(handle.run_id)
@@ -251,6 +265,5 @@ def test_r1_11_not_executed_text_does_not_claim_one_call_per_turn(tmp_path):
     run_id, outcome = h.run(script)
     assert outcome is Outcome.FIXED
     text = h.requests()[1]["messages"][-1]["content"][1]["content"]
-    assert text.startswith(
-        "Not executed: an earlier tool call in this turn was denied or stopped.")
+    assert text.startswith("Not executed: an earlier tool call in this turn was denied or stopped.")
     assert "only one tool call" not in text

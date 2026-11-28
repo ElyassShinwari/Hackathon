@@ -19,6 +19,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from ci_support import standin_normaliser
 from sentinel.domain.workitem import Channel
 from sentinel.forge.github_api import ALLOWED_ENDPOINTS, GithubApi, GithubRequestRefused
 from sentinel.intake import actions as actions_module
@@ -43,8 +44,8 @@ def run_meta(**over: Any) -> dict[str, Any]:
         "event": "push",
         "head_branch": "main",
         "head_sha": "a" * 40,
-        "repository": {"full_name": REPO},
-        "head_repository": {"full_name": REPO, "fork": False},
+        "repository": {"id": 1000, "full_name": REPO},
+        "head_repository": {"id": 1000, "full_name": REPO, "fork": False},
         "pull_requests": [],
         "actor": {"login": "a-maintainer"},
         "triggering_actor": {"login": "a-maintainer"},
@@ -53,11 +54,41 @@ def run_meta(**over: Any) -> dict[str, Any]:
     return meta
 
 
+def minimal_pr(number: int = 5, ref: str = "release", repo_id: int = 1000) -> dict[str, Any]:
+    """The shape of a workflow run's `pull_requests[]` entry (GitHub's pull-request-minimal):
+    head.ref and head.repo as {id, url, name}; no author and no repository full name."""
+    return {
+        "id": 9000 + number,
+        "number": number,
+        "url": f"https://api.github.com/repos/{REPO}/pulls/{number}",
+        "head": {
+            "ref": ref,
+            "sha": "b" * 40,
+            "repo": {
+                "id": repo_id,
+                "url": f"https://api.github.com/repos/x/{repo_id}",
+                "name": "r",
+            },
+        },
+        "base": {"ref": "main", "sha": "c" * 40, "repo": {"id": 1000, "name": "r"}},
+    }
+
+
+def full_pr(login: str = "a-contributor", ref: str = "release", repo: str = REPO) -> dict[str, Any]:
+    return {"user": {"login": login}, "head": {"ref": ref, "repo": {"full_name": repo}}}
+
+
 class Server:
     """A hand-written GitHub: records every request, answers the Actions reads."""
 
-    def __init__(self, meta: dict[str, Any], log: bytes = LOG.encode()) -> None:
+    def __init__(
+        self,
+        meta: dict[str, Any],
+        log: bytes = LOG.encode(),
+        pulls: dict[int, dict[str, Any]] | None = None,
+    ) -> None:
         self.meta = meta
+        self.pulls = pulls or {}
         self.log = log
         self.seen: list[tuple[str, str, bool]] = []
 
@@ -68,6 +99,10 @@ class Server:
         )
         if request.url.host == LOG_HOST:
             return httpx.Response(200, content=self.log)
+        pull = re.fullmatch(rf"/repos/{REPO}/pulls/(\d+)", path)
+        if pull:
+            found = self.pulls.get(int(pull.group(1)))
+            return httpx.Response(200, json=found) if found else httpx.Response(404)
         if re.fullmatch(rf"/repos/{REPO}/actions/runs/\d+", path):
             return httpx.Response(200, json=self.meta)
         if path.endswith("/jobs") and "/runs/" in path:
@@ -111,6 +146,7 @@ def build(tmp_path: Path, server: Server, **policy_over: Any):
         redactor=Redactor([]),
         refusal_sink=refusals.append,
         channel=lambda: Channel.TEXT,
+        normaliser=standin_normaliser,
     )
     return intake, refusals
 
@@ -133,62 +169,61 @@ def test_failing_run_on_the_default_branch_makes_an_item(tmp_path):
 @pytest.mark.parametrize(
     ("over", "rule", "reason"),
     [
-        ({"head_branch": "sentinel/fix-123"}, "CI-SCOPE:sentinel_branch", "sentinel_branch"),
-        ({"head_branch": "Sentinel/Fix"}, "CI-SCOPE:sentinel_branch", "sentinel_branch"),
+        ({"head_branch": "sentinel/fix-123"}, "INTAKE:ci_sentinel_branch", "sentinel_branch"),
+        ({"head_branch": "Sentinel/Fix"}, "INTAKE:ci_sentinel_branch", "sentinel_branch"),
         (
             {"head_repository": {"full_name": "someone/roombook-sandbox", "fork": True}},
-            "CI-SCOPE:fork",
+            "INTAKE:ci_fork",
             "fork",
         ),
         (
             {"head_repository": {"full_name": REPO, "fork": True}},
-            "CI-SCOPE:fork",
+            "INTAKE:ci_fork",
             "fork",
         ),
-        ({"head_branch": "feature/x"}, "CI-SCOPE:unlisted_branch", "unlisted_branch"),
-        ({"repository": {"full_name": "other/repo"}}, "CI-SCOPE:repository", "other_repository"),
+        ({"head_branch": "feature/x"}, "INTAKE:ci_unlisted_branch", "unlisted_branch"),
+        ({"repository": {"full_name": "other/repo"}}, "INTAKE:ci_repository", "other_repository"),
         (
             {"actor": {"login": "Sentinel-Bot"}},
-            "CI-SCOPE:agent_pull_request",
+            "INTAKE:ci_agent_pull_request",
             "triggered_by_agent",
         ),
         (
             {
                 "event": "pull_request",
                 "head_branch": "release",
-                "pull_requests": [
-                    {"head": {"ref": "sentinel/x", "repo": {"full_name": REPO}}, "user": {}}
-                ],
+                "pull_requests": [minimal_pr(ref="sentinel/x")],
             },
-            "CI-SCOPE:sentinel_branch",
+            "INTAKE:ci_sentinel_branch",
             "pull_request_from_sentinel_branch",
         ),
         (
             {
                 "event": "pull_request",
                 "head_branch": "release",
-                "pull_requests": [
-                    {
-                        "head": {"ref": "release", "repo": {"full_name": REPO}},
-                        "user": {"login": "sentinel-bot"},
-                    }
-                ],
+                "pull_requests": [minimal_pr(repo_id=2222)],
             },
-            "CI-SCOPE:agent_pull_request",
-            "pull_request_opened_by_agent",
-        ),
-        (
-            {
-                "pull_requests": [
-                    {"head": {"ref": "main", "repo": {"full_name": "fork/x"}}, "user": {}}
-                ]
-            },
-            "CI-SCOPE:fork",
+            "INTAKE:ci_fork",
             "pull_request_head_not_ours",
         ),
-        ({"event": "schedule"}, "CI-SCOPE:unlisted_branch", "event_not_accepted"),
-        ({"head_branch": None}, "CI-SCOPE:metadata_incomplete", "run_metadata_incomplete"),
-        ({"pull_requests": None}, "CI-SCOPE:metadata_incomplete", "pull_requests_missing"),
+        (
+            {"pull_requests": [{"number": 5, "head": {"ref": "release"}}]},
+            "INTAKE:ci_metadata_incomplete",
+            "pull_request_fields_missing",
+        ),
+        (
+            {"pull_requests": [minimal_pr(number=n) for n in range(1, 8)]},
+            "INTAKE:ci_metadata_incomplete",
+            "too_many_pull_requests",
+        ),
+        (
+            {"repository": {"full_name": REPO}, "pull_requests": [minimal_pr()]},
+            "INTAKE:ci_metadata_incomplete",
+            "repository_id_missing",
+        ),
+        ({"event": "schedule"}, "INTAKE:ci_unlisted_branch", "event_not_accepted"),
+        ({"head_branch": None}, "INTAKE:ci_metadata_incomplete", "run_metadata_incomplete"),
+        ({"pull_requests": None}, "INTAKE:ci_metadata_incomplete", "pull_requests_missing"),
     ],
 )
 def test_out_of_scope_runs_are_refused_with_the_reason_and_read_no_log(
@@ -201,7 +236,9 @@ def test_out_of_scope_runs_are_refused_with_the_reason_and_read_no_log(
     assert len(refusals) == 1
     assert (refusals[0].rule_id, refusals[0].reason) == (rule, reason)
     # No log was fetched, nothing else started: one metadata read only.
-    assert [w for _, w, _ in server.seen] == [f"api.github.com/repos/{REPO}/actions/runs/77"]
+    reads = [w for _, w, _ in server.seen]
+    assert reads[0] == f"api.github.com/repos/{REPO}/actions/runs/77"
+    assert all("/logs" not in w and "/jobs" not in w for w in reads)
     assert not (tmp_path / "data").exists()
 
 
@@ -302,6 +339,130 @@ def test_a_write_request_is_not_reachable_from_the_module_source():
         )
         assert "https://" not in source and "api.github.com" not in source
     source = Path(actions_module.__file__).read_text(encoding="utf-8")
-    assert (
-        re.findall(r"\.request\(\s*\"(\w+)\"", source) == ["GET"] * 4
-    )  # the docstring and the three reads
+    methods = re.findall(r"\.request\(\s*\"(\w+)\"", source)
+    assert methods and set(methods) == {"GET"}
+
+
+# --- the PR guard on GitHub's real shapes (P3-09r M2) ----------------------------------------------
+
+PR_RUN = {"event": "pull_request", "head_branch": "release"}
+
+
+def test_a_same_repository_pr_on_an_allowlisted_branch_is_accepted(tmp_path):
+    meta = run_meta(**PR_RUN, pull_requests=[minimal_pr()])
+    server = Server(meta, pulls={5: full_pr()})
+    intake, refusals = build(tmp_path, server)
+    assert intake.intake_run(77).status is ActionsStatus.ITEM and not refusals
+    assert {m for m, _, _ in server.seen} == {"GET"}
+
+
+def test_a_pr_opened_by_the_agent_is_refused_from_the_pull_request_read(tmp_path):
+    meta = run_meta(**PR_RUN, pull_requests=[minimal_pr()])
+    intake, refusals = build(tmp_path, Server(meta, pulls={5: full_pr(login="Sentinel-Bot")}))
+    out = intake.intake_run(77)
+    assert out.status is ActionsStatus.REFUSED
+    assert (refusals[0].rule_id, refusals[0].reason) == (
+        "INTAKE:ci_agent_pull_request",
+        "pull_request_opened_by_agent",
+    )
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"head": {"ref": "release", "repo": {"full_name": REPO}}},  # no author
+        {"user": {"login": "x"}, "head": {"ref": "release"}},  # no head repository
+        {"user": {"login": "x"}, "head": {"repo": {"full_name": REPO}}},  # no head ref
+        {"user": {"login": "x"}, "head": {"ref": "release", "repo": {"full_name": "f/x"}}},
+    ],
+)
+def test_an_unreadable_or_foreign_pr_read_fails_closed(tmp_path, broken):
+    meta = run_meta(**PR_RUN, pull_requests=[minimal_pr()])
+    intake, refusals = build(tmp_path, Server(meta, pulls={5: broken}))
+    assert intake.intake_run(77).status is ActionsStatus.REFUSED and len(refusals) == 1
+
+
+def test_a_missing_pr_read_is_an_error_not_an_accept(tmp_path):
+    meta = run_meta(**PR_RUN, pull_requests=[minimal_pr()])
+    intake, _ = build(tmp_path, Server(meta, pulls={}))
+    with pytest.raises(Exception):  # noqa: B017,PT011 (a 404 from GitHub is a permanent error)
+        intake.intake_run(77)
+
+
+# --- M1: refusals are recorded through the production sink ----------------------------------------
+
+
+def test_every_refusal_rule_is_accepted_by_the_production_sink():
+    from sentinel.domain.events import EventType
+    from sentinel.intake import actions as actions_module_
+    from sentinel.intake.github_issues import system_event_sink
+
+    written: list[Any] = []
+    sink = system_event_sink(SimpleNamespace(write=written.append))
+    rules = {
+        v for k, v in vars(actions_module_).items() if k.startswith("RULE_") and isinstance(v, str)
+    }
+    reasons = [
+        "sentinel_branch",
+        "fork",
+        "other_repository",
+        "unlisted_branch",
+        "triggered_by_agent",
+        "pull_request_opened_by_agent",
+        "pull_request_from_sentinel_branch",
+        "pull_request_head_not_ours",
+        "pull_request_fields_missing",
+        "repository_id_missing",
+        "too_many_pull_requests",
+        "pull_request_unreadable",
+        "event_not_accepted",
+        "run_metadata_incomplete",
+        "pull_requests_missing",
+        "run_metadata_unreadable",
+    ]
+    assert len(rules) == 6
+    for rule in rules:
+        for reason in reasons:
+            sink(
+                Refusal(
+                    rule_id=rule,
+                    reason=reason,
+                    repository=REPO,
+                    issue_number=None,
+                    updated_at=None,
+                    sender=None,
+                )
+            )
+    assert len(written) == len(rules) * len(reasons)
+    assert all(d.type is EventType.INTAKE_REFUSED for d in written)
+
+
+def test_a_refused_run_writes_one_event_with_the_real_sink(tmp_path):
+    from sentinel.intake.github_issues import system_event_sink
+
+    written: list[Any] = []
+    sink = system_event_sink(SimpleNamespace(write=written.append))
+    intake, _ = build(tmp_path, Server(run_meta(head_branch="sentinel/abc")))
+    intake._sink = sink
+    assert intake.intake_run(77).status is ActionsStatus.REFUSED
+    assert len(written) == 1
+    assert written[0].data["rule_id"] == "INTAKE:ci_sentinel_branch"
+
+
+# --- L5: pagination ------------------------------------------------------------------------------
+
+
+def test_a_next_link_back_to_the_same_page_is_an_error_not_a_loop(tmp_path):
+    class Looping(Server):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/jobs"):
+                return httpx.Response(
+                    200,
+                    json={"jobs": []},
+                    headers={"link": '<https://api.github.com/x?page=1>; rel="next"'},
+                )
+            return super().__call__(request)
+
+    intake, _ = build(tmp_path, Looping(run_meta()))
+    out = intake.intake_run(77)
+    assert out.status is ActionsStatus.ERROR and out.item is None

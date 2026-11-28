@@ -78,16 +78,22 @@ def test_g2_the_run_ended_fixed_and_is_labelled_live(live_run) -> None:
     check_terminal(events, "FIXED")
     check_provenance(events, scripted=False)
     judge = settings.profile("judge")
-    allowed = {judge.reproducer.model, judge.reproducer.fallback,
-               judge.fixer.model, judge.fixer.fallback}
+    allowed = {
+        judge.reproducer.model,
+        judge.reproducer.fallback,
+        judge.fixer.model,
+        judge.fixer.fallback,
+    }
     responses = [e for e in events if e.type is EventType.LLM_RESPONSE]
     assert responses
     for event in responses:
         assert event.data["model"] in allowed, (event.seq, event.data["model"])
         assert event.data["request_id"] and not event.data["request_id"].startswith("scripted")
     spent = sum(float(e.data["usd"]) for e in responses)
-    print(f"LIVE S01 run {run_id}: {len(events)} events, {len(responses)} model responses, "
-          f"model spend {spent:.4f} USD (one measurement, n = 1; not the judge profile's cost)")
+    print(
+        f"LIVE S01 run {run_id}: {len(events)} events, {len(responses)} model responses, "
+        f"model spend {spent:.4f} USD (one measurement, n = 1; not the judge profile's cost)"
+    )
 
 
 def test_g2_v1_to_v5_and_the_v6_not_built_entry_and_rule_ids(live_run) -> None:
@@ -108,13 +114,15 @@ def test_g2_no_human_action_after_the_trigger(live_run) -> None:
     for event in window:
         print(f"  {event.seq} {event.type.value} {event.actor.value} {event.ts.isoformat()}")
     # Reported separately; they do not change the pass condition.
-    after = [e for e in events[len(window) + 1:] if e.actor is Actor.OPERATOR]
+    after = [e for e in events[len(window) + 1 :] if e.actor is Actor.OPERATOR]
     print(f"operator events after the window: {[(e.seq, e.type.value) for e in after]}")
     start, end = events[0].ts, window[-1].ts
     system = reader.events_since(EventScope.SYSTEM, None, 0, 100_000)
     during = [e for e in system if start <= e.ts <= end]
-    print("system-trace events during the run:",
-          [(e.seq, e.type.value, e.actor.value) for e in during])
+    print(
+        "system-trace events during the run:",
+        [(e.seq, e.type.value, e.actor.value) for e in during],
+    )
     assert no_human_window(events)
 
 
@@ -138,9 +146,22 @@ def test_g2_trace_verify_passes_and_no_container_remains(live_run) -> None:
     assert verify_trace(settings, run_id, system=False) == 0
     instance = settings.instance_id_file.read_text(encoding="ascii").strip()
     done = subprocess.run(
-        ["docker", "ps", "-a", "--filter", f"label=sentinel.run={run_id}",
-         "--filter", f"label=sentinel.instance={instance}", "--format", "{{.ID}}"],
-        capture_output=True, text=True, check=False, timeout=30, stdin=subprocess.DEVNULL,
+        [
+            "docker",
+            "ps",
+            "-a",
+            "--filter",
+            f"label=sentinel.run={run_id}",
+            "--filter",
+            f"label=sentinel.instance={instance}",
+            "--format",
+            "{{.ID}}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+        stdin=subprocess.DEVNULL,
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.split() == []

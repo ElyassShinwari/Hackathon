@@ -137,7 +137,7 @@ BAD = {
         BASE.format(sha=GOOD_SHA).replace(
             "on:\n  pull_request:\n  push:\n", "on: [push, schedule]\n"
         ),
-        {"triggers"},
+        {"unreadable"},
     ),
     "self_hosted": (
         BASE.format(sha=GOOD_SHA).replace("ubuntu-latest", "self-hosted"),
@@ -155,10 +155,10 @@ BAD = {
         BASE.format(sha=GOOD_SHA) + "      - uses: someone/tool@main\n",
         {"uses_not_sha"},
     ),
-    "local_action": (BASE.format(sha=GOOD_SHA) + "      - uses: ./.github/act\n", {"uses_local"}),
+    "local_action": (BASE.format(sha=GOOD_SHA) + "      - uses: ./.github/act\n", {"uses_not_sha"}),
     "docker_action": (
         BASE.format(sha=GOOD_SHA) + "      - uses: docker://alpine:3\n",
-        {"uses_local"},
+        {"uses_not_sha"},
     ),
     "checkout_persists": (
         BASE.format(sha=GOOD_SHA).replace(
@@ -232,3 +232,145 @@ def test_checklist_attests_only_with_name_date_and_evidence():
 
 def test_s05_is_reported_not_run():
     assert S05_STATUS == "not run"
+
+
+def test_local_and_docker_actions_with_a_pin_are_still_findings():
+    for uses in (f"./act@{GOOD_SHA}", f"docker://alpine@{GOOD_SHA}", f"/abs/path@{GOOD_SHA}"):
+        text = BASE.format(sha=GOOD_SHA) + f"      - uses: {uses}\n"
+        assert "uses_local" in codes(text), uses
+
+
+# --- the P3-09r bypass files: every one must fail (H1, H2) -------------------------------------
+
+STEP = "      - run: echo hi\n"
+JOB = "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n"
+HEAD = "name: ci\non:\n  push:\npermissions:\n  contents: read\n"
+
+
+def wf(body: str, head: str = HEAD) -> str:
+    return head + body
+
+
+REVIEWER_BYPASSES = {
+    "quoted_uses_key_unpinned": wf(JOB + '      - "uses": someone/tool@main\n'),
+    "quoted_uses_checkout_persist": wf(JOB + "      - 'uses': actions/checkout@v4\n"),
+    "flow_step_unpinned": wf(
+        "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps: [{uses: someone/tool@main}]\n"
+    ),
+    "flow_job_write_custom_runner": wf(
+        "jobs:\n  tests: {runs-on: my-own-box, permissions: {contents: write}, steps: []}\n"
+    ),
+    "multiline_flow_job_permissions": wf(
+        "jobs:\n  tests:\n    permissions: {\n      contents: write }\n    runs-on: ubuntu-latest\n"
+        "    steps:\n" + STEP
+    ),
+    "escaped_job_permissions_key": wf(
+        'jobs:\n  tests:\n    "permissi\\x6fns": {contents: write}\n    runs-on: ubuntu-latest\n'
+        "    steps:\n" + STEP
+    ),
+    "persist_credentials_under_env": wf(
+        JOB
+        + f"      - uses: actions/checkout@{GOOD_SHA}\n        env:\n          persist-credentials: false\n"
+    ),
+    "checkout_trailing_slash": wf(JOB + f"      - uses: actions/checkout/@{GOOD_SHA}\n"),
+    "checkout_subpath": wf(JOB + f"      - uses: actions/checkout/sub@{GOOD_SHA}\n"),
+    "checkout_mixed_case": wf(JOB + f"      - uses: Actions/Checkout@{GOOD_SHA}\n"),
+    "escaped_pull_request_target": HEAD.replace("  push:", '  push:\n  "pull_request_t\\x61rget":')
+    + JOB
+    + STEP,
+    "escaped_workflow_run": HEAD.replace("  push:", '  push:\n  "workflow_run":') + JOB + STEP,
+    "pull_request_target_second_key_unreadable": HEAD.replace(
+        "  push:", "  push:\n  pull_request_target: {}"
+    )
+    + JOB
+    + STEP,
+    "secrets_after_hash_in_block_scalar": wf(
+        JOB
+        + "      - run: |\n          cat <<EOF\n          a # ${{ secrets.TOKEN }}\n          EOF\n"
+    ),
+    "secrets_after_escaped_quote": wf(JOB + '      - run: "echo \\" # ${{ secrets.TOKEN }}"\n'),
+    "secrets_line_continuation": wf(
+        JOB + '      - run: "echo ${{ secr\\\n          ets.TOKEN }}"\n'
+    ),
+    "secrets_inherit_escaped": wf(
+        'jobs:\n  tests:\n    "secr\\x65ts": inherit\n    runs-on: ubuntu-latest\n    steps:\n'
+        + STEP
+    ),
+    "secrets_upper_case": wf(JOB + "      - run: echo ${{ SECRETS.TOKEN }}\n"),
+    "secrets_tojson": wf(JOB + "      - run: echo ${{ toJSON(Secrets) }}\n"),
+    "secrets_in_with_value": wf(
+        JOB + f"      - uses: actions/checkout@{GOOD_SHA}\n        with:\n"
+        "          persist-credentials: false\n          token: ${{ secrets.PAT }}\n"
+    ),
+    "secrets_in_env": wf(
+        JOB.replace("    steps:", "    env:\n      T: ${{ secrets.T }}\n    steps:") + STEP
+    ),
+    "secrets_in_top_env": wf(JOB + STEP, head=HEAD + "env:\n  T: ${{ secrets.T }}\n"),
+    "yaml11_on_capital": HEAD.replace("on:", "On:") + JOB + STEP,
+    "yaml11_on_true": HEAD.replace("on:", "true:") + JOB + STEP,
+    "yaml11_on_yes": HEAD.replace("on:", "yes:") + JOB + STEP,
+    "alias": wf(JOB + "      - run: *x\n"),
+    "anchor_on_step": wf(JOB + "      - &s\n        run: echo\n"),
+    "tag": wf(JOB + "      - run: !!str hi\n"),
+    "merge_key": wf(JOB + "      - <<: {run: x}\n"),
+    "duplicate_permissions_key": HEAD + "permissions:\n  contents: write\n" + JOB + STEP,
+    "duplicate_nested_key": wf(JOB + "      - run: a\n        run: b\n"),
+    "second_document": wf(JOB + STEP + "---\nname: other\n"),
+    "unknown_job_key_container": wf(
+        JOB.replace("    steps:", "    container: evil/image\n    steps:") + STEP
+    ),
+    "unknown_job_key_uses_reusable": wf(
+        "jobs:\n  call:\n    uses: org/repo/.github/workflows/w.yml@main\n"
+    ),
+    "unknown_top_key": wf(JOB + STEP, head=HEAD + "x-evil: 1\n"),
+    "unknown_step_key": wf(JOB + "      - run: echo\n        evil: 1\n"),
+    "runner_list": wf("jobs:\n  tests:\n    runs-on:\n      - self-hosted\n    steps:\n" + STEP),
+    "permissions_read_all": wf(
+        JOB + STEP, head=HEAD.replace("permissions:\n  contents: read\n", "permissions: read-all\n")
+    ),
+    "job_permissions_write_only_at_job": wf(
+        JOB.replace("    steps:", "    permissions:\n      id-token: write\n    steps:") + STEP
+    ),
+    "multiline_plain_scalar": wf(JOB + "      - run: echo\n          continued\n"),
+    "complex_key": wf(JOB + "      - ? run\n        : x\n"),
+    "non_utf8_control_char": wf(JOB + STEP + "\x01\n"),
+    "next_line_flow_on": HEAD.replace("on:\n  push:", "on: {push: {}, workflow_run: {}}")
+    + JOB
+    + STEP,
+}
+
+
+@pytest.mark.parametrize("name", sorted(REVIEWER_BYPASSES))
+def test_reviewer_bypass_files_all_fail(name):
+    assert lint_workflow(REVIEWER_BYPASSES[name]), f"{name} passed the linter"
+
+
+def test_a_clean_workflow_in_the_accepted_shapes_passes():
+    text = (
+        "---\nname: ci\n'on':\n  pull_request:\n    branches:\n      - main\n  push:\n"
+        "permissions:\n  contents: read\n  pull-requests: none\n"
+        "jobs:\n  tests:\n    permissions:\n      contents: read\n    runs-on: ubuntu-24.04\n"
+        "    steps:\n"
+        f"    - uses: actions/checkout@{GOOD_SHA}  # pinned\n"
+        "      with:\n        persist-credentials: false\n"
+        "    - name: run\n      run: |\n        python -m pytest -q  # a comment in a script\n"
+        "        echo 'no secrets here, only the word'\n"
+    )
+    assert lint_workflow(text) == []
+
+
+def test_the_word_secrets_outside_an_expression_is_not_an_expression():
+    text = BASE.format(sha=GOOD_SHA).replace(
+        "- run: python -m pytest -q", "- name: no secrets used\n        run: pytest"
+    )
+    assert lint_workflow(text) == []
+
+
+def test_a_job_without_permissions_inherits_the_validated_top_level():
+    assert lint_workflow(BASE.format(sha=GOOD_SHA)) == []  # the job has no permissions key
+
+
+def test_date_must_be_a_real_calendar_date():
+    line = next(i.key for i in CHECKLIST_ITEMS)
+    state = parse_checklist(f"[{line}] attested-by: A | date: 2026-99-99 | evidence: x")
+    assert state[line] == "not attested"

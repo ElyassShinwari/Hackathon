@@ -49,9 +49,16 @@ def _ingest(repo="roombook"):
 
 
 def _kill(kit):
-    kit.state.engage_kill(KillSwitchRecord(scope=KillScope.GLOBAL, engaged=True, reason="t",
-                                           actor="operator", channel=KillChannel.CLI,
-                                           engaged_at=utc_now()))
+    kit.state.engage_kill(
+        KillSwitchRecord(
+            scope=KillScope.GLOBAL,
+            engaged=True,
+            reason="t",
+            actor="operator",
+            channel=KillChannel.CLI,
+            engaged_at=utc_now(),
+        )
+    )
 
 
 def _rearm(kit):
@@ -64,8 +71,9 @@ def _drain(kit):
 
 
 def _watcher(kit, inbox, **kw):
-    w = Watcher(kit.manager, inbox, kw.pop("ingest", _ingest()), profile="judge",
-                trigger=TRIGGER, **kw)
+    w = Watcher(
+        kit.manager, inbox, kw.pop("ingest", _ingest()), profile="judge", trigger=TRIGGER, **kw
+    )
     w.start()
     return w
 
@@ -163,8 +171,13 @@ CHILD = textwrap.dedent("""
 
 def _child_submit(tmp_path, key, n):
     env = {**os.environ, "PYTHONPATH": PATHS}
-    out = subprocess.run([sys.executable, "-c", CHILD, str(tmp_path), key, str(n)], env=env,
-                         capture_output=True, text=True, timeout=120)
+    out = subprocess.run(
+        [sys.executable, "-c", CHILD, str(tmp_path), key, str(n)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     assert out.returncode == 0, out.stderr
     return out.stdout.split()
 
@@ -189,7 +202,10 @@ def test_h3_orphans_run_first_in_arrival_order(tmp_path):
 def test_h3_orphans_do_not_fill_the_queue_for_good(tmp_path):
     kit = make_kit(tmp_path, max_queue=5, max_queue_per_channel=5)
     assert _child_submit(tmp_path, kit.key, 5) == ["queued"] * 5
-    assert kit.manager.submit(make_item("new", repo="other"), "judge").status is SubmitStatus.REFUSED_FULL
+    assert (
+        kit.manager.submit(make_item("new", repo="other"), "judge").status
+        is SubmitStatus.REFUSED_FULL
+    )
     _drain(kit)
     assert kit.manager.submit(make_item("new", repo="other"), "judge").status is SubmitStatus.QUEUED
 
@@ -233,8 +249,9 @@ EMFILE_CHILD = textwrap.dedent("""
 
 
 def test_h4_pid_alive_stays_true_for_itself_under_emfile():
-    out = subprocess.run([sys.executable, "-c", EMFILE_CHILD], capture_output=True, text=True,
-                         timeout=60)
+    out = subprocess.run(
+        [sys.executable, "-c", EMFILE_CHILD], capture_output=True, text=True, timeout=60
+    )
     assert out.stdout.split() == ["True", "True"], out.stderr
     assert resource  # imported for the child's parent side only
 
@@ -535,8 +552,14 @@ def test_l3_recovery_keeps_the_real_outcome_of_an_ended_run(tmp_path, monkeypatc
     adm = kit.manager.admit_next()
     assert adm is not None
     run = kit.writer.index.read_run(r.run_id)  # the run ended FIXED but the item row is stale
-    ended = type(run).model_validate({**run.model_dump(), "state": RunState.ENDED,
-                                      "outcome": Outcome.FIXED, "ended_at": utc_now()})
+    ended = type(run).model_validate(
+        {
+            **run.model_dump(),
+            "state": RunState.ENDED,
+            "outcome": Outcome.FIXED,
+            "ended_at": utc_now(),
+        }
+    )
     kit.writer.index.save_run(ended)
     monkeypatch.setattr("sentinel.orchestrator.manager.core.pid_alive", lambda p, s: False)
     survivor = kit.new_manager()
@@ -551,13 +574,15 @@ def test_l5_orphan_run_of_a_dead_submitter_is_closed(tmp_path, monkeypatch):
     item = make_item("half")
     handle = kit.engine.create_run(item, "judge")  # create_run done, item row never saved
     with kit.manager.store.tx() as conn:
-        conn.execute("INSERT INTO keys (idem_key, first_item) VALUES (?,?)",
-                     (item.idempotency_key, item.id))
+        conn.execute(
+            "INSERT INTO keys (idem_key, first_item) VALUES (?,?)", (item.idempotency_key, item.id)
+        )
         conn.execute(
             "INSERT INTO items (item_id, repo_id, channel, idem_key, state, profile, "
             "trigger_actor, trigger_chan, work_item, creator_pid, creator_start, created_at, "
             "updated_at) VALUES (?,?,?,?,'PENDING','judge','operator','cli','{}',?,?,'x','x')",
-            (item.id, "roombook", "eml", item.idempotency_key, 999_999_999, "nope"))
+            (item.id, "roombook", "eml", item.idempotency_key, 999_999_999, "nope"),
+        )
     monkeypatch.setattr("sentinel.orchestrator.manager.core.pid_alive", lambda p, s: False)
     kit.manager.recover_dead()
     assert kit.writer.index.read_run(handle.run_id).state is RunState.ENDED

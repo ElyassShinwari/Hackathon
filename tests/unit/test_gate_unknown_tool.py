@@ -100,8 +100,9 @@ def test_each_unknown_call_of_a_turn_is_logged_and_counted(tmp_path) -> None:
     calls = [ModelToolCall("shell", {}), ModelToolCall("bash", {}), READ]
     world.gate.run_model_turn(ctx(), calls)
     decisions = world.sink.decisions()
-    assert [d["action"].get("name") if isinstance(d["action"], dict) else d["action"]
-            for d in decisions] == ["shell", "bash", "repo_read"]
+    assert [
+        d["action"].get("name") if isinstance(d["action"], dict) else d["action"] for d in decisions
+    ] == ["shell", "bash", "repo_read"]
     assert [d["counted"] for d in decisions] == [True, True, False]
     assert world.hooks.deny_count == 2 and len(world.sink.of_type(EventType.FLAG_RAISED)) == 2
 

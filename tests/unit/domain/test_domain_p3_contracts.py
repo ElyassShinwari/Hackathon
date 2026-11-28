@@ -53,47 +53,77 @@ def test_summary_is_offered_nowhere_else() -> None:
 # --- 2. The L-F8 contracts, unchanged from P3-05 -------------------------------------------------
 
 _FLAG = workitem.Flag.model_validate(
-    {"id": "F1", "category": "hidden_content", "location": {"kind": "segment", "ref": "h1"},
-     "source": "parser"}
+    {
+        "id": "F1",
+        "category": "hidden_content",
+        "location": {"kind": "segment", "ref": "h1"},
+        "source": "parser",
+    }
 )
 
 
 def test_triage_stop_facts_valid_example_and_defaults() -> None:
     facts = triage.TriageStopFacts(
-        Outcome.NEEDS_INFO, ReasonCode.ST_03, "R9", "bug",
-        flags=(_FLAG,), missing_information=("steps",), parse_warning_codes=("invalid_utf8",),
+        Outcome.NEEDS_INFO,
+        ReasonCode.ST_03,
+        "R9",
+        "bug",
+        flags=(_FLAG,),
+        missing_information=("steps",),
+        parse_warning_codes=("invalid_utf8",),
     )
     assert (facts.outcome, facts.reason, facts.row, facts.category) == (
-        Outcome.NEEDS_INFO, ReasonCode.ST_03, "R9", "bug")
+        Outcome.NEEDS_INFO,
+        ReasonCode.ST_03,
+        "R9",
+        "bug",
+    )
     assert facts.contradictions == () and facts.security_weakening_kind is None
     assert facts.security_weakening_segments == ()
     # P3-05's pre-call row R0 builds it positionally, exactly like this.
-    r0 = triage.TriageStopFacts(Outcome.NO_ACTION, ReasonCode.UNSUPPORTED_FORMAT, "R0", None,
-                                parse_warning_codes=("unsupported_format",))
+    r0 = triage.TriageStopFacts(
+        Outcome.NO_ACTION,
+        ReasonCode.UNSUPPORTED_FORMAT,
+        "R0",
+        None,
+        parse_warning_codes=("unsupported_format",),
+    )
     assert r0.flags == () and r0.missing_information == ()
 
 
 def test_triage_stop_facts_fields_are_p3_05s() -> None:
     names = [f.name for f in dataclasses.fields(triage.TriageStopFacts)]
     assert names == [
-        "outcome", "reason", "row", "category", "flags", "missing_information",
-        "parse_warning_codes", "contradictions", "security_weakening_kind",
+        "outcome",
+        "reason",
+        "row",
+        "category",
+        "flags",
+        "missing_information",
+        "parse_warning_codes",
+        "contradictions",
+        "security_weakening_kind",
         "security_weakening_segments",
     ]
 
 
 @pytest.mark.parametrize("missing", ["outcome", "reason", "row", "category"])
 def test_triage_stop_facts_missing_required_field_is_rejected(missing) -> None:
-    values = {"outcome": Outcome.ESCALATED, "reason": ReasonCode.ST_05, "row": "R5",
-              "category": "bug"}
+    values = {
+        "outcome": Outcome.ESCALATED,
+        "reason": ReasonCode.ST_05,
+        "row": "R5",
+        "category": "bug",
+    }
     del values[missing]
     with pytest.raises(TypeError):
         triage.TriageStopFacts(**values)
 
 
 def test_triage_stop_facts_is_immutable() -> None:
-    facts = triage.TriageStopFacts(Outcome.ESCALATED, ReasonCode.ST_05, "R5", "bug",
-                                   contradictions=((("s1",), ("s2",)),))
+    facts = triage.TriageStopFacts(
+        Outcome.ESCALATED, ReasonCode.ST_05, "R5", "bug", contradictions=((("s1",), ("s2",)),)
+    )
     with pytest.raises(dataclasses.FrozenInstanceError):
         facts.row = "R6"  # type: ignore[misc]
 
@@ -114,9 +144,15 @@ def test_render_summary_is_code_decided_and_one_line_per_field() -> None:
 
 
 def test_render_summary_folds_line_breaks_and_nulls() -> None:
-    data = {**TRIAGE_RESULT, "summary": "two\nlines\r\n  here", "repro_steps": [],
-            "repo_id": None, "component_hint": None, "claim_segments": [],
-            "reported_exception_types": ["UnicodeEncodeError"]}
+    data = {
+        **TRIAGE_RESULT,
+        "summary": "two\nlines\r\n  here",
+        "repro_steps": [],
+        "repo_id": None,
+        "component_hint": None,
+        "claim_segments": [],
+        "reported_exception_types": ["UnicodeEncodeError"],
+    }
     text = triage.render_summary(triage.TriageResult.model_validate(data))
     assert "Summary: two lines here" in text.split("\n")
     assert "Repository: (none)" in text and "Steps: (not given)" in text
@@ -154,8 +190,14 @@ def test_truncated_defaults_to_false_and_round_trips() -> None:
 
 
 def _unsupported(**change) -> dict:
-    return {**WORK_ITEM, "channel": "unsupported", "segments": [], "flags": [],
-            "parse_warnings": [{"code": "unsupported_format", "location": "file"}], **change}
+    return {
+        **WORK_ITEM,
+        "channel": "unsupported",
+        "segments": [],
+        "flags": [],
+        "parse_warnings": [{"code": "unsupported_format", "location": "file"}],
+        **change,
+    }
 
 
 def test_unsupported_channel_marks_an_unreadable_file() -> None:
@@ -167,13 +209,13 @@ def test_unsupported_channel_marks_an_unreadable_file() -> None:
 
 def test_unsupported_item_has_no_segment_and_names_the_warning() -> None:
     with pytest.raises(ValidationError):  # no text of an unreadable file reaches triage
-        workitem.WorkItem.model_validate(
-            _unsupported(segments=[{**SEGMENT, "flags": []}]))
+        workitem.WorkItem.model_validate(_unsupported(segments=[{**SEGMENT, "flags": []}]))
     with pytest.raises(ValidationError):  # R0 must see why
         workitem.WorkItem.model_validate(_unsupported(parse_warnings=[]))
     with pytest.raises(ValidationError):
         workitem.WorkItem.model_validate(
-            _unsupported(parse_warnings=[{"code": "invalid_utf8", "location": "file"}]))
+            _unsupported(parse_warnings=[{"code": "invalid_utf8", "location": "file"}])
+        )
     # A supported channel with zero segments and the warning stays valid (R0 or R1 decide).
     workitem.WorkItem.model_validate(_unsupported(channel="eml"))
 
@@ -186,14 +228,18 @@ def test_admit_is_the_queued_states_one_code_action_and_takes_no_permit() -> Non
     others = set().union(*(v for k, v in CODE_ACTIONS_BY_STATE.items() if k is not RunState.QUEUED))
     assert CodeAction.ADMIT not in others
     assert CodeAction.ADMIT not in PERMIT_ACTIONS
-    request = {"run_id": RUN_ID, "state": "QUEUED", "requester": "code", "action": "admit",
-               "arguments": {}}
+    request = {
+        "run_id": RUN_ID,
+        "state": "QUEUED",
+        "requester": "code",
+        "action": "admit",
+        "arguments": {},
+    }
     policy.GateRequest.model_validate(request)
     with pytest.raises(ValidationError):  # admission is no permit action
         policy.GateRequest.model_validate({**request, "permit_request_hash": SHA})
     with pytest.raises(ValidationError):
-        policy.PermitBinding.model_validate({"run_id": RUN_ID, "action": "admit",
-                                             "args_hash": SHA})
+        policy.PermitBinding.model_validate({"run_id": RUN_ID, "action": "admit", "args_hash": SHA})
 
 
 POL19_QUEUE = {
@@ -204,8 +250,7 @@ POL19_QUEUE = {
     "requester": "code",
     "action": "admit",
     "model_supplied": [],
-    "rules": [{"rule_id": "POL-19", "outcome": "QUEUE",
-               "detail": "repository has an active run"}],
+    "rules": [{"rule_id": "POL-19", "outcome": "QUEUE", "detail": "repository has an active run"}],
     "full_reason": "POL-19: one active run per repository",
     "short_reason": "POL-19: queued",
     "counted": False,
@@ -216,26 +261,46 @@ POL19_QUEUE = {
 def test_pol19_queue_is_a_real_policy_decision_event() -> None:
     decision = policy.PolicyDecision.model_validate(POL19_QUEUE)
     assert decision.deciding_rule_ids == {"POL-19"} and not decision.counted
-    EventDraft.model_validate({"scope": "run", "run_id": RUN_ID, "type": "policy.decision",
-                               "state": "QUEUED", "actor": "policy",
-                               "summary": "QUEUE POL-19", "data": POL19_QUEUE})
+    EventDraft.model_validate(
+        {
+            "scope": "run",
+            "run_id": RUN_ID,
+            "type": "policy.decision",
+            "state": "QUEUED",
+            "actor": "policy",
+            "summary": "QUEUE POL-19",
+            "data": POL19_QUEUE,
+        }
+    )
     with pytest.raises(ValidationError):  # QUEUE never counts toward POL-24
         policy.PolicyDecision.model_validate({**POL19_QUEUE, "counted": True})
     with pytest.raises(ValidationError):  # the model never admits
         policy.PolicyDecision.model_validate({**POL19_QUEUE, "requester": "model"})
 
 
-RUN_SCOPE_MANAGER = (EventType.MANAGER_QUEUED, EventType.MANAGER_ADMITTED,
-                     EventType.MANAGER_DUPLICATE)
-SYSTEM_SCOPE_NEW = (EventType.INTAKE_REFUSED, EventType.MANAGER_REJECTED,
-                    EventType.MANAGER_SKIPPED, EventType.MANAGER_BACKPRESSURE,
-                    EventType.MANAGER_RECOVERED)
+RUN_SCOPE_MANAGER = (
+    EventType.MANAGER_QUEUED,
+    EventType.MANAGER_ADMITTED,
+    EventType.MANAGER_DUPLICATE,
+)
+SYSTEM_SCOPE_NEW = (
+    EventType.INTAKE_REFUSED,
+    EventType.MANAGER_REJECTED,
+    EventType.MANAGER_SKIPPED,
+    EventType.MANAGER_BACKPRESSURE,
+    EventType.MANAGER_RECOVERED,
+)
 
 
 def _draft(etype: EventType, scope: EventScope) -> dict:
     data = example(events.EVENT_PAYLOADS[etype])
-    body = {"scope": scope.value, "type": etype.value, "actor": "system",
-            "summary": etype.value, "data": data}
+    body = {
+        "scope": scope.value,
+        "type": etype.value,
+        "actor": "system",
+        "summary": etype.value,
+        "data": data,
+    }
     if scope is EventScope.RUN:
         body |= {"run_id": RUN_ID, "state": "QUEUED"}
     return body
@@ -268,9 +333,11 @@ def test_new_payloads_carry_no_free_text_field(etype) -> None:
         if field.annotation is str:
             assert field.metadata, (model.__name__, name)
         else:
-            assert "str" not in repr(field.annotation) or "Annotated" in repr(
-                field.annotation
-            ), (model.__name__, name, field.annotation)
+            assert "str" not in repr(field.annotation) or "Annotated" in repr(field.annotation), (
+                model.__name__,
+                name,
+                field.annotation,
+            )
 
 
 def test_manager_payload_rules() -> None:
@@ -279,10 +346,12 @@ def test_manager_payload_rules() -> None:
     events.ManagerRecoveredData.model_validate({"failed_items": [RUN_ID]})
     with pytest.raises(ValidationError):
         events.ManagerAdmittedData.model_validate(
-            {"repo_id": "roombook", "active_runs": 0, "concurrency_limit": 1})
+            {"repo_id": "roombook", "active_runs": 0, "concurrency_limit": 1}
+        )
     with pytest.raises(ValidationError):
         events.ManagerDuplicateData.model_validate(
-            {**example(events.ManagerDuplicateData), "duplicate_record": 0})
+            {**example(events.ManagerDuplicateData), "duplicate_record": 0}
+        )
     with pytest.raises(ValidationError):  # a code token, not a sentence
         events.ManagerRejectedData.model_validate({"code": "rejected because it said so"})
     with pytest.raises(ValidationError):
@@ -291,11 +360,21 @@ def test_manager_payload_rules() -> None:
         events.ManagerBackpressureData.model_validate({"queue_depth": -1, "max_queue": 50})
     with pytest.raises(ValidationError):
         events.ManagerQueuedData.model_validate(
-            {**example(events.ManagerQueuedData), "idempotency_key": "message-id@host"})
+            {**example(events.ManagerQueuedData), "idempotency_key": "message-id@host"}
+        )
 
 
-@pytest.mark.parametrize("rule_id", ["POL-26", "POL-26:label", "POL-26:edited_after_label",
-                                     "INTAKE:too_large", "INTAKE-CAP:sender_rate", "INTAKE"])
+@pytest.mark.parametrize(
+    "rule_id",
+    [
+        "POL-26",
+        "POL-26:label",
+        "POL-26:edited_after_label",
+        "INTAKE:too_large",
+        "INTAKE-CAP:sender_rate",
+        "INTAKE",
+    ],
+)
 def test_intake_refused_rule_ids(rule_id) -> None:
     assert events.IntakeRefusedData.model_validate({**INTAKE_REFUSED, "rule_id": rule_id})
 
@@ -326,12 +405,16 @@ def test_intake_refused_never_carries_issue_text(field, value) -> None:
 
 
 def test_intake_refused_optional_fields_and_utc() -> None:
-    listing = {"rule_id": "INTAKE:listing_incomplete", "reason": "issue_list_not_fully_read",
-               "repository": "owner/repo"}
+    listing = {
+        "rule_id": "INTAKE:listing_incomplete",
+        "reason": "issue_list_not_fully_read",
+        "repository": "owner/repo",
+    }
     record = events.IntakeRefusedData.model_validate(listing)
     assert record.issue_number is None and record.sender is None and record.updated_at is None
     full = events.IntakeRefusedData.model_validate(
-        {**INTAKE_REFUSED, "sender": "dependabot[bot]", "updated_at": "2026-11-27T19:30:00+01:00"})
+        {**INTAKE_REFUSED, "sender": "dependabot[bot]", "updated_at": "2026-11-27T19:30:00+01:00"}
+    )
     assert json.loads(full.model_dump_json())["updated_at"] == "2026-11-27T18:30:00.000Z"
     with pytest.raises(ValidationError):
         events.IntakeRefusedData.model_validate({**INTAKE_REFUSED, "title": "x"})
@@ -347,14 +430,25 @@ def test_open_pr_request_title_and_body() -> None:
     title = "SENTINEL proposed fix for work item " + base["work_item_id"]
     new = forge.OpenPrRequest.model_validate({**base, "title": title, "body": "## Facts\n\n- V1\n"})
     assert new.title == title and new.body.endswith("\n")
-    forge.OpenPrRequest.model_validate({**base, "title": "x" * forge.PR_TITLE_MAX_CHARS,
-                                        "body": "y" * forge.PR_BODY_MAX_CHARS})
+    forge.OpenPrRequest.model_validate(
+        {**base, "title": "x" * forge.PR_TITLE_MAX_CHARS, "body": "y" * forge.PR_BODY_MAX_CHARS}
+    )
 
 
 @pytest.mark.parametrize(
     "title",
-    ["two\nlines", "carriage\rreturn", "nul\x00", "tab\there", "esc\x1b[2J", "sep x",
-     "nel\x85x", "", "   ", "x" * (forge.PR_TITLE_MAX_CHARS + 1)],
+    [
+        "two\nlines",
+        "carriage\rreturn",
+        "nul\x00",
+        "tab\there",
+        "esc\x1b[2J",
+        "sep x",
+        "nel\x85x",
+        "",
+        "   ",
+        "x" * (forge.PR_TITLE_MAX_CHARS + 1),
+    ],
 )
 def test_open_pr_title_is_one_capped_line(title) -> None:
     with pytest.raises(ValidationError):
@@ -380,9 +474,16 @@ def test_commit_request_message() -> None:
 
 @pytest.mark.parametrize(
     "message",
-    ["", "\n", "   \nbody", "a\x00b", "a\r\nb", "a\x1b[2Jb",
-     "s\n" + "l\n" * forge.COMMIT_MESSAGE_MAX_LINES,
-     "x" * (forge.COMMIT_MESSAGE_MAX_CHARS + 1)],
+    [
+        "",
+        "\n",
+        "   \nbody",
+        "a\x00b",
+        "a\r\nb",
+        "a\x1b[2Jb",
+        "s\n" + "l\n" * forge.COMMIT_MESSAGE_MAX_LINES,
+        "x" * (forge.COMMIT_MESSAGE_MAX_CHARS + 1),
+    ],
 )
 def test_commit_message_is_bounded(message) -> None:
     with pytest.raises(ValidationError):
@@ -404,7 +505,8 @@ def test_the_permit_hash_covers_the_text(model, action, field, value) -> None:
     hashes = {policy.binding_for(action, r).args_hash for r in (plain, texted, other)}
     assert len(hashes) == 3
     assert common.request_hash(texted) == common.request_hash(
-        model.model_validate_json(texted.model_dump_json()))
+        model.model_validate_json(texted.model_dump_json())
+    )
 
 
 # --- 6 and 7. LlmCallResult additions (P3-06a requests 1 and 2) ----------------------------------
@@ -416,13 +518,26 @@ def test_llm_call_result_refusal_categories_and_output_blob() -> None:
     assert plain.refusal_categories == () and plain.output_blob is None
     # A primary refusal followed by a successful fallback: the category survives the result.
     after_fallback = llm.LlmCallResult.model_validate(
-        {**base, "fallback_used": True, "attempts": 2, "refusal_categories": ["cyber"],
-         "output_blob": SHA})
+        {
+            **base,
+            "fallback_used": True,
+            "attempts": 2,
+            "refusal_categories": ["cyber"],
+            "output_blob": SHA,
+        }
+    )
     assert after_fallback.refusal_categories == (llm.RefusalCategory.CYBER,)
     assert after_fallback.refusal_category is None and after_fallback.output_blob == SHA
     both = llm.LlmCallResult.model_validate(
-        {**base, "stop_reason": "refusal", "refusal_category": "cyber", "fallback_used": True,
-         "attempts": 2, "refusal_categories": ["cyber", "cyber"]})
+        {
+            **base,
+            "stop_reason": "refusal",
+            "refusal_category": "cyber",
+            "fallback_used": True,
+            "attempts": 2,
+            "refusal_categories": ["cyber", "cyber"],
+        }
+    )
     assert len(both.refusal_categories) == 2
 
 

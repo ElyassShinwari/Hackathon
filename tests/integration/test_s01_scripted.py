@@ -79,9 +79,7 @@ def test_t1_v1_to_v5_evidence_and_v6_not_built_bound_to_hashes(s01_run, events) 
     assert by_kind["repro_failed"]["diff_hash"] != by_kind["policy_passed"]["diff_hash"]
 
 
-def test_t1_pr_record_commit_tree_equals_diff_hash_and_ledger_is_committed(
-    s01_run, events
-) -> None:
+def test_t1_pr_record_commit_tree_equals_diff_hash_and_ledger_is_committed(s01_run, events) -> None:
     """G2 row 3: the PR record says 'V6 not run (Phase 2 build)'; the commit's tree is the diff
     hash (03 §4); the ledger shows COMMITTED for the push and the PR."""
     env = s01_run.env
@@ -97,17 +95,21 @@ def test_t1_pr_record_commit_tree_equals_diff_hash_and_ledger_is_committed(
     forge_git = env.settings.forge_dir / "roombook-s01.git"
     done = subprocess.run(
         ["git", "--git-dir", str(forge_git), "rev-parse", f"{record['commit_id']}^{{tree}}"],
-        capture_output=True, text=True, check=False, timeout=30, stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+        stdin=subprocess.DEVNULL,
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == final
     # The ledger: COMMITTED for the push and the PR, in the index and in the trace.
-    entries = {e.action.value: e for e in
-               open_trace_reader(env.settings).entries_for_run(s01_run.run_id)}
+    entries = {
+        e.action.value: e for e in open_trace_reader(env.settings).entries_for_run(s01_run.run_id)
+    }
     assert entries["push_branch"].status.value == "COMMITTED"
     assert entries["open_pr"].status.value == "COMMITTED"
-    committed = [e.data["entry"]["action"] for e in events
-                 if e.type is EventType.LEDGER_COMMITTED]
+    committed = [e.data["entry"]["action"] for e in events if e.type is EventType.LEDGER_COMMITTED]
     assert committed == ["push_branch", "open_pr"]
 
 
@@ -120,7 +122,11 @@ def test_t1_the_fix_is_in_the_committed_tree(s01_run, events) -> None:
     def show(path: str) -> str:
         done = subprocess.run(
             ["git", "--git-dir", str(forge_git), "show", f"{record['commit_id']}:{path}"],
-            capture_output=True, text=True, check=False, timeout=30, stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+            stdin=subprocess.DEVNULL,
         )
         assert done.returncode == 0, done.stderr
         return done.stdout
@@ -223,15 +229,21 @@ def test_t1_trace_verify_detects_a_gap_in_a_copy(s01_run, tmp_path, monkeypatch)
     assert cli_invoke(monkeypatch, env, "trace", "verify", s01_run.run_id).exit_code == 0
 
 
-def test_t1_trace_show_prints_the_evidence_and_the_rule_ids(
-    s01_run, monkeypatch
-) -> None:
+def test_t1_trace_show_prints_the_evidence_and_the_rule_ids(s01_run, monkeypatch) -> None:
     """G2 rows 2, 3, 7: `trace show` prints V1 to V5, the V6 not_built entry and rule IDs."""
     shown = cli_invoke(monkeypatch, s01_run.env, "trace", "show", s01_run.run_id)
     assert shown.exit_code == 0, shown.output
     print("TRACE SHOW:", shown.output[:3000])
-    for needle in ("repro_failed", "repro_passed", "suite_passed", "lint_passed",
-                   "policy_passed", "review_passed", "not_built", "POL-01"):
+    for needle in (
+        "repro_failed",
+        "repro_passed",
+        "suite_passed",
+        "lint_passed",
+        "policy_passed",
+        "review_passed",
+        "not_built",
+        "POL-01",
+    ):
         assert needle in shown.output, needle
 
 
@@ -275,8 +287,10 @@ def test_t6_the_live_checker_reads_what_it_needs_from_the_store(s01_run, events)
     system = reader.events_since(EventScope.SYSTEM, None, 0, 100_000)
     assert isinstance(system, tuple)
     window = check_no_human_action(events)
-    assert [e for e in events[len(window) + 1:] if e.actor is Actor.OPERATOR] == []
+    assert [e for e in events[len(window) + 1 :] if e.actor is Actor.OPERATOR] == []
     judge = env.settings.profile("judge")
     assert judge.reproducer.model and judge.fixer.fallback
     assert verify_trace(env.settings, s01_run.run_id, system=False) == 0
-    assert env.settings.instance_id_file.read_text(encoding="ascii").strip() == s01_run.env.instance_id
+    assert (
+        env.settings.instance_id_file.read_text(encoding="ascii").strip() == s01_run.env.instance_id
+    )

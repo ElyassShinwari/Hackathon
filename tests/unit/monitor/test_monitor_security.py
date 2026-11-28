@@ -464,9 +464,7 @@ def test_c10_internal_error_500_carries_the_security_headers(env: Env, monkeypat
 
     monkeypatch.setattr(reader, "list_runs", boom)
     app = create_app(env.settings, reader=reader)
-    with TestClient(
-        app, base_url=f"http://127.0.0.1:{PORT}", raise_server_exceptions=False
-    ) as c:
+    with TestClient(app, base_url=f"http://127.0.0.1:{PORT}", raise_server_exceptions=False) as c:
         login(c, env)
         response = c.get("/api/runs")
     assert response.status_code == 500

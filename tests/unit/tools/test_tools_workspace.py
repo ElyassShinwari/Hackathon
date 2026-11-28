@@ -177,7 +177,9 @@ def test_a_symlink_in_the_worktree_is_never_followed(env) -> None:
     outside.write_text("OUTSIDE CONTENT")
     (env.worktree / "link.txt").symlink_to(outside)
     result = ws(env).diff(env.ctx, (), cancel=CancellationToken())
-    assert "OUTSIDE" not in result.diff_text and "link.txt" in result.delta_paths  # flagged, never followed
+    assert (
+        "OUTSIDE" not in result.diff_text and "link.txt" in result.delta_paths
+    )  # flagged, never followed
 
 
 def test_read_file_at_tree_returns_exact_bytes_and_writes_nothing(env) -> None:

@@ -81,8 +81,7 @@ def no_human_window(events: Sequence[Event]) -> list[Event]:
     """The events after the trigger through the `ledger.committed` of `open_pr` (L15, L109)."""
     end = None
     for index, event in enumerate(events):
-        if (event.type is EventType.LEDGER_COMMITTED
-                and event.data["entry"]["action"] == "open_pr"):
+        if event.type is EventType.LEDGER_COMMITTED and event.data["entry"]["action"] == "open_pr":
             end = index
     assert end is not None, "no ledger.committed for open_pr"
     return list(events[1 : end + 1])

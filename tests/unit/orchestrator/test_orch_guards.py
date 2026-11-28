@@ -45,8 +45,9 @@ def _guard_texts(h) -> list[str]:
     for request in h.requests():
         last = request["messages"][-1]
         if isinstance(last["content"], list):
-            texts += [b["content"] for b in last["content"]
-                      if "finish_state" not in b["content"][:0]]
+            texts += [
+                b["content"] for b in last["content"] if "finish_state" not in b["content"][:0]
+            ]
     return texts
 
 
@@ -75,8 +76,10 @@ def test_v1_rejects_a_typeerror_on_call_and_an_excluded_class(tmp_path):
     from orch_harness import pytest_report
 
     type_error = pytest_report(TEST_ID, f"E   TypeError: x\n\n{TEST_PATH}:5: TypeError\n")
-    import_error = pytest_report(TEST_ID, "E   ModuleNotFoundError: No module named 'x'\n\n"
-                                 "roombook/core.py:1: ModuleNotFoundError\n")
+    import_error = pytest_report(
+        TEST_ID,
+        "E   ModuleNotFoundError: No module named 'x'\n\nroombook/core.py:1: ModuleNotFoundError\n",
+    )
     h.sandbox.plays[SandboxAction.V1_RERUN] = [(1, type_error), (1, import_error)]
     script = _write_and_finish(Script(), exception="TypeError")
     script.turn(("finish_state", finish_reproduced(exception="ModuleNotFoundError")))
@@ -136,8 +139,15 @@ def test_v1_evidence_binds_the_hash_of_the_content_the_tool_wrote(tmp_path):
 def test_other_test_sentinel_files_are_left_out_of_the_evidence_tree(tmp_path):
     h = make_harness(tmp_path)
     script = Script()
-    script.turn(("write_new_test", {"path": "tests/test_sentinel_draft.py",
-                                    "content": "def test_draft():\n    assert True\n"}))
+    script.turn(
+        (
+            "write_new_test",
+            {
+                "path": "tests/test_sentinel_draft.py",
+                "content": "def test_draft():\n    assert True\n",
+            },
+        )
+    )
     fix_turns(reproduce_turns(script))
     run_id, outcome = h.run(script)
     assert outcome is Outcome.FIXED
@@ -161,17 +171,21 @@ def test_v1_rerun_docker_cli_exit_code_is_a_sandbox_error_never_a_result(tmp_pat
     assert "the Docker CLI exited 125" in report
 
 
-@pytest.mark.parametrize(("action", "code"), [(SandboxAction.V3_SUITE, 127),
-                                              (SandboxAction.V4_LINT, 126),
-                                              (SandboxAction.V2, 125)])
+@pytest.mark.parametrize(
+    ("action", "code"),
+    [(SandboxAction.V3_SUITE, 127), (SandboxAction.V4_LINT, 126), (SandboxAction.V2, 125)],
+)
 def test_verification_docker_cli_exit_code_is_a_sandbox_error(tmp_path, action, code):
     h = make_harness(tmp_path)
     h.sandbox.plays[action] = [(code, "")]
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.ERROR
     assert h.outcome_event(run_id)["rule_ids"] == ["POL-23"]
-    kind = {SandboxAction.V2: "repro_passed", SandboxAction.V3_SUITE: "suite_passed",
-            SandboxAction.V4_LINT: "lint_passed"}[action]
+    kind = {
+        SandboxAction.V2: "repro_passed",
+        SandboxAction.V3_SUITE: "suite_passed",
+        SandboxAction.V4_LINT: "lint_passed",
+    }[action]
     assert [e for e in h.evidence(run_id) if e["kind"] == kind] == []  # no pass, no fail
     assert h.forge.calls == []
 
@@ -205,8 +219,9 @@ def test_v1_static_check_reads_are_bounded(tmp_path, monkeypatch):
     script.turn(("finish_state", finish_reproduced()))
     run_id, outcome = h.run(script)
     assert "too many modules to check" in " ".join(_guard_texts(h))
-    reads = [e for e in h.of_type(run_id, "tool.requested")
-             if e["data"]["action"] == "read_file_at_tree"]
+    reads = [
+        e for e in h.of_type(run_id, "tool.requested") if e["data"]["action"] == "read_file_at_tree"
+    ]
     assert len(reads) <= 64 * 2
 
 
@@ -323,12 +338,16 @@ def test_a_push_with_an_unknown_outcome_is_in_doubt_and_ends_error(tmp_path):
     h = make_harness(tmp_path)
 
     def push_in_doubt(request, *, permit, cancel):
-        h.forge.registry.consume(permit, __import__("sentinel.domain.policy", fromlist=["x"])
-                                 .binding_for(__import__("sentinel.domain.actions",
-                                                         fromlist=["x"]).CodeAction.PUSH_BRANCH,
-                                              request))
-        h.forge._ledger(request.run_id, LedgerAction.PUSH_BRANCH, request.branch, "k",
-                        LedgerStatus.INTENT)
+        h.forge.registry.consume(
+            permit,
+            __import__("sentinel.domain.policy", fromlist=["x"]).binding_for(
+                __import__("sentinel.domain.actions", fromlist=["x"]).CodeAction.PUSH_BRANCH,
+                request,
+            ),
+        )
+        h.forge._ledger(
+            request.run_id, LedgerAction.PUSH_BRANCH, request.branch, "k", LedgerStatus.INTENT
+        )
         raise ForgeInDoubt("push outcome unknown")
 
     h.forge.push_branch = push_in_doubt  # type: ignore[method-assign]
@@ -354,8 +373,9 @@ def test_commit_tree_must_equal_the_diff_hash(tmp_path):
 def test_reproducer_escalate_is_honoured_and_code_records_its_check(tmp_path):
     h = make_harness(tmp_path)
     finish = finish_reproduced()
-    finish.update(outcome="escalate", escalate_reason="ST-06", test_file=None,
-                  failure_signature=None)
+    finish.update(
+        outcome="escalate", escalate_reason="ST-06", test_file=None, failure_signature=None
+    )
     run_id, outcome = h.run(Script().turn(("finish_state", finish)))
     assert outcome is Outcome.ESCALATED
     assert h.outcome_event(run_id)["reason"] == "ST-06"
@@ -399,8 +419,7 @@ def test_a_call_to_a_tool_that_does_not_exist_is_a_counted_pol01_deny_and_the_lo
     assert outcome is Outcome.FIXED
     run = h.writer.index.read_run(run_id)
     assert run.security_deny_count == 1
-    assert [(f.category.value, f.location.ref) for f in run.flags] == [("security_deny",
-                                                                        "POL-01")]
+    assert [(f.category.value, f.location.ref) for f in run.flags] == [("security_deny", "POL-01")]
     reply = h.requests()[1]["messages"][-1]["content"][0]["content"]
     assert reply.startswith("DENIED by POL-01")
 

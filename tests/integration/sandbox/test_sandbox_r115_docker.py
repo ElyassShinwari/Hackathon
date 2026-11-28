@@ -23,7 +23,7 @@ pytestmark = pytest.mark.docker
 REPO_ROOT = Path(__file__).resolve().parents[3]
 S01 = REPO_ROOT / "fixtures" / "scenarios" / "S01"
 #: The reviewer's proof, as written in P2-12_reviewer1.md (re-check of R1-12, finding R1-15).
-MASKING_TEST = '''from datetime import date
+MASKING_TEST = """from datetime import date
 
 import pytest
 
@@ -38,7 +38,7 @@ def test_stay_starting_before_existing_stay_is_not_free(unused):
     assert calendar.is_free(12, date(2026, 11, 12), date(2026, 11, 16)) is False
     with pytest.raises(BookingConflictError):
         calendar.add_booking("Haldane", 12, date(2026, 11, 12), date(2026, 11, 16))
-'''
+"""
 MASKING_PATH = "tests/test_sentinel_s01m.py"
 MASKING_ID = f"{MASKING_PATH}::test_stay_starting_before_existing_stay_is_not_free"
 
@@ -46,8 +46,11 @@ MASKING_ID = f"{MASKING_PATH}::test_stay_starting_before_existing_stay_is_not_fr
 def _masked_files(tmp_path: Path) -> dict[str, str]:
     """S01's fixed tree with the reviewer's bad fix (a two-column header) and masking test."""
     root = tmp_path / "roombook"
-    shutil.copytree(REPO_ROOT / "fixtures" / "roombook", root,
-                    ignore=shutil.ignore_patterns("__pycache__", ".git"))
+    shutil.copytree(
+        REPO_ROOT / "fixtures" / "roombook",
+        root,
+        ignore=shutil.ignore_patterns("__pycache__", ".git"),
+    )
     for patch in (S01 / "bug.patch", S01 / "reference" / "fix.patch"):
         subprocess.run(["git", "apply", str(patch)], cwd=root, check=True, capture_output=True)
     export = root / "roombook" / "export.py"
@@ -59,8 +62,9 @@ def _masked_files(tmp_path: Path) -> dict[str, str]:
 
 
 def _run(rig, handle: WorktreeHandle, action: SandboxAction, kind: RunKind, **fields):  # noqa: ANN001
-    request = SandboxRunRequest(run_id=handle.run_id, action=action, kind=kind, worktree=handle,
-                                **fields)
+    request = SandboxRunRequest(
+        run_id=handle.run_id, action=action, kind=kind, worktree=handle, **fields
+    )
     permit = rig.registry.issue_for(CodeAction(action.value), request)
     result = rig.sandbox.run(request, permit=permit, cancel=rig.cancel)
     assert result.reaped and not result.timed_out and not result.cancelled
@@ -78,15 +82,19 @@ def test_r1_15_the_reviewers_proof_fails_v3_in_the_real_sandbox(docker_rig, tmp_
     assert masked.exit_code == 0, _summary(masked)
     assert checks.pytest_pass_problem(masked, expected_tests=None) is None
     # V3 as the orchestrator now asks for it: the sandbox leaves the regression test out.
-    v3 = _run(docker_rig, handle, SandboxAction.V3_SUITE, RunKind.FULL_SUITE,
-              exclude_paths=(MASKING_PATH,))
+    v3 = _run(
+        docker_rig,
+        handle,
+        SandboxAction.V3_SUITE,
+        RunKind.FULL_SUITE,
+        exclude_paths=(MASKING_PATH,),
+    )
     assert v3.exit_code == 1, _summary(v3)
     assert "failed" in _summary(v3)
     assert "test_sentinel_s01m" not in checks.run_text(v3)
     assert checks.pytest_pass_problem(v3, expected_tests=None) is not None
     # V2 still runs the regression test alone: exactly one passed test.
-    v2 = _run(docker_rig, handle, SandboxAction.V2, RunKind.TARGETED_TESTS,
-              node_ids=(MASKING_ID,))
+    v2 = _run(docker_rig, handle, SandboxAction.V2, RunKind.TARGETED_TESTS, node_ids=(MASKING_ID,))
     assert v2.exit_code == 0, _summary(v2)
     assert checks.pytest_pass_problem(v2, expected_tests=1) is None
     assert docker_rig.session_containers() == []

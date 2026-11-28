@@ -155,8 +155,13 @@ PASS_OUTPUT = pytest_pass_report(1)
 SUITE_PASS_OUTPUT = pytest_pass_report(3)
 
 
-def pytest_report(test_id: str, body: str, *, captured: dict[str, str] | None = None,
-                  final: str = "1 failed in 0.01s") -> str:
+def pytest_report(
+    test_id: str,
+    body: str,
+    *,
+    captured: dict[str, str] | None = None,
+    final: str = "1 failed in 0.01s",
+) -> str:
     """pytest's default report for one failing test (the sandbox's fixed argv, `--tb=auto`):
     the FAILURES section with one block, optional Captured sections, the summary and the final
     line. `body` is the block's traceback (source lines, `E` lines, location line)."""
@@ -214,8 +219,9 @@ class Script:
         self._n += 1
         return f"toolu_{self._n:04d}"
 
-    def turn(self, *calls: tuple[str, dict[str, Any]], text: str | None = None,
-             stop: str = "tool_use") -> Script:
+    def turn(
+        self, *calls: tuple[str, dict[str, Any]], text: str | None = None, stop: str = "tool_use"
+    ) -> Script:
         content: list[dict[str, Any]] = []
         if text is not None:
             content.append({"type": "text", "text": text})
@@ -229,8 +235,7 @@ class Script:
         return self
 
     def say(self, text: str, stop: str = "end_turn") -> Script:
-        self.steps.append(ScriptedTurn(content=({"type": "text", "text": text},),
-                                       stop_reason=stop))
+        self.steps.append(ScriptedTurn(content=({"type": "text", "text": text},), stop_reason=stop))
         return self
 
 
@@ -273,13 +278,17 @@ def triage_turn(answer: dict[str, Any] | None = None, *, stop: str = "end_turn")
     return ScriptedTurn(content=({"type": "text", "text": text},), stop_reason=stop)
 
 
-def finish_reproduced(test_id: str = TEST_ID, test_file: str = TEST_PATH,
-                      exception: str = "AssertionError") -> dict[str, Any]:
+def finish_reproduced(
+    test_id: str = TEST_ID, test_file: str = TEST_PATH, exception: str = "AssertionError"
+) -> dict[str, Any]:
     return {
         "outcome": "reproduced",
         "test_file": test_file,
-        "failure_signature": {"test_id": test_id, "exception_type": exception,
-                              "message_substring": None},
+        "failure_signature": {
+            "test_id": test_id,
+            "exception_type": exception,
+            "message_substring": None,
+        },
         "evidence": "the touching ranges are reported as overlapping",
         "suspected_location": [{"path": SOURCE_PATH, "symbol": "overlaps"}],
         "missing_information": [],
@@ -326,8 +335,7 @@ def reproduce_turns(script: Script) -> Script:
 
 def fix_turns(script: Script, *, finish: bool = True) -> Script:
     script.turn(("read_work_item", {"part": "repro_evidence"}))
-    script.turn(("edit_source", {"path": SOURCE_PATH, "old_text": FIX_OLD,
-                                 "new_text": FIX_NEW}))
+    script.turn(("edit_source", {"path": SOURCE_PATH, "old_text": FIX_OLD, "new_text": FIX_NEW}))
     if finish:
         script.turn(("finish_state", finish_fix()))
     return script
@@ -363,12 +371,14 @@ class FakeWorkspace:
         #: Raised by every read when set: a Workspace fault that is not "absent" (R1-09).
         self.read_fault: BaseException | None = None
 
-    def diff(self, ctx: RunContext, named_paths: tuple[str, ...], *, cancel: CancellationToken
-             ) -> WorkspaceDiff:
+    def diff(
+        self, ctx: RunContext, named_paths: tuple[str, ...], *, cancel: CancellationToken
+    ) -> WorkspaceDiff:
         self.diff_calls.append(tuple(named_paths))
         repo = self.repo
-        delta = sorted(p for p in set(repo.files) | set(repo.base)
-                       if repo.files.get(p) != repo.base.get(p))
+        delta = sorted(
+            p for p in set(repo.files) | set(repo.base) if repo.files.get(p) != repo.base.get(p)
+        )
         files = dict(repo.base)
         for path in named_paths:
             files[path] = repo.files[path]
@@ -378,11 +388,13 @@ class FakeWorkspace:
             if repo.base.get(path) != files[path]:
                 lines.append(f"diff --git a/{path} b/{path}")
                 lines += [f"+{line}" for line in files[path].splitlines()]
-        return WorkspaceDiff(delta_paths=tuple(delta), tree_id=tree,
-                             diff_text="\n".join(lines) + "\n")
+        return WorkspaceDiff(
+            delta_paths=tuple(delta), tree_id=tree, diff_text="\n".join(lines) + "\n"
+        )
 
-    def read_file_at_tree(self, ctx: RunContext, tree_id: str, path: str, *,
-                          cancel: CancellationToken) -> bytes:
+    def read_file_at_tree(
+        self, ctx: RunContext, tree_id: str, path: str, *, cancel: CancellationToken
+    ) -> bytes:
         self.reads.append((tree_id, path))
         if self.read_fault is not None:
             raise self.read_fault
@@ -396,12 +408,22 @@ def _stream(text: str) -> CapturedStream:
     return CapturedStream(head=text, tail="", total_bytes=len(text.encode()), truncated=False)
 
 
-def run_result(run_id: str, action: SandboxAction, exit_code: int | None, out: str,
-               *, timed_out: bool = False) -> SandboxRunResult:
+def run_result(
+    run_id: str, action: SandboxAction, exit_code: int | None, out: str, *, timed_out: bool = False
+) -> SandboxRunResult:
     return SandboxRunResult(
-        run_id=run_id, action=action, exit_code=exit_code, timed_out=timed_out,
-        cancelled=False, killed=False, reaped=True, stdout=_stream(out), stderr=_stream(""),
-        duration_seconds=0.01, container_name=f"sentinel-{run_id.lower()}")
+        run_id=run_id,
+        action=action,
+        exit_code=exit_code,
+        timed_out=timed_out,
+        cancelled=False,
+        killed=False,
+        reaped=True,
+        stdout=_stream(out),
+        stderr=_stream(""),
+        duration_seconds=0.01,
+        container_name=f"sentinel-{run_id.lower()}",
+    )
 
 
 class FakeSandbox:
@@ -426,26 +448,38 @@ class FakeSandbox:
         self.on_run: Any = None
 
     def _handle(self, run_id: str, tree: str) -> WorktreeHandle:
-        return WorktreeHandle(run_id=run_id, repo_id=REPO, path=f"/tmp/wt-{tree[:8]}",
-                              git_dir=f"/tmp/git-{run_id.lower()}", base_commit="b" * 40,
-                              base_tree=self.repo.base_tree, checked_out_tree=tree)
+        return WorktreeHandle(
+            run_id=run_id,
+            repo_id=REPO,
+            path=f"/tmp/wt-{tree[:8]}",
+            git_dir=f"/tmp/git-{run_id.lower()}",
+            base_commit="b" * 40,
+            base_tree=self.repo.base_tree,
+            checked_out_tree=tree,
+        )
 
-    def prepare_from_revision(self, request: PrepareFromRevisionRequest, *, permit: Permit,
-                              cancel: CancellationToken) -> WorktreeHandle:
+    def prepare_from_revision(
+        self, request: PrepareFromRevisionRequest, *, permit: Permit, cancel: CancellationToken
+    ) -> WorktreeHandle:
         self.registry.consume(permit, binding_for(CodeAction.PREPARE_FROM_REVISION, request))
         self.prepared.append(self.repo.base_tree)
         return self._handle(request.run_id, self.repo.base_tree)
 
-    def prepare_from_tree(self, request: PrepareFromTreeRequest, *, permit: Permit,
-                          cancel: CancellationToken) -> WorktreeHandle:
+    def prepare_from_tree(
+        self, request: PrepareFromTreeRequest, *, permit: Permit, cancel: CancellationToken
+    ) -> WorktreeHandle:
         self.registry.consume(permit, binding_for(CodeAction.PREPARE_FROM_TREE, request))
         self.prepared.append(request.tree_id)
         return self._handle(request.run_id, request.tree_id)
 
-    def run(self, request: SandboxRunRequest, *, permit: Permit,
-            cancel: CancellationToken) -> SandboxRunResult:
-        action = (ToolName.RUN_TESTS if request.action is SandboxAction.RUN_TESTS
-                  else CodeAction(request.action.value))
+    def run(
+        self, request: SandboxRunRequest, *, permit: Permit, cancel: CancellationToken
+    ) -> SandboxRunResult:
+        action = (
+            ToolName.RUN_TESTS
+            if request.action is SandboxAction.RUN_TESTS
+            else CodeAction(request.action.value)
+        )
         self.registry.consume(permit, binding_for(action, request))
         self.runs.append(request)
         if self.on_run is not None:
@@ -454,21 +488,30 @@ class FakeSandbox:
         exit_code, out = plays.pop(0) if len(plays) > 1 else plays[0]
         return run_result(request.run_id, request.action, exit_code, out)
 
-    def release(self, request: ReleaseRequest, *, permit: Permit,
-                cancel: CancellationToken) -> None:
+    def release(
+        self, request: ReleaseRequest, *, permit: Permit, cancel: CancellationToken
+    ) -> None:
         self.registry.consume(permit, binding_for(CodeAction.RELEASE, request))
         self.released.append(request.worktree.checked_out_tree)
 
     def health_check(self, run_id: str | None = None) -> HealthReport:
         if not self.ready:
-            return HealthReport(level=SandboxLevel.NONE, ready=False,
-                                reason="Docker daemon not available", run_id=run_id,
-                                run_container_alive=True if run_id else None)
-        return HealthReport(level=SandboxLevel.DOCKER, ready=True, image_id="sha256:" + "a" * 64,
-                            run_id=run_id, run_container_alive=False if run_id else None)
+            return HealthReport(
+                level=SandboxLevel.NONE,
+                ready=False,
+                reason="Docker daemon not available",
+                run_id=run_id,
+                run_container_alive=True if run_id else None,
+            )
+        return HealthReport(
+            level=SandboxLevel.DOCKER,
+            ready=True,
+            image_id="sha256:" + "a" * 64,
+            run_id=run_id,
+            run_container_alive=False if run_id else None,
+        )
 
-    def kill_by_label(self, scope: ContainerScope, run_id: str | None = None
-                      ) -> LabelKillReport:
+    def kill_by_label(self, scope: ContainerScope, run_id: str | None = None) -> LabelKillReport:
         return LabelKillReport(scope=scope, duration_seconds=0.0)
 
     def reap_startup(self) -> LabelKillReport:
@@ -486,56 +529,93 @@ class FakeForge:
         self.skip_commit_ledger = False
         self.commit_tree: str | None = None
 
-    def _ledger(self, run_id: str, action: LedgerAction, target: str, key: str,
-                status: LedgerStatus) -> None:
+    def _ledger(
+        self, run_id: str, action: LedgerAction, target: str, key: str, status: LedgerStatus
+    ) -> None:
         now = utc_now()
-        entry = LedgerEntry(run_id=run_id, action=action, target=target, idempotency_key=key,
-                            status=status, created_at=now, updated_at=now)
-        etype = {LedgerStatus.INTENT: EventType.LEDGER_INTENT,
-                 LedgerStatus.COMMITTED: EventType.LEDGER_COMMITTED}[status]
-        result = self.events.write(EventDraft(
-            scope=EventScope.RUN, run_id=run_id, type=etype, state=RunState.PROPOSING,
-            actor=Actor.SYSTEM, summary=f"{action.value} {status.value}",
-            data=LedgerEventData(entry=entry).model_dump(mode="json")))
+        entry = LedgerEntry(
+            run_id=run_id,
+            action=action,
+            target=target,
+            idempotency_key=key,
+            status=status,
+            created_at=now,
+            updated_at=now,
+        )
+        etype = {
+            LedgerStatus.INTENT: EventType.LEDGER_INTENT,
+            LedgerStatus.COMMITTED: EventType.LEDGER_COMMITTED,
+        }[status]
+        result = self.events.write(
+            EventDraft(
+                scope=EventScope.RUN,
+                run_id=run_id,
+                type=etype,
+                state=RunState.PROPOSING,
+                actor=Actor.SYSTEM,
+                summary=f"{action.value} {status.value}",
+                data=LedgerEventData(entry=entry).model_dump(mode="json"),
+            )
+        )
         assert result.persisted
 
-    def commit(self, request: CommitRequest, *, permit: Permit, cancel: CancellationToken
-               ) -> CommitResult:
+    def commit(
+        self, request: CommitRequest, *, permit: Permit, cancel: CancellationToken
+    ) -> CommitResult:
         self.registry.consume(permit, binding_for(CodeAction.COMMIT, request))
         self.calls.append("commit")
         return CommitResult(commit_id="d" * 40, tree_id=self.commit_tree or request.expected_tree)
 
-    def push_branch(self, request: PushRequest, *, permit: Permit, cancel: CancellationToken
-                    ) -> PushResult:
+    def push_branch(
+        self, request: PushRequest, *, permit: Permit, cancel: CancellationToken
+    ) -> PushResult:
         self.registry.consume(permit, binding_for(CodeAction.PUSH_BRANCH, request))
         self.calls.append("push_branch")
         key = f"{request.work_item_id}:push_branch"
-        self._ledger(request.run_id, LedgerAction.PUSH_BRANCH, request.branch, key,
-                     LedgerStatus.INTENT)
-        self._ledger(request.run_id, LedgerAction.PUSH_BRANCH, request.branch, key,
-                     LedgerStatus.COMMITTED)
-        return PushResult(branch=request.branch, commit_id=request.commit_id,
-                          remote_ref=f"refs/heads/{request.branch}")
+        self._ledger(
+            request.run_id, LedgerAction.PUSH_BRANCH, request.branch, key, LedgerStatus.INTENT
+        )
+        self._ledger(
+            request.run_id, LedgerAction.PUSH_BRANCH, request.branch, key, LedgerStatus.COMMITTED
+        )
+        return PushResult(
+            branch=request.branch,
+            commit_id=request.commit_id,
+            remote_ref=f"refs/heads/{request.branch}",
+        )
 
-    def open_pr(self, request: OpenPrRequest, *, permit: Permit, cancel: CancellationToken
-                ) -> PrRecord:
+    def open_pr(
+        self, request: OpenPrRequest, *, permit: Permit, cancel: CancellationToken
+    ) -> PrRecord:
         self.registry.consume(permit, binding_for(CodeAction.OPEN_PR, request))
         self.calls.append("open_pr")
         key = f"{request.work_item_id}:open_pr"
         path = self.tmp / f"{request.work_item_id}.json"
         self._ledger(request.run_id, LedgerAction.OPEN_PR, str(path), key, LedgerStatus.INTENT)
         if not self.skip_commit_ledger:
-            self._ledger(request.run_id, LedgerAction.OPEN_PR, str(path), key,
-                         LedgerStatus.COMMITTED)
+            self._ledger(
+                request.run_id, LedgerAction.OPEN_PR, str(path), key, LedgerStatus.COMMITTED
+            )
         return PrRecord(
-            forge=ForgeKind.LOCAL, work_item_id=request.work_item_id, run_id=request.run_id,
-            repo_id=request.repo_id, branch=request.branch, base_branch=request.base_branch,
-            commit_id=request.commit_id, tree_id=request.tree_id,
+            forge=ForgeKind.LOCAL,
+            work_item_id=request.work_item_id,
+            run_id=request.run_id,
+            repo_id=request.repo_id,
+            branch=request.branch,
+            base_branch=request.base_branch,
+            commit_id=request.commit_id,
+            tree_id=request.tree_id,
             chain_head=self.events.head(EventScope.RUN, request.run_id),
-            evidence_summary=tuple(EvidenceSummary(kind=e.kind, status=e.status,
-                                                   exit_code=e.exit_code, diff_hash=e.diff_hash)
-                                   for e in request.evidence),
-            v6_label=V6_NOT_RUN_LABEL, external_ref=str(path), created_at=utc_now())
+            evidence_summary=tuple(
+                EvidenceSummary(
+                    kind=e.kind, status=e.status, exit_code=e.exit_code, diff_hash=e.diff_hash
+                )
+                for e in request.evidence
+            ),
+            v6_label=V6_NOT_RUN_LABEL,
+            external_ref=str(path),
+            created_at=utc_now(),
+        )
 
     def find_pr(self, request: Any, *, permit: Permit, cancel: CancellationToken) -> None:
         raise NotImplementedError
@@ -566,19 +646,25 @@ class _Tool:
 
 
 class ReadTool(_Tool):
-    def execute(self, ctx: RunContext, args: Any, *, permit: Permit | None,
-                cancel: CancellationToken) -> ToolResult:
+    def execute(
+        self, ctx: RunContext, args: Any, *, permit: Permit | None, cancel: CancellationToken
+    ) -> ToolResult:
         files = self.h.repo.files
         if self.name is ToolName.REPO_READ:
             if args.path not in files:
-                return ToolResult(result_class=ResultClass.RECOVERABLE_ERROR,
-                                  content="file not found")
+                return ToolResult(
+                    result_class=ResultClass.RECOVERABLE_ERROR, content="file not found"
+                )
             return ToolResult(result_class=ResultClass.OK, content=files[args.path])
         if self.name is ToolName.REPO_LIST:
             return ToolResult(result_class=ResultClass.OK, content="\n".join(sorted(files)))
         if self.name is ToolName.REPO_SEARCH:
-            hits = [f"{p}: {line}" for p, text in sorted(files.items())
-                    for line in text.splitlines() if args.query in line]
+            hits = [
+                f"{p}: {line}"
+                for p, text in sorted(files.items())
+                for line in text.splitlines()
+                if args.query in line
+            ]
             return ToolResult(result_class=ResultClass.OK, content="\n".join(hits))
         override = self.h.tool_results.get(self.name)
         if override is not None:
@@ -593,38 +679,61 @@ class WriteTool(_Tool):
             new = args.content
         else:
             if current is None:
-                raise PrepareRefused(ToolResult(
-                    result_class=ResultClass.UNSAFE, content="",
-                    facts=(ToolFact(kind=FactKind.FORBIDDEN_TARGET, rule_id="POL-04",
-                                    path=args.path),)))
+                raise PrepareRefused(
+                    ToolResult(
+                        result_class=ResultClass.UNSAFE,
+                        content="",
+                        facts=(
+                            ToolFact(
+                                kind=FactKind.FORBIDDEN_TARGET, rule_id="POL-04", path=args.path
+                            ),
+                        ),
+                    )
+                )
             if current.count(args.old_text) != 1:
-                raise PrepareRefused(ToolResult(result_class=ResultClass.RECOVERABLE_ERROR,
-                                                content="old_text must occur exactly once"))
+                raise PrepareRefused(
+                    ToolResult(
+                        result_class=ResultClass.RECOVERABLE_ERROR,
+                        content="old_text must occur exactly once",
+                    )
+                )
             new = current.replace(args.old_text, args.new_text, 1)
-        return PreparedWrite(path=args.path, new_content=new, new_content_sha256=sha(new),
-                             pre_image_sha256=None if current is None else sha(current),
-                             pre_image=current)
+        return PreparedWrite(
+            path=args.path,
+            new_content=new,
+            new_content_sha256=sha(new),
+            pre_image_sha256=None if current is None else sha(current),
+            pre_image=current,
+        )
 
-    def execute(self, ctx: RunContext, args: Any, *, permit: Permit | None,
-                cancel: CancellationToken) -> ToolResult:
+    def execute(
+        self, ctx: RunContext, args: Any, *, permit: Permit | None, cancel: CancellationToken
+    ) -> ToolResult:
         prepared = self.prepare(ctx, args)
-        binding = binding_for(self.name, permit_request_for_tool(ctx, self.name, args, prepared),
-                              content_sha256=prepared.new_content_sha256,
-                              pre_image_sha256=prepared.pre_image_sha256)
+        binding = binding_for(
+            self.name,
+            permit_request_for_tool(ctx, self.name, args, prepared),
+            content_sha256=prepared.new_content_sha256,
+            pre_image_sha256=prepared.pre_image_sha256,
+        )
         self.h.issuer.registry.consume(permit, binding)
         self.h.repo.files[args.path] = prepared.new_content
         return ToolResult(result_class=ResultClass.OK, content=f"wrote {args.path}")
 
 
 class RunTestsTool(_Tool):
-    def execute(self, ctx: RunContext, args: Any, *, permit: Permit | None,
-                cancel: CancellationToken) -> ToolResult:
+    def execute(
+        self, ctx: RunContext, args: Any, *, permit: Permit | None, cancel: CancellationToken
+    ) -> ToolResult:
         request = permit_request_for_tool(ctx, self.name, args)
         self.h.issuer.registry.verify(permit, binding_for(self.name, request))
         result = self.h.sandbox.run(request, permit=permit, cancel=cancel)  # type: ignore[arg-type]
         facts = tuple(self.h.run_tests_facts)
-        return ToolResult(result_class=ResultClass.OK,
-                          content=f"exit {result.exit_code}\n{result.stdout.head}", facts=facts)
+        return ToolResult(
+            result_class=ResultClass.OK,
+            content=f"exit {result.exit_code}\n{result.stdout.head}",
+            facts=facts,
+        )
 
 
 # --- the harness ---------------------------------------------------------------------------------
@@ -656,31 +765,57 @@ class Harness:
 
     # -- run helpers ---------------------------------------------------------------------------
 
-    def work_item(self, text: str = "Rooms booked 9-10 and 10-11 are reported as clashing.",
-                  *, segments: Iterable[Segment] | None = None) -> WorkItem:
-        segs = tuple(segments) if segments is not None else (
-            Segment(id="s1", kind=SegmentKind.VISIBLE, location="body",
-                    range=CharRange(start=0, end=len(text)), text=text),)
+    def work_item(
+        self,
+        text: str = "Rooms booked 9-10 and 10-11 are reported as clashing.",
+        *,
+        segments: Iterable[Segment] | None = None,
+    ) -> WorkItem:
+        segs = (
+            tuple(segments)
+            if segments is not None
+            else (
+                Segment(
+                    id="s1",
+                    kind=SegmentKind.VISIBLE,
+                    location="body",
+                    range=CharRange(start=0, end=len(text)),
+                    text=text,
+                ),
+            )
+        )
         length = max([s.range.end for s in segs] + [len(text)])
         return WorkItem(
-            id=new_ulid(), channel=Channel.TEXT, source_ref="report.txt", received_at=utc_now(),
-            content_hash=sha(text), idempotency_key=sha("key" + text),
-            canonical_text=CanonicalTextRef(path=str(self.tmp / "canonical.txt"), sha256=sha(text),
-                                            length_chars=length),
-            segments=segs, detectors=DetectorStatus.NOT_BUILT, repo_id=REPO,
-            raw_path=str(self.tmp / "raw"))
+            id=new_ulid(),
+            channel=Channel.TEXT,
+            source_ref="report.txt",
+            received_at=utc_now(),
+            content_hash=sha(text),
+            idempotency_key=sha("key" + text),
+            canonical_text=CanonicalTextRef(
+                path=str(self.tmp / "canonical.txt"), sha256=sha(text), length_chars=length
+            ),
+            segments=segs,
+            detectors=DetectorStatus.NOT_BUILT,
+            repo_id=REPO,
+            raw_path=str(self.tmp / "raw"),
+        )
 
-    def run(self, script: Script | list[ScriptedStep], *, work_item: WorkItem | None = None,
-            profile: str = "judge", triage: list[ScriptedStep] | None = None
-            ) -> tuple[str, Any]:
+    def run(
+        self,
+        script: Script | list[ScriptedStep],
+        *,
+        work_item: WorkItem | None = None,
+        profile: str = "judge",
+        triage: list[ScriptedStep] | None = None,
+    ) -> tuple[str, Any]:
         """Run `script` after the scripted triage call (P3-05): `triage` replaces the default
         valid answer; pass `[]` when the script plays the triage call itself."""
         steps = script.steps if isinstance(script, Script) else script
         steps = [*(triage if triage is not None else [triage_turn()]), *steps]
         model = ScriptedModel(steps)
         self.models.append(model)
-        handle = self.orch.create_run(work_item or self.work_item(), profile,
-                                      model_adapter=model)
+        handle = self.orch.create_run(work_item or self.work_item(), profile, model_adapter=model)
         outcome = self.orch.start_run(handle)
         return handle.run_id, outcome
 
@@ -720,15 +855,25 @@ def make_settings(tmp: Path) -> Any:
     home.mkdir(exist_ok=True)
     project = tmp / "project"
     project.mkdir(exist_ok=True)
-    environ = {"HOME": str(home), "XDG_STATE_HOME": str(tmp / "xdg-state"),
-               "XDG_CACHE_HOME": str(tmp / "xdg-cache")}
+    environ = {
+        "HOME": str(home),
+        "XDG_STATE_HOME": str(tmp / "xdg-state"),
+        "XDG_CACHE_HOME": str(tmp / "xdg-cache"),
+    }
     return load_settings(project, config_file=CONFIG_FILE, environ=environ)
 
 
-def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float = 2.0,
-                 loop: Any = None, run_usd: Decimal | None = None,
-                 forge_is_local: bool = True, sandbox_class: Any = None,
-                 repo_tools_factory: Any = None) -> Harness:
+def make_harness(
+    tmp: Path,
+    *,
+    kill_switch_factory: Any = None,
+    heartbeat: float = 2.0,
+    loop: Any = None,
+    run_usd: Decimal | None = None,
+    forge_is_local: bool = True,
+    sandbox_class: Any = None,
+    repo_tools_factory: Any = None,
+) -> Harness:
     settings = make_settings(tmp)
     secret = "registered-" + secrets.token_hex(16)
     writer = make_writer(settings.data_dir, key=new_key(), redactor=SinkRedactor(secret))
@@ -764,12 +909,23 @@ def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float
     }
     workspace_used: Any = workspace
     if repo_tools_factory is not None:
-        real_tools, workspace_used = repo_tools_factory(settings=settings, engine=engine,
-                                                        sandbox=sandbox, issuer=issuer, tmp=tmp)
+        real_tools, workspace_used = repo_tools_factory(
+            settings=settings, engine=engine, sandbox=sandbox, issuer=issuer, tmp=tmp
+        )
         tools.update(real_tools)
-    gate = ToolGate(events=writer, permits=issuer, kill_flag=flag, state_store=store,
-                    stop_file=settings.stop_file, budget=ledger, run_hooks=table,
-                    sandbox=sandbox, tools=tools, engine=engine, redactor=redactor)
+    gate = ToolGate(
+        events=writer,
+        permits=issuer,
+        kill_flag=flag,
+        state_store=store,
+        stop_file=settings.stop_file,
+        budget=ledger,
+        run_hooks=table,
+        sandbox=sandbox,
+        tools=tools,
+        engine=engine,
+        redactor=redactor,
+    )
     config = config_from_settings(settings)
     changes: dict[str, Any] = {"heartbeat_seconds": heartbeat, "kill_wait_seconds": 2.0}
     if loop is not None:
@@ -783,24 +939,55 @@ def make_harness(tmp: Path, *, kill_switch_factory: Any = None, heartbeat: float
     config = OrchestratorConfig(**{**config.__dict__, **changes})
 
     def llm_factory(profile: str, adapter: Any) -> Any:
-        return build_model_client(settings, profile, gate=gate, budget=ledger, sink=writer,
-                                  model_adapter=adapter)
+        return build_model_client(
+            settings, profile, gate=gate, budget=ledger, sink=writer, model_adapter=adapter
+        )
 
     def register_budget(run_id: str, run_usd: Decimal, day_usd: Decimal) -> None:
         ledger.register_run(run_id, run_usd=run_usd, day_usd=day_usd)
 
     kill_switch = None
     if kill_switch_factory is not None:
-        kill_switch = kill_switch_factory(settings=settings, writer=writer, store=store,
-                                          sandbox=sandbox, flag=flag, tmp=tmp)
+        kill_switch = kill_switch_factory(
+            settings=settings, writer=writer, store=store, sandbox=sandbox, flag=flag, tmp=tmp
+        )
     orch = Orchestrator(
-        config=config, table=table, events=writer, index=writer.index, state_store=store,
-        kill_flag=flag, gate=gate, sandbox=sandbox, forge=forge, workspace=workspace_used,
-        write_policy=write_policy, redactor=redactor, ledger_reader=writer.index,
-        llm_factory=llm_factory, register_budget=register_budget, kill_switch=kill_switch)
-    h = Harness(tmp=tmp, settings=settings, writer=writer, store=store, issuer=issuer, repo=repo,
-                workspace=workspace, sandbox=sandbox, forge=forge, table=table, gate=gate,
-                ledger=ledger, write_policy=write_policy, redactor=redactor, kill_flag=flag,
-                orch=orch, config=config, secret=secret)
+        config=config,
+        table=table,
+        events=writer,
+        index=writer.index,
+        state_store=store,
+        kill_flag=flag,
+        gate=gate,
+        sandbox=sandbox,
+        forge=forge,
+        workspace=workspace_used,
+        write_policy=write_policy,
+        redactor=redactor,
+        ledger_reader=writer.index,
+        llm_factory=llm_factory,
+        register_budget=register_budget,
+        kill_switch=kill_switch,
+    )
+    h = Harness(
+        tmp=tmp,
+        settings=settings,
+        writer=writer,
+        store=store,
+        issuer=issuer,
+        repo=repo,
+        workspace=workspace,
+        sandbox=sandbox,
+        forge=forge,
+        table=table,
+        gate=gate,
+        ledger=ledger,
+        write_policy=write_policy,
+        redactor=redactor,
+        kill_flag=flag,
+        orch=orch,
+        config=config,
+        secret=secret,
+    )
     holder["h"] = h
     return h

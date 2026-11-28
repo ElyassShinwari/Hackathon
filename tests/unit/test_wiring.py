@@ -90,4 +90,3 @@ def test_make_label_killer_refuses_every_action_and_shares_the_flag(tmp_path: Pa
     assert isinstance(registry, RefuseAllPermitRegistry)
     with pytest.raises(PermitRefused):
         registry.consume(None, None)  # type: ignore[arg-type]
-

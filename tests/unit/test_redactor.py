@@ -169,7 +169,7 @@ def layouts(width: int = 64, count: int = 12) -> dict[str, tuple[list[str], list
             body,
         ),
         "go str concat": (
-            ["var key = \"\" +", *(f'\t"{line}\\n" +' for line in block), '\t""', "x := 1"],
+            ['var key = "" +', *(f'\t"{line}\\n" +' for line in block), '\t""', "x := 1"],
             body,
         ),
     }
@@ -234,7 +234,9 @@ def test_r2_09_partial_block_rule_on_raw_cuts() -> None:
 
 def test_r2_09_paged_reads_never_show_a_body_line() -> None:
     begin, end, body = key_lines()
-    lines = [f"line {i}" for i in range(40)] + [begin, *body, end] + [f"tail {i}" for i in range(40)]
+    lines = (
+        [f"line {i}" for i in range(40)] + [begin, *body, end] + [f"tail {i}" for i in range(40)]
+    )
     closed = close_private_key_blocks("\n".join(lines)).split("\n")
     red = Redactor([])
     for size in (1, 3, 7, 400):
@@ -357,7 +359,7 @@ def test_r2_09_multi_line_registered_value_lines() -> None:
     value = "\n".join(lines)
     red = Redactor([value])
     for k in range(len(lines)):
-        out = red.redact("prefix\n" + "\n".join(lines[k:k + 2]) + "\nsuffix")
+        out = red.redact("prefix\n" + "\n".join(lines[k : k + 2]) + "\nsuffix")
         assert not any(line in out.text for line in lines), k
         assert out.facts.registered_hits >= 1
 

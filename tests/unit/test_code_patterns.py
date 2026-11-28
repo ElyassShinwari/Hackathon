@@ -170,13 +170,17 @@ HIDDEN = {
 @pytest.mark.parametrize("line", [1, 2])
 def test_r2_10_non_utf8_coding_declaration_is_refused(codec: str, line: int) -> None:
     cookie = f"# -*- coding: {codec} -*-\n"
-    source = (cookie if line == 1 else "#!/usr/bin/env python3\n" + cookie) + HIDDEN[codec] + "x = 1\n"
+    source = (
+        (cookie if line == 1 else "#!/usr/bin/env python3\n" + cookie) + HIDDEN[codec] + "x = 1\n"
+    )
     result = check_code_patterns("pkg/mod.py", "x = 1\n", source)
     assert result.outcome in (Decision.DENY, Decision.ESCALATE)
     assert "coding declaration" in result.detail
 
 
-@pytest.mark.parametrize("cookie", ["# -*- coding: utf-8 -*-\n", "# coding=utf8\n", "# vim: set fileencoding=UTF-8 :\n"])
+@pytest.mark.parametrize(
+    "cookie", ["# -*- coding: utf-8 -*-\n", "# coding=utf8\n", "# vim: set fileencoding=UTF-8 :\n"]
+)
 def test_r2_10_utf8_declarations_allowed(cookie: str) -> None:
     assert check(cookie + BASE + "x = 2\n").outcome is Decision.ALLOW
 
@@ -387,4 +391,6 @@ def test_r2_11_part3_namespace_frame_and_inspect_forms_are_refused(name: str) ->
 def test_r2_11_part3_counts_as_new_against_the_base() -> None:
     base = BASE + "import inspect\ndef state(o):\n    return dict(o.__dict__), vars(o)\n"
     assert check(base.replace("x + 1", "x + 2"), base=base).outcome is Decision.ALLOW
-    assert check(base + "S = inspect.stack()[0].frame.f_globals\n", base=base).outcome is Decision.DENY
+    assert (
+        check(base + "S = inspect.stack()[0].frame.f_globals\n", base=base).outcome is Decision.DENY
+    )

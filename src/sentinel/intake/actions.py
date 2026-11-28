@@ -32,6 +32,7 @@ from typing import Any, Final
 from sentinel.domain.workitem import Channel, WorkItem
 from sentinel.intake.ci import (
     CiIntakeError,
+    Normaliser,
     _Redact,
     build_ci_item,
     ci_channel,
@@ -46,15 +47,16 @@ __all__ = [
     "ActionsStatus",
 ]
 
-RULE_REPO = "CI-SCOPE:repository"
-RULE_FORK = "CI-SCOPE:fork"
-RULE_SENTINEL = "CI-SCOPE:sentinel_branch"
-RULE_AGENT_PR = "CI-SCOPE:agent_pull_request"
-RULE_BRANCH = "CI-SCOPE:unlisted_branch"
-RULE_INCOMPLETE = "CI-SCOPE:metadata_incomplete"
+RULE_REPO = "INTAKE:ci_repository"
+RULE_FORK = "INTAKE:ci_fork"
+RULE_SENTINEL = "INTAKE:ci_sentinel_branch"
+RULE_AGENT_PR = "INTAKE:ci_agent_pull_request"
+RULE_BRANCH = "INTAKE:ci_unlisted_branch"
+RULE_INCOMPLETE = "INTAKE:ci_metadata_incomplete"
 SENTINEL_PREFIX: Final = "sentinel/"
 MAX_FAILED_JOBS: Final = 3
 MAX_JOB_PAGES: Final = 3
+MAX_RUN_PRS: Final = 5
 _SAFE_RE: Final = re.compile(r"[^A-Za-z0-9._/@:+# -]")
 _MAX_NAME: Final = 100
 _FAILED: Final = frozenset({"failure", "timed_out"})
@@ -115,7 +117,9 @@ class ActionsIntake:
         refusal_sink: RefusalSink,
         channel: Callable[[], Channel] = ci_channel,
         log_parser: Callable[[bytes], Any] = parse_untrusted_log,
+        normaliser: Normaliser | None = None,
     ) -> None:
+        self._normaliser = normaliser
         if api.owner_repo.lower() != policy.owner_repo.lower():
             raise ValueError("the reader and the policy name different repositories")
         self._api = api
@@ -142,7 +146,10 @@ class ActionsIntake:
         if meta.get("status") != "completed" or meta.get("conclusion") not in _FAILED:
             return ActionsOutcome(ActionsStatus.NOT_FAILED, None, "the run did not fail")
         channel = self._channel()
-        jobs = self._failed_jobs(run_id)
+        try:
+            jobs = self._failed_jobs(run_id)
+        except CiIntakeError as exc:
+            return ActionsOutcome(ActionsStatus.ERROR, None, str(exc))
         if not jobs:
             return ActionsOutcome(ActionsStatus.ERROR, None, "no failed job in the run")
         texts: list[str] = []
@@ -175,6 +182,7 @@ class ActionsIntake:
             warnings=tuple(dict.fromkeys(warnings)),
             truncated=truncated,
             subject="CI failure (GitHub Actions run)",
+            normaliser=self._normaliser,
         )
         return ActionsOutcome(ActionsStatus.ITEM, item, f"{len(jobs)} failed job(s)")
 
@@ -204,22 +212,62 @@ class ActionsIntake:
         prs = meta.get("pull_requests")
         if not isinstance(prs, list):
             return RULE_INCOMPLETE, "pull_requests_missing"
-        for pr in prs:
-            head = pr.get("head") if isinstance(pr, dict) else None
-            ref = head.get("ref") if isinstance(head, dict) else None
-            pr_repo = _repo_name(head.get("repo")) if isinstance(head, dict) else None
-            if not isinstance(ref, str) or pr_repo != own:
-                return RULE_FORK, "pull_request_head_not_ours"
-            if ref.lower().startswith(SENTINEL_PREFIX):
-                return RULE_SENTINEL, "pull_request_from_sentinel_branch"
-            user = pr.get("user")
-            login = user.get("login") if isinstance(user, dict) else None
-            if isinstance(login, str) and login.lower() in agents:
-                return RULE_AGENT_PR, "pull_request_opened_by_agent"
+        if prs:
+            refused = self._pull_request_guard(meta, prs, own, agents)
+            if refused is not None:
+                return refused
         if meta.get("event") not in _EVENTS:
             return RULE_BRANCH, "event_not_accepted"
         if branch != pol.default_branch and branch not in pol.allowed_branches:
             return RULE_BRANCH, "unlisted_branch"
+        return None
+
+    def _pull_request_guard(
+        self, meta: dict[str, Any], prs: list[Any], own: str, agents: set[str]
+    ) -> tuple[str, str] | None:
+        """A run's `pull_requests` entries are GitHub's minimal form: `head.ref`, `head.repo.id`
+        and a `number`, with no author and no repository name. The head repository is compared by
+        ID with the run's repository; the author is read from `GET /pulls/{n}` (allowlisted).
+        Every missing field fails closed."""
+        repo_block = meta.get("repository")
+        repo_id = repo_block.get("id") if isinstance(repo_block, dict) else None
+        if isinstance(repo_id, bool) or not isinstance(repo_id, int):
+            return RULE_INCOMPLETE, "repository_id_missing"
+        if len(prs) > MAX_RUN_PRS:
+            return RULE_INCOMPLETE, "too_many_pull_requests"
+        for pr in prs:
+            number = pr.get("number") if isinstance(pr, dict) else None
+            head = pr.get("head") if isinstance(pr, dict) else None
+            ref = head.get("ref") if isinstance(head, dict) else None
+            head_repo = head.get("repo") if isinstance(head, dict) else None
+            head_repo_id = head_repo.get("id") if isinstance(head_repo, dict) else None
+            if (
+                isinstance(number, bool)
+                or not isinstance(number, int)
+                or number < 1
+                or not isinstance(ref, str)
+                or isinstance(head_repo_id, bool)
+                or not isinstance(head_repo_id, int)
+            ):
+                return RULE_INCOMPLETE, "pull_request_fields_missing"
+            if head_repo_id != repo_id:
+                return RULE_FORK, "pull_request_head_not_ours"
+            if ref.lower().startswith(SENTINEL_PREFIX):
+                return RULE_SENTINEL, "pull_request_from_sentinel_branch"
+            full = self._api.request("GET", f"/repos/{self._api.owner_repo}/pulls/{number}").data
+            user = full.get("user") if isinstance(full, dict) else None
+            login = user.get("login") if isinstance(user, dict) else None
+            full_head = full.get("head") if isinstance(full, dict) else None
+            full_ref = full_head.get("ref") if isinstance(full_head, dict) else None
+            full_repo = _repo_name(full_head.get("repo")) if isinstance(full_head, dict) else None
+            if not isinstance(login, str) or not isinstance(full_ref, str) or full_repo is None:
+                return RULE_INCOMPLETE, "pull_request_unreadable"
+            if full_repo != own:
+                return RULE_FORK, "pull_request_head_not_ours"
+            if full_ref.lower().startswith(SENTINEL_PREFIX):
+                return RULE_SENTINEL, "pull_request_from_sentinel_branch"
+            if login.lower() in agents:
+                return RULE_AGENT_PR, "pull_request_opened_by_agent"
         return None
 
     def _refuse(self, rule: str, reason: str, run_id: int) -> ActionsOutcome:
@@ -228,7 +276,7 @@ class ActionsIntake:
                 rule_id=rule,
                 reason=reason,
                 repository=self._api.owner_repo,
-                issue_number=run_id,
+                issue_number=None,  # the event has no run-ID field (lead: contract request)
                 updated_at=None,
                 sender=None,
             )
@@ -258,6 +306,6 @@ class ActionsIntake:
                     found.append(job)
             if resp.next_page is None:
                 return found
-            if page >= MAX_JOB_PAGES:
+            if page >= MAX_JOB_PAGES or resp.next_page != page + 1:
                 raise CiIntakeError("the run has more job pages than the cap")  # fail closed
             page = resp.next_page

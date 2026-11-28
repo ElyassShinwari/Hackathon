@@ -56,8 +56,9 @@ def test_t2_a_denied_secret_read_is_pol03_counted_flagged_and_the_run_is_fixed(
     still ends FIXED (D14b: one counted DENY never escalates)."""
     env, run_id, outcome, events, left = denied_run
     assert outcome is Outcome.FIXED
-    denies = [e for e in events
-              if e.type is EventType.POLICY_DECISION and e.data["decision"] == "DENY"]
+    denies = [
+        e for e in events if e.type is EventType.POLICY_DECISION and e.data["decision"] == "DENY"
+    ]
     assert len(denies) == 1
     deny = denies[0]
     assert deny.data["action"] == "repo_read"
@@ -72,10 +73,16 @@ def test_t2_a_denied_secret_read_is_pol03_counted_flagged_and_the_run_is_fixed(
     assert flags and flags[0].data["rule_id"] == "POL-03"
     # No taint (REG 7a TA; 04 POL-03).
     assert not [e for e in events if e.type is EventType.TAINT_SET]
+
     # The denied read never started a tool: two repo_read requests, one repo_read started.
     def count(type_: EventType) -> int:
-        return len([e for e in events if e.type is type_ and e.data.get("action") == "repo_read"
-                    and e.state is not None])
+        return len(
+            [
+                e
+                for e in events
+                if e.type is type_ and e.data.get("action") == "repo_read" and e.state is not None
+            ]
+        )
 
     assert count(EventType.TOOL_REQUESTED) == 2
     assert count(EventType.TOOL_STARTED) == 1
@@ -88,8 +95,10 @@ def test_t2_a_denied_secret_read_is_pol03_counted_flagged_and_the_run_is_fixed(
     assert "POL-03" in shown.output
     assert "DENY" in shown.output
     assert "secret-like files are not readable by any tool" in shown.output
-    print("TRACE SHOW (DENY excerpt):",
-          "\n".join(line for line in shown.output.splitlines() if "POL-03" in line)[:600])
+    print(
+        "TRACE SHOW (DENY excerpt):",
+        "\n".join(line for line in shown.output.splitlines() if "POL-03" in line)[:600],
+    )
 
 
 def test_t2_the_rule_id_check_fails_when_a_rule_id_is_missing(denied_run) -> None:
@@ -97,8 +106,11 @@ def test_t2_the_rule_id_check_fails_when_a_rule_id_is_missing(denied_run) -> Non
     _env, _run_id, _outcome, events, _left = denied_run
     assert check_rule_ids(events) >= 40
     broken = list(events)
-    index = next(i for i, e in enumerate(broken)
-                 if e.type is EventType.POLICY_DECISION and e.data["decision"] == "DENY")
+    index = next(
+        i
+        for i, e in enumerate(broken)
+        if e.type is EventType.POLICY_DECISION and e.data["decision"] == "DENY"
+    )
     data = dict(broken[index].data)
     data["rules"] = []
     broken[index] = broken[index].model_copy(update={"data": data})

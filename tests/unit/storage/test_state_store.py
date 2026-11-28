@@ -183,7 +183,9 @@ def test_a_read_that_cannot_complete_raises_it_never_returns_none(layout: Storag
 
 
 @pytest.mark.parametrize("attempt", range(3))
-def test_racing_first_openers_of_a_fresh_database_lose_no_write(tmp_path: Path, attempt: int) -> None:
+def test_racing_first_openers_of_a_fresh_database_lose_no_write(
+    tmp_path: Path, attempt: int
+) -> None:
     """L207: several connections opening a brand-new database at the same moment (separate
     Database objects, as separate processes would have) all succeed; no add is lost. Before the
     fix one opener could fail with "database is locked" during setup and drop its whole batch."""
