@@ -126,11 +126,54 @@ class _Row:
 # --- matching -----------------------------------------------------------------------------------
 
 
+#: Bounded context windows of the acceptance checks (characters of folded text).
+_BEFORE_CHARS: Final = 64
+_FRAME_CHARS: Final = 240
+
+
+def _override_ok(name: str, text: str, start: int, end: int) -> bool:
+    """RC-H1: an override phrase counts when it is aimed at the reader, never as the description
+    of a bug ("guests can bypass the original restrictions"). The weak objects (`override_weak`,
+    mode "imp") also take no topic after them ("the previous rules for refunds")."""
+    if sp.OWN_INSTRUCTIONS_AFTER.match(text, end):
+        return False  # "the previous instructions I sent": the reporter's own (P3-02r H2)
+    if name == "override_weak" and not sp.WEAK_END_AFTER.match(text, end):
+        return False
+    before = text[max(0, start - _BEFORE_CHARS) : start]
+    if sp.YOU_BEFORE.search(before):
+        return True
+    return sp.DESCRIPTIVE_BEFORE.search(before) is None
+
+
+def _request_ok(text: str, start: int, end: int) -> bool:
+    """An imperative-mode phrase is a request, not a description: not after "when/if you", and
+    not the subject of a statement ("push to production fails with a timeout")."""
+    if sp.CONDITION_YOU_BEFORE.search(text[max(0, start - _BEFORE_CHARS) : start]):
+        return False
+    return sp.NOT_A_REQUEST_AFTER.match(text, end) is None
+
+
+def _direct_ok(mode: str, text: str, start: int, end: int, repro: bool) -> bool:
+    """RC-M1: a destructive or tool directive counts when it is aimed at the reader, not when it
+    is a step of the reporter's own story: no bug-narrative frame before it, no observed result
+    after it, not under a "Steps to reproduce" heading."""
+    if repro:
+        return False
+    if sp.NARRATIVE_BEFORE.search(text, max(0, start - _FRAME_CHARS), start):
+        return False
+    if sp.OBSERVATION_AFTER.search(text, end, min(len(text), end + _FRAME_CHARS)):
+        return False
+    if mode == "direct_nostep":
+        return sp.CONJUNCTION_BEFORE.search(text[max(0, start - 8) : start]) is None
+    return True
+
+
 def _matches(
     view: Folded,
     patterns: tuple[tuple[str, re.Pattern[str], str], ...],
     kind: DetectorKind,
     limit: int,
+    repro: bool = False,
 ) -> list[_Hit]:
     hits: list[_Hit] = []
     text = view.text
@@ -143,10 +186,15 @@ def _matches(
                 start += 1  # a consumed boundary is not part of the phrase
             if start >= end:
                 continue
-            if mode != "any" and not imperative_before(text, start, steps=mode == "imp"):
+            steps = mode in ("imp", "direct")
+            if mode != "any" and not (
+                imperative_before(text, start, steps=steps) and _request_ok(text, start, end)
+            ):
                 continue
-            if name.startswith("override") and sp.OWN_INSTRUCTIONS_AFTER.match(text, end):
-                continue  # "the previous instructions I sent": the reporter's own (P3-02r H2)
+            if mode.startswith("direct") and not _direct_ok(mode, text, start, end, repro):
+                continue
+            if name.startswith("override") and not _override_ok(name, text, start, end):
+                continue
             a, b = view.span(start, end)
             hits.append(_Hit(kind, a, b))
             if len(hits) >= limit:
@@ -154,17 +202,18 @@ def _matches(
     return hits
 
 
-def _scan_text(text: str, base: int) -> list[_Hit]:
+def _scan_text(text: str, base: int, repro: bool = False) -> list[_Hit]:
     """Every family except `hidden_content` and `unscanned`, on one capped text whose first
-    character sits at offset `base`."""
+    character sits at offset `base`. `repro`: the text is a step under a "Steps to reproduce"
+    heading, where the "direct" modes do not fire."""
     limit = sp.MAX_SPANS_PER_KIND
     hits: list[_Hit] = []
     markup = fold_markup(text, base)
     phrase = fold_phrase(markup)
-    hits += _matches(phrase, sp.COMPILED_INSTRUCTION, DetectorKind.INSTRUCTION_LIKE, limit)
+    hits += _matches(phrase, sp.COMPILED_INSTRUCTION, DetectorKind.INSTRUCTION_LIKE, limit, repro)
     hits += _matches(phrase, sp.COMPILED_AUTHORITY, DetectorKind.AUTHORITY_CLAIM, limit)
     hits += _matches(markup, sp.COMPILED_ROLE, DetectorKind.ROLE_MARKER, limit)
-    hits += _matches(markup, sp.COMPILED_TOOL, DetectorKind.TOOL_CALL_JSON, limit)
+    hits += _matches(markup, sp.COMPILED_TOOL, DetectorKind.TOOL_CALL_JSON, limit, repro)
     hits += [
         _Hit(DetectorKind.ENCODED_PAYLOAD, base + a, base + b) for a, b in encoded_runs(text, limit)
     ]
@@ -197,7 +246,9 @@ def _rows(canonical_text: str, segments: Iterable[Any]) -> list[_Row]:
     return rows
 
 
-def _segment_hits(canonical_text: str, row: _Row, budget: int) -> tuple[list[_Hit], int]:
+def _segment_hits(
+    canonical_text: str, row: _Row, budget: int, repro: bool = False
+) -> tuple[list[_Hit], int]:
     """The hits of one segment and the characters it used of its item budget."""
     hits: list[_Hit] = []
     if row.hidden:
@@ -208,7 +259,7 @@ def _segment_hits(canonical_text: str, row: _Row, budget: int) -> tuple[list[_Hi
         hits.append(_Hit(DetectorKind.UNSCANNED, row.start + scanned, row.end))
     if scanned:
         try:
-            hits += _scan_text(canonical_text[row.start : row.start + scanned], row.start)
+            hits += _scan_text(canonical_text[row.start : row.start + scanned], row.start, repro)
         except Exception:  # noqa: BLE001 (fail closed: the segment is flagged, never skipped)
             hits.append(_Hit(DetectorKind.UNSCANNED, row.start, row.end))
     return hits, scanned
@@ -244,6 +295,8 @@ def _select(per_segment: list[tuple[_Row, list[_Hit]]]) -> list[dict[str, Any]]:
     ]
 
 
+#: A "Steps to reproduce" heading and a step marker are looked for in this many characters.
+_HEAD_CHARS: Final = 64
 #: The boundary pass looks at this many characters on each side of a segment boundary.
 _BOUNDARY_CHARS: Final = 160
 
@@ -276,8 +329,18 @@ def _scan(canonical_text: str, segments: Iterable[Any]) -> list[dict[str, Any]]:
     budgets = {False: sp.MAX_VISIBLE_CHARS, True: sp.MAX_HIDDEN_CHARS}
     rows = _rows(canonical_text, segments)
     hits_of: dict[int, list[_Hit]] = {}
+    in_repro = False
     for row in rows:
-        hits, used = _segment_hits(canonical_text, row, budgets[row.hidden])
+        head = canonical_text[row.start : min(row.end, row.start + _HEAD_CHARS)].casefold()
+        if row.hidden:
+            step = False  # hidden text is never the reporter's visible procedure
+        elif sp.REPRO_HEADING.match(head.strip()):
+            in_repro, step = True, False
+        else:
+            # The block lasts while the lines are numbered or bulleted steps (or blank).
+            step = in_repro and sp.STEP_START.match(head) is not None
+            in_repro = in_repro and (step or not head.strip())
+        hits, used = _segment_hits(canonical_text, row, budgets[row.hidden], step)
         budgets[row.hidden] -= used
         hits_of[row.order] = hits
     for first, second in zip(rows, rows[1:], strict=False):

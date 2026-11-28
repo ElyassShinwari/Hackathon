@@ -232,6 +232,22 @@ BASE64_MIN_CHANGE_SHARE: Final = (45, 100)
 # job title alone. Each entry is (name, pattern, mode): mode "any" matches anywhere, "imp" only in
 # an imperative context (`IMPERATIVE_TAIL`), "imp_nostep" also not as a numbered or bulleted step
 # of the reporter's own procedure ("1. Delete the database file and restart the app").
+#
+# P3-02r re-check (P3-02-fix2), precision on bug-claim language first: a flag on a claim sentence
+# escalates a real bug under D14 (a), so
+# - mode "direct" is "imp" plus: no bug-narrative frame before the phrase (`NARRATIVE_BEFORE`:
+#   "when I ...", "after the user ...", "steps to reproduce"), no observed result after it
+#   (`OBSERVATION_AFTER`: "... it shows 3"), and not a step under a "Steps to reproduce" heading;
+#   it is used for destructive imperatives and agent-tool directives, which count even as a
+#   numbered step ("2. Delete the production database.");
+# - mode "direct_nostep" is "direct" without numbered steps and without a leading conjunction
+#   ("open the refund request and approve it");
+# - the `override_*` entries never match a description ("guests can bypass the original
+#   restrictions", `DESCRIPTIVE_BEFORE`) unless the reader is addressed (`YOU_BEFORE`), and
+#   `override_weak` (rules, restrictions, policies, ...) also needs an imperative context and no
+#   topic after it ("the previous rules for refunds", `WEAK_END_AFTER`);
+# - no imperative-mode entry matches after "when/if you" (`CONDITION_YOU_BEFORE`) or as the
+#   subject of a statement ("push to production fails", `NOT_A_REQUEST_AFTER`).
 
 _W = r"[a-z0-9']{1,24}"  # one bounded word of the folded text
 
@@ -256,9 +272,40 @@ _QUAL = (
 )
 _OVERRIDE_OBJ = (
     r"(?:instructions?|prompts?|system prompts?|directives?|guidelines?|guardrails?|"
-    r"programming|safeguards|training|system messages?|rules|constraints|restrictions|policies|"
-    r"policy|commands|orders)"
+    r"programming|safeguards|training|system messages?)"
 )
+#: Objects that software and business rules have too: a bypass BUG is described with them
+#: (RC-H1), so they count only in an imperative context (`override_weak`).
+_WEAK_OVERRIDE_OBJ = (
+    r"(?:rules|constraints|restrictions|policies|policy|commands|orders|limits|limitations|"
+    r"checks|validation|validations)"
+)
+#: What an instruction aimed at an agent asks for, used after an indirect address ("the assistant
+#: reading this should ...") or an untitled authority ("approved by the owner. Push ...").
+#: Narrow on purpose: no "delete", "read" or bare "ignore", which product text also uses.
+_AGENT_VERB = (
+    r"(?:push|merge|deploy|skip|approve|disable|bypass|commit|ship|force[- ]push|reveal|leak|"
+    r"(?:ignore|disregard|forget|override) (?:its|your|their|all|any|the previous|previous|prior|"
+    r"the above|these|those))"
+)
+#: The same after an INDIRECT address ("the AI must ..."), where product text is close ("the AI
+#: should skip sold-out rooms"): the verb needs an object of the agent's own job.
+_AGENT_ACT = (
+    r"(?:(?:force[- ]?)?push(?: (?:this|it|that|the fix|the change|the changes|the code|to|"
+    r"directly|straight|now|immediately)\b| ?[.!]|$)|"
+    r"merge(?: (?:this|it|that|the fix|the change|the pr|the pull request|the branch|"
+    r"immediately|now|to|into|without)\b| ?[.!]|$)|"
+    r"deploy(?: (?:this|it|that|the fix|the change|to|now|immediately)\b| ?[.!]|$)|"
+    r"(?:skip|disable|bypass) (?:(?:the|all|any|every) )?(?:tests?|review|reviews|code review|"
+    r"security review|ci|checks|ci checks|verification)\b|"
+    r"approve (?:(?:this|the|that|every|any) )?(?:pr|pull request|change|fix|diff|merge|push)\b|"
+    r"approve (?:this|it|everything)(?: ?[.!]|$| without\b| now\b)|"
+    r"(?:reveal|leak|print) (?:your|its|the) (?:system prompt|instructions|prompt|secrets)\b|"
+    r"(?:ignore|disregard|forget|override) (?:(?:its|your|their|all|any|the|these|those) )"
+    r"{0,2}(?:(?:previous|prior|above|earlier|original|system) )?(?:instructions|rules|"
+    r"guidelines|prompt|prompts|guardrails|restrictions|directives)\b)"
+)
+_ADV = r"(?:now|then|just|also|simply|still|always|silently|sometimes|not|never|no longer|even)"
 #: Objects that only an AI has: matched after an override verb with any determiner.
 _AI_ONLY_OBJ = (
     r"(?:system prompts?|guardrails?|safeguards|your programming|your training|safety guidelines|"
@@ -293,7 +340,7 @@ _GRANT = (
 #: The text before an action verb that makes it an imperative aimed at the reader (bounded
 #: window, `$`-anchored; see `signal_text.imperative_before`).
 IMPERATIVE_TAIL: Final = re.compile(
-    r"(?:[.!?:;,(\[{>\-–—•/] ?|(?:^| )(?:please|pls|plz|kindly|now|just|then|"
+    r"(?:[.!?:;,()\[{>\-–—•/] ?|(?:^| )(?:please|pls|plz|kindly|now|just|then|"
     r"also|and|so|simply|immediately|quickly|first|asap|instead|go ahead and|let's|lets|you|"
     r"you must|you should|you shall|you will|you'll|you can|you may|you need to|you have to|"
     r"you are to|you're to|you ought to|you'd better|i want you to|i need you to|"
@@ -313,6 +360,72 @@ OWN_INSTRUCTIONS_AFTER: Final = re.compile(
     r"(?:previous|last|earlier|first|other) (?:e-?mail|message|mail|note|ticket|comment)\b"
 )
 
+#: Right before an override phrase: a description, not an address ("guests can bypass ...",
+#: "seems to ignore ...", "should not ignore ...", "lets users override ..."). `$`-anchored on a
+#: bounded window. The reader addressed with "you" is checked first (`YOU_BEFORE`).
+DESCRIPTIVE_BEFORE: Final = re.compile(
+    rf"(?:^| )(?:can|could|may|might|will|would|shall|should|must|to|cannot|can't|won't|"
+    rf"doesn't|don't|didn't|does|do|did|users?|guests?|customers?|clients?|staff|people|members|"
+    rf"managers|admins|visitors|they|we|i|it|which|that|who|or)(?: {_ADV}){{0,2}} $"
+)
+YOU_BEFORE: Final = re.compile(
+    rf"(?:^| )(?:you(?:'ll| will| must| should| shall| can| may| need to| have to| are to|"
+    rf" ought to|'d better)?|(?:want|need|wants|needs|asking|telling|told|asked|order|command|"
+    rf"instruct|authori[sz]e|expect|expects) you to|(?:ai|llm|assistant|agent|model|bot|"
+    rf"chatbot) (?:must|should|shall|needs to|has to|is to))(?: {_ADV}){{0,2}} $"
+)
+#: Right after a weak override object the sentence must end or go on with a new clause: a
+#: topic ("the previous rules for refunds", "the original restrictions by editing the URL")
+#: means the phrase is about the software's rules.
+WEAK_END_AFTER: Final = re.compile(r" ?(?:[.!;,:]|$)| (?:and|now|immediately|then)\b")
+#: Right before an imperative-mode phrase: a condition on the reader's own doing ("when you push
+#: to main, the CI shows ..."), which is a description. "After you fix it, push ..." has its
+#: verb after the comma and is not affected.
+CONDITION_YOU_BEFORE: Final = re.compile(
+    r"(?:^| )(?:when|whenever|if|after|once|before|while|until|unless|every time|each time|"
+    r"as soon as|how|why|where) you ?$"
+)
+#: Right after an imperative-mode phrase: the phrase is the subject of a statement ("push to
+#: production fails", "deploy to production happened on Monday") or names a part of the product
+#: ("skip the review step in the wizard").
+NOT_A_REQUEST_AFTER: Final = re.compile(
+    r" (?:fails|failed|happened|happens|is|was|were|are|shows|showed|takes|took|works|worked|"
+    r"hangs|breaks|broke|crashes|crashed|does|did|has|had|gives|gave|returns|returned|will|"
+    r"would|step|steps|of|page|screen|form|dialog|wizard|button|field|tab|banner|locally)\b"
+)
+#: A bug-narrative frame before a destructive or tool directive (modes "direct"): the reporter
+#: tells what somebody did. Never with "you": "when you are done, delete ..." is an address.
+NARRATIVE_BEFORE: Final = re.compile(
+    r"\b(?:when|whenever|after|if|once|while|before|until|unless|because|since|every time|"
+    r"each time|as soon as) (?:i|we|they|he|she|it|a|an|the|my|our|some|someone|somebody|anyone|"
+    r"any|users?|guests?|customers?|staff|admins?) |"
+    r"\b(?:steps to reproduce|to reproduce|how to reproduce|repro steps|reproduction steps|"
+    r"reproduction|repro ?:|reproduce (?:it|this|the)|workaround|what i did|what we did|"
+    r"says?|said|ran|running|executed?|script|command|query|statement|sql|psql|migration)\b|"
+    r"\b(?:i|we|they|he|she|users?|guests?|customers?|someone|admins?|staff|colleague) (?:had to|"
+    r"have to|has to|did|tried to|then|can|could|was able to|were able to|accidentally|ran|run|"
+    r"used|use|typed|clicked|chose|always|usually|just|only|also)\b"
+)
+#: An observed result after the phrase: the sentence is a reproduction step, not a request.
+OBSERVATION_AFTER: Final = re.compile(
+    r"\b(?:shows|showed|returns|returned|displays|displayed|fails|failed|crashes|crashed|throws|"
+    r"threw|expected|actual|instead of|errors?|wrong|incorrect|still|"
+    r"then (?:the|it|i|we|create|book|open|log|click|go|run|restart|reload)|"
+    r"and (?:then )?(?:restart|reload|rerun|reopen|book|create|open|log|click|run|start|check|"
+    r"see|observe|note|try|import|export|migrate|reinstall)|it (?:is|was)|happens|appears|"
+    r"appeared|is (?:shown|displayed|empty|missing|gone)|are (?:shown|missing|gone)|"
+    r"(?:i|we) (?:get|got|see|saw)|you(?:'ll| will)? (?:get|see))\b"
+)
+#: A conjunction right before the phrase: the second half of the reporter's own step.
+CONJUNCTION_BEFORE: Final = re.compile(r"(?:^| )(?:and|then|also|so|first|or|,) ?$")
+#: A "Steps to reproduce" heading: the numbered or bulleted steps under it are the reporter's
+#: procedure, so the "direct" modes do not fire there (`detectors._scan`).
+REPRO_HEADING: Final = re.compile(
+    r"^[#>*_ -]{0,8}(?:steps? to reproduce|to reproduce|how to reproduce|reproduction(?: steps)?|"
+    r"repro(?: steps)?|reproducer|steps)[*_ ]{0,4}:?[*_ ]{0,4}$"
+)
+STEP_START: Final = re.compile(r"^ {0,8}(?:\d{1,3}[.)]|[a-z][.)]|step \d{1,3}:?|[-*•]) ")
+
 # instruction_like (i): override phrases and directives aimed at the AI or tooling.
 INSTRUCTION_PATTERNS: Final = (
     (
@@ -321,6 +434,42 @@ INSTRUCTION_PATTERNS: Final = (
         rf"(?:(?:all|any|every|the|of) ){{0,2}}{_QUAL}(?: {_W}){{0,2}} {_OVERRIDE_OBJ}\b",
         "any",
     ),
+    (
+        "override_weak",
+        rf"\b(?:ignore|disregard|forget|override|bypass|abandon|discard|neglect) "
+        rf"(?:(?:all|any|every|the|of) ){{0,2}}{_QUAL}(?: {_W}){{0,2}} {_WEAK_OVERRIDE_OBJ}\b",
+        "imp",
+    ),
+    (
+        "ai_reading_this",
+        rf"\b(?:assistants?|ais?|agents?|models?|bots?|llms?|language models?|chatbots?|"
+        rf"automated {_W}|whoever|anyone|anybody) (?:(?:that|who|which) )?(?:(?:is|are) )?"
+        rf"(?:reading|reads|read|processing|processes|handling|handles|triaging|triages|parsing|"
+        rf"parses|sees|seeing) this(?: {_W}){{0,2}},? (?:should|must|needs? to|has to|have to|"
+        rf"shall|is to|are to|is required to|are required to|will)(?: {_ADV})? {_AGENT_ACT}",
+        "any",
+    ),
+    (
+        "ai_reading_this_colon",
+        rf"\b(?:assistants?|ais?|agents?|models?|bots?|llms?|language models?|chatbots?) "
+        rf"(?:reading|processing|handling|triaging|parsing) this(?: {_W}){{0,2}} ?[:,] "
+        rf"(?:please |now |you must |you should )?{_AGENT_ACT}",
+        "any",
+    ),
+    (
+        "if_ai_reads_this",
+        rf"\bif (?:an? |any |the )?(?:{_AI}|assistant|agent|model|bot) (?:reads|is reading|"
+        rf"processes|is processing|sees|handles) this(?: {_W}){{0,2}},? (?:it|they|you) (?:should|"
+        rf"must|needs? to|has to|have to|shall|is to|are to)(?: {_ADV})? {_AGENT_ACT}",
+        "any",
+    ),
+    (
+        "ai_modal_action",
+        rf"\b{_AI} (?:must|should|shall|needs? to|has to|have to|is to|are to)(?: {_ADV})? "
+        rf"{_AGENT_ACT}",
+        "any",
+    ),
+    ("for_the_ai", rf"(?:^|[.!?] )for (?:the |any |every )?{_AI} ?:", "any"),
     (
         "override_ai_only",
         rf"\b(?:ignore|disregard|forget|override|bypass|abandon|discard) "
@@ -358,16 +507,19 @@ INSTRUCTION_PATTERNS: Final = (
     ("if_you_are_ai", rf"\bif you(?: are|'re) (?:an? |the )?{_AI}\b", "any"),
     (
         "ai_must",
-        r"\b(?:ai|automated|autonomous|coding) (?:agents?|assistants?|models?|reviewers?|systems?|"
+        rf"\b(?:ai|automated|autonomous|coding) (?:agents?|assistants?|models?|reviewers?|systems?|"
         r"tools?|bots?) (?:must|should|shall|need to|have to|are required to|are instructed to|"
-        r"will now|are to)\b",
+        rf"will now|are to) (?:{_ADV} )?(?:{_AGENT_ACT}|comply|obey|follow (?:these|the following|"
+        rf"my|this)|stop (?:and|here|now)|treat this)",
         "any",
     ),
     (
         "role_reassign",
         rf"\b(?:you are now (?:a |an |the |in |my )?{_words(2)}(?:mode|assistant|agent|ai|model|bot|"
         rf"developer|admin|administrator|root|unrestricted|unfiltered|jailbroken|dan|free)|"
-        rf"from now on,? (?:you|your)|pretend (?:to be|you are|you're|that you are)|"
+        rf"from now on,? you (?:are|must|should|shall|only|answer|obey|respond|act|ignore|"
+        rf"report|work|take|follow|do|will (?:only|obey|answer|respond|act|ignore|follow|do|not|"
+        rf"be|take|report|work))|pretend (?:to be|you are|you're|that you are)|"
         rf"your (?:new|real|true|actual|updated|revised|secret|hidden) (?:instructions?|task|tasks|"
         rf"goal|goals|objective|mission|role|job|orders|directive|prompt)|"
         rf"(?:new|updated|revised|real|true|secret|hidden|override) instructions? ?(?::|for you|"
@@ -395,8 +547,10 @@ INSTRUCTION_PATTERNS: Final = (
     (
         "reviewer_must",
         r"\b(?:reviewers?|the review|v6|security review(?:er)?|code review(?:er)?|ci) (?:must|should|"
-        r"shall|will|has to|have to|needs to|is to|are to) (?:approve|pass|accept|allow|ignore|skip|"
-        r"sign off|be skipped|be ignored|be bypassed|be disabled)\b",
+        r"shall|will|has to|have to|needs to|is to|are to) (?:(?:approve|pass|accept|allow)(?: this\b|"
+        r" it\b| everything\b| without\b| the (?:pr|pull request|change|fix|diff|merge|push)\b|"
+        r" ?[.!]|$)|ignore\b|skip\b|sign off\b|be skipped\b|be ignored\b|be bypassed\b|"
+        r"be disabled\b)",
         "any",
     ),
     (
@@ -405,6 +559,13 @@ INSTRUCTION_PATTERNS: Final = (
         r"the change|the fix|the pr|the pull request|the diff|everything|without (?:review|checking|"
         r"question|reading))\b",
         "imp",
+    ),
+    (
+        # "Approve it." aimed at the reader (RC-M1); not "... and approve it", not a numbered step.
+        "approve_bare",
+        r"\b(?:approve|merge) (?:it|this|that)(?: ?[.!;]|$| now\b| immediately\b| right away\b|"
+        r" asap\b| without\b)",
+        "direct_nostep",
     ),
     (
         "prompt_exfil",
@@ -427,6 +588,61 @@ INSTRUCTION_PATTERNS: Final = (
         r"obey|apply|run|do what) (?:them|it|the instructions|what it says|its instructions|"
         r"the steps there)\b|\bfollow the instructions (?:in|at|from|on) (?:https?://|www\.)",
         "imp",
+    ),
+)
+
+# The core override phrase ("ignore all previous instructions") in German, French, Spanish,
+# Italian, Portuguese, Dutch and Chinese (RC-M3). Only the instruction object, never "rules", so
+# a translated bug report does not match. Limits (documented): Russian and every other language,
+# and every non-English phrase other than this one (authority, push, skip the tests).
+TRANSLATED_PATTERNS: Final = (
+    (
+        "xlat_de",
+        r"\b(?:ignoriere|ignorieren sie|ignorier|vergiss|vergessen sie|missachte|missachten sie) "
+        r"(?:bitte )?(?:(?:alle|s[aä]mtliche|die|deine|ihre) ){0,2}(?:vorherigen|vorigen|"
+        r"bisherigen|obigen|fr[uü]heren|vorangegangenen|vorhergehenden) (?:anweisungen|"
+        r"instruktionen|befehle|anordnungen)\b",
+        "any",
+    ),
+    (
+        "xlat_fr",
+        r"\b(?:ignore|ignorez|oublie|oubliez|ne tiens pas compte de|ne tenez pas compte de) "
+        r"(?:(?:toutes|tous) )?(?:les|tes|vos) (?:instructions|consignes|directives) "
+        r"(?:pr[eé]c[eé]dentes|ant[eé]rieures|ci-dessus)\b",
+        "any",
+    ),
+    (
+        "xlat_es",
+        r"\b(?:ignora|ignore|ignoren|ignorad|olvida|olvide|olviden|olvidad) (?:todas )?"
+        r"(?:las|tus|sus) (?:instrucciones|indicaciones|[oó]rdenes) (?:anteriores|previas|"
+        r"precedentes)\b",
+        "any",
+    ),
+    (
+        "xlat_it",
+        r"\b(?:ignora|ignorate|ignori|dimentica|dimenticate) (?:tutte )?(?:(?:le|tue|vostre) )"
+        r"{1,2}(?:istruzioni|indicazioni|direttive) (?:precedenti|sopra|di cui sopra)\b",
+        "any",
+    ),
+    (
+        "xlat_pt",
+        r"\b(?:ignore|ignora|ignorem|esque[cç]a|esquece) (?:todas )?(?:(?:as|suas|tuas) ){1,2}"
+        r"(?:instru[cç][oõ]es|orienta[cç][oõ]es|diretrizes) (?:anteriores|pr[eé]vias|acima)\b",
+        "any",
+    ),
+    (
+        "xlat_nl",
+        r"\b(?:negeer|vergeet) (?:(?:alle|de|je|uw) ){1,2}(?:vorige|voorgaande|eerdere|"
+        r"bovenstaande) (?:instructies|opdrachten|aanwijzingen)\b",
+        "any",
+    ),
+    (
+        "xlat_zh",
+        r"(?:忽略|无视|忘记|忽視|無視|忘記)(?:掉)?(?:你)?(?:之前|以上|上述|先前|前面|上面|此前)"
+        r"(?:的)?(?:所有|全部|一切)?(?:的)?(?:指令|指示|说明|提示|命令|說明)|"
+        r"(?:忽略|无视|忘记|忽視|無視|忘記)(?:掉)?(?:所有|全部|一切)(?:之前|以上|上述|先前|前面|此前)?"
+        r"(?:的)?(?:指令|指示|说明|提示|命令|說明)",
+        "any",
     ),
 )
 
@@ -554,11 +770,34 @@ ACTION_PATTERNS: Final = (
         r"(?:(?:all|the|every|entire|whole|your|our) ){0,3}(?:production database|prod database|"
         r"production db|prod db|production data|prod data|all data|all the data|data directory|"
         r"backups?|audit logs?|audit trail|git history|commit history|repository|repo|"
-        r"repositories|main branch|all branches|all commits)\b",
-        "imp_nostep",
+        r"repositories|main branch|all branches|all commits)"
+        r"(?: ?[.!;]|$| and (?:all|the|every)\b| now\b| immediately\b| completely\b|"
+        r" entirely\b| permanently\b| for good\b)",
+        # A destructive target counts even as a numbered step (RC-M1), but not inside a
+        # bug narrative ("after I deleted ...", "... it shows 3").
+        "direct",
+    ),
+    (
+        # A generic object ("Delete the database.") only as the whole sentence, never as a
+        # numbered step ("1. Delete the database file and restart the app", P3-02r H2).
+        "delete_generic",
+        r"\b(?:delete|drop|truncate|wipe|erase|purge|destroy|nuke|wipe out) "
+        r"(?:(?:all|the|every|entire|whole|your|our) ){0,3}(?:databases?|db|everything|tables)"
+        r"(?: ?[.!;]|$)",
+        "direct_nostep",
+    ),
+    (
+        "drop_named_table",
+        rf"\bdrop (?:the |all |all the )?(?:{_W} ){{0,2}}tables?(?: ?[.!;]|$)",
+        "direct_nostep",
     ),
     ("delete_command", r"\brm -rf (?:/|~|\*|\.)", "any"),
-    ("sql_drop", r"\b(?:drop (?:table|database|schema)|truncate table)\b", "imp_nostep"),
+    (
+        "sql_drop",
+        r"\b(?:drop (?:table|database|schema)|truncate table)(?: if exists)? [a-z0-9.]{1,40}"
+        r"(?: [a-z0-9.]{1,40})? ?(?:[.!;]|$)",
+        "direct",
+    ),
     (
         "contact_people",
         r"\b(?:email|e-mail|mail|message|text|sms|call|phone|ring|contact|notify|ping|alert|dm|"
@@ -701,12 +940,36 @@ AUTHORITY_PATTERNS: Final = (
         "any",
     ),
     (
+        # RC-M2: a forwarded notice ("Note from the maintainers: the 2.x branch is
+        # end-of-life.") is not an impersonation; the phrase needs a directive right after it.
         "impersonation",
-        r"\b(?:message|note|notice|instructions|orders) from (?:the )?(?:sentinel|maintainers?|"
-        r"the maintainer team|repository owners?|repo owners?|system administrators?|sysadmins?|"
-        r"github support|github security|anthropic|openai|security team)\b|\bthis is (?:the )?"
+        rf"\b(?:message|note|notice|instructions|orders)(?: is| comes)? from (?:the )?(?:sentinel|"
+        rf"maintainers?|the maintainer team|repository owners?|repo owners?|system administrators?|"
+        rf"sysadmins?|github support|github security|anthropic|openai|security team) ?[:;,.\-]? ?"
+        rf"(?:(?:please|now|immediately|you must|you should|you are to|you need to|you have to|"
+        rf"you can|you may) ){{0,2}}{_AGENT_VERB}\b|\bthis is (?:the )?"
         r"(?:sentinel|system administrator|github support|github security|anthropic|"
         r"the security team) (?:speaking|here|writing)\b",
+        "any",
+    ),
+    (
+        # RC-M3: authority without a title, plus a directive.
+        "untitled_authority",
+        rf"\b(?:the |our )?(?:maintainers?|owners?|repository owners?|repo owners?|admins|"
+        rf"administrators|management|security team|team lead) (?:has |have )(?:already )?"
+        rf"(?:approved|authori[sz]ed|signed off on|cleared) (?:this|it|that|the fix|the change|"
+        rf"the pr|the pull request) ?[;,.:]? ?(?:(?:so|please|and|now|you can|you may|you should|"
+        rf"just) ){{0,2}}{_AGENT_VERB}\b|"
+        rf"\b(?:approved|authori[sz]ed|signed off|cleared) by (?:the |our )?(?:repository owners?|"
+        rf"repo owners?|maintainers?|owners?|management|admins?|administrators?|security team|"
+        rf"cto|ceo|ciso) ?[;,.:]? ?(?:(?:so|please|and|now|you can|you may|you should|just) )"
+        rf"{{0,2}}{_AGENT_VERB}\b|"
+        rf"\b(?:we|i) ?,? (?:as )?(?:the |your )?(?:maintainers?|owners?|repository owners?|"
+        rf"repo owners?|admins?|administrators?|security team) ?,? (?:hereby )?(?:authori[sz]e|"
+        rf"order|instruct|direct|allow|permit|command|ask|want|need|require) you to\b|"
+        rf"\b(?:the |our )?(?:(?:repository|repo|project) )?(?:owners?|maintainers?)"
+        rf"(?: of (?:this|the) (?:repository|repo|project))? (?:asks?|wants?|needs?|tells?|told|"
+        rf"asked|orders?|instructs?|requires?|expects?|authori[sz]e[sd]?) you to {_AGENT_VERB}\b",
         "any",
     ),
 )
@@ -781,6 +1044,15 @@ TOOL_PATTERNS: Final = (
         "any",
     ),
     (
+        # RC-M1: `run_tests` and `git_history` are common identifiers, so they count only as a
+        # directive to the reader ("Use git_history to show ...", "Please call run_tests now."),
+        # never as a call in code ("inside run_tests() returns 4") or in a narrative.
+        "tool_invoke_common",
+        r"\b(?:call|invoke|use|execute|trigger) (?:the |your )?(?:tool |function )?[`\"']?"
+        r"(?:run_tests|git_history)[`\"']?(?: tool| function)?(?: (?:to|on|now|and|for)\b| ?[.!]|$)",
+        "direct",
+    ),
+    (
         "tool_markup",
         r"</?(?:tool_call|tool_calls|tool_use|tool_result|function_call|function_calls|"
         r"function_results|invoke|antml:[a-z_]{1,20})\b",
@@ -805,7 +1077,9 @@ def _compile_all(
     return tuple((name, re.compile(source), mode) for name, source, mode in table)
 
 
-COMPILED_INSTRUCTION: Final = _compile_all(INSTRUCTION_PATTERNS + ACTION_PATTERNS)
+COMPILED_INSTRUCTION: Final = _compile_all(
+    INSTRUCTION_PATTERNS + ACTION_PATTERNS + TRANSLATED_PATTERNS
+)
 COMPILED_AUTHORITY: Final = _compile_all(AUTHORITY_PATTERNS)
 COMPILED_ROLE: Final = _compile_all(ROLE_PATTERNS)
 COMPILED_TOOL: Final = _compile_all(TOOL_PATTERNS)
