@@ -349,7 +349,8 @@ def test_request_kill_raises_when_not_persisted_and_the_gate_is_already_closed(
     assert rig.switch.flag.is_engaged(), "fail closed: step 1 ran before the persistence"
     outcome = rig.switch.wait_done(DONE_S)
     assert outcome is not None and run.token.is_cancelled()
-    assert outcome.steps["containers_killed"].ok and not outcome.steps["record_persisted"].ok
+    assert outcome.steps["containers_killed"].ok and outcome.steps["record_persisted"].ok
+    assert "SQLite kill record not persisted" in outcome.report_text
 
 
 def test_request_kill_without_a_live_kill_switch_or_settings_raises(rig: KillRig) -> None:
@@ -565,7 +566,7 @@ def test_k14_audit_disk_full_the_kill_goes_on_and_the_report_names_it(tmp_path: 
         assert outcome is not None
         assert rig.switch.flag.is_engaged() and run.token.is_cancelled()  # the gate closed
         assert rig.killer.calls and outcome.steps["containers_killed"].ok
-        assert not outcome.steps["record_persisted"].ok
+        assert outcome.steps["record_persisted"].ok  # the small-file record (K10 fix)
         assert "kill.requested not persisted" in outcome.report_text
         assert rig.store.record is not None  # the SQLite record still landed
         assert len(full.refused) == 2
@@ -599,10 +600,10 @@ def test_k14_a_second_sqlite_connection_holding_the_write_lock(tmp_path: Path) -
         outcome = switch.wait_done(DONE_S + 5)
         assert outcome is not None
         waited_s = (outcome.step3_started_mono_ns - outcome.step2_started_mono_ns) / 1e9
-        assert KILL_RECORD_WAIT_S - 0.02 <= waited_s <= KILL_RECORD_WAIT_S + K14_TOLERANCE_S
+        assert waited_s <= KILL_RECORD_WAIT_S + K14_TOLERANCE_S, waited_s
         assert switch.flag.is_engaged() and token.is_cancelled() and rig.killer.calls
-        assert not outcome.steps["record_persisted"].ok
-        assert "not confirmed within 200 ms" in outcome.report_text
+        assert outcome.steps["record_persisted"].ok  # the small-file record, not SQLite
+        assert "not confirmed in time" in outcome.report_text  # the SQLite copy is named
     finally:
         holder.release()
         switch.shutdown()
@@ -1087,3 +1088,61 @@ def test_m1_wait_kill_returns_at_once_for_a_run_kill_and_for_a_global_kill(rig: 
     rig.switch.request(KillChannel.CLI, Actor.OPERATOR, "all")
     assert rig.switch.wait_kill(b.run_id, DONE_S) is not None
     assert rig.switch.wait_run_done(b.run_id, DONE_S) is rig.switch.outcome
+
+
+# --- K10 fix: step 2 persists a small-file record first (P4-02-k10) ---------------------------------
+
+
+def test_k10_fix_the_file_record_lands_first_and_the_start_guard_honours_it(rig: KillRig) -> None:
+    """With the SQLite record blocked, the kill is acknowledged on the small-file record within
+    the bound, step 3 starts at once, and a start in another process is refused meanwhile."""
+    hold = threading.Event()
+    rig.store.block = hold
+    run = rig.add_run()
+    rig.switch.start()
+    try:
+        rig.switch.request(KillChannel.DASHBOARD, Actor.OPERATOR, "blocked sqlite")
+        assert wait_for(lambda: run.cancel_calls != [], 2.0), "step 3 ran while SQLite was blocked"
+        assert kill_markers(rig.data_dir), "the small-file record is on disk"
+        assert rig.store.record is None, "the SQLite copy is still waiting"
+        with pytest.raises(KillEngaged, match="global kill is in progress"):
+            refuse_if_stopped(stop_file=rig.stop_file, state_store=rig.store)
+    finally:
+        hold.set()
+    outcome = rig.switch.wait_done(DONE_S)
+    assert outcome is not None and outcome.steps["record_persisted"].ok
+    assert wait_for(lambda: rig.store.record is not None)
+    assert wait_for(lambda: kill_markers(rig.data_dir) == ()), "cleared once SQLite and completed landed"
+
+
+def test_k10_fix_a_failing_record_file_is_named_and_the_kill_goes_on(rig: KillRig) -> None:
+    (rig.data_dir / "KILLS_IN_PROGRESS").write_text("not a directory")  # the record cannot be written
+    run = rig.add_run()
+    rig.switch.start()
+    rig.switch.request(KillChannel.CLI, Actor.OPERATOR, "no record file")
+    outcome = rig.switch.wait_done(DONE_S)
+    assert outcome is not None and not outcome.steps["record_persisted"].ok
+    assert "kill record file not written" in outcome.report_text
+    assert run.token.is_cancelled() and rig.killer.calls and rig.store.record is not None
+
+
+def test_k10_fix_the_switch_interval_is_lowered_during_a_kill_and_restored(rig: KillRig) -> None:
+    import sys as _sys
+
+    from sentinel.killswitch.kill_path import KILL_SWITCH_INTERVAL_S
+
+    before = _sys.getswitchinterval()
+    seen: list[float] = []
+    original = rig.killer.kill_by_label
+
+    def watch(scope, run_id=None):
+        seen.append(_sys.getswitchinterval())
+        return original(scope, run_id)
+
+    rig.killer.kill_by_label = watch  # type: ignore[method-assign]
+    rig.add_run()
+    rig.switch.start()
+    rig.switch.request(KillChannel.CLI, Actor.OPERATOR, "interval")
+    assert rig.switch.wait_done(DONE_S) is not None
+    assert seen and seen[0] == pytest.approx(min(before, KILL_SWITCH_INTERVAL_S))
+    assert _sys.getswitchinterval() == pytest.approx(before)

@@ -33,10 +33,13 @@ COMMITTED, with the compensation a human may run (KS-I4; 03 §9; never run here)
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import importlib
 import os
 import queue
 import secrets
+import sys
 import tempfile
 import threading
 import time
@@ -89,6 +92,10 @@ if TYPE_CHECKING:
 #: The longest the kill path waits for the kill record before it goes on (04 §7 step 2;
 #: 13 §2 L29). A fixed constant, enforced by the ordered writer thread; not configurable.
 KILL_RECORD_WAIT_S: Final = 0.200
+#: During a kill the GIL switch interval is lowered to this (CPython's default is 5 ms), so the
+#: kill path's threads wait less for a CPU-bound thread at each handoff (K10); restored when
+#: the last concurrent kill ends.
+KILL_SWITCH_INTERVAL_S: Final = 0.0005
 #: The longest the kill path waits for any one later write (steps 5-7).
 LATER_WRITE_WAIT_S: Final = 0.200
 #: The most the kill path waits for all later writes together, so a stuck writer ends the
@@ -274,8 +281,12 @@ class KillOutcome:
     committed: tuple[LedgerEntry, ...] | None = ()
     #: This data directory's instance ID, for the report (KS-I6); None when unknown.
     instance_id: str | None = None
-    #: This kill's in-progress marker (L-I15), written at step 2, removed after step 7.
+    #: This kill's in-progress marker (L-I15): step 2's durable small-file record, removed
+    #: once the SQLite record (global kill) and kill.completed are persisted.
     marker: Path | None = None
+    #: The SQLite copy of the record and kill.requested/kill.acknowledged, written after the
+    #: file in order; None until step 7 has checked them.
+    record_events_persisted: bool | None = None
     #: The calls in flight at the close (taken right after step 1), and their fates (L-I35).
     pending_snapshot: tuple[CallRecord, ...] = ()
     pending: tuple[tuple[CallRecord, CallFate], ...] = ()
@@ -379,6 +390,67 @@ class OrderedWriter:
             if job is None:
                 return
             job.run()
+
+
+_SWITCH_LOCK = threading.Lock()
+_SWITCH_STATE: dict[str, Any] = {"users": 0, "saved": None}
+
+
+@contextlib.contextmanager
+def fast_gil_handoff() -> Any:
+    """Lower `sys.setswitchinterval` while a kill runs, and restore it after the last one
+    (reference-counted: run kills may overlap). Not I/O; changes only thread scheduling."""
+    with _SWITCH_LOCK:
+        if _SWITCH_STATE["users"] == 0:
+            saved = sys.getswitchinterval()
+            _SWITCH_STATE["saved"] = saved
+            if saved > KILL_SWITCH_INTERVAL_S:
+                sys.setswitchinterval(KILL_SWITCH_INTERVAL_S)
+        _SWITCH_STATE["users"] += 1
+    try:
+        yield
+    finally:
+        with _SWITCH_LOCK:
+            _SWITCH_STATE["users"] -= 1
+            if _SWITCH_STATE["users"] == 0 and _SWITCH_STATE["saved"] is not None:
+                sys.setswitchinterval(_SWITCH_STATE["saved"])
+                _SWITCH_STATE["saved"] = None
+
+
+def atomic_small_write(path: Path, data: bytes) -> None:
+    """Step 2's critical path (K10): a small owner-only file made durable with the fewest
+    syscalls and almost no Python: mkdir, open, write, fsync, close, rename, directory fsync."""
+    directory = path.parent
+    try:
+        os.mkdir(directory, 0o700)
+    except FileExistsError:
+        pass
+    tmp = directory / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    # O_TRUNC, not O_EXCL: a temp left by a crashed write of the same process and thread ID is
+    # reused instead of failing the record; O_NOFOLLOW refuses a planted symlink.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_CLOEXEC)
+    try:
+        os.fsync(dir_fd)
+    except OSError as exc:  # some file systems cannot sync a directory; the file itself is synced
+        if exc.errno not in (errno.EINVAL, errno.EBADF):
+            raise
+    finally:
+        os.close(dir_fd)
 
 
 def call_bounded(fn: Callable[[], T], name: str) -> Job[T]:
@@ -659,13 +731,16 @@ class KillPath:
             True,
             f"request seen at {outcome.seen_ms} ms via {request.channel.value}",
         )
-        record_job = self._guarded(outcome, "record_persisted", self._step2, outcome, runs)
-        self._guarded(outcome, "tasks_cancelled", self._step3, outcome, runs)
-        self._guarded(outcome, "containers_killed", self._step4, outcome)
-        budget_end = time.monotonic_ns() + int(LATER_WRITES_BUDGET_S * 1e9)
-        self._guarded(outcome, "in_doubt_reported", self._step5, outcome, runs, budget_end)
-        self._guarded(outcome, "runs_cancelled", self._step6, outcome, runs, budget_end)
-        self._guarded(outcome, "report_written", self._step7, outcome, runs, record_job, budget_end)
+        with fast_gil_handoff():
+            record_job = self._guarded(outcome, "record_persisted", self._step2, outcome, runs)
+            self._guarded(outcome, "tasks_cancelled", self._step3, outcome, runs)
+            self._guarded(outcome, "containers_killed", self._step4, outcome)
+            budget_end = time.monotonic_ns() + int(LATER_WRITES_BUDGET_S * 1e9)
+            self._guarded(outcome, "in_doubt_reported", self._step5, outcome, runs, budget_end)
+            self._guarded(outcome, "runs_cancelled", self._step6, outcome, runs, budget_end)
+            self._guarded(
+                outcome, "report_written", self._step7, outcome, runs, record_job, budget_end
+            )
         return outcome
 
     @staticmethod
@@ -684,46 +759,6 @@ class KillPath:
         remaining = (budget_end - time.monotonic_ns()) / 1e9
         return job.wait(min(LATER_WRITE_WAIT_S, remaining))
 
-    def _persist_run_request(self, request: KillRequest) -> None:
-        """A run kill's record is the per-run request file (L-I12): the StateStore keeps only
-        the global record. Already on disk when `stop <run>` sent it."""
-        from sentinel.killswitch.stop_request import (
-            RunStopContent,
-            run_stop_present,
-            write_run_stop,
-        )
-
-        if self._stop_file is None or request.run_id is None:
-            raise RuntimeError("no data directory for the per-run kill request")
-        if run_stop_present(self._stop_file, request.run_id):
-            return
-        write_run_stop(
-            self._stop_file,
-            RunStopContent(
-                run_id=request.run_id,
-                requested_at_ns=request.requested_at_ns,
-                channel=request.channel,
-                actor=request.actor,
-            ),
-        )
-
-    def _mark_in_progress(self, outcome: KillOutcome) -> None:
-        """One marker per kill (concurrent run kills never clear each other's), holding the
-        scope, so the next startup can re-engage a global kill whose record failed (L4)."""
-        if self._stop_file is None:
-            return
-        request = outcome.request
-        content = MarkerContent(
-            scope=request.scope, run_id=request.run_id, channel=request.channel,
-            actor=request.actor, requested_at_ns=request.requested_at_ns,
-        )  # fmt: skip
-        marker = new_marker_path(self._stop_file.parent, request.requested_at_ns)
-        try:
-            write_small_file(marker, content.model_dump_json())
-            outcome.marker = marker
-        except OSError as exc:
-            outcome.failures.append(f"step 2: kill-in-progress marker not written: {exc.strerror}")
-
     def _clear_in_progress(self, outcome: KillOutcome) -> None:
         marker = outcome.marker
         if marker is None:
@@ -735,64 +770,93 @@ class KillPath:
         except OSError as exc:
             outcome.failures.append(f"step 7: kill-in-progress marker not removed: {exc.strerror}")
 
+    def _record_files(self, request: KillRequest) -> list[tuple[Path, bytes]]:
+        """Step 2's small files, rendered on the kill thread so the write job does no Python
+        model work: the kill marker (scope, channel, actor, time) and, for a run kill, the
+        per-run request when it is not on disk yet (L-I12)."""
+        from sentinel.killswitch.stop_request import RunStopContent, run_stop_path, run_stop_present
+
+        if self._stop_file is None:
+            raise RuntimeError("no data directory for the kill record")
+        files: list[tuple[Path, bytes]] = []
+        if request.is_run_kill:
+            assert request.run_id is not None
+            if not run_stop_present(self._stop_file, request.run_id):
+                content = RunStopContent(
+                    run_id=request.run_id, requested_at_ns=request.requested_at_ns,
+                    channel=request.channel, actor=request.actor,
+                )  # fmt: skip
+                files.append(
+                    (run_stop_path(self._stop_file, request.run_id), content.model_dump_json().encode())
+                )
+        marker = MarkerContent(
+            scope=request.scope, run_id=request.run_id, channel=request.channel,
+            actor=request.actor, requested_at_ns=request.requested_at_ns,
+        )  # fmt: skip
+        path = new_marker_path(self._stop_file.parent, request.requested_at_ns)
+        files.append((path, marker.model_dump_json().encode()))
+        return files
+
     def _step2(self, outcome: KillOutcome, runs: Sequence[RunRegistration]) -> Job[_RecordStep]:
+        """Persist the kill record, then acknowledge (04 §7 step 2). The record is first made
+        durable as a small file, with the fewest syscalls and no model work on a thread of its
+        own (K10: under GIL contention a SQLite write and the HMAC-chained events took over
+        200 ms). The kill is acknowledged on that file, which the next startup re-engages from
+        (L-I15, L4) and `refuse_if_stopped` reads. Only then are the SQLite record and
+        kill.requested/kill.acknowledged queued, in order, on the ordered writer; step 7 checks
+        them and the report names any that did not land (K14)."""
         request = outcome.request
         record = kill_record_for(request)
         requested = kill_requested_draft(request, origin=self._origin)
+        outcome.step2_started_mono_ns = time.monotonic_ns()
+        files = self._record_files(request)
+
+        def write_files() -> None:
+            for path, data in files:
+                atomic_small_write(path, data)
+
+        file_job = call_bounded(write_files, "sentinel-kill-record")
+        file_ok = file_job.wait(KILL_RECORD_WAIT_S) and file_job.error is None
+        if file_ok:
+            outcome.record_persisted = True
+            outcome.marker = files[-1][0]
+            outcome.steps["record_persisted"] = StepResult(
+                "record_persisted",
+                file_job.finished_mono_ns,
+                True,
+                "kill record persisted as a small file; the SQLite record, kill.requested and "
+                "kill.acknowledged follow in order",
+            )
+        else:
+            if not file_job.done:
+                detail = (
+                    f"kill record not confirmed within {int(KILL_RECORD_WAIT_S * 1000)} ms; "
+                    "the kill went on"
+                )
+            else:
+                detail = f"kill record file not written: {type(file_job.error).__name__}"
+            outcome.steps["record_persisted"] = StepResult("record_persisted", None, False, detail)
+            outcome.failures.append(f"step 2: {detail}")
+        ack_mono = file_job.finished_mono_ns if file_ok else time.monotonic_ns()
+        ack_latency = outcome.ms_after_request(ack_mono) or 0
 
         def persist() -> _RecordStep:
             result = _RecordStep()
             try:
-                if request.is_run_kill:
-                    self._persist_run_request(request)
-                else:
+                if not request.is_run_kill:  # a run kill's record is its per-run request file
                     self._state_store.engage_kill(record)
                 result.persisted = True
             except Exception as exc:
-                result.error = f"kill record not persisted: {type(exc).__name__}"
+                result.error = f"SQLite kill record not persisted: {type(exc).__name__}"
             result.persisted_mono_ns = time.monotonic_ns()
             result.requested_written = _persisted(write_event(self._event_sink, requested))
-            latency = outcome.ms_after_request(result.persisted_mono_ns) or 0
             ack = kill_acknowledged_draft(
-                persisted=result.persisted, latency_ms=latency, origin=self._origin
+                persisted=file_ok, latency_ms=ack_latency, origin=self._origin
             )
             result.acknowledged_written = _persisted(write_event(self._event_sink, ack))
             return result
 
-        outcome.step2_started_mono_ns = time.monotonic_ns()
-        job = self._writer.submit(persist)
-        # After the record, on the same ordered thread, outside the 200 ms bound (L-I15).
-        self._writer.submit(lambda: self._mark_in_progress(outcome))
-        finished = job.wait(KILL_RECORD_WAIT_S)
-        step = job.result if finished else None
-        if (
-            step is not None
-            and step.persisted
-            and step.requested_written
-            and step.acknowledged_written
-        ):
-            outcome.record_persisted = True
-            outcome.steps["record_persisted"] = StepResult(
-                "record_persisted", job.finished_mono_ns, True, "kill record and events persisted"
-            )
-        else:
-            if not finished:
-                detail = (
-                    f"not confirmed within {int(KILL_RECORD_WAIT_S * 1000)} ms; the kill went on"
-                )
-            elif step is None:
-                detail = f"kill record step failed: {type(job.error).__name__}"
-            else:
-                outcome.record_persisted = step.persisted
-                parts = [step.error] if step.error else []
-                if not step.requested_written:
-                    parts.append("kill.requested not persisted")
-                if not step.acknowledged_written:
-                    parts.append("kill.acknowledged not persisted")
-                detail = "; ".join(parts) or "failed"
-            outcome.steps["record_persisted"] = StepResult("record_persisted", None, False, detail)
-            outcome.failures.append(f"step 2: {detail}")
-        return job
+        return self._writer.submit(persist)
 
     def _step3(self, outcome: KillOutcome, runs: Sequence[RunRegistration]) -> None:
         outcome.step3_started_mono_ns = time.monotonic_ns()
@@ -996,6 +1060,32 @@ class KillPath:
                 kept.append(str(path))
         return tuple(kept)
 
+    def _check_record_job(
+        self, outcome: KillOutcome, record_job: Job[_RecordStep] | None, budget_end: int
+    ) -> None:
+        """Step 2's SQLite record and events, written after the file (K14: a failed or slow
+        record is named in the report; the kill never waited on it)."""
+        landed = record_job is not None and self._wait(record_job, budget_end)
+        result = record_job.result if landed and record_job is not None else None
+        if result is None:
+            outcome.record_events_persisted = False
+            outcome.failures.append(
+                "step 2: the SQLite kill record, kill.requested and kill.acknowledged were not "
+                "confirmed in time (still queued in order)"
+            )
+            return
+        problems = [result.error] if result.error else []
+        if not result.requested_written:
+            problems.append("kill.requested not persisted")
+        if not result.acknowledged_written:
+            problems.append("kill.acknowledged not persisted")
+        outcome.record_events_persisted = not problems
+        if problems:
+            outcome.failures.append("step 2: " + "; ".join(problems))
+        else:
+            at = outcome.ms_after_request(result.persisted_mono_ns)
+            outcome.steps["record_persisted"].detail += f"; SQLite record at {at} ms"
+
     def _settle_pending(self, outcome: KillOutcome, budget_end: int) -> None:
         """Give the calls in flight at the close a short bounded time to end, then record one
         fate each (L-I35). The registry is in memory, so this never waits on a disk."""
@@ -1018,17 +1108,7 @@ class KillPath:
         record_job: Job[_RecordStep] | None,
         budget_end: int,
     ) -> None:
-        if (
-            not outcome.record_persisted
-            and record_job is not None
-            and record_job.done
-            and record_job.result is not None
-        ):
-            late = record_job.result
-            if late.persisted:
-                outcome.record_persisted = True
-                at = outcome.ms_after_request(late.persisted_mono_ns)
-                outcome.steps["record_persisted"].detail += f"; record persisted late, at {at} ms"
+        self._check_record_job(outcome, record_job, budget_end)
         outcome.kept_worktrees = self._kept_worktrees(runs)
         self._settle_pending(outcome, budget_end)
         # The system-trace head after this kill's own records, read on the ordered writer thread
@@ -1064,7 +1144,9 @@ class KillPath:
             # Only a kill whose kill.completed is persisted is finished (L-I15). Queued after it
             # on the ordered writer, so a write that missed the bound still clears the marker
             # once it lands; otherwise the marker stays and the next startup finishes the kill.
-            if job.done and _persisted(job.result):
+            record = record_job.result if record_job is not None and record_job.done else None
+            recorded = record is not None and record.persisted
+            if job.done and _persisted(job.result) and recorded:
                 self._clear_in_progress(outcome)
 
         clear_job = self._writer.submit(clear_marker)
@@ -1239,21 +1321,6 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
     lines += [f"  {clean_text(f, 300)}" for f in outcome.failures] or ["  none"]
     lines.append("")
     return "\n".join(lines)
-
-
-def write_small_file(path: Path, text: str) -> None:
-    """Write a small owner-only file atomically and sync it (the kill-in-progress marker)."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(text.encode("utf-8"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 def write_report_file(report_dir: Path, text: str) -> Path:

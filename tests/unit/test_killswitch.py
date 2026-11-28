@@ -415,11 +415,12 @@ def test_k14_blocked_writer_step3_starts_within_200_ms(h: Harness, blocked: str)
         assert outcome is not None
         waited_s = (outcome.step3_started_mono_ns - outcome.step2_started_mono_ns) / 1e9
         assert waited_s <= KILL_RECORD_WAIT_S + K14_TOLERANCE_S, waited_s
-        assert waited_s >= KILL_RECORD_WAIT_S - 0.02, "the record was not given its 200 ms"
+        # P4-02 K10 fix: the kill is acknowledged on the durable small-file record, so a
+        # blocked SQLite record or event writer no longer holds step 3 for 200 ms.
+        assert outcome.steps["record_persisted"].ok and outcome.record_persisted
         assert h.cancel_calls and h.killer.calls, "steps 3 and 4 must still run"
         assert h.switch.flag.is_engaged() and h.token.is_cancelled()
-        assert not outcome.steps["record_persisted"].ok
-        assert "not confirmed within 200 ms" in outcome.report_text
+        assert "not confirmed in time" in outcome.report_text  # the blocked part is named
         assert outcome.report_path is not None and outcome.report_path.is_file()
     finally:
         hold.set()
@@ -462,8 +463,8 @@ def test_k14_with_p2_03_writer_whose_trace_lock_is_held(tmp_path: Path) -> None:
         outcome = switch.wait_done(DONE_TIMEOUT_S)
         assert outcome is not None
         waited_s = (outcome.step3_started_mono_ns - outcome.step2_started_mono_ns) / 1e9
-        assert KILL_RECORD_WAIT_S - 0.02 <= waited_s <= KILL_RECORD_WAIT_S + K14_TOLERANCE_S
-        assert switch.flag.is_engaged() and not outcome.steps["record_persisted"].ok
+        assert waited_s <= KILL_RECORD_WAIT_S + K14_TOLERANCE_S, waited_s
+        assert switch.flag.is_engaged() and outcome.steps["record_persisted"].ok
         record = writer.state_store.read_kill_switch()
         assert record is not None and record.engaged  # SQLite, not behind the trace lock
     finally:
@@ -505,11 +506,16 @@ def test_k14_failing_record_write_is_reported_and_the_kill_goes_on(h: Harness) -
     h.switch.start()
     h.switch.request(KillChannel.CLI, Actor.OPERATOR, "test stop")
     outcome = h.switch.wait_done(DONE_TIMEOUT_S)
-    assert outcome is not None and not outcome.record_persisted
-    assert "kill record not persisted: OSError" in outcome.report_text
+    # The kill record is durable as a small file first (K10 fix); the failing SQLite copy is
+    # named, and the marker stays so the next startup re-engages the global kill (L-I15).
+    assert outcome is not None and outcome.record_persisted
+    assert "SQLite kill record not persisted: OSError" in outcome.report_text
     assert h.killer.calls and h.sink.closed == {h.run_id: Outcome.CANCELLED}
     (ack,) = h.sink.of_type(EventType.KILL_ACKNOWLEDGED)
-    assert ack.data["record_persisted"] is False
+    assert ack.data["record_persisted"] is True
+    from sentinel.killswitch.reconciler import kill_markers
+
+    assert kill_markers(h.data_dir), "the marker is kept while the SQLite record is missing"
 
 
 # --- (f) start refuses while the flag or the STOP file is set --------------------------------------

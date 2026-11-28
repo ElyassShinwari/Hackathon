@@ -273,6 +273,16 @@ def refuse_if_stopped(
         )
     if run_id is not None and run_stop_present(stop_file, run_id):
         raise KillEngaged("this run has a per-run kill request; a killed run never resumes")
+    # A global kill's record is first a small file (step 2, K10); its SQLite copy follows. A
+    # global marker (or one that cannot be read) refuses the start meanwhile (fail closed).
+    from sentinel.killswitch.reconciler import kill_markers
+
+    try:
+        markers = kill_markers(Path(stop_file).parent)
+    except OSError as exc:
+        raise KillEngaged(f"the kill markers cannot be read ({type(exc).__name__})") from exc
+    if any(content is None or content.scope is KillScope.GLOBAL for _, content in markers):
+        raise KillEngaged("a global kill is in progress or unfinished: run `sentinel rearm` after it")
     try:
         record = state_store.read_kill_switch()
     except Exception as exc:
