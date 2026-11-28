@@ -28,7 +28,7 @@ from sentinel.domain.run import KillFlag, Outcome
 from sentinel.domain.seams import DEFAULT_TRIGGER, RunHandle, Trigger
 from sentinel.domain.workitem import WorkItem
 from sentinel.orchestrator.finish_state import FinishStateTool
-from sentinel.orchestrator.limits import LoopLimits
+from sentinel.orchestrator.limits import MAX_WALL_SECONDS, LoopLimits
 from sentinel.orchestrator.machine import Orchestrator, OrchestratorConfig
 from sentinel.orchestrator.table import RunTable
 
@@ -314,6 +314,8 @@ def build_orchestrator(
 
     def llm_factory(profile: str, adapter: ModelAdapter | None) -> Any:
         return build_model_client(settings, profile, gate=gate, budget=ledger, sink=events,
+                                  wall_remaining=lambda rid: (
+                                      MAX_WALL_SECONDS - table.usage(rid).wall_seconds),
                                   model_adapter=adapter)
 
     def register_budget(run_id: str, run_usd: Decimal, day_usd: Decimal) -> None:

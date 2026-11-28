@@ -153,7 +153,14 @@ class ModelClient:
         sink: EventSink,
         sleep: Callable[[float], Awaitable[None]] = _sleep,
         rng: random.Random | None = None,
+        wall_remaining: Callable[[str], float | None] | None = None,
+        on_ramp_limit: Callable[[], None] | None = None,
     ) -> None:
+        #: `wall_remaining(run_id)`: seconds of the run's wall clock left, or None if unknown.
+        #: A backoff or `retry-after` that would not fit is never slept (L-I22).
+        self._wall_remaining = wall_remaining
+        #: Called once per ramp-limit 429: the run manager lowers its concurrency (L37, L-I22).
+        self._on_ramp_limit = on_ramp_limit
         if adapter.provenance not in (Provenance.LIVE, Provenance.SCRIPTED):
             raise ValueError("an adapter declares itself live or scripted")
         self._profile = profile
@@ -224,6 +231,11 @@ class ModelClient:
                         retry_after_s=outcome.error.retry_after_s,
                         rng=self._rng,
                     )
+                    if self._wall_too_short(
+                        request.run_id, max(delay, outcome.error.retry_after_s or 0.0)
+                    ):
+                        # The wait would outlive the run: fail now, sleep never (L-I22).
+                        return self._error_result(outcome.model, state, outcome.error.error_class)
                     if not self._write_retry(request, outcome, state.attempts, delay):
                         return self._error_result(outcome.model, state, ErrorClass.PERMANENT)
                     if not await self._wait(delay, cancel):
@@ -335,6 +347,11 @@ class ModelClient:
                 )
             if error.error_class is ErrorClass.RAMP_LIMIT:
                 self.ramp_limit_signals += 1
+                if self._on_ramp_limit is not None:
+                    try:
+                        self._on_ramp_limit()
+                    except Exception:
+                        pass  # a signal that fails never changes the call's own outcome
             self._write_attempt(
                 request,
                 shown,
@@ -556,6 +573,15 @@ class ModelClient:
             if cancel.is_cancelled() and task.cancelled():
                 raise _Cancelled() from None
             raise
+
+    def _wall_too_short(self, run_id: str, delay: float) -> bool:
+        if self._wall_remaining is None:
+            return False
+        try:
+            left = self._wall_remaining(run_id)
+        except Exception:
+            return False
+        return left is not None and delay >= left
 
     async def _wait(self, delay: float, cancel: CancellationToken) -> bool:
         """Back off; False if the token fired before or during the wait."""

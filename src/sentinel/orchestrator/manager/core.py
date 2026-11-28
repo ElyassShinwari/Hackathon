@@ -39,7 +39,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -71,6 +71,7 @@ from sentinel.orchestrator.manager.store import (
     pid_alive,
 )
 from sentinel.orchestrator.manager.terminal import TerminalWriter
+from sentinel.orchestrator.recovery import recover_interrupted, tools_from_writer
 
 __all__ = [
     "Admission",
@@ -150,6 +151,12 @@ class Deps:
     #: CANCELLED records, M5).
     on_cancelled: Callable[[tuple[str, ...]], None] | None = None
     today: Callable[[], date] = lambda: utc_now().date()
+    #: The recovery report's ledger section: a `LedgerReader`, or None (no entries listed).
+    ledger: Any = None
+    #: Settles the open reservations at their full value, once per call
+    #: (`SpendLedger.settle_orphaned_reservations`), or None (nothing to settle; L-I10).
+    settle_reservations: Callable[[], Sequence[tuple[str, Decimal]]] | None = None
+    keep_worktree_on_failure: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,6 +194,8 @@ class RecoveryReport:
     #: never started; an operator re-submits them explicitly (KS-I5, N1; L-G2).
     held_after_kill: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
+    #: One `InterruptedReport` per run ended INTERRUPTED in this pass (L-I10, L-I50).
+    interrupted_reports: list[Any] = field(default_factory=list)
 
 
 class RunManager:
@@ -200,6 +209,7 @@ class RunManager:
         self._last_skip: str | None = None
         self._last_recover = time.monotonic()
         self._retry: set[str] = set()  # items whose recovery failed here; this process retries
+        self._ramp_at: float | None = None  # monotonic time of the last ramp-limit signal
 
     # -- runner lock (M10) ----------------------------------------------------------------------
 
@@ -246,6 +256,31 @@ class RunManager:
         with self._mutex:
             target = self._limit - 1 if to is None else min(self._limit, int(to))
             self._limit = max(1, target)
+            return self._limit
+
+    #: Planning defaults (L-I22): halve on a ramp-limit 429, restore one step after 5 minutes
+    #: without another one. Never reported as measured.
+    RAMP_RESTORE_AFTER_S = 300.0
+
+    def note_ramp_limit(self) -> int:
+        """A ramp-limit 429 (L37; the LLM client's `on_ramp_limit`): halve the global concurrency
+        (minimum 1) and start the restore timer (L-I22). Returns the new limit."""
+        with self._mutex:
+            self._ramp_at = time.monotonic()
+            self._limit = max(1, self._limit // 2)
+            return self._limit
+
+    def restore_concurrency(self) -> int:
+        """Called from the admission sweep: one step back up (never above the configured
+        maximum) once `RAMP_RESTORE_AFTER_S` passed without another ramp-limit 429."""
+        with self._mutex:
+            if self._ramp_at is not None and self._limit < self.config.max_concurrency and (
+                    time.monotonic() - self._ramp_at >= self.RAMP_RESTORE_AFTER_S):
+                self._limit += 1
+                self._ramp_at = time.monotonic() if self._limit < self.config.max_concurrency \
+                    else None
+            elif self._limit >= self.config.max_concurrency:
+                self._ramp_at = None
             return self._limit
 
     # -- gates --------------------------------------------------------------------------------
@@ -511,6 +546,7 @@ class RunManager:
         repository: an item that cannot be started yet (live creator elsewhere, adoption
         failed) blocks its own repository for this pass and never blocks another one."""
         self._maybe_recover()
+        self.restore_concurrency()
         self._sync_ended_queued()
         refusal = self.gate_refusal()
         if refusal is not None:
@@ -796,10 +832,16 @@ class RunManager:
             self._last_recover = now
             self.recover_dead()
 
-    def recover_dead(self) -> RecoveryReport:
+    def recover_dead(self, reaped: Sequence[str] = ()) -> RecoveryReport:
         """Free everything a dead process left behind (L-G7, L-G29). Safe to call often and
-        from several processes at once. Live or unclear owners are never touched (H4)."""
+        from several processes at once. Live or unclear owners are never touched (H4). A dead
+        run ends INTERRUPTED through `recovery.recover_interrupted` (L-I10, L-I50) and its
+        recovery report is kept in `RecoveryReport.interrupted_reports`; `reaped` is the list of
+        containers the reconciler removed."""
         report = RecoveryReport()
+        tools = tools_from_writer(
+            self.deps.writer, self.deps.ledger, self.deps.settle_reservations,
+            keep_worktree_on_failure=self.deps.keep_worktree_on_failure)
         conn = self.store.connection()
         for row in conn.execute(
                 "SELECT item_id, run_id, owner_pid, owner_start FROM items WHERE state='ACTIVE'"
@@ -825,11 +867,9 @@ class RunManager:
                 if ended is not None and ended.outcome is not None:
                     outcome = ended.outcome  # the run did end; only the item row was stale (L3)
                 else:
-                    ok = self.deps.writer.end(
-                        row["run_id"], Outcome.INTERRUPTED, None,
-                        "the process that was running this run is gone; it is not resumed",
-                        notes=("recovery report: the owning process died before the run ended "
-                               "(15 L-G29); no automatic resume (02 §5)",))
+                    interrupted = recover_interrupted(row["run_id"], reaped, tools)
+                    ok = interrupted.ended
+                    report.interrupted_reports.append(interrupted)
             if ok:
                 with self._mutex:
                     self._retry.discard(row["item_id"])
@@ -863,13 +903,13 @@ class RunManager:
                 failed_items=tuple(report.failures))
         return report
 
-    def startup(self) -> RecoveryReport:
+    def startup(self, reaped: Sequence[str] = ()) -> RecoveryReport:
         """Before accepting work (04 §7 startup). QUEUED items stay QUEUED, except under a
         persisted global kill, where they are CANCELLED so nothing starts by itself after a
         rearm (L-G29, KS-I5); their run IDs are returned for the kill thread to record. After a
         rearm, the items the kill should have cancelled but no runner saw (created at or before
         its `engaged_at`) are CANCELLED too and listed in `held_after_kill` (N1)."""
-        report = self.recover_dead()
+        report = self.recover_dead(reaped) if reaped else self.recover_dead()
         if self.kill_engaged():
             ids = self.cancel_queued()
             report.cancelled_queued.extend(ids)

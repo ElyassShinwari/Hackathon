@@ -337,6 +337,47 @@ class SpendLedger:
             self._finish(held, amount)
             return amount
 
+    def settle_orphaned_reservations(self) -> tuple[tuple[str, Decimal], ...]:
+        """Crash recovery (16 L-I10; 14 L181; L35, L36): settle, at its full value, every
+        reservation that the data directory's day record holds and this process does not. The
+        runner lock makes sure no other live process of this data directory holds one, so each
+        belongs to a run that died with its process. The record keeps no run ID, so the result
+        is per reservation, not per run. Each amount moves from "open" to "settled" in the
+        lifetime, host-wide day and data-directory day records and in the SQLite day total, so
+        spend is never under-counted. Idempotent: a second call finds nothing. A record that
+        cannot be written raises `HostRecordError` and leaves the reservation counted."""
+        with self._lock, ExitStack() as locks:
+            for record in (self._lifetime.record, self._host_day.record, self._data_day.record):
+                locks.enter_context(record.locked())
+            data_days = self._data_day.load()
+            mine = set(self._open)
+            orphans = [
+                (day, rid, amount)
+                for day, state in data_days.items()
+                for rid, amount in state.reservations.items()
+                if rid not in mine
+            ]
+            if not orphans:
+                return ()
+            lifetime = self._lifetime.load()
+            host_days = self._host_day.load()
+            for day, rid, amount in orphans:
+                data_days[day].reservations.pop(rid, None)
+                data_days[day].settled += amount
+                lifetime.reservations.pop(rid, None)
+                lifetime.settled += amount
+                host_state = host_days.setdefault(day, SpendState())
+                host_state.reservations.pop(rid, None)
+                host_state.settled += amount
+                self._day_unsynced[day] = self._day_unsynced.get(day, ZERO) + amount
+            today = self._clock().date()
+            self._lifetime.store(lifetime)
+            self._host_day.store(host_days, today)
+            self._data_day.store(data_days, today)
+            for day in {day for day, _, _ in orphans}:
+                self._sync_day(day)
+            return tuple((rid, amount) for _, rid, amount in orphans)
+
     def release(self, reservation: Reservation) -> None:
         """Drop a reservation whose request was never sent (L36: a sent request is settled)."""
         with self._lock:

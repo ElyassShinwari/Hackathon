@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import random
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
@@ -53,6 +54,7 @@ from sentinel.domain.events import (
     EventType,
     EvidenceRecordedData,
     FlagRaisedData,
+    RetryScheduledData,
     RunCreatedData,
     RunOutcomeData,
     StateTransitionData,
@@ -141,7 +143,7 @@ from sentinel.domain.workitem import (
     FlagSource,
     WorkItem,
 )
-from sentinel.orchestrator import checks, triage, triage_input
+from sentinel.orchestrator import checks, retry, triage, triage_input
 from sentinel.orchestrator.conversation import (
     REPROMPT_TEXT,
     first_user_turn_fixing,
@@ -156,9 +158,11 @@ from sentinel.orchestrator.limits import (
     CONTEXT_RESTART_BYTES,
     FEEDBACK_MAX_CHARS,
     HEARTBEAT_SECONDS,
+    MAX_WALL_SECONDS,
     LoopLimits,
     budget_limits,
 )
+from sentinel.orchestrator.recovery import refuse_resume
 from sentinel.orchestrator.report import (
     DRAFT_NAMES,
     ProposalText,
@@ -286,6 +290,8 @@ class OrchestratorConfig:
     kill_wait_total_seconds: float = KILL_WAIT_TOTAL_SECONDS
     #: `triage.user_turn_max_chars` (P3-05 proposal; P3-INT).
     triage_user_turn_max_chars: int = triage_input.TRIAGE_USER_TURN_MAX_CHARS
+    #: The PROPOSING retry layer (L-I21, L-I22): planning defaults, never measured values.
+    forge_retry: retry.ForgeRetryPolicy = retry.ForgeRetryPolicy()
 
 
 # --- Internal results ----------------------------------------------------------------------------
@@ -413,7 +419,13 @@ class Orchestrator:
         register_budget: BudgetRegistrar,
         kill_switch: KillSwitchPort | None,
         draft_permits: PermitRegistry | None = None,
+        retry_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        retry_rng: random.Random | None = None,
     ) -> None:
+        #: Test seams of the retry wait: they can only change how a wait is timed (L-I41). The
+        #: production composition passes neither.
+        self._retry_sleep = retry_sleep
+        self._retry_rng = retry_rng or random.SystemRandom()
         #: The registry that the draft writer consumes a permit from (L18); None writes no draft.
         self._draft_permits = draft_permits
         self._config = config
@@ -575,6 +587,7 @@ class Orchestrator:
     def start_run(self, handle: RunHandle) -> Outcome:
         """Run in the foreground and return the terminal outcome."""
         run_id = handle.run_id
+        refuse_resume(self._index.read_run(run_id))  # INTERRUPTED and CANCELLED never resume
         try:
             slot = self._table.slot(run_id)
         except KeyError:
@@ -702,7 +715,9 @@ class Orchestrator:
             )
             try:
                 self._table.update_run(run_id, heartbeat_at=utc_now())
-                self._index.save_run(self._synced(run_id))
+                # The index write is SQLite: off the loop, so a busy database never stalls the
+                # next beat (L-I37).
+                await asyncio.to_thread(self._index.save_run, self._synced(run_id))
             except Exception:
                 pass  # liveness only; the next real write fails closed
 
@@ -1562,7 +1577,7 @@ class Orchestrator:
             run_id, state, CodeAction.OPEN_PR, pr_req,
             lambda permit: self._forge.open_pr(pr_req, permit=permit, cancel=token))
         assert isinstance(record, PrRecord)
-        self._check_ledger(run_id)
+        await asyncio.to_thread(self._check_ledger, run_id)  # SQLite read: off the loop (L-I37)
         memory.pr_ref = record.external_ref
         memory.pr = record
         # The PR reference is a code-built link (L-G15): REPORTING's documents may show it.
@@ -2235,28 +2250,58 @@ class Orchestrator:
         execute: Callable[[Any], Any], *, arguments: dict[str, Any] | None = None,
         model_supplied: frozenset[str] = frozenset(),
     ) -> Any:
-        """One forge action through the gate with its permit (L18). An unknown outcome is
-        IN_DOUBT: the forge leaves its INTENT open and the run ends ERROR (00 D12; D-03); a
-        kill during the action ends the run CANCELLED (the kill thread reports the INTENT)."""
-        from sentinel.forge import ForgeInDoubt, ForgeKilled
+        """One forge action through the gate with its permit (L18), inside the one retry layer
+        of PROPOSING (16 L-I21, L-I53). Each attempt is its own gate call: a fresh single-use
+        permit, the kill and budget re-checks, one decision pair in the trace. The forge never
+        retries inside. A transient failure waits (cancel-aware, KS-I1) and tries again, at most
+        `forge_retry.max_retries` times; then the run ends ERROR with its report. An unknown
+        outcome that cannot be retried is IN_DOUBT: the INTENT stays open and the run ends ERROR
+        (00 D12; D-03). A kill during an attempt or a wait ends the run CANCELLED."""
+        from sentinel.forge import ForgeInDoubt
 
-        try:
-            outcome = await self._code(
-                run_id, state, action,
-                {"request_sha256": request_hash(request), **(arguments or {})}, execute,
-                typed=request, model_supplied=model_supplied)
-        except _RunEnded:
-            raise
-        except ForgeInDoubt:
-            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
-                                 f"{action.value} IN_DOUBT: its outcome is unknown and the "
-                                 "INTENT stays open (00 D12)")) from None
-        except ForgeKilled:
-            raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
-                                 f"{action.value} stopped by the kill switch")) from None
-        except Exception as exc:
-            raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13, (),
-                                 f"{action.value} failed: {_name(exc)}")) from None
+        policy = self._config.forge_retry
+        token = self._table.cancellation_token(run_id)
+        retries = 0
+        while True:
+            try:
+                outcome = await self._code(
+                    run_id, state, action,
+                    {"request_sha256": request_hash(request), **(arguments or {})}, execute,
+                    typed=request, model_supplied=model_supplied)
+            except _RunEnded:
+                raise
+            except Exception as exc:
+                klass = retry.classify_forge_error(exc, action)
+                if klass is retry.ForgeFailureClass.KILLED or token.is_cancelled():
+                    raise _RunEnded(_End(Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
+                                         f"{action.value} stopped by the kill switch")) from None
+                if klass is retry.ForgeFailureClass.TRANSIENT and retries < policy.max_retries:
+                    retries += 1
+                    delay = policy.delay(retries, retry_after_s=retry.retry_after_of(exc),
+                                         rng=self._retry_rng)
+                    # Never sleep past the run's wall-clock limit (L-I22).
+                    left = MAX_WALL_SECONDS - self._table.usage(run_id).wall_seconds
+                    if delay < left:
+                        self._write(run_id, state, EventType.RETRY_SCHEDULED, Actor.SYSTEM,
+                                    f"{action.value} retry {retries} in {delay:.1f}s",
+                                    RetryScheduledData(
+                                        role="forge", model=action.value[:64], attempt=retries,
+                                        error_class=ErrorClass.TRANSIENT,
+                                        delay_seconds=delay).model_dump(mode="json"))
+                        if await retry.cancellable_sleep(delay, token, self._retry_sleep):
+                            continue
+                        raise _RunEnded(_End(
+                            Outcome.CANCELLED, ReasonCode.ST_12, ("POL-18",),
+                            f"{action.value} retry wait stopped by the kill switch")) from None
+                if isinstance(exc, ForgeInDoubt):
+                    raise _RunEnded(_End(
+                        Outcome.ERROR, ReasonCode.ST_13, (),
+                        f"{action.value} IN_DOUBT: its outcome is unknown and the INTENT stays "
+                        f"open (00 D12); {retries} retries used")) from None
+                raise _RunEnded(_End(
+                    Outcome.ERROR, ReasonCode.ST_13, (),
+                    f"{action.value} failed: {_name(exc)}; {retries} retries used")) from None
+            break
         if not outcome.executed:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
                                  _rule_ids(outcome.decisions),

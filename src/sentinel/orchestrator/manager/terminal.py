@@ -140,6 +140,13 @@ class TerminalWriter:
     def read_run(self, run_id: str) -> Run | None:
         return self._index.read_run(run_id)
 
+    def last_seq(self, run_id: str) -> int | None:
+        """The last event `seq` of the run's trace, for the recovery report; None if unknown."""
+        try:
+            return int(self._events.head(EventScope.RUN, run_id).seq)
+        except Exception:
+            return None
+
     def close_orphans(self, work_item_id: str) -> None:
         """A submit died between `create_run` and saving its item: close any open run of that
         work item with ERROR (L5)."""
