@@ -253,3 +253,14 @@ def test_m2_a_wiped_system_trace_started_again_by_sentinel_is_failed(tmp_path: P
     result = verify_trace_result(settings, None, system=True)
     assert result.exit_code == EXIT_DEFECT, result.lines
     assert any("missing its beginning" in msg for _c, _s, msg in result.findings)
+
+
+@needs_gitleaks
+def test_m3_an_unproven_data_dir_without_instance_ids_is_withheld(tmp_path: Path) -> None:
+    """The review's v27 exactly: `trap run --data-dir <base>/my-trap-run`, no instance ID
+    anywhere. Not the main data directory, not a `.sentinel` one: the licence decides."""
+    world = World(tmp_path)
+    other = tmp_path / "my-trap-run"
+    path, run_id = _trap_world(world, other).trace()
+    verdict = world.export(path, f"traces/{run_id}.jsonl", source_data_dir=other)
+    assert not verdict.allowed and "trace:withheld-pack-licence" in rules(verdict)

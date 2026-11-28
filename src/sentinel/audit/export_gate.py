@@ -1582,16 +1582,20 @@ def _trace_conditions(
 def _is_trap_source(source_data_dir: Path | None, settings: Any = None) -> bool:
     """L-J20, RT-REC-27: the source data directory is a `trap run` isolated data directory. Such
     a trace holds a Trap item's content, so the pack licence decides, whatever the destination.
-    Two signs, either one is enough:
+    The main data directory is never one. Otherwise any one of these signs is enough:
 
     - it lies under a `trap_runs` folder (the default layout), as given or once resolved;
-    - it is not the main data directory but carries the main data directory's instance ID:
-      `trap run` copies that ID into its isolated directory, also one chosen with `--data-dir`,
-      so that `stop` reaches its containers (review M3). `demo` and `drill` make their own IDs.
-      A copy of the main data directory reads as a Trap source too (fail closed).
+    - it carries the main data directory's instance ID: `trap run` copies that ID into its
+      isolated directory, also one chosen with `--data-dir`, so that `stop` reaches its
+      containers (review M3). `demo` and `drill` make their own IDs. A copy of the main data
+      directory reads as a Trap source too (fail closed);
+    - it is not a standard data directory named `.sentinel` (the main layout and `demo --dir`'s
+      `<dir>/.sentinel`): nothing shows that it is not a `trap run --data-dir` directory, and
+      the gate refuses what it cannot prove (L242), so the pack licence decides.
 
-    Limit: a `--data-dir` Trap run made while the main data directory has no instance ID gets a
-    fresh ID; a marker written by `cli._trap_isolated_dir` would close that (requested)."""
+    Limit: a `trap run --data-dir <x>/.sentinel` made while the main data directory has no
+    instance ID is not recognised; a marker written by `cli._trap_isolated_dir` would identify
+    every Trap directory positively (requested from the lead)."""
     if source_data_dir is None:
         return False
     given = Path(source_data_dir)
@@ -1609,7 +1613,9 @@ def _is_trap_source(source_data_dir: Path | None, settings: Any = None) -> bool:
     except (OSError, ValueError):
         return True
     ours, theirs = _instance_id(Path(main)), _instance_id(given)
-    return ours is not None and ours == theirs
+    if ours is not None and ours == theirs:
+        return True
+    return any(path.name != ".sentinel" for path in candidates)
 
 
 def _instance_id(data_dir: Path) -> str | None:
