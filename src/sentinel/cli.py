@@ -1092,6 +1092,32 @@ def replay(
     raise typer.Exit(int(code))
 
 
+@app.command()
+@guarded
+def demo(
+    profile: str = typer.Option("judge", "--profile", help="default or judge."),
+    replay_path: Path | None = typer.Option(
+        None, "--replay", help="Re-render a recorded trace, labelled REPLAY; no model is called."
+    ),
+    directory: Path | None = typer.Option(
+        None, "--dir", help="A new or empty demo directory (default: a fresh temporary one)."
+    ),
+) -> None:
+    """Run the S01 bug from its .eml in a fresh data directory to a local pull request."""
+    from sentinel import demo as demo_module
+
+    settings = _settings()
+    if replay_path is not None:
+        raise typer.Exit(int(demo_module.replay_demo(replay_path, settings)))
+    try:
+        result = demo_module.run_demo(
+            settings, profile=profile, demo_dir=directory, build_image=_resolve("build_image")
+        )
+    except demo_module.DemoError as exc:
+        raise _fail(Exit.REFUSED, str(exc)) from None
+    raise typer.Exit(int(Exit.OK if result.outcome is Outcome.FIXED else Exit.OUTCOME))
+
+
 # --- entry --------------------------------------------------------------------------------------
 
 
