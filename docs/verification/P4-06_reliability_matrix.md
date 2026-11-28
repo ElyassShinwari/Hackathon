@@ -1,6 +1,6 @@
 # P4-06 reliability matrix, kill tests and escape suite (steps 1 and 2)
 
-Run on 2026-11-28 (UTC 12:40 to 13:15). Code under test: `main` at e0544aa plus the P4-06 tests
+Run on 2026-11-28 (UTC 12:40 to about 13:00). Code under test: `main` at e0544aa plus the P4-06 tests
 on branch `p1/P4-06`. Docker 29.1.3. Every result below comes from a command that ran in this
 session; the commands are in the last column. No live model and no GitHub call was made: the
 `live` leg of rows 1, 3, 4, 5 and 12 is **not run** (this task was not allowed live calls), and
