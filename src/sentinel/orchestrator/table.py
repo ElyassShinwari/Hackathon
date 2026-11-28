@@ -21,9 +21,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 
 from sentinel.domain.common import Provenance, utc_now
+from sentinel.domain.evidence import Evidence
 from sentinel.domain.llm import TokenUsage
 from sentinel.domain.run import BudgetLimits, CancellationToken, Run, RunState, Usage
 from sentinel.domain.workitem import Flag, WorkItem
@@ -58,16 +59,28 @@ class RunSlot:
     previous_attempt: str | None = None
     #: The code-rendered `triage.summary` of the validated triage answer (P3-05; 15 L-F8).
     triage_summary: str | None = None
-    #: The validated triage `claim_segments` (P3-05; 15 L-F9 for the excerpt).
+    #: The validated triage `claim_segments` (P3-05; 15 L-F9 for the excerpt): the one recorded
+    #: claim, which the D14 (a) re-check at PROPOSING reads (P3-12r M1). Empty means none was
+    #: recorded, which the re-check refuses (POL-14 ERROR).
     claim_segments: tuple[str, ...] = ()
+
+
+class EvidenceSource(Protocol):
+    """P2-03's `SqliteIndex.evidence_for_run`: the evidence projection of the run's own
+    `evidence.recorded` events, written in the same write as the event (14 L78)."""
+
+    def evidence_for_run(self, run_id: str) -> tuple[Evidence, ...]: ...
 
 
 class RunTable:
     """Per-process table of runs; implements the gate's `RunHooks` and `ReadWorkItemSource`."""
 
-    def __init__(self) -> None:
+    def __init__(self, evidence_source: EvidenceSource | None = None) -> None:
         self._lock = threading.RLock()
         self._slots: dict[str, RunSlot] = {}
+        #: Where `evidence()` reads the recorded evidence (P3-12r H1). None: `evidence()` raises,
+        #: and POL-12 refuses every forge action (fail closed).
+        self._evidence_source = evidence_source
 
     # --- lifecycle -------------------------------------------------------------------------
 
@@ -198,6 +211,17 @@ class RunTable:
             slot = self._slots[run_id]
             slot.deny_count += 1
             return slot.deny_count
+
+    def evidence(self, run_id: str) -> tuple[Evidence, ...]:
+        """RunHooks (P3-12r H1): the run's recorded V1-V6 evidence, oldest first, for POL-12
+        check (2) on every forge action. Raises when no source is wired or the run is unknown,
+        and the gate then refuses (fail closed)."""
+        with self._lock:
+            if run_id not in self._slots:
+                raise KeyError(run_id)
+        if self._evidence_source is None:
+            raise LookupError("no evidence source is wired into the run table")
+        return tuple(self._evidence_source.evidence_for_run(run_id))
 
     # --- ReadWorkItemSource (P2-06a's read_work_item, L22) ---------------------------------
 
