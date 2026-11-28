@@ -18,8 +18,10 @@ import sentinel.domain
 from sentinel.domain.common import ContractModel
 
 # Models whose every field has a default, by decision: Usage starts at zero; Trigger defaults
-# to operator/cli (14 L189 N6). Any other model must have at least one required field.
-NO_REQUIRED_FIELDS = {"Usage", "Trigger"}
+# to operator/cli (14 L189 N6); ManagerRecoveredData's lists all default to empty, and its
+# validator refuses an event with all of them empty (P3-LC; `test_domain_p3_contracts.py`).
+# Any other model must have at least one required field.
+NO_REQUIRED_FIELDS = {"Usage", "Trigger", "ManagerRecoveredData"}
 
 
 def _contract_models() -> list[type[ContractModel]]:

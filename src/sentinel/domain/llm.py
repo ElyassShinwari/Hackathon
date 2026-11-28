@@ -20,7 +20,7 @@ from typing import Any, Protocol, Self
 from pydantic import Field, JsonValue, model_validator
 
 from sentinel.domain.common import ContractModel, Provenance, Usd
-from sentinel.domain.grammars import Ulid
+from sentinel.domain.grammars import Sha256Hex, Ulid
 from sentinel.domain.run import CancellationToken, RunState
 
 
@@ -121,6 +121,15 @@ class LlmCallResult(ContractModel):
     provenance: Provenance
     #: Set when the call ended in an error after the retry layer.
     error_class: ErrorClass | None = None
+    #: P3-LC (P3-06a request 1): the category of every refusal in this call, primary first, so a
+    #: primary refusal followed by a successful fallback is carried here too, not only in the
+    #: `llm.response` event. At most two: one call has at most one fallback (13 §2 L41). A
+    #: refusal whose category is null (12 §4) adds no entry. Refusals in different calls never
+    #: add up (14 L180).
+    refusal_categories: tuple[RefusalCategory, ...] = Field(default=(), max_length=2)
+    #: P3-LC (P3-06a request 2): the blob of the exact (redacted) answer, the same hash as the
+    #: `llm.response` event's `output_blob`, so a record (V6) can link it.
+    output_blob: Sha256Hex | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
