@@ -266,9 +266,12 @@ def test_a_connect_failure_provably_sent_nothing_so_it_is_failed_not_in_doubt(h:
     assert ledger(h, "open_pr") == ["ledger.intent", "ledger.failed"]
 
 
-def test_a_rejected_create_is_failed_with_the_error_class(h: Harness) -> None:
+@pytest.mark.parametrize("status", [400, 404, 409])
+def test_a_rejected_create_is_failed_with_the_error_class(h: Harness, status: int) -> None:
+    # A definite refusal with no PR listed after it. A 422 with no PR listed stays IN_DOUBT
+    # instead (P3-04b-fix3; test_github_forge_exact_match.py).
     commit, tree = pushed(h)
-    parts(h).fake.post_hook = lambda _r: httpx.Response(422, json={"message": "Validation Failed"})
+    parts(h).fake.post_hook = lambda _r: httpx.Response(status, json={"message": "Refused"})
     with pytest.raises(ForgeFailed):
         h.do_pr(commit, tree)
     assert ledger(h, "open_pr") == ["ledger.intent", "ledger.failed"]

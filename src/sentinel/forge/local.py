@@ -274,6 +274,18 @@ class LocalForge:
         except HostGitError:
             raise ForgeRefused("the commit is not staged in the push clone") from None
         ref = f"refs/heads/{branch}"
+        # P3-04r M3 (parity with the GitHub forge): an item branch that already exists at another
+        # commit is never moved, even by a fast-forward; refused before INTENT and the permit.
+        remote_path = self._remote_path(request.repo_id)
+        if self._is_repo(remote_path):
+            try:
+                tip = self._git.resolve_commit(remote_path, ref)
+            except GitNotFound:
+                tip = None
+            except HostGitError:
+                raise ForgeRefused("the remote branch cannot be read") from None
+            if tip is not None and tip != request.commit_id:
+                raise ForgeRefused("the item branch is already pushed at another commit (POL-12)")
         now = datetime.now(UTC)
         args = {
             "run_id": request.run_id,
@@ -405,7 +417,11 @@ class LocalForge:
                     created_at=now,
                 )
                 json_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                atomic_write(md_path, render_markdown(record, request.flags))
+                if request.title is not None and request.body is not None:
+                    # P3-04r M5 (parity): the request's own text, which the permit covers.
+                    atomic_write(md_path, f"# {request.title}\n\n{request.body}\n")
+                else:
+                    atomic_write(md_path, render_markdown(record, request.flags))
                 atomic_write(json_path, record.model_dump_json(indent=2) + "\n")
             except OSError:
                 if json_path.exists() or md_path.exists():
