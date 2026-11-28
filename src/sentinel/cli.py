@@ -1462,6 +1462,13 @@ def export_cmd(
         settings, artefact, to, repo_root=settings.project_root, source_data_dir=source_dir,
         pack_committable=pack_committable,
     )
+    # 16 L-J10: the decisions are export.checked system events; say when that write failed.
+    if verdict.fallback:
+        _say(f"note: the system trace did not take {verdict.fallback} export.checked "
+             "record(s); they were written to export.log in the data directory")
+    if verdict.unrecorded:
+        _say(f"WARNING: {verdict.unrecorded} export decision record(s) could not be written "
+             "anywhere")
     if not verdict.allowed:
         if verdict.stage != "copy":
             _say("export DENIED; nothing was copied")

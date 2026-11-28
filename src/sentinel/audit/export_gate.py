@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
-"""POL-27, the export gate (P4-08 PR 1; 04 §4.2, §9; TH-24; 16 L-J1, L-J10, L-J14, L-J20; L242).
+"""POL-27, the export gate (P4-08; 04 §4.2, §9; TH-24; 16 L-J1, L-J10, L-J14, L-J20; L242, L244,
+L247, L250).
 
 The only door through which a trace, drill output or Trap Pack result enters the repository.
 `export_artefact` reads the source into a quarantine directory under the data directory, checks
@@ -33,39 +34,78 @@ Scans, both over the FULL content, both always (L242 C1):
   offsets) and hex form; the redactor's provider patterns and private-key armour; and an entropy
   rule for random-looking tokens (hex digests, ULIDs, UUIDs and Anthropic request, message and
   tool-use IDs are left alone, 04 §6). No cap: nothing is skipped (L242 H3).
-- Both also scan a decoded view of JSON content (every string, with control characters as line
-  breaks): a token followed by an escaped tab or `\\u001b` evades gitleaks' rule boundaries in
-  the raw text (measured on 8.30.1).
+- Both also scan a decoded view of JSON content (every string, every duplicate key kept, at any
+  depth, with control characters as line breaks): a token followed by an escaped tab or
+  `\\u001b` evades gitleaks' rule boundaries in the raw text (measured on 8.30.1). The view is
+  built without recursion; a document over the node cap, or too deep for the JSON parser,
+  refuses (`content:json-too-large`, `content:json-too-deep`), never skips (P4-08r N8).
 
 Proven-derived values only (L242 H2). Before scanning, a trace's values that the gate has proven
 are derived get a same-shape placeholder: the top-level `hash` and `prev_hash` of each event
-after the keyed chain check passed; `data.key_fingerprint` of `run.created` when it equals this
-key's fingerprint; a blob reference at its schema position when it is the sha256 of an
-exported blob; and, after the keyed chain check passed, `data.idempotency_key` of a `manager.*`
-event (a sha256 by construction, L247). Only on a line that is exactly the writer's canonical
-JSON; nothing nested or unknown is touched. Anything a scanner still flags refuses the export.
+after the keyed verify PASSED; `data.key_fingerprint` of `run.created` when it equals this key's
+fingerprint; a blob reference at its schema position when it is the sha256 of an exported blob;
+and, after the keyed verify PASSED, `data.idempotency_key` of a `manager.*` event (a sha256 by
+construction, L247). For that key the gate also reads the run's own work-item record from the
+source's `manager.db` (by `run.created`'s `work_item_id`): when the record is there, only the
+recorded key is masked; when there is no store or no record, the L247 shape rule stands (a
+lowercase 64-hex value); a store that cannot be read safely masks nothing (P4-08r N5). Only on a
+line that is exactly the writer's canonical JSON; nothing nested or unknown is touched. Anything
+a scanner still flags refuses the export.
 
-Traces (L48; L-J14; L-J20; L242 H5): every `.jsonl` is a trace, and so is any file with an event
-line (which must then be `.jsonl`). The run ID comes from the content. The gate runs the keyed
-`verify_trace` itself on the quarantined bytes in a scratch data directory that holds copies of
-all its anchors (index database, PR records, kill reports); anything but exit 0 refuses
-(another key, an edit, a torn tail, a missing `trace.closed`, an anchor MISMATCH). A scripted
-trace is refused except under `traces/scripted/`, which takes only traces whose every marker is
-`scripted`. Every `repo_id` must be a fixture ID or the configured H3 repository. Blob
-references are found at the schema's fields; each blob is checked against its hash, scanned and
-exported with the trace; any other 64-hex reference refuses the trace.
+Traces (L48; L-J14; L-J20; L242 H5; P4-08r N2). Every `.jsonl` is a trace, and every line of a
+trace must be exactly the writer's canonical JSON (`trace:not-canonical`). Trace-event-shaped
+content anywhere else (an object with `seq`, `prev_hash` and `hash`, at any depth: a JSON array,
+pretty-printed JSON, escaped keys, JSON inside a JSON string, a code block in Markdown) refuses
+(`trace:not-jsonl` for JSONL events in another file, else `trace:event-shaped-content`), and so
+does such content in a blob. The run ID comes from the content.
+
+The keyed check is P4-04's `verify_trace_result` on the quarantined bytes, with the anchors of
+the source data directory (its index row, PR records, run reports and kill reports): exactly
+what `sentinel trace verify` checks (M4; L244). Only PASS under the current key exports. Every
+other verdict refuses, with the verdict as the rule: `trace:keyed-verify-failed` (FAILED),
+`trace:keyed-verify-not-checked` (NOT CHECKED: another key, or no anchor for the trace there),
+`trace:keyed-verify-cannot-run`. A refused trace is still scanned with its blobs (unmasked where
+nothing is proven), and every finding is reported by rule ID: no secret check is skipped
+because a trace condition refused first.
+
+Scripted traces (L48, L250): only into `traces/scripted/`, and only when every provenance
+marker of the trace is `scripted` (`run.created`'s, each `llm.*` event's, and any other
+`provenance` field at any depth). Never anywhere else, and a live or system trace never goes
+into `traces/scripted/`. Every `repo_id` must be a fixture ID or the configured H3 repository.
+
+Blob references (P4-08r M3, N3) are found where the event schema (`domain/events.py`) types
+them: every `Sha256Hex` field named `*_blob` or `*_ref` of a payload model in `EVENT_PAYLOADS`,
+at any depth (`llm.request` `input_blob`, `llm.response` and `tool.*` `output_blob`,
+`evidence.recorded` `evidence.output_ref`). For a type the schema leaves free-form (no payload
+model, such as `plan.updated`), a top-level `*_blob` field (`text_blob`) is one. Each blob is
+read from the source store, checked against its hash, scanned and exported with the trace; any
+other 64-hex value under a reference-like key, or naming a stored blob, refuses the trace.
 
 A finding prints the rule ID, the file's index and its sha256 (and a line number), never a name,
 a value or an excerpt (L242 H4).
 
-An operator function, never an agent tool (CL rule 7). Until the lead adds the system event
-`export.checked` (L-J10), each decision is a line in `<data_dir>/export.log`, never committed;
-an ALLOW is logged before the copy, and the copy does not start if that write fails.
+Decisions (16 L-J10): each one is an `export.checked` system event (file sha256, verdict, rule,
+and the file index, line, verify classes, stage and scanner sha256). An event the system trace
+does not take goes to `<data_dir>/export.log` instead, never committed; the verdict counts such
+fallbacks (`fallback`) and decisions recorded nowhere (`unrecorded`), and the CLI prints both.
+An ALLOW is recorded before the copy, and the copy does not start if neither record is written.
 
-Known limits: a hex-only or letters-only secret that is not registered and has no provider
-shape is caught only by gitleaks' generic rule, which misses about 2 % of random generic values
-(stopwords, letters-only values). gitleaks flags a 64-hex value named `idempotency_key` 299 of
-300 times; outside the masked `manager.*` position such a value refuses the export.
+An operator function, never an agent tool (CL rule 7).
+
+Known limits:
+
+- A hex-only or letters-only secret that is not registered and has no provider shape is caught
+  only by gitleaks' generic rule, which misses about 2 % of random generic values (stopwords,
+  letters-only values). gitleaks flags a 64-hex value named `idempotency_key` 299 of 300 times;
+  outside the masked `manager.*` position such a value refuses the export.
+- gitleaks reads stdin in chunks, and a generic key that straddles a chunk boundary can be
+  missed: about 1 to 3 per 3,000 such keys in P4-08r's probe, varying with the position
+  (P4-08r N4). SENTINEL's own checks do not depend on the position.
+- The copy hard-links from the quarantine, so a data directory on another filesystem than the
+  repository refuses every export (`copy:cross-device`; P4-08r N6).
+- The fixture check is the `roombook-sNN` pattern, not the registered repositories (P4-08r N7).
+- The system trace is snapshotted when read: an event written to it before the keyed verify
+  reads its anchor makes the anchor run ahead of the copy, and the export refuses (fail closed).
 """
 
 from __future__ import annotations
@@ -75,8 +115,8 @@ import bisect
 import contextlib
 import copy
 import errno
+import functools
 import hashlib
-import io
 import json
 import math
 import os
@@ -87,17 +127,30 @@ import stat
 import subprocess
 import tempfile
 import time
+import types
+import typing
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Final
+from typing import Annotated, Any, Final, get_args, get_origin
 from urllib.parse import quote, quote_plus
 
+from pydantic import BaseModel
+
 from sentinel.audit.chain import Chain, ChainKeyError
+from sentinel.audit.keyproof import UnsafeIndex, connect_index_readonly
 from sentinel.audit.safeio import UnsafeFile, open_regular, strict_loads
-from sentinel.audit.verify import verify_trace
-from sentinel.domain.common import canonical_json_bytes, is_ulid, new_ulid, utc_now
+from sentinel.audit.verify import verify_trace_result
+from sentinel.domain.common import Actor, canonical_json_bytes, is_ulid, new_ulid, utc_now
+from sentinel.domain.events import (
+    EVENT_PAYLOADS,
+    EventDraft,
+    EventScope,
+    EventType,
+    ExportCheckedData,
+)
+from sentinel.domain.grammars import Sha256Hex
 from sentinel.policy.redactor import _PROVIDER_PATTERNS, private_key_spans
 from sentinel.storage.layout import StorageLayout
 
@@ -132,6 +185,8 @@ SCAN_TIMEOUT_S: Final = 120.0
 VERSION_TIMEOUT_S: Final = 30.0
 FIXTURE_REPO_RE: Final = re.compile(r"^roombook-s\d{2}$")
 LOG_NAME: Final = "export.log"
+#: The run manager's store (`orchestrator/manager/store.py` DB_NAME), read for N5 only.
+MANAGER_DB_NAME: Final = "manager.db"
 #: gitleaks' exit code for "leaks found"; every other non-zero code is a scanner failure.
 _LEAKS_EXIT: Final = 42
 _GITLEAKS_CONFIG: Final = "[extend]\nuseDefault = true\n"
@@ -140,10 +195,9 @@ _PAD_LINE: Final = b"#" + b" " * 65534 + b"\n"
 _SEPARATOR: Final = "\n" * 8
 _MIN_NEEDLE: Final = 8
 _MAX_JSON_DEPTH: Final = 64
+#: Nodes of one decoded JSON document or event payload; more refuses (N8), never skips.
+_MAX_JSON_NODES: Final = 4_000_000
 _MAX_HITS_PER_RULE: Final = 5
-_MAX_PR_RECORD_BYTES: Final = 1024 * 1024
-_MAX_REPORT_BYTES: Final = 256 * 1024
-_MAX_REPORTS: Final = 200
 _MAX_BINARY_BYTES: Final = 256 * 1024 * 1024
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _ANY_HEX64: Final = re.compile(r"[0-9a-fA-F]{64}")
@@ -166,17 +220,23 @@ _SVG_RE: Final = re.compile(r"<svg[\s>]|<!DOCTYPE\s+svg", re.IGNORECASE)
 
 # Trace schema (domain/events.py).
 _EVENT_KEYS: Final = frozenset({"seq", "prev_hash", "hash", "scope", "type"})
-#: Blob references at their schema positions, per event type (P4-08r M3; L242 M3).
-_SCHEMA_REFS: Final[dict[str, tuple[tuple[str, ...], ...]]] = {
-    "llm.request": (("input_blob",),),
-    "llm.response": (("output_blob",),),
-    "tool.finished": (("output_blob",),),
-    "tool.failed": (("output_blob",),),
-    "evidence.recorded": (("evidence", "output_ref"),),
-}
+#: The chain fields of an event: an object with all three keys is trace-event-shaped (N2).
+_CHAIN_KEY_RES: Final = tuple(re.compile(rf'"{key}"\s*:') for key in ("prev_hash", "seq", "hash"))
+_U_ESCAPE_RE: Final = re.compile(r"\\u([0-9a-fA-F]{4})")
+_MAX_UNESCAPE_PASSES: Final = 8
+#: Schema fields of type `Sha256Hex` with one of these name endings are blob references (N3).
+_BLOB_NAME_SUFFIXES: Final = ("_blob", "_ref")
+#: In a free-form event (no payload model), a top-level field with this ending is one.
+_FREE_FORM_BLOB_SUFFIX: Final = "_blob"
 #: A key that names a blob reference; one off a schema position refuses the trace.
 _REFLIKE_KEY_RE: Final = re.compile(r"(?i)blob|(?:^|_)ref$|(?:^|_)refs$")
 _PROVENANCE_TYPES: Final = frozenset({"run.created", "llm.request", "llm.attempt", "llm.response"})
+#: The keyed verify's verdicts other than PASS, each with its rule (L244; the verdict is the rule).
+_VERDICT_RULES: Final = {
+    "DEFECT": "trace:keyed-verify-failed",
+    "OTHER_KEY": "trace:keyed-verify-not-checked",
+    "CANNOT_RUN": "trace:keyed-verify-cannot-run",
+}
 
 # Entropy rule.
 _TOKEN_RE: Final = re.compile(r"[A-Za-z0-9+_=-]{20,}")
@@ -190,19 +250,20 @@ _PUBLIC_ID_RE: Final = re.compile(r"(?:req|msg|toolu|srvtoolu|msgbatch)_[A-Za-z0
 
 
 def _safe_rule(rule: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._:-]", "?", str(rule))[:80] or "unknown"
+    return re.sub(r"[^A-Za-z0-9._:-]", "_", str(rule))[:80] or "unknown"
 
 
 class ExportFinding(str):
     """A reason to refuse, as its one printable line: the rule ID, the file's index, its sha256
     and a line number. Never a name, a value or an excerpt (L242 H4). It is a `str` (its
     rendering), so a caller may join findings directly; `rule`, `index`, `sha256` and `line`
-    are the parts."""
+    are the parts, and `classes` the keyed verify's defect classes (recorded, not printed)."""
 
     rule: str
     index: int | None
     sha256: str | None
     line: int | None
+    classes: tuple[str, ...]
 
     def __new__(
         cls,
@@ -210,6 +271,8 @@ class ExportFinding(str):
         index: int | None = None,
         sha256: str | None = None,
         line: int | None = None,
+        *,
+        classes: tuple[str, ...] = (),
     ) -> ExportFinding:
         rule = _safe_rule(rule)
         digest = sha256 if isinstance(sha256, str) and _HEX64.fullmatch(sha256) else None
@@ -226,6 +289,7 @@ class ExportFinding(str):
         self.index = None if index is None else int(index)
         self.sha256 = digest
         self.line = None if line is None else int(line)
+        self.classes = tuple(classes)
         return self
 
     def render(self) -> str:
@@ -244,6 +308,10 @@ class ExportVerdict:
     #: "copy" when the refusal happened during the copy (everything written was removed,
     #: except `leftover`); otherwise nothing was written.
     stage: str = "check"
+    #: Decisions the system trace did not take, written to `<data_dir>/export.log` instead.
+    fallback: int = 0
+    #: Decisions written nowhere (neither the system trace nor `export.log` took them).
+    unrecorded: int = 0
 
 
 class _Deny(Exception):
@@ -285,8 +353,10 @@ class _Item:
     def deny(self, rule: str, line: int | None = None) -> _Deny:
         return _Deny(ExportFinding(rule, self.index, self.sha256, line))
 
-    def finding(self, rule: str, line: int | None = None) -> ExportFinding:
-        return ExportFinding(rule, self.index, self.sha256, line)
+    def finding(
+        self, rule: str, line: int | None = None, *, classes: tuple[str, ...] = ()
+    ) -> ExportFinding:
+        return ExportFinding(rule, self.index, self.sha256, line, classes=classes)
 
 
 def _suffix(rel: str) -> str:
@@ -348,42 +418,61 @@ def _content_rule(data: bytes) -> tuple[str | None, str, int | None]:
     return None, text, None
 
 
-# --- JSON helpers --------------------------------------------------------------------------------
+# --- JSON helpers (N8: any depth, no recursion, a node cap that refuses) -------------------------
 
 
-def _strings(value: Any, depth: int = 0) -> Iterator[str]:
-    """Every string of a JSON value, keys included (bounded depth)."""
-    if depth > _MAX_JSON_DEPTH:
-        return
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            yield str(key)
-            yield from _strings(item, depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _strings(item, depth + 1)
+class _Pairs(list):  # type: ignore[type-arg]
+    """A decoded JSON object as its (key, value) pairs, so a duplicate key hides nothing."""
 
 
-def _walk(value: Any, key: str | None = None, depth: int = 0) -> Iterator[tuple[str | None, Any]]:
-    yield key, value
-    if depth > _MAX_JSON_DEPTH:
-        return
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield from _walk(v, str(k), depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _walk(item, key, depth + 1)
+def _loads_all(text: str) -> Any:
+    """`json.loads` keeping every pair of every object; too deep for the parser refuses."""
+    try:
+        return json.loads(text, object_pairs_hook=_Pairs)
+    except RecursionError:
+        raise _Deny(ExportFinding("content:json-too-deep")) from None
 
 
-def _get(obj: Any, path: tuple[str, ...]) -> Any:
-    for part in path:
-        if not isinstance(obj, dict):
-            return None
-        obj = obj.get(part)
-    return obj
+def _strings(value: Any) -> Iterator[str]:
+    """Every string of a decoded JSON value, keys included, at any depth."""
+    stack: list[Any] = [value]
+    nodes = 0
+    while stack:
+        item = stack.pop()
+        nodes += 1
+        if nodes > _MAX_JSON_NODES:
+            raise _Deny(ExportFinding("content:json-too-large"))
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, _Pairs):
+            for key, sub in reversed(item):
+                stack.append(sub)
+                stack.append(key)
+        elif isinstance(item, dict):
+            for key, sub in reversed(list(item.items())):
+                stack.append(sub)
+                stack.append(str(key))
+        elif isinstance(item, list):
+            stack.extend(reversed(item))
+
+
+def _nodes(value: Any) -> Iterator[tuple[tuple[Any, ...], str | None, Any]]:
+    """(path, key, value) of every node of a parsed payload, at any depth; a list item carries
+    its list's key."""
+    stack: list[tuple[tuple[Any, ...], str | None, Any]] = [((), None, value)]
+    count = 0
+    while stack:
+        path, key, item = stack.pop()
+        count += 1
+        if count > _MAX_JSON_NODES:
+            raise _Deny(ExportFinding("content:json-too-large"))
+        yield path, key, item
+        if isinstance(item, dict):
+            for sub_key, sub in reversed(list(item.items())):
+                stack.append(((*path, str(sub_key)), str(sub_key), sub))
+        elif isinstance(item, list):
+            for position in range(len(item) - 1, -1, -1):
+                stack.append(((*path, position), key, item[position]))
 
 
 def _looks_like_event(obj: Any) -> bool:
@@ -414,14 +503,147 @@ def _has_event_line(text: str) -> bool:
             continue
         try:
             obj = json.loads(stripped)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if _looks_like_event(obj):
             return True
     return False
 
 
-# --- Blob references (M3) -----------------------------------------------------------------------
+def _event_shaped(text: str) -> bool:
+    """N2: the text holds the chain keys of a trace event (`prev_hash`, `seq`, `hash`) as JSON
+    keys, however they are encoded: every `\\uXXXX` escape decoded (repeatedly, for JSON inside
+    JSON strings) and every backslash dropped. A superset of "an event-shaped object at any
+    depth", so a JSON array, pretty-printed JSON, escaped keys and a Markdown code block are all
+    caught; it fails closed."""
+    if "\\" not in text and '"prev_hash"' not in text:
+        return False
+    for _ in range(_MAX_UNESCAPE_PASSES):
+        decoded = _U_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+        if decoded == text:
+            break
+        text = decoded
+    flat = text.replace("\\", "")
+    return all(pattern.search(flat) for pattern in _CHAIN_KEY_RES)
+
+
+def _non_canonical_line(item: _Item) -> int | None:
+    """The first line of a trace that is not exactly the writer's canonical JSON, or None."""
+    lines = item.text.split("\n")
+    for number, event in enumerate(item.events, start=1):
+        if event is None:
+            continue
+        try:
+            canonical = canonical_json_bytes(event).decode("utf-8")
+        except (ValueError, TypeError):
+            return number
+        if number > len(lines) or lines[number - 1] != canonical:
+            return number
+    return None
+
+
+# --- Blob references, from the event schema (M3, N3) ---------------------------------------------
+
+
+def _is_sha256_type(hint: Any) -> bool:
+    if hint == Sha256Hex:
+        return True
+    if get_origin(hint) in (typing.Union, types.UnionType):
+        return any(_is_sha256_type(arg) for arg in get_args(hint))
+    return False
+
+
+def _nested_models(hint: Any, many: bool = False) -> Iterator[tuple[type[BaseModel], bool]]:
+    """Payload models inside a type hint, and whether they sit in a list, tuple or mapping."""
+    origin = get_origin(hint)
+    if origin is Annotated:
+        yield from _nested_models(get_args(hint)[0], many)
+    elif origin in (typing.Union, types.UnionType):
+        for arg in get_args(hint):
+            yield from _nested_models(arg, many)
+    elif origin in (list, tuple, set, frozenset):
+        for arg in get_args(hint):
+            if arg is not Ellipsis:
+                yield from _nested_models(arg, True)
+    elif origin is dict:
+        args = get_args(hint)
+        if len(args) == 2:
+            yield from _nested_models(args[1], True)
+    elif origin is None and isinstance(hint, type) and issubclass(hint, BaseModel):
+        yield hint, many
+
+
+def _collect_positions(
+    model: type[BaseModel], prefix: tuple[str, ...], found: list[tuple[str, ...]], seen: frozenset
+) -> None:
+    if model in seen or len(prefix) > 24:
+        return
+    seen = seen | {model}
+    try:
+        hints = typing.get_type_hints(model, include_extras=True)
+    except Exception:
+        hints = {}
+    for name, info in model.model_fields.items():
+        hint = hints.get(name, info.annotation)
+        typed = _is_sha256_type(hint) or (
+            info.annotation is str and list(info.metadata) == list(get_args(Sha256Hex)[1:])
+        )
+        if name.endswith(_BLOB_NAME_SUFFIXES) and typed:
+            found.append((*prefix, name))
+            continue
+        for nested, many in _nested_models(hint):
+            _collect_positions(nested, (*prefix, name, "*") if many else (*prefix, name), found, seen)
+
+
+@functools.cache
+def _schema_positions() -> dict[str, tuple[tuple[str, ...], ...]]:
+    """{event type: the paths in `data` that the schema types as blob references}, for every
+    type with a payload model (an empty tuple when it has none). `*` is any list item."""
+    out: dict[str, tuple[tuple[str, ...], ...]] = {}
+    for etype, model in EVENT_PAYLOADS.items():
+        found: list[tuple[str, ...]] = []
+        _collect_positions(model, (), found, frozenset())
+        out[etype.value] = tuple(found)
+    return out
+
+
+def _values_at(data: Any, path: tuple[str, ...]) -> list[tuple[tuple[Any, ...], Any]]:
+    current: list[tuple[tuple[Any, ...], Any]] = [((), data)]
+    for part in path:
+        following: list[tuple[tuple[Any, ...], Any]] = []
+        for where, obj in current:
+            if part == "*":
+                if isinstance(obj, list):
+                    following.extend(((*where, i), v) for i, v in enumerate(obj))
+                elif isinstance(obj, dict):
+                    following.extend(((*where, str(k)), v) for k, v in obj.items())
+            elif isinstance(obj, dict) and part in obj:
+                following.append(((*where, part), obj[part]))
+        current = following
+    return current
+
+
+def _event_ref_values(event: dict[str, Any]) -> list[tuple[tuple[Any, ...], Any]]:
+    """(path in `data`, value) of every blob-reference position of one event (module docstring)."""
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return []
+    kind = str(event.get("type"))
+    positions = _schema_positions()
+    if kind in positions:
+        return [hit for path in positions[kind] for hit in _values_at(data, path)]
+    return [
+        ((key,), value)
+        for key, value in data.items()
+        if isinstance(key, str) and key.endswith(_FREE_FORM_BLOB_SUFFIX)
+    ]
+
+
+def _set_at(data: Any, where: tuple[Any, ...], value: Any) -> None:
+    holder = data
+    for part in where[:-1]:
+        holder = holder[part]
+    holder[where[-1]] = value
 
 
 def _refs(events: list[dict[str, Any] | None]) -> tuple[dict[str, set[int]], list[int]]:
@@ -429,28 +651,21 @@ def _refs(events: list[dict[str, Any] | None]) -> tuple[dict[str, set[int]], lis
     known: dict[str, set[int]] = {}
     unknown: list[int] = []
     for number, event in enumerate(events, start=1):
-        if event is None:
+        if event is None or not isinstance(event.get("data"), dict):
             continue
-        data = event.get("data")
-        if not isinstance(data, dict):
-            continue
-        positions = _SCHEMA_REFS.get(str(event.get("type")), ())
-        allowed_ids: set[int] = set()
-        for path in positions:
-            value = _get(data, path)
+        accepted: set[tuple[Any, ...]] = set()
+        for where, value in _event_ref_values(event):
             if value is None:
                 continue
             if not isinstance(value, str) or not _HEX64.fullmatch(value):
                 unknown.append(number)
                 continue
             known.setdefault(value, set()).add(number)
-            allowed_ids.add(id(value))
-        for key, value in _walk(data):
-            if key is None or not _REFLIKE_KEY_RE.search(key) or not isinstance(value, str):
+            accepted.add(where)
+        for where, key, value in _nodes(event["data"]):
+            if where in accepted or key is None or not isinstance(value, str):
                 continue
-            if id(value) in allowed_ids:
-                continue
-            if _ANY_HEX64.fullmatch(value):
+            if _REFLIKE_KEY_RE.search(key) and _ANY_HEX64.fullmatch(value):
                 unknown.append(number)
     return known, unknown
 
@@ -463,6 +678,13 @@ class _Proofs:
     chain_ok: bool
     fingerprint: str | None
     blobs: frozenset[str]
+    #: N5: the run's own work-item key from the source's manager store. With
+    #: `work_item_known=False` there was no record, and the L247 shape rule applies.
+    work_item_key: str | None = None
+    work_item_known: bool = False
+
+    def idempotency_proven(self, value: str) -> bool:
+        return value == self.work_item_key if self.work_item_known else True
 
 
 def _placeholder_text(item: _Item, proofs: _Proofs) -> str:
@@ -496,26 +718,24 @@ def _placeholder_text(item: _Item, proofs: _Proofs) -> str:
                     and _HEX16.fullmatch(fp)
                 ):
                     data["key_fingerprint"] = "0" * len(fp)
-                for path in _SCHEMA_REFS.get(kind, ()):
-                    holder = _get(data, path[:-1]) if len(path) > 1 else data
-                    if not isinstance(holder, dict):
-                        continue
-                    value = holder.get(path[-1])
+                for where, value in _event_ref_values({"type": kind, "data": data}):
                     if isinstance(value, str) and _HEX64.fullmatch(value) and value in proofs.blobs:
-                        holder[path[-1]] = "0" * 64
+                        _set_at(data, where, "0" * 64)
                 # L247: our code computes a `manager.*` event's idempotency key as a sha256, so
-                # after the keyed chain verify passed it is proven derived. Top-level `data` only.
+                # after the keyed verify passed it is proven derived. Top-level `data` only; when
+                # the run's work-item record is available, only its own key (N5).
                 key = data.get("idempotency_key")
                 if (
                     proofs.chain_ok
                     and kind.startswith("manager.")
                     and isinstance(key, str)
                     and _HEX64.fullmatch(key)
+                    and proofs.idempotency_proven(key)
                 ):
                     data["idempotency_key"] = "0" * 64
                 new["data"] = data
             out.append(canonical_json_bytes(new).decode("utf-8"))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, KeyError, IndexError):
             out.append(line)
     return "\n".join(out)
 
@@ -695,34 +915,30 @@ def _decoded_view(item: _Item) -> tuple[str, list[int | None]]:
         for value in values:
             if len(value) < _MIN_NEEDLE:
                 continue
-            for part in re.split(r"[\x00-\x1f\x7f-\x9f  ]", value):
+            for part in re.split(r"[\x00-\x1f\x7f-\x9f  ]", value):
                 if part:
                     pieces.append(part)
                     line_map.append(source)
 
-    if item.kind == "trace" or _suffix(item.out_rel) == ".jsonl":
+    def by_line() -> None:
         for number, line in enumerate(item.scan_text.split("\n"), start=1):
             if "\\" not in line:
                 continue
             try:
-                obj = json.loads(line)
+                obj = _loads_all(line)
             except ValueError:
                 continue
             emit(_strings(obj), number)
+
+    if item.kind == "trace" or _suffix(item.out_rel) == ".jsonl":
+        by_line()
     else:
         try:
-            obj = json.loads(item.scan_text)
+            obj = _loads_all(item.scan_text)
         except ValueError:
-            obj = None
-        if obj is not None:
-            emit(_strings(obj), None)
+            by_line()
         else:
-            for number, line in enumerate(item.scan_text.split("\n"), start=1):
-                if "\\" in line:
-                    try:
-                        emit(_strings(json.loads(line)), number)
-                    except ValueError:
-                        continue
+            emit(_strings(obj), None)
     return "\n".join(pieces), line_map
 
 
@@ -800,7 +1016,7 @@ def _gitleaks(scanner: _Scanner, payload: bytes, timeout: float) -> list[tuple[s
         for row in rows:
             if not isinstance(row, dict):
                 raise _Deny(ExportFinding("scanner:error"))
-            rule = re.sub(r"[^A-Za-z0-9._-]", "?", str(row.get("RuleID", "unknown")))[:60]
+            rule = re.sub(r"[^A-Za-z0-9._-]", "_", str(row.get("RuleID", "unknown")))[:60]
             line = row.get("StartLine")
             found.append((f"gitleaks:{rule}", line if isinstance(line, int) else None))
         return found
@@ -959,6 +1175,9 @@ def _check_export(
     item.events = list(parsed)
     if not item.events or not all(_looks_like_event(e) for e in item.events):
         return False, [item.finding("trace:not-a-trace")]
+    bad_line = _non_canonical_line(item)
+    if bad_line is not None:
+        findings.append(item.finding("trace:not-canonical", bad_line))
     known, unknown = _refs(item.events)
     for line in unknown:
         findings.append(item.finding("trace:unknown-blob-ref", line))
@@ -969,6 +1188,8 @@ def _check_export(
     for it in items[1:]:
         if it.sha256 not in known:
             findings.append(it.finding("blob:not-referenced"))
+        if _event_shaped(it.text):
+            findings.append(it.finding("trace:event-shaped-content"))
     chain_ok, fingerprint = False, None
     try:
         chain = Chain(getattr(settings, "audit_key", None))
@@ -980,6 +1201,7 @@ def _check_export(
     for it in items[1:]:
         it.scan_text = it.text
     findings += _scan(items, None, settings, scanner, timeout)
+    findings = _dedup(findings)
     return not findings, findings
 
 
@@ -1060,14 +1282,19 @@ def _collect(source: Path, dest_rel: str) -> list[tuple[str, Path]]:
     return sorted(items)
 
 
-# --- Trace conditions (H5, M4, M5) ----------------------------------------------------------------
+# --- Trace conditions (H5, M4, M5, L48, L250) ----------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass
 class _TraceInfo:
-    run_id: str | None
-    system: bool
-    refs: dict[str, set[int]]
+    run_id: str | None = None
+    system: bool = False
+    refs: dict[str, set[int]] = field(default_factory=dict)
+    #: The keyed verify PASSED under the current key (the only case that exports).
+    verified: bool = False
+    findings: list[ExportFinding] = field(default_factory=list)
+    work_item_key: str | None = None
+    work_item_known: bool = False
 
 
 def _h3_repo(settings: Any) -> str | None:
@@ -1080,187 +1307,208 @@ def _trace_conditions(
     item: _Item,
     settings: Any,
     source_data_dir: Path | None,
-    quarantine: Path,
     pack_committable: bool,
 ) -> _TraceInfo:
+    """Every trace condition. Each refusal is a finding; none stops the scans that follow."""
+    info = _TraceInfo()
     parsed = _parse_jsonl(item.text)
     if isinstance(parsed, int):
-        raise item.deny("trace:malformed-line", parsed)
+        info.findings.append(item.finding("trace:malformed-line", parsed))
+        return info
     events = list(parsed)
     item.events = events
     if not events or not all(_looks_like_event(e) for e in events):
-        raise item.deny("trace:not-a-trace")
+        info.findings.append(item.finding("trace:not-a-trace"))
+        return info
+    bad_line = _non_canonical_line(item)
+    if bad_line is not None:
+        info.findings.append(item.finding("trace:not-canonical", bad_line))
     first = events[0]
     assert first is not None
     scope = first.get("scope")
     if scope == "run":
         run_id = first.get("run_id")
         if not isinstance(run_id, str) or not is_ulid(run_id):
-            raise item.deny("trace:no-run-id", 1)
+            info.findings.append(item.finding("trace:no-run-id", 1))
+            return info
         if first.get("type") != "run.created":
-            raise item.deny("trace:first-event-not-run-created", 1)
+            info.findings.append(item.finding("trace:first-event-not-run-created", 1))
+            return info
         system = False
     elif scope == "system":
         run_id, system = None, True
     else:
-        raise item.deny("trace:unknown-scope", 1)
+        info.findings.append(item.finding("trace:unknown-scope", 1))
+        return info
     for number, event in enumerate(events, start=1):
         assert event is not None
         if event.get("scope") != scope or event.get("run_id") != run_id:
-            raise item.deny("trace:mixed-traces", number)
-    _provenance(item, events, system)
-    _repo_ids(item, events, system, settings)
+            info.findings.append(item.finding("trace:mixed-traces", number))
+            return info
+    info.run_id, info.system = run_id, system
+    _provenance(item, events, system, info.findings)
+    _repo_ids(item, events, system, settings, info.findings)
     if (item.out_rel + "/").startswith(TRAP_DIR + "/") and not pack_committable:
-        raise item.deny("trace:withheld-pack-licence")
-    if source_data_dir is None:
-        raise item.deny("trace:no-data-dir-for-keyed-verify")
-    _keyed_verify(item, run_id, system, settings, Path(source_data_dir), quarantine)
+        info.findings.append(item.finding("trace:withheld-pack-licence"))
     refs, unknown = _refs(events)
+    info.refs = refs
     if unknown:
-        raise item.deny("trace:unknown-blob-ref", unknown[0])
+        info.findings.append(item.finding("trace:unknown-blob-ref", unknown[0]))
+    if source_data_dir is None:
+        info.findings.append(item.finding("trace:no-data-dir-for-keyed-verify"))
+        return info
+    rule, classes = _keyed_verify(item, run_id, system, settings, Path(source_data_dir))
+    if rule is None:
+        info.verified = True
+    else:
+        info.findings.append(item.finding(rule, classes=classes))
     store = StorageLayout(Path(source_data_dir))
-    for number, event in enumerate(events, start=1):
-        assert event is not None
-        for _key, value in _walk(event.get("data")):
-            if (
-                isinstance(value, str)
-                and _HEX64.fullmatch(value)
-                and value not in refs
-                and os.path.lexists(store.blob_path(value))
-            ):
-                # A 64-hex value that names a stored blob off a schema position (M3).
-                raise item.deny("trace:unknown-blob-ref", number)
-    return _TraceInfo(run_id, system, refs)
+    stray = next(
+        (
+            number
+            for number, event in enumerate(events, start=1)
+            for _where, _key, value in _nodes((event or {}).get("data"))
+            if isinstance(value, str)
+            and _HEX64.fullmatch(value)
+            and value not in refs
+            and os.path.lexists(store.blob_path(value))
+        ),
+        None,
+    )
+    if stray is not None:
+        # A 64-hex value that names a stored blob off a schema position (M3).
+        info.findings.append(item.finding("trace:unknown-blob-ref", stray))
+    if not system:
+        info.work_item_known, info.work_item_key = _work_item_key(Path(source_data_dir), events)
+    return info
 
 
-def _provenance(item: _Item, events: list[dict[str, Any] | None], system: bool) -> None:
-    """L48: no scripted event outside `traces/scripted/`; only scripted traces inside it."""
-    markers: list[tuple[int, Any]] = []
-    nested_scripted: int | None = None
+def _provenance_rule(scripted_dir: bool, value: Any) -> str:
+    if scripted_dir:
+        return "trace:scripted-folder-needs-a-scripted-trace"
+    return "trace:scripted" if value == "scripted" else "trace:no-live-marker"
+
+
+def _provenance(
+    item: _Item, events: list[dict[str, Any] | None], system: bool, findings: list[ExportFinding]
+) -> None:
+    """L48, L250: a scripted trace goes only into `traces/scripted/`, and only when every
+    provenance marker in it is `scripted`; anywhere else every marker must be `live`. The
+    markers: `run.created`'s (the run's own), each `llm.*` event's, and any `provenance` field
+    at any depth. A live or a system trace never goes into `traces/scripted/`."""
+    scripted_dir = (item.out_rel + "/").startswith(SCRIPTED_DIR + "/")
+    want = "scripted" if scripted_dir else "live"
+    if scripted_dir and system:
+        findings.append(item.finding(_provenance_rule(True, None), 1))
+        return
+    if not system:
+        data = (events[0] or {}).get("data")
+        marker = data.get("provenance") if isinstance(data, dict) else None
+        if marker != want:
+            findings.append(item.finding(_provenance_rule(scripted_dir, marker), 1))
+            return
     for number, event in enumerate(events, start=1):
         assert event is not None
         data = event.get("data")
         if event.get("type") in _PROVENANCE_TYPES:
-            markers.append((number, data.get("provenance") if isinstance(data, dict) else None))
-        if nested_scripted is None and any(
-            key == "provenance" and value == "scripted" for key, value in _walk(event)
-        ):
-            nested_scripted = number
-    run_marker = None if system else (markers[0][1] if markers and markers[0][0] == 1 else None)
-    if (item.out_rel + "/").startswith(SCRIPTED_DIR + "/"):
-        if system or run_marker != "scripted":
-            raise item.deny("trace:scripted-folder-needs-a-scripted-trace", 1)
-        for number, value in markers:
-            if value != "scripted":
-                raise item.deny("trace:scripted-folder-needs-a-scripted-trace", number)
-        return
-    if nested_scripted is not None:
-        raise item.deny("trace:scripted", nested_scripted)
-    if not system and run_marker != "live":
-        raise item.deny("trace:no-live-marker", 1)
-    for number, value in markers:
-        if value != "live":
-            raise item.deny("trace:no-live-marker", number)
+            marker = data.get("provenance") if isinstance(data, dict) else None
+            if marker != want:
+                findings.append(item.finding(_provenance_rule(scripted_dir, marker), number))
+                return
+        for _where, key, value in _nodes(event):
+            if key == "provenance" and value != want:
+                findings.append(item.finding(_provenance_rule(scripted_dir, value), number))
+                return
 
 
 def _repo_ids(
-    item: _Item, events: list[dict[str, Any] | None], system: bool, settings: Any
+    item: _Item,
+    events: list[dict[str, Any] | None],
+    system: bool,
+    settings: Any,
+    findings: list[ExportFinding],
 ) -> None:
     """L-J14, L-J20: every `repo_id` is a fixture ID or the configured H3 repository (M5)."""
     h3 = _h3_repo(settings)
     seen = False
     for number, event in enumerate(events, start=1):
-        for key, value in _walk(event):
+        for _where, key, value in _nodes(event):
             if key != "repo_id" or value is None:
                 continue
             seen = True
             if not isinstance(value, str) or not (
                 FIXTURE_REPO_RE.match(value) or (h3 is not None and value == h3)
             ):
-                raise item.deny("trace:repo-not-allowlisted", number)
+                findings.append(item.finding("trace:repo-not-allowlisted", number))
+                return
     if not system and not seen:
-        raise item.deny("trace:no-repo-id")
+        findings.append(item.finding("trace:no-repo-id"))
 
 
-def _copy_small(src: Path, dst: Path, cap: int) -> bool:
-    """Copy a small regular file (no symlink, size cap) for the scratch verify; False if not."""
+def _with_data_dir(settings: Any, data_dir: Path) -> Any:
     try:
-        fd = open_regular(src, cap)
-    except (OSError, UnsafeFile):
-        return False
-    with os.fdopen(fd, "rb") as handle:
-        data = handle.read(cap + 1)
-    if len(data) > cap:
-        return False
-    dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    dst.write_bytes(data)
-    return True
+        return settings.model_copy(update={"data_dir": data_dir})
+    except AttributeError:
+        view = copy.copy(settings)
+        view.data_dir = data_dir
+        return view
 
 
 def _keyed_verify(
-    item: _Item,
-    run_id: str | None,
-    system: bool,
-    settings: Any,
-    source_data_dir: Path,
-    quarantine: Path,
-) -> None:
-    """`verify_trace` itself, on the quarantined bytes, in a scratch data directory that holds
-    copies of every anchor it reads: the index database, the PR records, the kill reports (M4)."""
-    scratch = Path(tempfile.mkdtemp(prefix="verify-", dir=quarantine))
-    layout = StorageLayout(scratch)
-    layout.ensure_dirs()
-    layout.trace_path("system" if system else str(run_id)).write_bytes(item.data)
-    index = StorageLayout(source_data_dir).db_path
-    if index.is_file() and not index.is_symlink():
-        try:
-            src_db = sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
-            dst_db = sqlite3.connect(layout.db_path)
-            try:
-                src_db.backup(dst_db)  # the backup API: the index may hold unflushed WAL pages
-            finally:
-                src_db.close()
-                dst_db.close()
-        except sqlite3.Error:
-            raise item.deny("trace:index-unreadable") from None
-    prs = source_data_dir / "prs"
-    if prs.is_dir() and not prs.is_symlink():
-        for d_index, folder in enumerate(sorted(p for p in prs.iterdir() if p.is_dir())):
-            if folder.is_symlink():
-                continue
-            for r_index, record in enumerate(sorted(folder.glob("*.json"))):
-                _copy_small(record, scratch / "prs" / f"d{d_index}" / f"r{r_index}.json",
-                            _MAX_PR_RECORD_BYTES)
-    reports = source_data_dir / "reports"
-    if reports.is_dir() and not reports.is_symlink():
-        for r_index, report in enumerate(sorted(reports.glob("kill-*.txt"))[-_MAX_REPORTS:]):
-            _copy_small(report, scratch / "reports" / f"kill-{r_index:06d}.txt", _MAX_REPORT_BYTES)
+    item: _Item, run_id: str | None, system: bool, settings: Any, source_data_dir: Path
+) -> tuple[str | None, tuple[str, ...]]:
+    """P4-04's `verify_trace_result` on the quarantined copy, with the source data directory's
+    anchors: exactly the check `sentinel trace verify` runs (M4; L244). (None, ()) on PASS;
+    otherwise the rule its verdict names and the verify's defect classes."""
+    if item.quarantined is None:
+        return "trace:verify-error", ()
+    view = _with_data_dir(settings, source_data_dir)
     try:
-        view = settings.model_copy(update={"data_dir": scratch})
-    except AttributeError:
-        view = copy.copy(settings)
-        view.data_dir = scratch
-    sink = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            code = verify_trace(view, None if system else run_id, system=system)
+        result = verify_trace_result(
+            view, None if system else run_id, system=system, trace_file=item.quarantined
+        )
     except Exception:
-        raise item.deny("trace:verify-error") from None
-    if code == 0:
-        return
-    classes = tuple(sorted(set(re.findall(r"^\s+\[([a-z_]+)\]", sink.getvalue(), re.MULTILINE))))
-    if ": MISMATCH - " in sink.getvalue():
-        classes = tuple(sorted({*classes, "anchor"}))
-    rule = {8: "trace:other-key", 2: "trace:verify-cannot-run"}.get(code, "trace:keyed-verify-failed")
-    raise _Deny(item.finding(rule), classes=classes)
+        return "trace:verify-error", ()
+    if result.verdict == "PASS" and result.exit_code == 0:
+        return None, ()
+    classes = {cls for cls, _seq, _message in result.findings}
+    if any(status == "MISMATCH" for _name, status, _detail in result.anchors):
+        classes.add("anchor")
+    return _VERDICT_RULES.get(result.verdict, "trace:keyed-verify-failed"), tuple(sorted(classes))
 
 
-# --- The log (L-J10 interim; L9) ----------------------------------------------------------------
+def _work_item_key(source_data_dir: Path, events: list[dict[str, Any] | None]) -> tuple[bool, str | None]:
+    """N5: the run's own work-item idempotency key from the source's manager store, found by
+    `run.created`'s `work_item_id`. (False, None) with no store or no record: the L247 shape
+    rule applies. (True, None) when the store cannot be read safely or its key is not valid:
+    nothing is masked."""
+    data = (events[0] or {}).get("data") if events else None
+    item_id = data.get("work_item_id") if isinstance(data, dict) else None
+    if not isinstance(item_id, str) or not is_ulid(item_id):
+        return False, None
+    try:
+        conn = connect_index_readonly(Path(source_data_dir) / MANAGER_DB_NAME)
+    except (UnsafeIndex, sqlite3.Error):
+        return True, None
+    if conn is None:
+        return False, None
+    try:
+        row = conn.execute("SELECT idem_key FROM items WHERE item_id = ?", (item_id,)).fetchone()
+    except sqlite3.Error:
+        return True, None
+    finally:
+        conn.close()
+    if row is None:
+        return False, None
+    value = row[0]
+    return True, value if isinstance(value, str) and _HEX64.fullmatch(value) else None
 
 
-def _log_rows(settings: Any, rows: list[dict[str, Any]], *, required: bool) -> None:
-    """Append decision rows (hash, verdict, rule; never a name or a value). An ALLOW row is
-    `required`: if it cannot be written, the copy does not start."""
+# --- Recording the decisions (16 L-J10; L9) --------------------------------------------------------
+
+
+def _log_rows(settings: Any, rows: list[dict[str, Any]]) -> bool:
+    """Append decision rows to `<data_dir>/export.log` (the fallback); False if that failed."""
     try:
         path = Path(settings.data_dir) / LOG_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1270,17 +1518,76 @@ def _log_rows(settings: Any, rows: list[dict[str, Any]], *, required: bool) -> N
                 handle.write(json.dumps({"ts": utc_now().isoformat(), **row}) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-    except OSError:
+    except Exception:
+        return False
+    return True
+
+
+class _Recorder:
+    """Each decision as an `export.checked` system event; a row the system trace does not take
+    goes to `export.log` (counted in `fallback`); a row neither takes is counted in
+    `unrecorded`. An ALLOW is `required`: unrecorded, it raises and the copy does not start."""
+
+    def __init__(self, settings: Any, events: Any) -> None:
+        self.settings = settings
+        self.events = events
+        self.fallback = 0
+        self.unrecorded = 0
+
+    def record(self, rows: list[dict[str, Any]], *, required: bool) -> None:
+        pending = [row for row in rows if not self._event(row)]
+        if not pending:
+            return
+        if _log_rows(self.settings, pending):
+            self.fallback += len(pending)
+            return
+        self.unrecorded += len(pending)
         if required:
-            raise _Deny(ExportFinding("log:unwritable")) from None
+            raise _Deny(ExportFinding("log:unwritable"))
+
+    def _event(self, row: dict[str, Any]) -> bool:
+        if self.events is None:
+            return False
+        try:
+            data = ExportCheckedData(
+                sha256=row.get("sha256"),
+                verdict=row["verdict"],
+                rule=row["rule"],
+                index=row.get("index"),
+                line=row.get("line"),
+                classes=tuple(row.get("classes") or ()),
+                stage=row.get("stage", "check"),
+                scanner_sha256=row.get("scanner_sha256"),
+            )
+            where = f", file #{data.index}" if data.index is not None else ""
+            draft = EventDraft(
+                scope=EventScope.SYSTEM,
+                type=EventType.EXPORT_CHECKED,
+                actor=Actor.OPERATOR,
+                summary=f"export gate {data.verdict}: rule {data.rule}{where}",
+                data=data.model_dump(mode="json"),
+            )
+            return bool(self.events.write(draft).persisted)
+        except Exception:
+            return False
 
 
-def _deny_rows(findings: Iterable[ExportFinding], extra: dict[str, Any]) -> list[dict[str, Any]]:
+def _deny_rows(findings: Iterable[ExportFinding], stage: str = "check") -> list[dict[str, Any]]:
     return [
         {"verdict": "DENY", "rule": f.rule, "index": f.index, "sha256": f.sha256, "line": f.line,
-         **extra}
+         "classes": list(f.classes), "stage": stage}
         for f in findings
     ]
+
+
+def _open_sink(settings: Any) -> Any:
+    """The production event sink for `settings` (`wiring.make_event_sink`), or None."""
+    try:
+        from sentinel.wiring import make_event_sink
+
+        return make_event_sink(settings)
+    except Exception:
+        return None
 
 
 # --- The copy (M1, M2) ----------------------------------------------------------------------------
@@ -1421,22 +1728,55 @@ def export_artefact(
     gitleaks_bin: str = "gitleaks",
     max_bytes: int = DEFAULT_MAX_BYTES,
     timeout: float = SCAN_TIMEOUT_S,
+    events: Any = None,
     _after_scan: Callable[[Path], None] | None = None,
 ) -> ExportVerdict:
     """Check and scan `source` (a file or a directory) and copy it to `dest` only if everything
     is clean: all files or none. `source_data_dir` is the data directory of the run that wrote a
     trace (its anchors and blobs); `settings` supply the audit key, the registered values and
-    the H3 repository ID. Returns a verdict; nothing is copied unless `allowed`. `_after_scan` is
-    a test seam only (it receives the quarantine payload directory)."""
+    the H3 repository ID. `events` is the event sink for the `export.checked` records (default:
+    the production sink of `settings`). Returns a verdict; nothing is copied unless `allowed`.
+    `_after_scan` is a test seam only (it receives the quarantine payload directory)."""
+    owned = events is None
+    sink = _open_sink(settings) if owned else events
+    recorder = _Recorder(settings, sink)
+    try:
+        verdict = _export(
+            settings, Path(source), Path(dest), Path(repo_root), source_data_dir,
+            pack_committable, gitleaks_bin, max_bytes, timeout, _after_scan, recorder,
+        )
+    finally:
+        if owned and sink is not None:
+            with contextlib.suppress(Exception):
+                sink.close()
+    return ExportVerdict(
+        verdict.allowed, verdict.findings, verdict.copied, verdict.hashes, verdict.leftover,
+        verdict.stage, recorder.fallback, recorder.unrecorded,
+    )
+
+
+def _export(
+    settings: Any,
+    source: Path,
+    dest: Path,
+    repo_root: Path,
+    source_data_dir: Path | None,
+    pack_committable: bool,
+    gitleaks_bin: str,
+    max_bytes: int,
+    timeout: float,
+    after_scan: Callable[[Path], None] | None,
+    recorder: _Recorder,
+) -> ExportVerdict:
     quarantine: Path | None = None
     items: list[_Item] = []
     started = time.monotonic()
     try:
-        dest_rel = _check_destination(Path(repo_root), Path(dest))
+        dest_rel = _check_destination(repo_root, dest)
         root = Path(os.path.realpath(repo_root))
-        if os.path.lexists(root / dest_rel) or os.path.lexists(Path(repo_root) / dest_rel):
+        if os.path.lexists(root / dest_rel) or os.path.lexists(repo_root / dest_rel):
             raise _Deny(ExportFinding("dest:exists-no-overwrite"))
-        sources = _collect(Path(source), dest_rel)
+        sources = _collect(source, dest_rel)
         quarantine_root = Path(settings.data_dir) / "export-quarantine"
         quarantine_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(quarantine_root, 0o700)
@@ -1456,49 +1796,70 @@ def export_artefact(
             if rule is not None:
                 raise item.deny(rule)
         _policy(items)
+        # The form of every file first (N2): event-shaped content is a trace only as `.jsonl`.
+        for item in items:
+            if _suffix(item.out_rel) == ".jsonl":
+                item.kind = "trace"
+            elif _has_event_line(item.text):
+                raise item.deny("trace:not-jsonl")
+            elif _event_shaped(item.text):
+                raise item.deny("trace:event-shaped-content")
         scanner = _resolve_scanner(gitleaks_bin)
-        blob_root = dest_rel if Path(source).is_dir() else str(PurePosixPath(dest_rel).parent)
+        blob_root = dest_rel if source.is_dir() else str(PurePosixPath(dest_rel).parent)
         proofs_blobs: set[str] = set()
         fingerprint = _fingerprint(settings)
-        for item in list(items):
-            is_trace = _suffix(item.out_rel) == ".jsonl" or _has_event_line(item.text)
-            if not is_trace:
-                item.scan_text = item.text
+        findings: list[ExportFinding] = []
+        infos: dict[int, _TraceInfo] = {}
+        for item in [it for it in items if it.kind == "trace"]:
+            info = _trace_conditions(item, settings, source_data_dir, pack_committable)
+            infos[item.index] = info
+            findings += info.findings
+            if source_data_dir is None:
                 continue
-            if _suffix(item.out_rel) != ".jsonl":
-                raise item.deny("trace:not-jsonl")
-            item.kind = "trace"
-            info = _trace_conditions(item, settings, source_data_dir, quarantine, pack_committable)
-            assert source_data_dir is not None
             for sha in sorted(info.refs):
                 blob_rel = f"{blob_root}/blobs/{sha[:2]}/{sha}"
                 existing = next((it for it in items if it.out_rel == blob_rel), None)
                 if existing is not None:
                     if existing.sha256 != sha:
-                        raise existing.deny("trace:blob-hash-mismatch")
+                        findings.append(existing.finding("trace:blob-hash-mismatch"))
+                        continue
                     existing.kind = "blob"
                     proofs_blobs.add(sha)
                     continue
                 store = StorageLayout(Path(source_data_dir)).blob_path(sha)
-                if not store.is_file():
-                    raise item.deny("trace:blob-missing", min(info.refs[sha]))
-                data = _read_regular(store, max_bytes)
+                if not os.path.lexists(store):
+                    findings.append(item.finding("trace:blob-missing", min(info.refs[sha])))
+                    continue
+                try:
+                    data = _read_regular(store, max_bytes)
+                except _Deny as exc:
+                    findings.append(item.finding(exc.finding.rule, min(info.refs[sha])))
+                    continue
                 total += len(data)
                 if total > MAX_TOTAL_BYTES:
                     raise _Deny(ExportFinding("source:total-oversize"))
                 blob = _quarantine(
                     payload, _Item(len(items) + 1, data, out_rel=blob_rel, kind="blob"), max_bytes
                 )
-                if blob.sha256 != sha:
-                    raise blob.deny("trace:blob-hash-mismatch")
                 items.append(blob)
-                _policy([blob])
-                blob.scan_text = blob.text
-                proofs_blobs.add(sha)
+                if blob.sha256 != sha:
+                    findings.append(blob.finding("trace:blob-hash-mismatch"))
+                rule, text, line = _content_rule(blob.data)
+                if rule is not None:
+                    findings.append(blob.finding(rule, line))
+                    continue  # not text: nothing to scan
+                blob.text = text
+                if _event_shaped(text):
+                    findings.append(blob.finding("trace:event-shaped-content"))
+                if blob.sha256 == sha:
+                    proofs_blobs.add(sha)
         for item in items:
             if item.kind == "trace":
+                info = infos[item.index]
                 item.scan_text = _placeholder_text(
-                    item, _Proofs(True, fingerprint, frozenset(proofs_blobs))
+                    item,
+                    _Proofs(info.verified, fingerprint, frozenset(proofs_blobs),
+                            info.work_item_key, info.work_item_known),
                 )
             elif not item.scan_text:
                 item.scan_text = item.text
@@ -1509,38 +1870,41 @@ def export_artefact(
             rule = _name_rule(item.out_rel)
             if rule is not None:
                 raise item.deny(rule)
-        findings = _scan(items, names, settings, scanner, timeout)
+        # The scans always run, also for a trace that a condition refused (no check is skipped).
+        findings = _dedup(findings + _scan(items, names, settings, scanner, timeout))
         if findings:
             raise _Findings(findings)
-        if _after_scan is not None:
-            _after_scan(payload)
-        _log_rows(
-            settings,
+        if after_scan is not None:
+            after_scan(payload)
+        recorder.record(
             [{"verdict": "ALLOW", "rule": "clean", "index": it.index, "sha256": it.sha256,
-              "scanner": scanner.path, "scanner_sha256": scanner.sha256} for it in items],
+              "scanner_sha256": scanner.sha256} for it in items],
             required=True,
         )
         stage = quarantine / "stage"
         stage.mkdir(mode=0o700)
         try:
-            written, _ = _copy(Path(repo_root), [(it, it.out_rel) for it in items], stage)
+            written, _ = _copy(repo_root, [(it, it.out_rel) for it in items], stage)
         except _CopyFailed as exc:
-            _log_rows(settings, _deny_rows([exc.finding], {"stage": "copy"}), required=False)
+            recorder.record(_deny_rows([exc.finding], "copy"), required=False)
             return ExportVerdict(
                 False, (exc.finding,), (), {it.index: it.sha256 for it in items},
                 tuple(exc.leftover), "copy",
             )
     except _Findings as exc:
-        _log_rows(settings, _deny_rows(exc.findings, {}), required=False)
+        recorder.record(_deny_rows(exc.findings), required=False)
         return ExportVerdict(False, tuple(exc.findings), (), {it.index: it.sha256 for it in items})
     except _Deny as exc:
-        _log_rows(settings, _deny_rows([exc.finding], {"classes": list(exc.classes)}),
-                  required=False)
-        return ExportVerdict(False, (exc.finding,), (), {it.index: it.sha256 for it in items})
+        finding = exc.finding
+        if exc.classes and not finding.classes:
+            finding = ExportFinding(finding.rule, finding.index, finding.sha256, finding.line,
+                                    classes=exc.classes)
+        recorder.record(_deny_rows([finding]), required=False)
+        return ExportVerdict(False, (finding,), (), {it.index: it.sha256 for it in items})
     except Exception:
         # Anything unforeseen is DENY, never a copy (fail closed).
         finding = ExportFinding("gate:internal-error")
-        _log_rows(settings, _deny_rows([finding], {}), required=False)
+        recorder.record(_deny_rows([finding]), required=False)
         return ExportVerdict(False, (finding,), (), {it.index: it.sha256 for it in items})
     finally:
         if quarantine is not None:

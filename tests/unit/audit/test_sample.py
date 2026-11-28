@@ -91,7 +91,9 @@ def test_curation_needs_the_real_gate_module_and_its_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = Env(tmp_path / "src")
-    monkeypatch.delitem(sys.modules, "sentinel.audit.export_gate", raising=False)
+    # The gate module exists now, so removing it from sys.modules would only re-import it: a
+    # None entry makes the import itself fail, as a missing module did before P4-08 merged.
+    monkeypatch.setitem(sys.modules, "sentinel.audit.export_gate", None)
     with pytest.raises(SampleRefused, match="POL-27 export gate not available"):
         make(env, tmp_path / "a")
     install_gate(monkeypatch, False)

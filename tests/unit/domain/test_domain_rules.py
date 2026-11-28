@@ -23,7 +23,7 @@ from domain_examples import (
 from pydantic import ValidationError
 
 from sentinel.domain import common, events, evidence, forge, policy, registry, tools, workitem
-from sentinel.domain.events import Event, EventDraft, EventType
+from sentinel.domain.events import SYSTEM_EVENT_TYPES, Event, EventDraft, EventType
 from sentinel.domain.policy import Decision, PolicyDecision
 from sentinel.domain.run import RunState
 from sentinel.sandbox import layout
@@ -104,8 +104,10 @@ def test_system_events() -> None:
 
 
 def test_event_types_cover_04_9_and_the_additions() -> None:
-    # 04 §9, the L61 additions, the 14 §2 trace markers, and P3-LC: intake.refused + 7 manager.*
-    assert len(EventType) == 30 + 6 + 2 + 1 + 7
+    # 04 §9, the L61 additions, the 14 §2 trace markers, P3-LC: intake.refused + 7 manager.*,
+    # and the export gate's system event export.checked (16 L-J10; P4-08)
+    assert len(EventType) == 30 + 6 + 2 + 1 + 7 + 1
+    assert EventType("export.checked") in SYSTEM_EVENT_TYPES
     for name in ("llm.attempt", "kill.rearmed", "budget.stop", "startup.reconciled"):
         assert EventType(name)
     assert EventType("trace.torn_tail") and EventType("trace.closed")
