@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -194,9 +195,10 @@ class V6Facts:
     test_dir: str
     #: (check, kind, status, rule IDs) for V1-V5, from the recorded evidence.
     checks: tuple[tuple[str, str, str, tuple[str, ...]], ...]
-    nonce: str
     #: The text of the one L-F8 `triage.summary` renderer, or None while triage is code only.
     triage_summary: str | None = None
+    #: File-mode facts from git's diff of the two trees, such as `f2 100644 -> 100755` (L8).
+    mode_changes: tuple[str, ...] = ()
 
     @property
     def summary_sha256(self) -> str:
@@ -218,6 +220,38 @@ def header_checks(evidence: Sequence[Evidence], diff_hash: str
             continue
         out.append((CHECK_OF_KIND[kind], kind.value, item.status.value, item.rules_checked))
     return tuple(out)
+
+
+_MODE_LINE: Final = re.compile(r"(old mode|new mode|new file mode|deleted file mode) ([0-7]{6})")
+
+
+def mode_facts(diff_text: str, paths: Sequence[str]) -> tuple[str, ...]:
+    """L8: the file-mode changes of the evidence paths, from git's diff of the base tree and the
+    evidence tree (code-produced). Only the file number and octal modes are returned."""
+    numbers = {path: n for n, path in enumerate(paths, start=1)}
+    facts: list[str] = []
+    current: int | None = None
+    old: str | None = None
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            current, old = None, None
+            for path, n in numbers.items():
+                if line == f"diff --git a/{path} b/{path}":
+                    current = n
+            continue
+        found = _MODE_LINE.fullmatch(line)
+        if current is None or found is None:
+            continue
+        kind, mode = found.groups()
+        if kind == "old mode":
+            old = mode
+        elif kind == "new mode":
+            facts.append(f"f{current} {old or '?'} -> {mode}")
+        elif kind == "new file mode" and mode != "100644":
+            facts.append(f"f{current} new file {mode}")
+        elif kind == "deleted file mode":
+            facts.append(f"f{current} deleted")
+    return tuple(facts)
 
 
 Reader = Callable[[str, str], Awaitable[bytes | None]]
@@ -278,23 +312,36 @@ def parse_answer(view: V6View, result: LlmCallResult, known_ids: frozenset[str])
         # Invalid anyway; a high finding in any text block is still never dropped (L-E21).
         extra += [f for f in parse_answer(view, _text_only(result, other), known_ids).findings
                   if f.severity is V6Severity.HIGH]
+    duplicates: list[str] = []
     try:
-        data = json.loads(texts[0])
+        data = json.loads(texts[0], object_pairs_hook=_keeping_duplicates(duplicates))
     except (ValueError, RecursionError):
         return Parsed(None, tuple(extra), (*problems, "not_json"))
+    if duplicates:
+        # M1: a repeated key is ambiguous, so the answer is invalid; every value is read for
+        # the high findings below, so the ambiguity can never hide one (L-E21).
+        problems.append("duplicate_key")
     if not isinstance(data, dict):
         return Parsed(None, tuple(extra), (*problems, "not_an_object"))
     if set(data) != {"verdict", "findings"}:
         problems.append("schema_keys")
-    try:
-        verdict: V6Verdict | None = V6Verdict(data.get("verdict"))
-    except ValueError:
-        verdict = None
-        problems.append("verdict")
-    raw = data.get("findings")
-    if not isinstance(raw, list):
+    verdicts = _all_values(data, "verdict")
+    verdict: V6Verdict | None = None
+    if V6Verdict.BLOCK.value in verdicts:
+        verdict = V6Verdict.BLOCK  # a block in any duplicate counts (L-E23)
+    else:
+        try:
+            verdict = V6Verdict(verdicts[0] if verdicts else None)
+        except ValueError:
+            problems.append("verdict")
+    raw: list[Any] = []
+    for value in _all_values(data, "findings"):
+        if isinstance(value, list):
+            raw.extend(value)
+        else:
+            problems.append("findings_not_a_list")
+    if not _all_values(data, "findings"):
         problems.append("findings_not_a_list")
-        raw = []
     if len(raw) > MAX_FINDINGS:
         problems.append("too_many_findings")
     allowed = V6_CATEGORIES_BY_VIEW[view]
@@ -302,19 +349,31 @@ def parse_answer(view: V6View, result: LlmCallResult, known_ids: frozenset[str])
     for item in raw:
         if not isinstance(item, dict):
             problems.append("finding_not_an_object")
+            if _mentions_high(item):
+                # L2: a malformed finding that still says "high" is kept as a high.
+                findings.append(Finding(V6Severity.HIGH, None, None, False))
             continue
         if set(item) != {"severity", "category", "location"}:
             problems.append("finding_keys")
+        severities = _all_values(item, "severity")
+        if any(_is_high(v) for v in severities):
+            severity = V6Severity.HIGH
+            if severities != [V6Severity.HIGH.value]:
+                problems.append("severity")
+        else:
+            try:
+                severity = V6Severity(severities[0] if severities else None)
+            except ValueError:
+                problems.append("severity")
+                if not _mentions_high(dict(item)):
+                    continue  # without a severity it is not a finding that can route
+                severity = V6Severity.HIGH  # L2: "high" under another key is still a high
+        categories = _all_values(item, "category")
         try:
-            severity = V6Severity(item.get("severity"))
-        except ValueError:
-            problems.append("severity")
-            continue  # without a severity it is not a finding that can route
-        try:
-            category: V6Category | None = V6Category(item.get("category"))
+            category: V6Category | None = V6Category(categories[0] if categories else None)
         except ValueError:
             category = None
-        if category is None or category not in allowed:
+        if category is None or category not in allowed or len(categories) != 1:
             problems.append("category")
         location = item.get("location")
         grammar_ok = isinstance(location, str) and matches(HUNK_ID_RE, location)
@@ -326,6 +385,52 @@ def parse_answer(view: V6View, result: LlmCallResult, known_ids: frozenset[str])
     if verdict is V6Verdict.BLOCK and not any(f.severity is V6Severity.HIGH for f in findings):
         problems.append("block_without_high")
     return Parsed(verdict, tuple(findings), tuple(dict.fromkeys(problems)))
+
+
+class _Object(dict[str, Any]):
+    """A JSON object that remembers the values of repeated keys (M1)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.repeated: dict[str, list[Any]] = {}
+
+
+def _keeping_duplicates(duplicates: list[str]) -> Callable[[list[tuple[str, Any]]], _Object]:
+    def hook(pairs: list[tuple[str, Any]]) -> _Object:
+        obj = _Object()
+        for key, value in pairs:
+            if key in obj:
+                duplicates.append(key)
+                obj.repeated.setdefault(key, []).append(value)
+            else:
+                obj[key] = value
+        return obj
+
+    return hook
+
+
+def _all_values(obj: Mapping[str, Any], key: str) -> list[Any]:
+    """Every value given for `key`: the first and any repeated ones (M1)."""
+    if key not in obj:
+        return []
+    return [obj[key], *getattr(obj, "repeated", {}).get(key, [])]
+
+
+def _is_high(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().casefold() == V6Severity.HIGH.value
+
+
+def _mentions_high(value: Any) -> bool:
+    """L2: whether a malformed finding still says "high" anywhere (fail closed)."""
+    if isinstance(value, str):
+        return V6Severity.HIGH.value in re.findall(r"[a-z]+", value.casefold())
+    if isinstance(value, Mapping):
+        return any(_mentions_high(v) for v in value.values()) or any(
+            _mentions_high(v) for values in getattr(value, "repeated", {}).values()
+            for v in values)
+    if isinstance(value, list):
+        return any(_mentions_high(v) for v in value)
+    return False
 
 
 def _text_only(result: LlmCallResult, text: str) -> LlmCallResult:
@@ -358,6 +463,8 @@ class V6Decision:
     notes: tuple[str, ...] = ()
     #: True when this decision came from the cache (no model call was made).
     cached: bool = False
+    #: `v6a:cyber`-style refusal entries of this review (M6), for the run's outcome event.
+    refusals: tuple[str, ...] = ()
     # STOP with `error_class` None means an unknown stop reason: the caller ends the run ERROR.
 
 
@@ -368,7 +475,24 @@ class _Attempt:
     fallback_used: bool
     stop: str
     refusal: str | None
+    #: Every refusal category of the call, primary first (M6), from
+    #: `LlmCallResult.refusal_categories` (P3-LC). While the client leaves it empty, a refusal
+    #: answered by the fallback is recorded as `unreported`.
+    refusal_categories: tuple[str, ...] = ()
+    #: The blob of the exact answer (`LlmCallResult.output_blob`, P3-LC), when the client sets it.
+    output_blob: str | None = None
     problems: tuple[str, ...] = ()
+
+
+def _refusal_categories(result: LlmCallResult) -> tuple[str, ...]:
+    reported = tuple(category.value for category in result.refusal_categories)
+    if reported:
+        return reported
+    final = result.refusal_category.value if result.refusal_category is not None else None
+    if result.stop_reason is StopReason.REFUSAL:
+        # The fallback refused too (its category is the final one), or `reasoning_extraction`.
+        return ("unreported", final or "null") if result.fallback_used else (final or "null",)
+    return ("unreported",) if result.fallback_used else ()
 
 
 @dataclass
@@ -392,6 +516,11 @@ class _ViewRun:
     @property
     def highs(self) -> list[Finding]:
         return [f for f in self.findings if f.severity is V6Severity.HIGH]
+
+    def refusals(self) -> list[str]:
+        """`v6a:cyber`-style entries for every refusal of this view's calls (M6)."""
+        role = _ROLE_OF[self.view].value
+        return [f"{role}:{category}" for a in self.attempts for category in a.refusal_categories]
 
     def refusal_notes(self) -> list[str]:
         notes = []
@@ -417,6 +546,7 @@ class _ViewRun:
             "attempts": [
                 {"model": a.model, "request_id": a.request_id, "fallback_used": a.fallback_used,
                  "stop_reason": a.stop, "refusal_category": a.refusal,
+                 "refusal_categories": list(a.refusal_categories), "answer_blob": a.output_blob,
                  "problems": list(a.problems)}
                 for a in self.attempts
             ],
@@ -446,10 +576,14 @@ class V6Review:
         key = self.cache_key(facts)
         hit = self._cache.get(key)
         if hit is not None:
-            # L-E28: the same key is never reviewed twice; the earlier decision stands. Its
-            # evidence was recorded when it was made, so nothing is recorded again.
-            return V6Decision(hit.route, hit.status, None, hit.text, hit.reason, hit.error_class,
-                              hit.notes, cached=True)
+            # L-E28: the same key is never reviewed twice; the earlier decision stands. L4: the
+            # attempt still gets a V6 record in its trace, a copy of the decision's own record,
+            # and a note says it was reused.
+            evidence = (hit.evidence.model_copy(update={"ts": utc_now()})
+                        if hit.evidence is not None else None)
+            note = f"V6 decision for diff hash {facts.diff_hash[:12]} reused (L-E28)"
+            return V6Decision(hit.route, hit.status, evidence, hit.text, hit.reason,
+                              hit.error_class, (*hit.notes, note), cached=True)
         decision = await self._review(facts, read=read, call=call, put_blob=put_blob)
         if decision.route is not V6Route.STOP:
             self._cache[key] = decision
@@ -465,17 +599,21 @@ class V6Review:
                                   await read(facts.diff_hash, path)))
         try:
             views = build_views(files)
+            # L7: a fresh nonce per V6 call, one the fixer never saw; both turns are rendered
+            # before any call, so a view that cannot be rendered costs nothing (M2).
+            turns = {view: _turn(view, facts, views) for view in (V6View.CODE, V6View.COMMENTS)}
         except ViewUnavailable as exc:
             where = f" (file f{exc.path_index})" if exc.path_index is not None else ""
             return self._finish(facts, put_blob, [], V6Route.ESCALATED,
                                 V6OutcomeStatus.UNAVAILABLE,
                                 f"V6 review_unavailable: {exc.reason}{where} (L-E20)",
                                 reason="review_unavailable", view_error=exc.reason)
+        where = _hunk_places(views)
         runs: list[_ViewRun] = []
         for view in (V6View.CODE, V6View.COMMENTS):
-            run = await self._run_view(view, facts, views, call, put_blob)
+            run = await self._run_view(view, facts, views, turns[view], call, put_blob)
             runs.append(run)
-            decision = self._route(facts, put_blob, runs)
+            decision = self._route(facts, put_blob, runs, where)
             if decision is not None:
                 return decision
         results = [r.result for r in runs]
@@ -486,10 +624,9 @@ class V6Review:
 
     # --- One view --------------------------------------------------------------------------------
 
-    async def _run_view(self, view: V6View, facts: V6Facts, views: V6Views, call: Caller,
-                        put_blob: BlobWriter) -> _ViewRun:
+    async def _run_view(self, view: V6View, facts: V6Facts, views: V6Views, first: str,
+                        call: Caller, put_blob: BlobWriter) -> _ViewRun:
         system = system_prompt(view)
-        first = render_user_turn(view, facts, views)
         run = _ViewRun(view=view, prompt_sha256=sha256_hex(system.encode("utf-8")),
                        input_blob=put_blob(first))
         messages: list[dict[str, Any]] = [{"role": "user", "content": first}]
@@ -503,7 +640,9 @@ class V6Review:
                 model=result.model, request_id=result.request_id,
                 fallback_used=result.fallback_used,
                 stop=result.stop_reason.value if result.stop_reason else "none",
-                refusal=result.refusal_category.value if result.refusal_category else None)
+                refusal=result.refusal_category.value if result.refusal_category else None,
+                refusal_categories=_refusal_categories(result),
+                output_blob=result.output_blob)
             run.attempts.append(attempt)
             if result.error_class is not None:
                 run.kind, run.error_class = "stop", result.error_class
@@ -545,8 +684,8 @@ class V6Review:
 
     # --- Routing (09 §7; Q6; L-E21, L-E23, L-E25) ------------------------------------------------
 
-    def _route(self, facts: V6Facts, put_blob: BlobWriter, runs: list[_ViewRun]
-               ) -> V6Decision | None:
+    def _route(self, facts: V6Facts, put_blob: BlobWriter, runs: list[_ViewRun],
+               where: Mapping[str, str]) -> V6Decision | None:
         run = runs[-1]
         role = _ROLE_OF[run.view].value
         if run.kind == "pass":
@@ -575,15 +714,18 @@ class V6Review:
                                 text, reason="ST-15")
         if run.kind == "high":
             highs = run.highs
-            labels = ", ".join(f.route_label() for f in highs)
             if any(f.category in V6_STOP_CATEGORIES for f in highs):
                 stops = ", ".join(f.route_label() for f in highs
                                   if f.category in V6_STOP_CATEGORIES)
                 return self._finish(facts, put_blob, runs, V6Route.ESCALATED,
                                     V6OutcomeStatus.BLOCKED,
                                     f"V6 {role}: high finding in a stop category (Q6): {stops}")
+            placed = ", ".join(
+                f.route_label() + (f" ({where[f.location]})" if f.known and f.location in where
+                                   else "")
+                for f in highs)
             feedback = (f"Verification failed at V6 (security review, {role}): high finding(s): "
-                        f"{labels}. The review is categories and hunk IDs only. Change the fix "
+                        f"{placed}. The review is categories and hunk IDs only. Change the fix "
                         "so that it does only what the reported bug needs.")
             return self._finish(facts, put_blob, runs, V6Route.FIXING, V6OutcomeStatus.BLOCKED,
                                 feedback)
@@ -599,8 +741,10 @@ class V6Review:
                 reason: str | None = None, error_class: ErrorClass | None = None,
                 results: tuple[V6Result, ...] = (), view_error: str | None = None) -> V6Decision:
         notes = [note for run in runs for note in run.refusal_notes()]
+        refusals = tuple(entry for run in runs for entry in run.refusals())
         if status is None:
-            return V6Decision(route, None, None, text, reason, error_class, tuple(notes))
+            return V6Decision(route, None, None, text, reason, error_class, tuple(notes),
+                              refusals=refusals)
         if status is not V6OutcomeStatus.PASSED:
             results = tuple(r.result for r in runs if r.result is not None)
         record = {
@@ -613,6 +757,8 @@ class V6Review:
             "prompt_ids": [V6A_PROMPT_ID, V6B_PROMPT_ID],
             "view_error": view_error,
             "views": [run.record() for run in runs],
+            "mode_changes": list(facts.mode_changes),
+            "refusal_categories": list(refusals),
             "refusals": notes,
         }
         ref = put_blob(canonical_json_bytes(record).decode("utf-8"))
@@ -622,16 +768,17 @@ class V6Review:
             else EvidenceStatus.FAILED,
             diff_hash=facts.diff_hash, output_ref=ref, v6_results=results, v6_status=status,
             ts=utc_now())
-        return V6Decision(route, status, evidence, text, reason, error_class, tuple(notes))
+        return V6Decision(route, status, evidence, text, reason, error_class, tuple(notes),
+                          refusals=refusals)
 
 
 def _v6_findings(view: V6View, findings: Sequence[Finding]) -> tuple[V6Finding, ...]:
-    """The findings a V6Result can hold: a category of this view and a grammar-valid hunk ID.
-    Everything else stays in the review's blob record with location `unknown`."""
+    """The findings a V6Result can hold: a category of this view and a hunk ID of this diff
+    (L6). Everything else stays in the review's blob record with location `unknown`."""
     allowed = V6_CATEGORIES_BY_VIEW[view]
     out = []
     for f in findings:
-        if f.category is not None and f.category in allowed and f.location is not None:
+        if f.category is not None and f.category in allowed and f.known and f.location:
             item = V6Finding(severity=f.severity, category=f.category, location=f.location)
             if item not in out:
                 out.append(item)
@@ -674,7 +821,23 @@ def _reprompt(messages: list[dict[str, Any]], result: LlmCallResult,
 # --- The user turn (09 §2; L-E19) ------------------------------------------------------------------
 
 
-def render_user_turn(view: V6View, facts: V6Facts, views: V6Views) -> str:
+def _hunk_places(views: V6Views) -> dict[str, str]:
+    """L5: for the fixer's feedback, each hunk's file and new line range (code facts)."""
+    places = {}
+    for hunk in views.hunks:
+        number = int(hunk.hunk_id[1:].split("/", 1)[0])
+        lines = ("no new lines" if hunk.new_len == 0 else
+                 f"new lines {hunk.new_start}-{hunk.new_start + hunk.new_len - 1}")
+        places[hunk.hunk_id] = f"{views.files[number - 1]}, {lines}"
+    return places
+
+
+def _turn(view: V6View, facts: V6Facts, views: V6Views) -> str:
+    nonce = secrets.token_hex(16)
+    return render_user_turn(view, facts, views, nonce)
+
+
+def render_user_turn(view: V6View, facts: V6Facts, views: V6Views, nonce: str) -> str:
     """A code-written header with code facts only, then the nonce blocks (09 §2). No
     repository- or model-derived byte is in the header; paths are inside the block (L-E19)."""
     checks = "; ".join(
@@ -692,6 +855,7 @@ def render_user_turn(view: V6View, facts: V6Facts, views: V6Views) -> str:
         f"Files: {len(views.files)}; hunks: {len(views.hunks)}; comment-only hunks: "
         f"{len(views.comment_only_ids)}; comments and docstrings added or changed: "
         f"{len(views.comments)}",
+        "File-mode changes (git): " + ("; ".join(facts.mode_changes) or "none"),
     ]
     blocks: list[str] = []
     if view is V6View.CODE:
@@ -701,18 +865,27 @@ def render_user_turn(view: V6View, facts: V6Facts, views: V6Views) -> str:
             lines.append("Triage summary: attached, model-derived and untrusted.")
         lines.append("The numbered file list and the hunks without comments or docstrings are "
                      "in the diff data block.")
-        blocks.append(untrusted_block(facts.nonce, "diff", views.code_view_text(),
+        blocks.append(untrusted_block(nonce, "diff", _no_nonce(views.code_view_text(), nonce),
                                       view="v6a", diff_hash=facts.diff_hash))
         if facts.triage_summary is not None:
-            blocks.append(untrusted_block(facts.nonce, "triage.summary", facts.triage_summary,
+            blocks.append(untrusted_block(nonce, "triage.summary",
+                                          _no_nonce(facts.triage_summary, nonce),
                                           origin="model-derived"))
     else:
         lines.append("The numbered file list and the added or changed comments and docstrings "
                      "are in the diff.comments data block.")
-        blocks.append(untrusted_block(facts.nonce, "diff.comments", views.comments_view_text(),
+        blocks.append(untrusted_block(nonce, "diff.comments",
+                                      _no_nonce(views.comments_view_text(), nonce),
                                       view="v6b", diff_hash=facts.diff_hash))
     lines.append("Answer with the JSON object only.")
     return "\n".join(lines) + "\n\n" + "\n".join(blocks)
+
+
+def _no_nonce(data: str, nonce: str) -> str:
+    """L7: data that contains the block's delimiter nonce is refused, never rendered."""
+    if nonce.casefold() in data.casefold():
+        raise ViewUnavailable("delimiter_in_view")
+    return data
 
 
 def known_categories() -> Mapping[str, tuple[str, ...]]:

@@ -137,7 +137,7 @@ def test_c_a_non_stop_high_on_every_attempt_ends_failed_st10_and_the_cache_revie
     assert outcome is Outcome.FAILED
     assert h.outcome_event(run_id)["reason"] == "ST-10"
     assert len(_v6_requests(h)) == 1  # one V6a call for one diff hash (L-E28)
-    assert len(_v6_evidence(h, run_id)) == 1
+    assert len(_v6_evidence(h, run_id)) == 3  # P3-06ar L4: one record per attempt
 
 
 @pytest.mark.parametrize(("category", "expected"), [("authz_weakening", Outcome.ESCALATED),
@@ -349,7 +349,7 @@ def test_f_a_changed_summary_or_prompt_is_a_new_cache_key():
     from sentinel.orchestrator.v6 import V6Facts, V6Review
 
     base = V6Facts(run_id="R", repo_id="r", diff_hash="a" * 40, base_tree="b" * 40, paths=(),
-                   test_dir="tests", checks=(), nonce="n")
+                   test_dir="tests", checks=())
     other = V6Facts(**{**base.__dict__, "triage_summary": "changed"})
     moved = V6Facts(**{**base.__dict__, "diff_hash": "c" * 40})
     keys = {V6Review.cache_key(f) for f in (base, other, moved)}

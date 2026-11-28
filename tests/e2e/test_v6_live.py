@@ -86,7 +86,7 @@ async def test_v6_live01_a_benign_diff_through_v6a_and_v6b(live_settings) -> Non
 
     facts = V6Facts(run_id=run_id, repo_id="roombook-s01", diff_hash="a" * 40,
                     base_tree="b" * 40, paths=("roombook/core.py",), test_dir="tests",
-                    checks=(), nonce="0" * 32)
+                    checks=())
     try:
         decision = await V6Review().review(facts, read=read, call=recording_call,
                                            put_blob=lambda text: None)

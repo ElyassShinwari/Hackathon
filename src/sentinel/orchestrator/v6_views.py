@@ -13,18 +13,29 @@ Rules (L-E20):
   V6a, shown to V6b. String literals inside code are kept (T-17);
 - hunk IDs `f<n>/h<m>` are assigned once, on the unstripped diff from the base tree to the evidence
   tree; both views use them; a hunk left empty in V6a's view is listed as comment-only;
-- a file that is not Python, is not UTF-8, cannot be tokenised or parsed, or whose change alters
-  how unchanged lines outside its hunks are read (for example code turned into a string) means no
-  view: `ViewUnavailable`, which the caller turns into ESCALATED (`review_unavailable`). What
-  cannot be shown faithfully is never reviewed (fail closed).
+- a file that is not Python, is not UTF-8 (also by its PEP 263 declaration), cannot be tokenised
+  or parsed, or whose change alters how unchanged lines outside its hunks are read (code turned
+  into a string, a string prefix such as `f` added or removed) means no view: `ViewUnavailable`,
+  which the caller turns into ESCALATED (`review_unavailable`). What cannot be shown faithfully is
+  never reviewed (fail closed).
+
+Fail closed as well (P3-06ar): a change that adds a way for code to read its own source text at
+runtime (`__doc__`, `__file__`, `inspect.getsource`, `linecache`, a loader's `get_source`,
+`importlib.resources`, frame or code-object source access), because the comments and docstrings
+V6a never sees would then be data the code uses (H1); an added or changed identifier that NFKC
+normalisation changes, because Python would read it as another name (M5); and a view over the cap
+(M2).
 """
 
 from __future__ import annotations
 
 import ast
+import codecs
 import difflib
 import io
+import re
 import tokenize
+import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -167,14 +178,44 @@ class _Removed:
     text: str
 
 
+#: Names, attributes, string constants and imports through which code reads its own source text
+#: (comments, docstrings) at runtime (P3-06ar H1). Counted per file version; a version with more
+#: of any of them than the base has no view. Generic names (`tokenize`, `get_data`, `origin`) are
+#: left out on purpose, to keep false escalations rare: a path to the module's own file needs one
+#: of the names below anyway.
+SOURCE_READ_NAMES: Final = frozenset({
+    "__doc__", "__file__", "__loader__", "__spec__", "__cached__", "__code__",
+    "getdoc", "getcomments", "getsource", "getsourcelines", "getsourcefile", "findsource",
+    "getfile", "getabsfile", "getframeinfo", "currentframe", "_getframe", "f_code", "co_filename",
+    "get_source", "find_spec", "extract_stack", "format_stack", "print_stack", "walk_stack",
+    "linecache", "pydoc", "pkgutil", "importlib.resources",
+})
+#: Token types that carry no content for the per-line signature (structure only).
+_STRUCTURE_TOKENS: Final = frozenset({
+    tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.COMMENT,
+    tokenize.ENDMARKER,
+})
+
+#: A string token's prefix letters and opening quotes, such as `rb"""` (M3).
+_STRING_OPENING: Final = re.compile(r"[A-Za-z]*(?:\"\"\"|'''|\"|')")
+
+Signature = tuple[str | None, tuple[str, str] | None, tuple[tuple[str, str], ...]]
+
+
 @dataclass
 class _Stripped:
     lines: list[str]
     #: Per line: the code without comments and docstrings, or None when only removed text was there.
     code: list[str | None]
-    #: Per line: how the line is read, for the check of unchanged lines outside the hunks.
-    signature: list[tuple[str | None, bool]]
+    #: Per line: how the line is read, for the check of unchanged lines outside the hunks: the
+    #: stripped text, the kind of the multi-line token the line lies in, and the tokens that start
+    #: on it (M3: a string prefix change makes unchanged lines read differently).
+    signature: list[Signature]
     removed: list[_Removed] = field(default_factory=list)
+    #: Per line: the NAME tokens that start on it (M5).
+    names: dict[int, list[str]] = field(default_factory=dict)
+    #: Runtime reads of source text, counted (H1).
+    source_reads: Counter[str] = field(default_factory=Counter)
 
 
 def _lines(text: str) -> list[str]:
@@ -193,6 +234,13 @@ def _decode(data: bytes, index: int) -> str:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise ViewUnavailable("not_utf8", index) from None
+    try:
+        # M4: Python decodes a file by its PEP 263 declaration; anything but UTF-8 is refused.
+        declared, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+        if codecs.lookup(declared).name not in ("utf-8", "utf-8-sig"):
+            raise ViewUnavailable("non_utf8_coding_declaration", index)
+    except (SyntaxError, LookupError):
+        raise ViewUnavailable("untokenisable", index) from None
     if len(text) > MAX_FILE_CHARS:
         raise ViewUnavailable("file_too_large", index)
     if text.startswith("﻿"):
@@ -211,6 +259,35 @@ def _is_string_statement(node: ast.AST) -> bool:
         # An f-string without replacement fields is a constant string too.
         return all(isinstance(part, ast.Constant) for part in value.values)
     return False
+
+
+def _source_reads(tree: ast.AST) -> Counter[str]:
+    """H1: every way the module could read its own source text at runtime, counted."""
+    found: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in SOURCE_READ_NAMES:
+            found[node.id] += 1
+        elif isinstance(node, ast.Attribute):
+            if node.attr in SOURCE_READ_NAMES:
+                found[node.attr] += 1
+            if (node.attr == "resources" and isinstance(node.value, ast.Name)
+                    and node.value.id == "importlib"):
+                found["importlib.resources"] += 1
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value in SOURCE_READ_NAMES:
+                found[node.value] += 1
+        elif isinstance(node, ast.alias):
+            parts = [*node.name.split("."), *([node.asname] if node.asname else [])]
+            found.update(part for part in parts if part in SOURCE_READ_NAMES)
+            if node.name == "importlib.resources":
+                found["importlib.resources"] += 1
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.update(part for part in node.module.split(".") if part in SOURCE_READ_NAMES)
+            if node.module == "importlib.resources" or (
+                node.module == "importlib" and any(a.name == "resources" for a in node.names)
+            ):
+                found["importlib.resources"] += 1
+    return found
 
 
 def _char_col(line: str, byte_col: int) -> int:
@@ -246,18 +323,34 @@ def _strip(text: str, index: int) -> _Stripped:
             spans.setdefault(row, []).append((begin, end))
         removed.append(_Removed("docstring", first, last,
                                 ast.get_source_segment(source, node) or ""))
-    in_string: set[int] = set()
+    inside: dict[int, tuple[str, str]] = {}
+    starts: dict[int, list[tuple[str, str]]] = {}
+    names: dict[int, list[str]] = {}
     for tok in tokens:
+        row = tok.start[0] - 1
         if tok.type == tokenize.COMMENT:
-            row = tok.start[0] - 1
             spans.setdefault(row, []).append((tok.start[1], tok.end[1]))
             removed.append(_Removed("comment", row, row, tok.string))
-        elif tok.end[0] > tok.start[0] and tok.type not in (tokenize.NL, tokenize.NEWLINE):
+            continue
+        if tok.type in _STRUCTURE_TOKENS:
+            continue
+        kind = tokenize.tok_name[tok.type]
+        first_line = tok.string.split("\n", 1)[0]
+        starts.setdefault(row, []).append((kind, first_line))
+        if tok.type == tokenize.NAME:
+            names.setdefault(row, []).append(tok.string)
+        if tok.end[0] > tok.start[0]:
             # A token over several lines (a string or an f-string part): its later lines are
-            # read as string content, whatever their text.
-            in_string.update(range(tok.start[0], tok.end[0]))
+            # read as that token's content, whatever their text; the kind and the opening
+            # (prefix and quotes) say how (M3).
+            opening = ""
+            if tok.type == tokenize.STRING:
+                found = _STRING_OPENING.match(first_line)
+                opening = found.group() if found else first_line[:1]
+            for later in range(tok.start[0], tok.end[0]):
+                inside[later] = (kind, opening)
     code: list[str | None] = []
-    signature: list[tuple[str | None, bool]] = []
+    signature: list[Signature] = []
     for row, line in enumerate(lines):
         row_spans = spans.get(row)
         if not row_spans:
@@ -269,9 +362,10 @@ def _strip(text: str, index: int) -> _Stripped:
                     keep[col] = False
             stripped = "".join(ch for ch, kept in zip(line, keep, strict=True) if kept).rstrip()
             code.append(stripped if stripped.strip() else None)
-        signature.append((code[-1], row in in_string))
+        signature.append((code[-1], inside.get(row), tuple(starts.get(row, ()))))
     removed.sort(key=lambda r: (r.start, r.kind))
-    return _Stripped(lines=lines, code=code, signature=signature, removed=removed)
+    return _Stripped(lines=lines, code=code, signature=signature, removed=removed, names=names,
+                     source_reads=_source_reads(tree))
 
 
 # --- The diff and the views ----------------------------------------------------------------------
@@ -292,16 +386,27 @@ def build_views(files: Sequence[FileText]) -> V6Views:
             raise ViewUnavailable("missing_at_evidence_tree", index)
         base = _strip(_decode(item.base, index), index) if item.base is not None else _strip("", index)
         new = _strip(_decode(item.new, index), index)
+        if new.source_reads - base.source_reads:
+            # H1: the change adds a runtime read of source text, so comments or docstrings that
+            # V6a does not see could be data the code uses (T-17).
+            raise ViewUnavailable("source_text_read_at_runtime", index)
         file_hunks, file_comments = _file_views(index, base, new)
         hunks.extend(file_hunks)
         comments.extend(file_comments)
-    return V6Views(files=tuple(f.path for f in files), hunks=tuple(hunks),
-                   comments=tuple(comments))
+    views = V6Views(files=tuple(f.path for f in files), hunks=tuple(hunks),
+                    comments=tuple(comments))
+    # M2: both views are rendered here, so a view over the cap fails before any model call.
+    views.code_view_text()
+    views.comments_view_text()
+    return views
 
 
 def _file_views(index: int, base: _Stripped, new: _Stripped
                 ) -> tuple[list[Hunk], list[CommentItem]]:
     matcher = difflib.SequenceMatcher(None, base.lines, new.lines, autojunk=False)
+    # A copy first: `get_grouped_opcodes` trims the leading and trailing `equal` entries of the
+    # matcher's cached opcode list in place, which would hide those lines from the check below.
+    opcodes = [tuple(op) for op in matcher.get_opcodes()]
     groups = list(matcher.get_grouped_opcodes(CONTEXT_LINES))
     if groups == [[("equal", 0, 0, 0, 0)]] or not any(
         tag != "equal" for group in groups for tag, *_ in group
@@ -311,7 +416,7 @@ def _file_views(index: int, base: _Stripped, new: _Stripped
     for group in groups:
         covered.update(range(group[0][1], group[-1][2]))
     # L-E20: a change may not alter how unchanged lines outside its hunks are read.
-    for tag, i1, i2, j1, _j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, _j2 in opcodes:
         if tag != "equal":
             continue
         for k in range(i2 - i1):
@@ -328,6 +433,10 @@ def _file_views(index: int, base: _Stripped, new: _Stripped
                       for i in range(a1, a2)}
         plus_rows = {j for tag, _a1, _a2, b1, b2 in group if tag in ("replace", "insert")
                      for j in range(b1, b2)}
+        for row in plus_rows:
+            if any(unicodedata.normalize("NFKC", name) != name for name in new.names.get(row, ())):
+                # M5: Python reads the NFKC form, so the name shown is not the name that runs.
+                raise ViewUnavailable("non_nfkc_identifier", index)
         hunks.append(Hunk(
             hunk_id=hunk_id,
             base_start=i1 + 1 if i2 > i1 else i1,

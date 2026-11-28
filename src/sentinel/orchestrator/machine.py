@@ -148,7 +148,7 @@ from sentinel.orchestrator.limits import (
 )
 from sentinel.orchestrator.report import ReportFacts, render_report, write_report
 from sentinel.orchestrator.table import RunTable
-from sentinel.orchestrator.v6 import V6Facts, V6Review, V6Route, header_checks
+from sentinel.orchestrator.v6 import V6Facts, V6Review, V6Route, header_checks, mode_facts
 from sentinel.policy import rules
 from sentinel.policy.write_rules import (
     ChangeSet,
@@ -335,6 +335,8 @@ class _RunMemory:
     llm: LlmClient | None = None
     #: Set under the terminal lock when the kill thread claimed the run at its step 6.
     claimed_by_kill: bool = False
+    #: V6 refusal entries (`v6a:cyber`), for the run's outcome event (P3-06ar M6).
+    v6_refusals: list[str] = field(default_factory=list)
 
 
 # --- The orchestrator ---------------------------------------------------------------------------
@@ -1189,7 +1191,8 @@ class Orchestrator:
             base_tree=worktree.base_tree, paths=cand.evidence_paths,
             test_dir=self._config.repos[run.repo_id].test_dir,
             checks=header_checks(memory.evidence, cand.tree_id),
-            nonce=self._table.run_nonce(run_id),
+            # L8: file-mode changes, from git's own diff of the two trees (code facts).
+            mode_changes=mode_facts(cand.diff_text, cand.evidence_paths),
             # P3-05 passes the text of the one L-F8 `triage.summary` renderer here; until then
             # triage is code only and V6a gets no summary block.
             triage_summary=None,
@@ -1199,6 +1202,7 @@ class Orchestrator:
         if decision.evidence is not None:
             self._record_evidence(run_id, state, decision.evidence)
         memory.notes.extend(n for n in decision.notes if n not in memory.notes)
+        memory.v6_refusals.extend(decision.refusals)
         if decision.route is V6Route.PASSED:
             return None
         if decision.route is V6Route.FIXING:
@@ -2029,9 +2033,15 @@ class Orchestrator:
             StateTransitionData(from_state=from_state, to_state=RunState.ENDED,
                                 guard=end.detail[:200]).model_dump(mode="json"))
         rule_ids = tuple(r for r in end.rule_ids if is_rule_id(r))
+        # P3-06ar M6: `RunOutcomeData` is a closed contract, so the run's V6 refusal categories go
+        # into the outcome event's code-written summary (and into the V6 evidence record).
+        refusals = (f"; V6 refusals: {', '.join(memory.v6_refusals)}"
+                    if memory.v6_refusals else "")
+        self._v6_review.forget(run_id)
         ok = self._write(
             run_id, RunState.ENDED, EventType.RUN_OUTCOME, Actor.SYSTEM,
-            f"run {end.outcome.value}" + (f" ({end.reason.value})" if end.reason else ""),
+            f"run {end.outcome.value}" + (f" ({end.reason.value})" if end.reason else "")
+            + refusals,
             RunOutcomeData(outcome=end.outcome, reason=end.reason,
                            rule_ids=rule_ids).model_dump(mode="json")) and ok
         notes = (*end.notes, *memory.notes)
