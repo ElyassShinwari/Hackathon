@@ -184,3 +184,27 @@ def test_the_verifier_context_gets_the_flagged_span_check(settings) -> None:  # 
 
     source = inspect.getsource(gate.ToolGate._outbound_carried)
     assert "flagged_span_check" in source and "flagged_span=flagged_span" in source
+
+
+def test_p314_slot_checks_use_the_one_definition(settings) -> None:  # type: ignore[no-untyped-def]
+    """Item 3 (P3-14): the per-run sanitiser and verifier checks are P3-02's; a model slot that
+    echoes a flagged segment, even with separators inserted, is omitted at step 8."""
+    import inspect
+    from dataclasses import replace
+
+    from sentinel.orchestrator import machine
+    from sentinel.orchestrator import report as orch_report
+    from sentinel.report import hooks
+    from sentinel.report.sanitiser import sanitise
+
+    item = _ingest(settings, SCENARIOS / "S09" / "report.vtt")
+    check = orch_report.flagged_span_check(item, ())
+    assert isinstance(check, detectors.FlaggedSpanIndex)
+    demand = next(s.text for s in item.segments if s.id == "s8")
+    echo = " | ".join(demand.split())
+    checks = replace(detectors.report_checks(item, (), base=hooks.Checks()), flagged_span=check)
+    result = sanitise(echo, slot="summary", cap=300, model_derived=True, checks=checks)
+    assert result.omitted
+    assert [f.step for f in result.findings if f.action == "omitted"] == ["8"]
+    assert checks.free_text is detectors.free_text_check
+    assert "report_checks(" in inspect.getsource(machine.Orchestrator._report_checks)

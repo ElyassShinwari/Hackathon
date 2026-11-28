@@ -461,9 +461,10 @@ def test_m6_absent_template_checks_are_recorded(tmp_path):
     run_id, outcome = h.run(_script(root_cause="the clash test compared end times wrongly"))
     assert outcome is Outcome.FIXED
     written = h.of_type(run_id, "report.written")[0]["data"]
-    assert written["template_checks_absent"] == ["8b"]
+    # P3-02 step 2 item 3 wired the free-text check (8b): no template check is absent now.
+    assert written["template_checks_absent"] == []
     report = (h.settings.data_dir / "reports" / f"{run_id}.md").read_text()
-    assert "template checks absent: 8b" in report
+    assert "template checks absent" not in report
 
 
 def test_l1_a_run_report_holding_a_secret_is_written_code_facts_only(tmp_path, monkeypatch):
