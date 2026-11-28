@@ -464,3 +464,29 @@ def test_n5_rendered_reports_absent_checks() -> None:
     both = Checks(flagged_span=lambda t: False, free_text=lambda t: False)
     assert render_pr_body(facts(), checks=both).checks_absent == ()
     assert render_pr_title(facts(), checks=Checks()).checks_absent == ("8", "8b")
+
+
+def test_n7_anchored_keys_between_words_are_caught_when_split() -> None:
+    upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    alnum = upper + "abcdefghijklmnopqrstuvwxyz"
+    aws = "AKIA" + "".join(secrets.choice(upper) for _ in range(16))  # runtime fakes
+    gcp = "AIza" + "".join(secrets.choice(alnum) for _ in range(35))
+    for key in (aws, gcp):
+        for cut in (4, 9, len(key) // 2):
+            for sep in (" ", ".", " . ", "|", "\n", "-", "&#x20;"):
+                form = key[:cut] + sep + key[cut:]
+                for text in (f"see {form} now", f"the key {form} was used here", form):
+                    result = sanitise(text, slot="root_cause", cap=400)
+                    assert result.omitted, (key[:4], sep, cut)
+                    assert key not in repr(result)
+    # a three-way split and plain prose stay as they should
+    three = f"x {aws[:6]} {aws[6:11]} {aws[11:]} y"
+    assert sanitise(three, slot="root_cause", cap=400).omitted
+    assert not sanitise("the AKIA prefix is documented", slot="root_cause", cap=400).omitted
+
+
+def test_n7_linear_time() -> None:
+    payload = "word " * 200_000
+    start = time.perf_counter()
+    sanitise(payload, slot="summary", cap=300, raw_cap=1_000_000)
+    assert time.perf_counter() - start < 5.0
