@@ -7,9 +7,8 @@ The six checks, for `commit`, `push_branch` and `open_pr`:
 1. PROPOSING only (gate step 4's POL-01 refuses a forge action in any other state first; this
    check is the second layer);
 2. V1-V6 evidence for the current `diff_hash`: V2-V6 carry that hash, V1's `test_file_hash` is
-   V2's (V2 ran that test file on the diff tree), and V6 passed. A `not_built` V6 is refused on
-   the GitHub forge always, and on the local forge from the merge of P3-06a's removal of the
-   orchestrator's `not_built` record (`LOCAL_V6_NOT_BUILT_ACCEPTED`, L-E11);
+   V2's (V2 ran that test file on the diff tree), and V6 passed. Anything but a passed V6 is
+   refused on every forge (L-E11);
 3. the branch is exactly `sentinel/<this work item's ULID>`;
 4. the target is the allowlisted repository the run is bound to, its trusted `repo_id` (15 L-F5,
    L-G28), and the request belongs to this run and work item;
@@ -41,7 +40,6 @@ from sentinel.policy.rules import rule_outcome
 
 __all__ = [
     "FORGE_EFFECT_ACTIONS",
-    "LOCAL_V6_NOT_BUILT_ACCEPTED",
     "ForgeFacts",
     "evidence_problem",
     "pol12_forge",
@@ -52,11 +50,6 @@ __all__ = [
 FORGE_EFFECT_ACTIONS: Final = frozenset(
     {CodeAction.COMMIT, CodeAction.PUSH_BRANCH, CodeAction.OPEN_PR}
 )
-
-#: 15 L-E11: the local forge may still take the Phase 2 `v6: not_built` record until P3-06a's
-#: removal of the orchestrator's record merges; P3-06a sets this to False in the same change.
-#: The GitHub forge never takes it.
-LOCAL_V6_NOT_BUILT_ACCEPTED: Final = True
 
 _REQUEST_TYPES: Final = {
     CodeAction.COMMIT: CommitRequest,
@@ -106,7 +99,6 @@ def evidence_problem(
     *,
     run_id: str,
     forge_kind: ForgeKind,
-    local_not_built_accepted: bool = LOCAL_V6_NOT_BUILT_ACCEPTED,
 ) -> str | None:
     """Check 2: why `evidence` is not V1-V6 for `diff_hash`, or None. The latest record of each
     kind counts. Without a diff hash there is nothing to check against: refused."""
@@ -143,10 +135,6 @@ def evidence_problem(
         if any(r.diff_hash != target for r in v6.v6_results):
             return "V6 reviewed another diff"
         return None
-    if v6.status is EvidenceStatus.NOT_BUILT:
-        if forge_kind is ForgeKind.LOCAL and local_not_built_accepted:
-            return None
-        return f"a not_built V6 record is refused on the {forge_kind.value} forge (L-E11)"
     return "V6 did not pass"
 
 

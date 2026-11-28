@@ -164,8 +164,6 @@ def _evidence_lines(event: Event, indent: str) -> list[str]:
         return _generic_lines(event.data, indent)
     check = CHECK_OF_KIND[kind]
     line = f"{indent}{check} {kind.value}: {status.value}"
-    if kind is EvidenceKind.REVIEW_PASSED and status is EvidenceStatus.NOT_BUILT:
-        line = f"{indent}v6: not_built"
     out = [line]
     for key in ("exit_code", "rules_checked", "v6_status", "diff_hash", "output_ref"):
         if evidence.get(key) not in (None, [], ()):

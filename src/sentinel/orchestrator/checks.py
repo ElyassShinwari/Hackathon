@@ -1163,8 +1163,7 @@ def escalate_check(
 
 
 # --- PROPOSING: V1-V6 evidence for the current diff hash (04 POL-12; 03 §4) -------------------
-# Since P3-06a the Phase 2 `v6: not_built` path is gone (06 G3; 15 L-E11): the orchestrator no
-# longer makes the record, and no forge takes a PR without a passed V6 for the diff hash.
+# Since P3-06a every PR needs a passed V6 for the diff hash on every forge (06 G3; 15 L-E11).
 
 
 class ProposalRefused(Exception):
@@ -1174,7 +1173,7 @@ class ProposalRefused(Exception):
 def proposal_evidence(evidence: Sequence[Evidence], diff_hash: str) -> tuple[Evidence, ...]:
     """The evidence a PR carries: V1-V6 passed for `diff_hash`, V1 and V2 bound to the same test
     hash, V6 with both views for that diff hash (09 §7). The latest record of each kind wins.
-    A `not_built` V6 is refused on every forge (15 L-E11). Raises ProposalRefused."""
+    Anything but a passed V6 is refused on every forge (15 L-E11). Raises ProposalRefused."""
     latest: dict[EvidenceKind, Evidence] = {}
     for item in evidence:
         latest[item.kind] = item

@@ -523,7 +523,7 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
         "tree_id": TREE,
         "chain_head": TRACE_HEAD,
         "evidence_summary": [{"kind": "repro_failed", "status": "passed", "exit_code": 1}],
-        "v6_label": forge.V6_NOT_RUN_LABEL,
+        "v6_label": None,
         "external_ref": ".sentinel/forge/prs/x.json",
         "created_at": TS,
     },

@@ -36,7 +36,6 @@ from sentinel.domain.evidence import (
     LedgerStatus,
 )
 from sentinel.domain.forge import (
-    V6_NOT_RUN_LABEL,
     CommitRequest,
     CommitResult,
     CompensationRequest,
@@ -86,32 +85,17 @@ def check_item_branch(branch: str, work_item_id: str, default_branch: str) -> st
     return branch
 
 
-def _phase2_v6_acceptance(evidence: tuple[Evidence, ...]) -> str | None:
-    """THE one place the Phase 2 V6 exception lives (13 §2 L56; 04 POL-12 "Phase 2 build only";
-    06 G2). The local forge accepts V1-V5 plus the explicit `v6: not_built` record and labels
-    the PR; at G3 this function is deleted and V6 `passed` becomes mandatory (15 L-E11).
-
-    Returns the PR label, or None when a real V6 passed. Anything else is refused.
-    """
+def _require_full_evidence(evidence: tuple[Evidence, ...], tree_id: str) -> None:
+    """V1-V6 all passed, and V6 for this PR's tree (04 POL-12; 06 G3; 15 L-E11). The same rule as
+    the GitHub forge: a missing, failed or not-passed V6, or one for another tree, is refused."""
     by_kind = {e.kind: e for e in evidence}
-    for kind in (
-        EvidenceKind.REPRO_FAILED,
-        EvidenceKind.REPRO_PASSED,
-        EvidenceKind.SUITE_PASSED,
-        EvidenceKind.LINT_PASSED,
-        EvidenceKind.POLICY_PASSED,
-    ):
+    for kind in EvidenceKind:
         ev = by_kind.get(kind)
         if ev is None or ev.status is not EvidenceStatus.PASSED:
             raise ForgeRefused(f"{kind.value} evidence is missing or not passed (POL-12)")
-    v6 = by_kind.get(EvidenceKind.REVIEW_PASSED)
-    if v6 is None:
-        raise ForgeRefused("the V6 record is missing (POL-12)")
-    if v6.status is EvidenceStatus.NOT_BUILT:
-        return V6_NOT_RUN_LABEL
-    if v6.status is EvidenceStatus.PASSED:
-        return None
-    raise ForgeRefused("V6 evidence failed (POL-12)")
+    v6 = by_kind[EvidenceKind.REVIEW_PASSED]
+    if v6.diff_hash != tree_id or any(r.diff_hash != tree_id for r in v6.v6_results):
+        raise ForgeRefused("V6 evidence is not for this tree (POL-12)")
 
 
 class LocalForge:
@@ -363,7 +347,7 @@ class LocalForge:
         check_item_branch(
             request.branch, request.work_item_id, self._default_branch_for(request.repo_id)
         )
-        label = _phase2_v6_acceptance(request.evidence)
+        _require_full_evidence(request.evidence, request.tree_id)
         json_path, md_path, lock_path = self._record_paths(request.repo_id, request.work_item_id)
         with file_lock(lock_path):
             existing = self._read_record(json_path)
@@ -412,7 +396,7 @@ class LocalForge:
                         )
                         for e in request.evidence
                     ),
-                    v6_label=label,
+                    v6_label=None,
                     external_ref=str(json_path),
                     created_at=now,
                 )
