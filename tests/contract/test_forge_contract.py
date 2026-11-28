@@ -44,7 +44,6 @@ from sentinel.domain.forge import (
 )
 from sentinel.domain.policy import PermitRefused
 from sentinel.forge import (
-    ForgeFailed,
     ForgeKilled,
     ForgeLedgerFailed,
     ForgeRefused,
@@ -232,16 +231,13 @@ def test_a_non_fast_forward_push_is_refused_and_the_branch_is_unchanged(
     harness.do_push(first.commit_id)
     harness.settle(first)
     second = harness.divergent_commit()
-    if harness.extra.get("push_deferred"):
-        # GitHub: the branch is already pushed at another commit; the forge refuses before any
-        # request, so nothing is even attempted (P3-04r M3), a stronger form of the same rule.
-        with pytest.raises(ForgeRefused):
-            harness.do_push(second.commit_id)
-        assert harness.events.types().count("ledger.failed") == 0
-    else:
-        with pytest.raises(ForgeFailed):
-            harness.do_push(second.commit_id)
-        assert harness.events.types().count("ledger.failed") == 1
+    # Both forges: an item branch pushed at another commit is never moved (P3-04r M3), refused
+    # before any ledger entry or permit.
+    consumed = len(harness.permits.consumed)
+    with pytest.raises(ForgeRefused):
+        harness.do_push(second.commit_id)
+    assert harness.events.types().count("ledger.failed") == 0
+    assert len(harness.permits.consumed) == consumed + 0
     assert plumb(harness.remote, "rev-parse", f"refs/heads/{harness.branch}") == first.commit_id
 
 
@@ -374,7 +370,9 @@ def test_ledger_order_is_intent_effect_committed(harness: Harness) -> None:
     harness.settle(res)
     assert seen == {"ledger.intent": False, "ledger.committed": True}
     assert harness.push_types() == ["ledger.intent", "ledger.committed"]
-    entry = harness.events.drafts[0].data["entry"]
+    entry = next(
+        d for d in harness.events.drafts if d.data["entry"]["action"] == "push_branch"
+    ).data["entry"]
     assert entry["idempotency_key"] == f"{harness.item_id}:push_branch"  # type: ignore[index]
 
 
@@ -391,7 +389,7 @@ def test_permit_is_consumed_after_intent_and_before_the_effect(harness: Harness)
         # is the `open_pr` one, consumed after the push INTENT and before the push.
         log.clear()
         harness.settle(res)
-        assert log[:2] == ["ledger.intent", "consume:not-pushed"]
+        assert log[:3] == ["ledger.intent", "ledger.intent", "consume:not-pushed"]  # open_pr, push
         return
     assert log == ["ledger.intent", "consume:not-pushed", "ledger.committed"]
 
@@ -515,7 +513,7 @@ def test_a_forced_failure_leaves_no_token_in_the_data_directory(
     harness.do_push(first.commit_id)
     harness.settle(first)
     second = harness.divergent_commit()
-    with pytest.raises(ForgeRefused if harness.extra.get("push_deferred") else ForgeFailed):
+    with pytest.raises(ForgeRefused):
         harness.do_push(second.commit_id)
     for path in tree_files(harness.tmp / "data"):
         assert token.encode() not in path.read_bytes(), path
@@ -555,3 +553,20 @@ def test_delete_branch_deletes_nothing(harness: Harness) -> None:
             comp, permit=harness.permit(CodeAction.DELETE_BRANCH, comp), cancel=harness.cancel
         )
     assert f"refs/heads/{harness.branch}" in harness.remote_branches()
+
+
+def test_the_requests_own_title_and_body_are_what_is_recorded_on_both_forges(
+    harness: Harness,
+) -> None:
+    """P3-04r M5 (parity): when the request carries title and body they are sent or written
+    exactly (the permit hash covers them)."""
+    res = harness.do_commit()
+    harness.do_push(res.commit_id)
+    req = harness.open_request(
+        res.commit_id, res.tree_id, title="Fix overlap", body="Facts only. No model text."
+    )
+    harness.forge.open_pr(
+        req, permit=harness.permit(CodeAction.OPEN_PR, req), cancel=harness.cancel
+    )
+    (md,) = harness.records_dir.rglob("*.md")
+    assert md.read_text() == "# Fix overlap\n\nFacts only. No model text.\n"
