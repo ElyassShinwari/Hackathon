@@ -188,3 +188,70 @@ def test_triage_stop_facts_map_onto_the_templates():
         dataclasses.replace(facts, row="R4"), run_id="R" * 26, work_item_id="W" * 26,
         risk=mapped.risk)
     assert r4.rule_ids == ("POL-14",)
+
+
+# --- L228: gated drafts in ENDED, the kill switch and a closed trace --------------------------
+
+def _stop_run(h, answer):
+    from orch_harness import triage_turn
+
+    return h.run(Script(), triage=[triage_turn(answer)])
+
+
+def _draft_ledger(h, run_id):
+    return [(e["type"], e["data"]["entry"]["status"]) for e in h.events(run_id)
+            if e["type"].startswith("ledger.")
+            and e["data"]["entry"]["action"] == "write_reply_draft"]
+
+
+@pytest.mark.parametrize(("kind", "doc"), [("no_action", "reply_draft"),
+                                           ("needs_info", "clarification_draft")])
+def test_l228_a_stop_before_reporting_writes_a_gated_draft_in_ended(tmp_path, kind, doc):
+    from orch_harness import triage_answer
+
+    h = make_harness(tmp_path)
+    h.orch._draft_permits = h.issuer.registry
+    answer = (triage_answer(category="spam", claim_segments=[]) if kind == "no_action"
+              else triage_answer(recommendation="needs_info", stop_reason_id="ST-03",
+                                 missing_information=["steps"]))
+    run_id, outcome = _stop_run(h, answer)
+    assert outcome is (Outcome.NO_ACTION if kind == "no_action" else Outcome.NEEDS_INFO)
+    assert (h.settings.data_dir / "reports" / f"{run_id}.{doc}.md").is_file()
+    assert _draft_ledger(h, run_id) == [("ledger.intent", "INTENT"),
+                                        ("ledger.committed", "COMMITTED")]
+    types = h.types(run_id)
+    started = [i for i, e in enumerate(h.events(run_id))
+               if e["type"] == "tool.started" and e["data"]["action"] == "write_reply_draft"]
+    assert len(started) == 1
+    assert types.index("ledger.intent") < started[0] < types.index("ledger.committed")
+    assert types.index("ledger.committed") < types.index("trace.closed")
+
+
+def test_l228_a_draft_is_refused_while_a_kill_is_engaged(tmp_path, monkeypatch):
+    from orch_harness import triage_answer
+
+    h = make_harness(tmp_path)
+    h.orch._draft_permits = h.issuer.registry
+    original = h.orch._write_reply_draft
+
+    def engaged(run_id, name, text):
+        h.kill_flag.engage()
+        return original(run_id, name, text)
+
+    monkeypatch.setattr(h.orch, "_write_reply_draft", engaged)
+    run_id, _ = _stop_run(h, triage_answer(category="spam", claim_segments=[]))
+    assert not list((h.settings.data_dir / "reports").glob("*.reply_draft.md"))
+    assert ("ledger.committed", "COMMITTED") not in _draft_ledger(h, run_id)
+
+
+def test_l228_a_draft_after_trace_closed_is_refused(tmp_path):
+    from orch_harness import triage_answer
+
+    h = make_harness(tmp_path)  # no registry yet: the run writes no draft
+    run_id, _ = _stop_run(h, triage_answer(category="spam", claim_segments=[]))
+    assert "trace.closed" in h.types(run_id)
+    h.orch._draft_permits = h.issuer.registry
+    result = h.orch._write_reply_draft(run_id, "reply_draft", "A late draft.\n")
+    assert result["written"] is False
+    assert not list((h.settings.data_dir / "reports").glob("*.reply_draft.md"))
+    assert _draft_ledger(h, run_id) == []
