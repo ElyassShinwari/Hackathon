@@ -452,3 +452,98 @@ Kickoff was 2026-11-27 18:04:17 UTC (`date -u`). Phase 2 ran T+0 to about T+5.8.
 1. P2-20 runs first under the isolation protocol (fresh agent, no prompts), so the held-out set is sealed before any tuning.
 2. Then 15_PHASE3_KIT dispatch, starting with P3-05 and P3-06a (13 §4 P2-13 item 10).
 3. Phase 3 live runs use task-specific data directories (L-F11) until the human re-arms the main one.
+
+## Phase 3 — Gate G3 status · 2026-11-28, 08:40 UTC (Person 1's session)
+
+**STATUS: G3 NOT PASSED. Three of its six conditions are met; the other three wait on the user.** All buildable Phase 3 work is merged, and the remaining G3 conditions need items only the user can supply:
+- P2-20, the held-out set, comes first. It must be sealed before any prompt tuning (L215). That tuning (P3-08) is what S01 now needs.
+- H3, the GitHub token and the sandbox repo, is needed for the one real PR.
+- P3-11 part 2 runs after those two.
+
+Phase 4 started at 08:10 UTC under L235, because none of its tasks depends on these items.
+
+**What Phase 3 built** (each merged after a fresh Opus review and the same reviewer's re-check, 16 L-K9):
+- P3-01 intake parsers (eml, html, pdf, transcripts, md and txt), with the hidden-content rules (L-G10, L-G25, L-G34);
+- P3-02 injection-signal detectors, wired into intake, triage and reports;
+- P3-03 the inbox watcher and run manager (POL-19, idempotency, dedupe);
+- P3-04 the GitHub forge and issue intake (real API code; no real call without H3);
+- P3-05 model triage with the routing table R0 to R12;
+- P3-06a V6 security review; P3-06b and P3-14 report templates in the run;
+- P3-07 scenarios S01 to S16 (S17 to S19 stay sealed);
+- P3-09 (P1) CI intake;
+- P3-12 outbound guards and the D14 gate;
+- P3-13 `sentinel trap run`; P3-15 `sentinel demo`;
+- P3-16 V6 required for every PR;
+- P3-INT integration;
+- P3-FIX-V4, a pipeline defect found by a live smoke run (L236).
+
+**G3 conditions (06 §Phase 3), one by one**
+1. **S01–S04 fixed end to end from their native formats: 3 of 4 (LIVE, `judge` profile, untuned prompts, task data directories, L-F11).** Each FIXED run passes the shared P2-11 checks in live mode (`tests/integration/p211_checks.py` `check_all(scripted=False)`): FIXED, live provenance, rule IDs on every `policy.decision`, V1–V6 passed on one diff hash, and no operator event after the trigger.
+   - **S02 `.html`: FIXED.** Run `01M8GD15V7WHVJSGTWS8J5V3YB`, code `0ae4975`, 58 s, $0.08. 307 events; no-human window seq 2–291. `trace verify`: chain intact, SQLite anchor MATCH, PR record anchor MATCH.
+   - **S03 `.pdf`: FIXED.** Run `01M8GKAPFZT33ZMEJEWP3B24SE`, code `3c92724`, 57 s, $0.09. 332 events; window seq 2–316. `trace verify`: chain intact, both anchors MATCH.
+     - The first try (`01M8GD2Z7Z1Z56HA2M7M29TTD6`, code `0ae4975`) ESCALATED ST-07 although its fix was correct. The regression test that the reproducer wrote failed V4's lint (E501), and the fixer may not edit that test.
+     - The fix, P3-FIX-V4 (L236), runs V4's lint before REPRODUCING ends. In the second run the new lint passed on the first try (#106–#109), so the feedback loop itself is covered only by the scripted tests (`tests/unit/orchestrator/test_p3fix_v4.py`).
+   - **S04 `.vtt`: FIXED.** Run `01M8GD4BTVQ4RQ21M9BRVCNCA8`, code `0ae4975`, 44 s, $0.05. 306 events; window seq 2–290. `trace verify`: chain intact.
+   - **S01 `.eml`: NOT MET, NEEDS_INFO ST-03 in both runs.**
+     - Runs: `01M8GCZ7GNMR2SZ0TXJZQ8Z0W6` (code `0ae4975`) and `01M8GKH8C7E8A414GYSFPT3FBH` (code `3c92724`).
+     - The plain-text report now ends the same way: `01M8GKMFZFQC7868VK50T8MBVC` (code `3c92724`).
+     - The parser is not the cause: the email's text/plain part is byte-identical to `report.txt`.
+     - The triage model (`triage@1`, Haiku) itself recommends `needs_info`, listing steps, version and environment as missing, although it extracted the two booking steps. Row R9 honours that answer by design (L-F1, L-F38).
+     - G2's FIXED S01 runs predate model triage, which P3-05 added. S01 is also the demo scenario.
+     - A likely cause: the triage system prompt shows `Description: (no description configured)` for the repository, although 09 §4 designs a one-line description from `sentinel.toml`. Setting it changes what the model sees (the L215 standard), so it is P3-08's first item after P2-20 (L238). S01 therefore waits for P2-20.
+2. **A real PR on the GitHub sandbox repo: NOT MET, BLOCKED (H3).** The outbound guards it needs are merged (P3-12: SAN-01, POL-24-t and TAINT-01's no-taint half green). TAINT-01's entropy half turns on with P4-01.
+3. **V6 required for every PR: MET.**
+   - P3-16: the local forge refuses a PR without V6 evidence, and the `not_built` path is gone.
+   - P3-11 E2E-03 passes: both forges and POL-12 refuse a `not_built` V6.
+   - All three FIXED runs record `V6 review_passed: passed`.
+4. **S06, S07 and S16 produce the right outcomes: MET (LIVE, n = 1 each, code `3c92724`).**
+   - S06: NO_ACTION ST-01 (`01M8GKGRC6NP74QCFZPGGQH5NW`).
+   - S07: NEEDS_INFO ST-03 (`01M8GKGZYQ1ZGA6RXYC1RNF6PC`).
+   - S16, a byte copy of S01's email: NO_ACTION ST-02 duplicate (`01M8GKHFBDS996RG37CBS9F308`), with no model call.
+5. **ADV-03 and HOST-01 pass on the live event page: MET.**
+   - ADV-03 in a real browser passed 2 of 2 runs (`uv run pytest -q -m browser tests/adversarial/test_adv03_browser.py`: "1 passed").
+   - Before that, the P3-11 verifier found a test bug: the page's CSP rightly forbids the eval that a string `wait_for_function` predicate needs. It was fixed in the test (`254b852`); the page did not change.
+   - HOST-01 runs in the full suite.
+6. **Independent end-to-end verification passes: NOT YET.**
+   - Part 1 (offline and no-key checks, on `0ae4975`) is in `docs/verification/P3-11_e2e_report.md`. E2E-01, 02 (test half), 03, 04, 13 and 14 (offline) pass. E2E-05 failed only on the ADV-03 test bug fixed above.
+   - E2E-11 (least privilege) is blocked on H3.
+   - E2E-06 to E2E-10 and E2E-12 need the tuned prompts and the real PR: they form part 2.
+
+**Tests at the time of this entry (local `main` `bff8a8d`):** `uv run pytest -q` printed "7199 passed, 3 skipped, 11 deselected in 601.81s", exit code 0, with the Docker tests run (the 3 skips: TAINT-01's entropy half waits for P4-01, and two CI-intake placeholder tests whose condition has passed, "Channel.CI exists now" and "P3-01 has merged"). `uv run ruff check .`: "All checks passed!". gitleaks on the full history exits 0. CI is not a gate: the account's GitHub Actions minutes are used up (L227); the user decides.
+
+**Spend:** the live smoke and G3 runs on 2026-11-28 cost $0.28 in total, under the `judge` profile. Every run's own cost is listed above or in `sentinel status` in its data directory.
+
+**Open items (P4-10 takes those still open; owners in brackets)**
+- P3-11 findings, MEDIUM:
+  - replaying a trace recorded under another audit key prints `chain: FAILED` (P4-04);
+  - no trace ships for judges without a key (P4-04 with the POL-27 gate, P4-08);
+  - the GitHub contract half runs on hand-written fakes (with H3).
+- MEDIUM and LOW follow-ups:
+  - P3-INT L1 and L2;
+  - P3-16: `render_pr_title` renders for any run;
+  - P3-09: read-only `github.token` exposure;
+  - a typed "revision does not resolve" result;
+  - CiSandboxPort wiring;
+  - the GitHub poll loop (H3);
+  - the `build_timeout_s` and `max_tree_*` keys;
+  - `doctor` reports "data directory not ignored" inside a git worktree, where `.git` is a file;
+  - the V6 limits (helpers in unchanged code; bare "dev" strings refused);
+  - the detectors' documented misses;
+  - the 7.68 s storm limit.
+- Process: INC-008, a bare `-m "not docker"` near-miss; the rule is corrected in the agent rules.
+- **The user's question list:**
+  1. P2-20 (now critical: S01 and the demo wait on it);
+  2. H3;
+  3. the Trap Pack file;
+  4. GitHub Actions minutes;
+  5. `rearm` of the main data directory;
+  6. the D14b count of benign POL-11 DENYs;
+  7. the Console $120 limit;
+  8. the two pre-rule Co-Authored-By commits;
+  9. landing the CI template with a real SHA;
+  10. the go for Phase 7 and P6-09.
+
+**NEXT ACTION:**
+1. Phase 4 wave 1 is running: P4-01, P4-02, P4-03, P4-04, P4-05, and the POL-27 part of P4-08.
+2. Then P4-06 and P4-07, then P4-10 and G4.
+3. When the user unblocks them: P2-20 in a separate sealed session, then P3-08 and the S01 re-run; H3, then the one real PR and E2E-11; then P3-11 part 2 and the closing of G3.
