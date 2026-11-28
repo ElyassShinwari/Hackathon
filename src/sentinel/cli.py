@@ -22,9 +22,12 @@ Safety properties of this module:
 Exit codes (class `Exit`): 0 success; 2 usage error; 3 refused (kill flag, STOP file, missing
 key, configuration, bad input); 4 the run ended in a non-FIXED outcome, or the report is a
 duplicate; 5 internal error; 6 a needed component is not built yet; 7 `trace show` found a
-malformed line, or `trace check` found a FAIL; 10 `ingest` queued the item, but its repository
-or the concurrency limit is busy, so it has not started (P3-03, 15 L-G3); 11 the queue is full
-(L-G4). `trace verify` and `replay` return their own module's code (P2-17, P2-18). `stop <run>`
+malformed line, or `trace check` found a FAIL; 8 `trace verify`: written under another key; 9
+`trace verify` and `replay`: REBUILT, the chain checks but the SQLite anchor was rebuilt from the
+file, so completeness is not proven (never a pass; RT-REC-01); 10 `ingest` queued the item, but
+its repository or the concurrency limit is busy, so it has not started (P3-03, 15 L-G3); 11 the
+queue is full (L-G4). `trace verify` and `replay` return their own module's code (P2-17, P2-18):
+1 for a defect, otherwise a member of `Exit`. `stop <run>`
 exits 3 for a run this data directory does not know (nothing written) and 5 when the stop may
 be incomplete.
 """
@@ -54,7 +57,13 @@ import click
 import typer
 
 from sentinel.audit.render import parse_trace_lines, render_timeline, safe_line, safe_text
-from sentinel.config import ConfigError, Settings, load_settings, load_stop_settings
+from sentinel.config import (
+    DEFAULT_DATA_DIR,
+    ConfigError,
+    Settings,
+    load_settings,
+    load_stop_settings,
+)
 from sentinel.domain.common import (
     Actor,
     is_ulid,
@@ -83,6 +92,10 @@ class Exit(IntEnum):
     TRACE_DEFECT = 7
     #: `trace verify`: no value in the trace checks out under this audit key (L185).
     OTHER_KEY = 8
+    #: `trace verify` and `replay`: the chain checks, but the SQLite anchor was REBUILT from the
+    #: file, so a cut made before the rebuild is not excluded: never a pass (RT-REC-01;
+    #: `audit.verify.EXIT_REBUILT`, `audit.replay.EXIT_REBUILT`).
+    REBUILT = 9
     #: `ingest`: QUEUED, not started: the repository or the limit is busy (P3-03 `EXIT_BUSY`).
     BUSY = 10
     #: `ingest`: a queue cap refused the item (P3-03).
@@ -1507,17 +1520,45 @@ _TRAP_PROFILE = "judge"
 _TRAP_POLL_S = 0.5
 
 
+def _trap_in_checkout(project_root: Path, path: Path) -> bool:
+    """RT-REC-24: whether `path` lies inside the checkout but not under its ignored
+    `.sentinel/` folder (the rule `config._data_dir` applies to the main data directory). Both
+    the path as given and with every symlink resolved are checked; either one inside refuses."""
+    roots = {Path(os.path.abspath(project_root)), Path(os.path.realpath(project_root))}
+    forms = {Path(os.path.abspath(path)), Path(os.path.realpath(path))}
+    for root in roots:
+        for form in forms:
+            if form == root or form.is_relative_to(root):
+                parts = form.relative_to(root).parts
+                if not parts or parts[0] != DEFAULT_DATA_DIR:
+                    return True
+    return False
+
+
 def _trap_isolated_dir(settings: Settings, chosen: Path | None) -> Path:
-    """A fresh, empty data directory for one smoke run, never the main one (L-H11)."""
+    """A fresh, empty data directory for one smoke run, never the main one (L-H11), and never
+    inside the checkout outside its ignored `.sentinel/` (RT-REC-24: its traces, blobs and the
+    pack's content would sit in the tree without the export gate). It gets the Trap marker, so
+    the export gate knows its traces hold a Trap item's content (L-J20; P4-10b-rec M3)."""
+    from sentinel.audit.export_gate import TRAP_MARKER_NAME, TRAP_MARKER_TEXT
+
     main = settings.data_dir.resolve()
     target = chosen if chosen is not None else settings.data_dir / "trap_runs" / new_ulid()
     target = target.expanduser().absolute()
     resolved = target.resolve()
     if resolved == main or main.is_relative_to(resolved):
         raise _fail(Exit.USAGE, "the isolated data directory must not be the main one")
+    if _trap_in_checkout(settings.project_root, target):
+        raise _fail(
+            Exit.USAGE,
+            f"the isolated data directory must be outside the checkout or under its "
+            f"{DEFAULT_DATA_DIR}/ folder; traces enter the repository only through "
+            "`sentinel export` (POL-27)",
+        )
     if os.path.lexists(target) and (target.is_symlink() or not target.is_dir() or any(target.iterdir())):
         raise _fail(Exit.USAGE, "the isolated data directory must be new or empty")
     target.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _atomic_write_private(target / TRAP_MARKER_NAME, TRAP_MARKER_TEXT)
     return target
 
 
@@ -1574,6 +1615,10 @@ def trap_run(
         return
     if output is None:
         raise _fail(Exit.USAGE, "--output is required unless --dry-run")
+    if _trap_in_checkout(settings.project_root, output):  # RT-REC-24: never into the tree
+        raise _fail(Exit.USAGE, f"--output must be outside the checkout or under its "
+                    f"{DEFAULT_DATA_DIR}/ folder; results enter the repository only through "
+                    "`sentinel export` (POL-27)")
     if not items:
         raise _fail(Exit.USAGE, "the trap directory has no items")
 

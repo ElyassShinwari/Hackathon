@@ -138,6 +138,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
           "$RUNNER_TEMP/gitleaks/gitleaks" version
       - name: Scan the full git history
-        run: '"$RUNNER_TEMP/gitleaks/gitleaks" git --redact --no-banner .'
+        run: '"$RUNNER_TEMP/gitleaks/gitleaks" --ignore-gitleaks-allow git --redact --no-banner .'
       - name: Scan the checked-out tree
-        run: '"$RUNNER_TEMP/gitleaks/gitleaks" dir --redact --no-banner .'
+        run: '"$RUNNER_TEMP/gitleaks/gitleaks" --ignore-gitleaks-allow dir --redact --no-banner .'

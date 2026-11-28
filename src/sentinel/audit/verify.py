@@ -57,18 +57,26 @@ Honest limits (04 §9 Claim):
   PR records and kill reports is not detected on this host.
 - A REBUILT anchor was derived by the writer from the same JSONL file (J-12), so it is not
   independent evidence; a cut made before the rebuild is not seen through it.
-- The system trace has no off-host anchor: a wiped and restarted data directory that holds only
-  a system trace cannot be told from a fresh one (the accepted RT-REC-02 limit, L254). Every
-  `--system` output says so (`SYSTEM_RESTART_LIMIT`).
+- The system trace has no off-host anchor (the accepted RT-REC-02 limit, L254; review M2-r2): a
+  restarted system trace passes, and cannot be told from a fresh one, when no intact, keyed
+  `run.created` and no sealed index row of a run older than the restart remain: the directory
+  never ran anything, or every older run's trace was deleted, renamed or had its `run.created`
+  edited, and its index row was deleted or changed (those runs then fail their own verify).
+  Every `--system` output says so (`SYSTEM_RESTART_LIMIT`).
 
 The system trace's existence (lead decision L254; review M2). A missing or empty system trace
 in a data directory that shows any activity (a run trace, an index row, a run record, a report,
 a PR record or a blob) is FAILED, "system trace missing": something removed it. In a fresh,
-empty data directory it is PASS with 0 events: nothing was recorded yet. The same rule covers a
-system trace that was wiped and then started again by SENTINEL's next system event (review M2,
-`v02c`): the runner writes `startup.reconciled` before it accepts any run (`wiring.start_runner`),
-so a run whose keyed `run.created` is older than the system trace's first event shows that the
-system trace's beginning is missing (`gap`).
+empty data directory it is PASS with 0 events: nothing was recorded yet. A system trace that
+was wiped and then started again by SENTINEL's next system event (review M2, `v02c`, `v02e`) is
+FAILED (`gap`, "missing its beginning") when this data directory still holds evidence of an
+older run: the runner writes `startup.reconciled` before it accepts any run
+(`wiring.start_runner`), so no run may be older than the system trace's first event. Two kinds of
+evidence count: a run trace whose first line is a `run.created` older than that event, and a
+`traces` index row of a run whose ULID time is older than it. With the key, only a
+`run.created` whose HMAC verifies and a row whose keyed seal verifies count (the seal covers the
+trace ID), so a planted file or row cannot fail a real system trace. What still passes is the
+limit above.
 
 REBUILT is never a pass (RT-REC-01, RT-REC-02). The writer rebuilds a trace's SQLite row from
 the file when the row is missing, carries no seal, or disagrees with the file without being
@@ -93,6 +101,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -104,6 +113,7 @@ from sentinel.audit.keyproof import KeyStatus, UnsafeIndex, connect_index_readon
 from sentinel.audit.render import safe_line
 from sentinel.audit.safeio import StrictJSONError, UnsafeFile, open_regular, strict_loads
 from sentinel.config import Settings
+from sentinel.domain.common import is_ulid
 from sentinel.domain.events import Event, EventType, TraceTornTailData
 from sentinel.domain.forge import PrRecord
 from sentinel.storage.layout import StorageLayout
@@ -114,10 +124,10 @@ __all__ = ["EXIT_REBUILT", "VerifyResult", "verify_trace", "verify_trace_result"
 EXIT_OK: Final = 0
 EXIT_DEFECT: Final = 1
 EXIT_CANNOT_RUN: Final = 2
-#: Distinct from every code of the CLI's `Exit` enum (0, 2-7) and from 1 (14 L185).
+#: Distinct from 1 and from every other code of the CLI's `Exit` enum: `Exit.OTHER_KEY` (14 L185).
 EXIT_OTHER_KEY: Final = 8
 #: No defect, but the SQLite anchor is REBUILT: completeness not proven, never a pass
-#: (RT-REC-01). Distinct from every other code here and in the CLI's `Exit` enum.
+#: (RT-REC-01). Distinct from every other code here: the CLI's `Exit.REBUILT`.
 EXIT_REBUILT: Final = 9
 
 _MAX_FINDINGS_SHOWN: Final = 20
@@ -140,8 +150,11 @@ ROLLBACK_LIMIT: Final = (
 )
 #: The accepted RT-REC-02 limit (L254), printed with every `--system` result.
 SYSTEM_RESTART_LIMIT: Final = (
-    "limits: a wiped and restarted data directory that holds only a system trace cannot be told "
-    "from a fresh one"
+    "limits: a restarted system trace passes, and cannot be told from a fresh one, when no "
+    "intact, keyed run.created and no sealed index row of a run older than the restart remain: "
+    "the directory never ran anything, or every older run's trace was deleted, renamed or had its "
+    "run.created edited, and its index row was deleted or changed (those runs then fail their own "
+    "verify)"
 )
 OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
 NO_KEY_LABEL: Final = "HMAC not checked (no key), structure only:"
@@ -952,9 +965,11 @@ _MAX_RUNS_SCANNED: Final = 5000
 def _check_system_start(
     settings: Settings, chain: Chain | None, valid: list[tuple[_Line, Event]], report: _Report
 ) -> None:
-    """L254 for a restarted system trace: the earliest keyed `run.created` of this data
-    directory must not be older than the system trace's first event. With the key, only a
-    `run.created` whose HMAC verifies counts, so a planted file cannot fail a real trace."""
+    """L254 for a restarted system trace: no run of this data directory may be older than the
+    system trace's first event (see the module docstring). The evidence: a run trace whose first
+    line is a `run.created` older than it, then (review M2-r2) a `traces` index row of a run
+    whose ULID time is older than it. With the key, only a `run.created` whose HMAC verifies and
+    a row whose keyed seal verifies count, so a planted file or row cannot fail a real trace."""
     first = valid[0][1]
     runs_dir = StorageLayout(Path(settings.data_dir)).runs_dir
     try:
@@ -983,6 +998,93 @@ def _check_system_start(
             f"({first.ts.isoformat()}); the runner records startup before any run (L254)",
         )
         return
+    older = _older_run_row(settings, chain, first.ts)
+    if older is not None:
+        run_id, created = older
+        report.add(
+            "gap",
+            first.seq,
+            valid[0][0].number,
+            f"system trace missing its beginning: the index row of run "
+            f"{safe_line(run_id, max_line=30)} (created at {created.isoformat()}) is older than "
+            f"the system trace's first event ({first.ts.isoformat()}); the runner records startup "
+            "before any run (L254)",
+        )
+
+
+#: Crockford base 32, the ULID alphabet (`domain.common.new_ulid`), in ascending order.
+_CROCKFORD: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_CROCKFORD_VALUE: Final = {char: number for number, char in enumerate(_CROCKFORD)}
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+_ONE_MS: Final = timedelta(milliseconds=1)
+
+
+def _ulid_ms(value: object) -> int | None:
+    """The millisecond time of a run ULID (its first 10 characters, 48 bits), or None."""
+    if not isinstance(value, str) or not is_ulid(value):
+        return None
+    ms = 0
+    for char in value[:10]:
+        ms = ms * 32 + _CROCKFORD_VALUE[char]
+    return ms
+
+
+def _ulid_floor(ms: int) -> str:
+    """The smallest ULID of millisecond `ms`: every ULID of an earlier millisecond sorts below
+    it (the alphabet is in ASCII order, and SQLite compares TEXT byte by byte)."""
+    chars = []
+    for _ in range(10):
+        chars.append(_CROCKFORD[ms & 0x1F])
+        ms >>= 5
+    return "".join(reversed(chars)) + "0" * 16
+
+
+def _older_run_row(
+    settings: Settings, chain: Chain | None, first_ts: datetime
+) -> tuple[str, datetime] | None:
+    """A `traces` index row of a run whose ULID time is older than `first_ts` (M2-r2), with
+    its creation time; with the key, only a row whose keyed seal verifies. Read-only. An index
+    that cannot be read gives no evidence here; the system trace's own SQLite anchor check
+    reports it."""
+    stamp = first_ts if first_ts.tzinfo is not None else first_ts.replace(tzinfo=UTC)
+    first_ms = (stamp - _EPOCH) // _ONE_MS
+    if first_ms <= 0:
+        return None
+    try:
+        conn = connect_index_readonly(StorageLayout(Path(settings.data_dir)).db_path)
+    except (UnsafeIndex, sqlite3.Error, OSError):
+        return None
+    if conn is None:
+        return None
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM traces WHERE trace_id < ? ORDER BY trace_id LIMIT ?",
+            (_ulid_floor(first_ms), _MAX_RUNS_SCANNED),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    for row in rows:
+        trace_id = row["trace_id"]
+        ms = _ulid_ms(trace_id)
+        if ms is None or ms >= first_ms:
+            continue
+        if chain is not None:
+            # A schema-1 database has no `mac` column: its rows carry no seal (P2-12b C-01).
+            mac = row["mac"] if "mac" in row.keys() else None  # noqa: SIM118
+            try:
+                sealed = chain.anchor_ok(
+                    trace_id, int(row["seq"]), row["hash"], bool(row["final"]),
+                    bool(row["rebuilt"]), mac,
+                )  # fmt: skip
+            except (TypeError, ValueError, OverflowError):
+                sealed = False
+            if not sealed:
+                continue
+        return trace_id, _EPOCH + ms * _ONE_MS
+    return None
 
 
 def _first_line(path: Path) -> bytes | None:
