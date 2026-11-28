@@ -19,6 +19,28 @@ Sources: 03 §4, §9, §10; 04 POL-10, POL-12, POL-22, POL-25; 00 §7 H3; REG D1
   unknown outcome leaves the INTENT and raises `ForgeInDoubt` (D12; 14 L199).
 * PR records are kept at `<records_dir>/<repo_id>/<ULID>.json` and `.md` like the local forge
   (14 L199), so `trace verify` reads them; `external_ref` is the PR URL.
+
+COMMITTED is written on these five paths only (P3-04b-fix3; D12). Each needs its own proof:
+1. `push_branch`, in `_push`: the one push process returned success and the `pushed` marker is
+   written. No lookup ever writes a `push_branch` entry.
+2. `open_pr`, in `open_pr` after `_create`: THIS POST returned 201 with a PR that passes
+   `_is_exact_open_match`.
+3. `open_pr`, in `_create`: THIS POST returned 201 with a PR that does not pass it. The effect is
+   certain: COMMITTED with the PR URL, then `ForgeFailed`.
+4. `open_pr`, in `open_pr` after `_create` -> `_adopt_by_lookup`: the POST's outcome is unknown
+   (timeout, 5xx, unreadable answer) or refused (4xx), and the lookup lists exactly one PR, which
+   passes `_is_exact_open_match`.
+5. `open_pr`, in `_reuse`: the lookup BEFORE the POST (a rerun) lists exactly one PR, which passes
+   `_is_exact_open_match`, and this forge holds no record of it.
+
+On paths 2-5, everything else raises `ForgeInDoubt` and leaves the INTENT open for the
+reconciler. That covers no listed PR after an unknown outcome or a 422, more than one listed PR,
+a closed or merged PR, another head SHA (a prefix too), head ref or base, a fork, and an
+unreadable or incomplete list. `open_pr` FAILED is written only after the pre-POST lookup listed
+no PR of ours, and only when this attempt sent no POST (kill, permit, push failure, connection
+never made) or GitHub definitely refused it: 401 or 403, or another 4xx except 422 when the
+lookup after it lists no PR. A PR this forge already recorded at the request's commit is
+returned with no ledger write.
 """
 
 from __future__ import annotations
@@ -79,6 +101,11 @@ MAX_BODY_CHARS: Final = 65536
 
 _FILE_MODES = {"100644": 0o100644, "100755": 0o100755}
 _OID_RE = re.compile(r"[0-9a-f]{40}")
+#: A pull-request page of one repository; group 1 is `owner/repo` (ASCII only, so lowering it is
+#: a plain ASCII case fold).
+_PR_URL_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})/pull/[1-9][0-9]{0,9}"
+)
 #: Markers in git's own stderr that prove the remote did not take the push.
 _NOT_PUSHED_MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("[rejected]", "rejected"),
@@ -424,13 +451,12 @@ class GithubForge:
             consumed = True
 
         with file_lock(lock_path):
-            existing = self._lookup(request.branch)  # read-only; any state
-            if existing is not None:
-                return self._reuse(existing, request, permit, binding, json_path, md_path)
+            listed = self._list_for_head(request.branch)  # read-only; any state
+            ours = self._ours(listed, request.branch)
+            if ours:
+                return self._reuse(listed, ours, request, permit, binding, json_path, md_path)
             if self._recent_pr_count(datetime.now(UTC)) >= self._max_prs_per_hour:
                 raise ForgeRefused("the pull-request rate limit is reached (POL-12)")
-            if self._read_marker("pushed", request.work_item_id) != request.commit_id:
-                self._push(request, cancel, consume)
             ref = f"prs/{request.repo_id}/{request.work_item_id}.json"
             args = {
                 "run_id": request.run_id,
@@ -439,15 +465,24 @@ class GithubForge:
                 "target": request.branch,
                 "created_at": datetime.now(UTC),
             }
+            # N1: the open_pr INTENT comes BEFORE the push and names the ref it may push, so a
+            # crash at any later point leaves an open INTENT that the reconciler reports
+            # IN_DOUBT; the PR lookup by head then decides (D12).
             if not self._ledger.write(
-                self._ledger.entry(status=LedgerStatus.INTENT, external_ref=ref, **args)
+                self._ledger.entry(
+                    status=LedgerStatus.INTENT, external_ref=f"refs/heads/{request.branch}", **args
+                )
             ).persisted:
-                raise ForgeLedgerFailed("INTENT not persisted; no pull request is created")
+                raise ForgeLedgerFailed("INTENT not persisted; nothing is pushed")
             try:
+                if self._read_marker("pushed", request.work_item_id) != request.commit_id:
+                    self._push(request, cancel, consume)
                 self._alive(cancel)
                 if not consumed:
                     consume()
-            except (ForgeKilled, PermitRefused):
+            except (ForgeInDoubt, ForgeLedgerFailed):
+                raise  # the INTENT stays open for the reconciler
+            except (ForgeKilled, PermitRefused, ForgeFailed, ForgeRefused):
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
             head = self._events.head(EventScope.RUN, request.run_id)
@@ -465,8 +500,9 @@ class GithubForge:
     def _create(
         self, request: OpenPrRequest, args: dict[str, Any], title: str, body: str
     ) -> dict[str, Any]:
-        """POST the pull request once. A definite refusal is FAILED; an unknown result is looked
-        up by head, and without an answer it is IN_DOUBT. Never a blind retry (03 §10; D12)."""
+        """POST the pull request once. Returns the PR only when THIS POST returned it and it
+        passes `_is_exact_open_match` (path 2), or when the lookup after an unknown or refused
+        answer adopts exactly one exact match (path 4). Never a blind retry (03 §10; D12)."""
         pr: dict[str, Any] | None = None
         try:
             response = self._writer.create(
@@ -481,55 +517,89 @@ class GithubForge:
             if exc.not_sent:
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
-            pr = self._safe_lookup(request.branch)
+            pr = self._adopt_by_lookup(request)
             if pr is None:
                 raise ForgeInDoubt(
                     "the pull-request outcome is unknown; the ledger entry is IN_DOUBT"
                 ) from None
+            return pr
         except GithubPermanentError as exc:
-            pr = self._safe_lookup(request.branch)  # 422 "already exists" is a reuse
+            pr = self._adopt_by_lookup(request)
             if pr is None:
-                if exc.status is None:
-                    # An answer we could not read or bound: the PR may exist (L4).
+                if exc.status is None or exc.status == 422:
+                    # An answer we could not read or bound (L4), or a 422: GitHub's "a pull
+                    # request already exists" is a 422 too (its body is never read), so a PR may
+                    # exist that the list does not show yet (P3-04r R3-2).
                     raise ForgeInDoubt(
                         "the pull-request outcome is unknown; the ledger entry is IN_DOUBT"
                     ) from None
                 self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
                 raise
+            return pr
         except (ForgeFailed, ForgeRefused):
             self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
             raise
-        if pr["head"]["sha"] != request.commit_id:
-            # The PR exists at another commit: the effect happened, so the entry is COMMITTED
-            # and the action ends as an error. Nothing is overwritten.
-            self._ledger.write(
-                self._ledger.entry(
-                    status=LedgerStatus.COMMITTED, external_ref=self._pr_url(pr), **args
-                )
+        # THIS POST returned the PR (201): the effect is certain.
+        if self._is_exact_open_match(pr, request):
+            return pr  # path 2: `open_pr` stores the record and writes COMMITTED
+        url = self._repo_pr_url(pr)
+        if url is None:
+            raise ForgeInDoubt(
+                "a pull request was created but the answer names none of the allowlisted "
+                "repository; the ledger entry is IN_DOUBT"
             )
-            raise ForgeFailed("the pull request head is not the commit of the request")
-        return pr
+        # Path 3: it exists, but not as requested (e.g. the head moved, L7): COMMITTED, and the
+        # action ends as an error.
+        if not self._ledger.write(
+            self._ledger.entry(status=LedgerStatus.COMMITTED, external_ref=url, **args)
+        ).persisted:
+            raise ForgeLedgerFailed("COMMITTED not persisted; the INTENT stays for the reconciler")
+        raise ForgeFailed("the pull request is not the one the request asked for")
 
     def _reuse(
         self,
-        pr: dict[str, Any],
+        listed: list[Any],
+        ours: list[dict[str, Any]],
         request: OpenPrRequest,
         permit: Permit,
         binding: Any,
         json_path: Path,
         md_path: Path,
     ) -> PrRecord:
-        """One PR per work item: an existing PR for the head (any state) is reused. The permit is
-        still spent (no exempt method). A PR at another commit is never overwritten."""
-        if pr["head"]["sha"] != request.commit_id:
-            raise ForgeRefused("a pull request for this branch exists at another commit")
-        self._permits.consume(permit, binding)
+        """The lookup BEFORE the POST lists a PR of ours for the head (a rerun). One PR per work
+        item (03 §9); the permit is still spent on success (no exempt method).
+
+        * This forge recorded the item's PR at this commit: it is returned in any state, with no
+          ledger write. A listed PR at another commit is refused, never overwritten.
+        * No such record (a crash or IN_DOUBT after an earlier POST): COMMITTED only when exactly
+          one PR is listed and it passes `_is_exact_open_match` (path 5). Anything else, such as
+          closed, merged, another base, or two PRs, raises `ForgeInDoubt`. The open INTENT stays
+          for the reconciler, and a human decides (D12)."""
         record = self._read_record(json_path)
         if record is not None and record.commit_id == request.commit_id:
+            if any(pr["head"]["sha"] != request.commit_id for pr in ours):
+                raise ForgeRefused("a pull request for this branch exists at another commit")
+            self._permits.consume(permit, binding)
             return record
+        pr = self._the_one_exact_match(listed, request)
+        self._permits.consume(permit, binding)
         head = self._events.head(EventScope.RUN, request.run_id)
         record = self._record(request, head, self._pr_url(pr), datetime.now(UTC))
         self._store(record, request, json_path, md_path)
+        # Path 5: the PR is exactly ours but this forge has no record of making it, so a crash
+        # or an unknown answer came after the POST. Close the open_pr entry it left (N1).
+        if not self._ledger.write(
+            self._ledger.entry(
+                run_id=request.run_id,
+                action=LedgerAction.OPEN_PR,
+                work_item_id=request.work_item_id,
+                target=request.branch,
+                status=LedgerStatus.COMMITTED,
+                created_at=datetime.now(UTC),
+                external_ref=f"prs/{request.repo_id}/{request.work_item_id}.json",
+            )
+        ).persisted:
+            raise ForgeLedgerFailed("COMMITTED not persisted; the INTENT stays for the reconciler")
         return record
 
     # ------------------------------------------------------------------ API reads
@@ -547,14 +617,78 @@ class GithubForge:
             and url.startswith("https://github.com/")
         )
 
+    def _is_allowlisted_repo(self, repo: Any) -> bool:
+        """A repository object naming the allowlisted `owner/repo`. Only the owner and repository
+        names compare without case, as GitHub's do. ASCII only, so no Unicode case fold (such as
+        the Kelvin sign) can turn another name into ours."""
+        if not isinstance(repo, dict):
+            return False
+        name = repo.get("full_name")
+        return (
+            isinstance(name, str)
+            and name.isascii()
+            and name.lower() == self._api.owner_repo.lower()
+        )
+
+    def _repo_pr_url(self, pr: dict[str, Any]) -> str | None:
+        """The PR's page URL when it is a pull request of the allowlisted repository, else None."""
+        url = pr.get("html_url")
+        if not isinstance(url, str):
+            return None
+        match = _PR_URL_RE.fullmatch(url)
+        if match is None or match.group(1).lower() != self._api.owner_repo.lower():
+            return None
+        return url
+
     def _pr_url(self, pr: dict[str, Any]) -> str:
-        url = str(pr["html_url"])
-        if not url.startswith(f"https://github.com/{self._api.owner_repo}/pull/"):
+        url = self._repo_pr_url(pr)
+        if url is None:
             raise ForgeFailed("the pull request is not in the allowlisted repository")
         return url
 
-    def _lookup(self, branch: str) -> dict[str, Any] | None:
-        """The PR whose head is this branch of the allowlisted repository, in any state."""
+    def _is_exact_open_match(self, pr: Any, request: OpenPrRequest) -> bool:
+        """THE one rule for "this PR is exactly the one `request` asks for" (P3-04b-fix3). Paths
+        2, 4 and 5 of the module docstring write COMMITTED only through it.
+
+        The PR must be open and not merged. Its head SHA must be a full 40-character ID equal to
+        `request.commit_id`; a prefix never matches. Its head ref must be exactly the request's
+        `sentinel/<ULID>` branch, and its base ref exactly the request's base. Its head and base
+        repositories must both be the allowlisted one; only owner and repository names compare
+        without case. Its URL must be a pull request of that repository."""
+        if not isinstance(pr, dict):
+            return False
+        head, base = pr.get("head"), pr.get("base")
+        if not isinstance(head, dict) or not isinstance(base, dict):
+            return False
+        sha = head.get("sha")
+        return (
+            pr.get("state") == "open"
+            and pr.get("merged", False) is False
+            and pr.get("merged_at") is None
+            and isinstance(sha, str)
+            and _OID_RE.fullmatch(sha) is not None
+            and sha == request.commit_id
+            and request.branch == f"sentinel/{request.work_item_id}"
+            and head.get("ref") == request.branch
+            and base.get("ref") == request.base_branch
+            and self._is_allowlisted_repo(head.get("repo"))
+            and self._is_allowlisted_repo(base.get("repo"))
+            and self._repo_pr_url(pr) is not None
+        )
+
+    def _the_one_exact_match(self, listed: list[Any], request: OpenPrRequest) -> dict[str, Any]:
+        """Exactly one PR is listed for the head, and it passes `_is_exact_open_match`. Any other
+        list, including a second PR in any state or a fork, raises `ForgeInDoubt`."""
+        pr = listed[0] if len(listed) == 1 else None
+        if isinstance(pr, dict) and self._is_exact_open_match(pr, request):
+            return pr
+        raise ForgeInDoubt(
+            "a pull request exists that is not provably ours; the ledger entry is IN_DOUBT"
+        )
+
+    def _list_for_head(self, branch: str) -> list[Any]:
+        """Every PR GitHub lists for `owner:branch`, in any state and unfiltered. A list that is
+        not complete on one page is unreadable, never a shorter answer."""
         owner = self._api.owner_repo.split("/", 1)[0]
         response = self._api.request(
             "GET",
@@ -563,26 +697,45 @@ class GithubForge:
         )
         if not isinstance(response.data, list):
             raise GithubTransientError("unreadable pull request list")
-        for item in response.data:
+        if response.next_page is not None:
+            raise GithubTransientError("the pull request list for one head spans pages")
+        return list(response.data)
+
+    def _ours(self, listed: list[Any], branch: str) -> list[dict[str, Any]]:
+        """The listed PRs whose head is this branch of the allowlisted repository (L6). This
+        filter only decides whether a PR exists for the head; it never adopts one."""
+        owner = self._api.owner_repo.split("/", 1)[0]
+        matches: list[dict[str, Any]] = []
+        for item in listed:
             if isinstance(item, dict) and self._valid_pr(item, branch):
                 head = item["head"]
-                repo = head.get("repo")
-                user = head.get("user")
-                if (
-                    not isinstance(repo, dict)
-                    or str(repo.get("full_name", "")).lower() != self._api.owner_repo.lower()
-                ):
+                if not self._is_allowlisted_repo(head.get("repo")):
                     continue  # a fork, or a deleted fork, is not ours (L6)
+                user = head.get("user")
                 if isinstance(user, dict) and str(user.get("login", "")).lower() != owner.lower():
                     continue
-                return item
-        return None
+                matches.append(item)
+        return matches
 
-    def _safe_lookup(self, branch: str) -> dict[str, Any] | None:
+    def _lookup(self, branch: str) -> dict[str, Any] | None:
+        """The first PR whose head is this branch of the allowlisted repository, in any state
+        (`find_pr` only: a read that writes no ledger entry)."""
+        found = self._ours(self._list_for_head(branch), branch)
+        return found[0] if found else None
+
+    def _adopt_by_lookup(self, request: OpenPrRequest) -> dict[str, Any] | None:
+        """After an unknown or refused POST (path 4): None when GitHub lists no PR at all for
+        the head. Otherwise the PR, if `_the_one_exact_match` holds, else `ForgeInDoubt`. An
+        unreadable lookup is `ForgeInDoubt` too; the INTENT stays open for the reconciler."""
         try:
-            return self._lookup(branch)
+            listed = self._list_for_head(request.branch)
         except ForgeError:
+            raise ForgeInDoubt(
+                "the pull-request outcome is unknown; the ledger entry is IN_DOUBT"
+            ) from None
+        if not listed:
             return None
+        return self._the_one_exact_match(listed, request)
 
     # ------------------------------------------------------------------ records
 
@@ -631,7 +784,10 @@ class GithubForge:
     ) -> None:
         try:
             json_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            atomic_write(md_path, render_markdown(record, request.flags))
+            if request.title is not None and request.body is not None:
+                atomic_write(md_path, f"# {request.title}\n\n{request.body}\n")
+            else:
+                atomic_write(md_path, render_markdown(record, request.flags))
             atomic_write(json_path, record.model_dump_json(indent=2) + "\n")
         except OSError:
             # The PR exists on GitHub; the local copy is missing. The INTENT stays (D12).
