@@ -26,7 +26,7 @@ P4-02 (16 L-I12, L-I15, L-I28, L-I35): the same seven steps for one run (scope `
 cancels only that run's token (the global flag stays as it is), step 2 persists the per-run
 request, step 4 sweeps `sentinel.run=<id>`, step 5 reports that run's open intents, step 6
 cancels that run. Every kill marks itself in progress on disk from step 2 to the end of step 7
-(`kill_in_progress_path`), so `rearm` can refuse during a live kill and the next startup can
+(one marker per kill in `KILLS_IN_PROGRESS/`, with its scope), so `rearm` can refuse during a live kill and the next startup can
 finish a kill that a dead process left (L-I15). The report lists the actions already
 COMMITTED, with the compensation a human may run (KS-I4; 03 §9; never run here).
 """
@@ -73,11 +73,13 @@ from sentinel.domain.run import (
     StateStore,
 )
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
+from sentinel.killswitch.inflight import CallFate, CallRecord, InFlightRegistry, fate_of
 from sentinel.killswitch.reconciler import (
+    MarkerContent,
     committed_entries,
     compensation_for,
     in_doubt_draft,
-    kill_in_progress_path,
+    new_marker_path,
     open_intents_as_in_doubt,
 )
 
@@ -98,6 +100,9 @@ LEDGER_READ_WAIT_S: Final = 1.0
 LABEL_KILL_ATTEMPTS: Final = 2
 #: Step 4 keeps sweeping until no labelled container remains or this many seconds pass (L210).
 LABEL_KILL_DEADLINE_S: Final = 3.0
+#: How long step 7 lets the calls in flight at the close settle before it records their
+#: fates (L-I35); a call still running then is recorded as it stands.
+PENDING_SETTLE_S: Final = 0.5
 
 #: A run's directory under the worktree root, `sentinel-run-<run_id>/` (P2-05b). Mirrored
 #: here because only the Sandbox class module may import the worktree manager (14 L187,
@@ -269,6 +274,11 @@ class KillOutcome:
     committed: tuple[LedgerEntry, ...] | None = ()
     #: This data directory's instance ID, for the report (KS-I6); None when unknown.
     instance_id: str | None = None
+    #: This kill's in-progress marker (L-I15), written at step 2, removed after step 7.
+    marker: Path | None = None
+    #: The calls in flight at the close (taken right after step 1), and their fates (L-I35).
+    pending_snapshot: tuple[CallRecord, ...] = ()
+    pending: tuple[tuple[CallRecord, CallFate], ...] = ()
 
     def ms_after_request(self, mono_ns: int | None) -> int | None:
         """Milliseconds from the request to a monotonic mark: the wall clock covers request ->
@@ -571,6 +581,7 @@ class KillPath:
         worktree_root: Path | None = None,
         stop_file: Path | None = None,
         instance_id: str | None = None,
+        inflight: InFlightRegistry | None = None,
     ) -> None:
         self._flag = flag
         self._state_store = state_store
@@ -585,6 +596,8 @@ class KillPath:
         #: The instance STOP file: its directory holds the per-run requests and the marker.
         self._stop_file = stop_file
         self._instance_id = instance_id
+        #: The gate registers each executing call here (M4; L-I35); None: no fate list.
+        self._inflight = inflight
 
     # Step 1 ------------------------------------------------------------------------------------
 
@@ -606,10 +619,6 @@ class KillPath:
         for run in runs:
             run.token.cancel(reason)
         return time.monotonic_ns()
-
-    @property
-    def marker_path(self) -> Path | None:
-        return None if self._stop_file is None else kill_in_progress_path(self._stop_file.parent)
 
     # Steps 2-7 ---------------------------------------------------------------------------------
 
@@ -636,6 +645,14 @@ class KillPath:
             gate_closed_mono_ns=gate_closed_mono_ns,
             instance_id=self._instance_id,
         )
+        if self._inflight is not None:  # no I/O: a copy under the registry's lock
+            # The window opens at the request (on the monotonic clock), so a call that ended
+            # between the request and the close is `finished_before_kill` (L-I35).
+            requested_mono = detected_mono_ns - max(0, detected_wall_ns - request.requested_at_ns)
+            outcome.pending_snapshot = self._inflight.snapshot(
+                {request.run_id} if request.run_id else None,
+                since_mono_ns=min(requested_mono, gate_closed_mono_ns),
+            )
         outcome.steps["gate_closed"] = StepResult(
             "gate_closed",
             gate_closed_mono_ns,
@@ -691,16 +708,24 @@ class KillPath:
         )
 
     def _mark_in_progress(self, outcome: KillOutcome) -> None:
-        marker = self.marker_path
-        if marker is None:
+        """One marker per kill (concurrent run kills never clear each other's), holding the
+        scope, so the next startup can re-engage a global kill whose record failed (L4)."""
+        if self._stop_file is None:
             return
+        request = outcome.request
+        content = MarkerContent(
+            scope=request.scope, run_id=request.run_id, channel=request.channel,
+            actor=request.actor, requested_at_ns=request.requested_at_ns,
+        )  # fmt: skip
+        marker = new_marker_path(self._stop_file.parent, request.requested_at_ns)
         try:
-            write_small_file(marker, f"{outcome.request.requested_at_ns}\n")
+            write_small_file(marker, content.model_dump_json())
+            outcome.marker = marker
         except OSError as exc:
             outcome.failures.append(f"step 2: kill-in-progress marker not written: {exc.strerror}")
 
     def _clear_in_progress(self, outcome: KillOutcome) -> None:
-        marker = self.marker_path
+        marker = outcome.marker
         if marker is None:
             return
         try:
@@ -971,6 +996,21 @@ class KillPath:
                 kept.append(str(path))
         return tuple(kept)
 
+    def _settle_pending(self, outcome: KillOutcome, budget_end: int) -> None:
+        """Give the calls in flight at the close a short bounded time to end, then record one
+        fate each (L-I35). The registry is in memory, so this never waits on a disk."""
+        registry, snapshot = self._inflight, outcome.pending_snapshot
+        if registry is None or not snapshot:
+            return
+        ids = [record.call_id for record in snapshot]
+        deadline = min(time.monotonic_ns() + int(PENDING_SETTLE_S * 1e9), budget_end)
+        while registry.any_running(ids) and time.monotonic_ns() < deadline:
+            time.sleep(0.01)
+        latest = [registry.current(record.call_id) or record for record in snapshot]
+        outcome.pending = tuple(
+            (record, fate_of(record, outcome.gate_closed_mono_ns)) for record in latest
+        )
+
     def _step7(
         self,
         outcome: KillOutcome,
@@ -990,6 +1030,7 @@ class KillPath:
                 at = outcome.ms_after_request(late.persisted_mono_ns)
                 outcome.steps["record_persisted"].detail += f"; record persisted late, at {at} ms"
         outcome.kept_worktrees = self._kept_worktrees(runs)
+        self._settle_pending(outcome, budget_end)
         # The system-trace head after this kill's own records, read on the ordered writer thread
         # (so it follows them) and bounded like every later write: an anchor that
         # `trace verify --system` checks (14 L184; P2-12b C-02). Unknown is said, never guessed.
@@ -1168,6 +1209,21 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
             f"  {entry.run_id} {entry.action.value} {clean_text(entry.target, 200)}{ref}: DONE"
         )
         lines.append(f"    compensation: {clean_text(compensation_for(entry), 300)}")
+    lines += [
+        "",
+        "calls pending at the close, one fate each (L-I35; R-16: cancelled, not finished):",
+    ]
+    for record, fate in outcome.pending:
+        lines.append(
+            f"  {record.run_id} {clean_text(record.action, 60)} ({record.kind.value}): "
+            f"{fate.value}"
+        )
+    if not outcome.pending:
+        lines.append("  none in flight")
+    lines.append(
+        "  calls refused after the close: POL-18 at gate step 2 or 7 in the run's trace "
+        "(not_started, L63)"
+    )
     lines += ["", "parse children killed (process groups, 04 §7 step 4):"]
     lines += [f"  {clean_text(c, 200)}" for c in outcome.children_killed] or ["  none"]
     lines += ["", "kept worktrees (inert files, kept after the kill; 14 L130):"]

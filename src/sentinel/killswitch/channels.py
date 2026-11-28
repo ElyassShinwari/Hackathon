@@ -36,7 +36,13 @@ from sentinel.domain.common import Actor, is_ulid, new_ulid
 from sentinel.domain.run import KillChannel, KillFlag, KillScope
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.killswitch.kill_path import call_bounded, datetime_to_ns, load_dependencies
-from sentinel.killswitch.stop_request import execute_run_stop, execute_stop, record_reason
+from sentinel.killswitch.stop_request import (
+    StopFileContent,
+    execute_run_stop,
+    execute_stop,
+    record_reason,
+    write_stop_file,
+)
 
 #: The channels that reach `request_kill` (signals and STOP files are watched by the thread).
 ENTRY_CHANNELS: Final = frozenset(
@@ -99,6 +105,39 @@ def _armed_alive() -> Any:
     return switch if switch.is_alive() else None
 
 
+def _safe_reason(reason: str, settings: Any, channel: KillChannel) -> str:
+    if settings is not None:
+        return record_reason(reason, settings)
+    return f"kill requested via {channel.value}"
+
+
+def _index_knows(ledger_reader: Any, run_id: str) -> bool | None:
+    """The run index's answer (P4-02r M2): True or False, None when it cannot be asked."""
+    read_run = getattr(ledger_reader, "read_run", None)
+    if read_run is None:
+        return None
+    try:
+        return read_run(run_id) is not None
+    except Exception:
+        return None
+
+
+def _unknown(run_id: str, why: str) -> KillRequestFailed:
+    return KillRequestFailed(f"unknown run {run_id}: {why}")
+
+
+def _took_effect(report: Any) -> str:
+    parts = []
+    if report.stop_file_written:
+        parts.append("the STOP file or per-run request was written")
+    if report.flag_persisted:
+        parts.append("the request was persisted")
+    killed = len(report.containers.killed)
+    if killed:
+        parts.append(f"{killed} container(s) killed")
+    return "; ".join(parts) or "nothing"
+
+
 def request_kill(
     scope: KillScope,
     run_id: str | None,
@@ -112,17 +151,27 @@ def request_kill(
 ) -> KillReceipt:
     """The L-I50 entry. Returns a KillReceipt or raises KillRequestFailed; never returns a
     falsy value. `switch` overrides the process's armed kill switch (tests); `settings` gives
-    the reason's redaction and the cross-process stop when no live kill switch takes it."""
+    the reason's redaction and the cross-process stop when no live kill switch takes it.
+
+    A run kill names a run that is registered with the live kill switch or is in this data
+    directory's run index; an unknown run raises before anything is written (P4-02r M2). When
+    the index cannot be asked, the request is still persisted (a run that exists is stopped),
+    and the call raises, saying so. In-process, the receipt comes within `PERSIST_WAIT_S`; the
+    cross-process path returns after the whole stop (the 200 ms record bound, the label sweep
+    up to its 3 s deadline and the bounded finish waits; P4-02r L12)."""
     received_ns = _check(scope, run_id, channel, actor, received_at)
     live = switch if switch is not None else _armed_alive()
     if live is not None and not live.is_alive():
         live = None
-    if settings is not None:
-        safe_reason = record_reason(reason, settings)
-    else:
-        safe_reason = f"kill requested via {channel.value}"
 
     if live is not None:
+        known: bool | None = True
+        if scope is KillScope.RUN:
+            assert run_id is not None
+            known = live.knows_run(run_id)
+            if known is False:
+                raise _unknown(run_id, "not registered here and not in this data directory's index")
+        safe_reason = _safe_reason(reason, settings, channel)
         live.request_kill(scope, run_id, channel, actor, received_ns, safe_reason)  # step 1
         job = call_bounded(
             lambda: live.persist_request(scope, run_id, channel, actor, received_ns, safe_reason),
@@ -138,15 +187,34 @@ def request_kill(
                 f"the kill request was not persisted ({type(job.error).__name__}); the gate is "
                 "closed and the kill path runs"
             )
+        if known is None:
+            assert run_id is not None
+            raise _unknown(run_id, "the run index could not be read; the request was persisted")
         return KillReceipt(new_ulid(), received_at, scope, run_id, channel, True)
 
     if settings is None:
         raise KillRequestFailed(
             "no live kill switch in this process and no settings for a stop: nothing took it"
         )
+    if scope is KillScope.GLOBAL:
+        # P4-02r L1: the gate-closing STOP file first, before any setup I/O (as `stop`, R2-08).
+        try:
+            write_stop_file(
+                settings.stop_file,
+                StopFileContent(requested_at_ns=received_ns, channel=channel, actor=actor),
+            )
+        except OSError:
+            pass  # execute_stop writes it again and reports a failure
+    safe_reason = _safe_reason(reason, settings, channel)
     deps = load_dependencies(settings, kill_flag=KillFlag())
+    problems: list[str] = []
     if scope is KillScope.RUN:
         assert run_id is not None
+        known = _index_knows(deps.ledger_reader, run_id)
+        if known is False:
+            raise _unknown(run_id, "not in this data directory's run index; nothing was written")
+        if known is None:
+            problems.append(f"unknown run {run_id}: the run index could not be read")
         report = execute_run_stop(
             run_id, safe_reason, actor, stop_file=settings.stop_file, deps=deps,
             requested_at_ns=received_ns, channel=channel,
@@ -156,8 +224,12 @@ def request_kill(
             safe_reason, actor, ContainerScope.INSTANCE, stop_file=settings.stop_file, deps=deps,
             requested_at_ns=received_ns, channel=channel,
         )  # fmt: skip
-    if not report.flag_persisted or report.errors:
+    if not report.flag_persisted:
+        problems.append("not persisted")
+    problems.extend(report.errors)
+    if problems:
+        # P4-02r L2: say what already took effect, so the caller can show "may have stopped".
         raise KillRequestFailed(
-            "the kill request failed: " + ("; ".join(report.errors) or "not persisted")
+            "the kill request failed: " + "; ".join(problems) + f". Took effect: {_took_effect(report)}"
         )
     return KillReceipt(new_ulid(), received_at, scope, run_id, channel, False)

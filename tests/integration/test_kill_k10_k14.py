@@ -211,7 +211,11 @@ def test_k10_a_blocked_event_loop_does_not_stop_the_kill(
 ) -> None:
     """K10 (d; REG T-07): with the event loop blocked by a CPU-bound 10 s parse, the STOP file
     and a CLI stop each close the gate, write the kill record from the kill thread and leave
-    no process or container. "Processes gone" is measured against the 3 s planning target."""
+    no process or container. "Processes gone" is measured against the 3 s planning target.
+
+    A scripted approximation (P4-02r L10): the blocked loop is an event loop on its own thread
+    that holds the GIL in a CPU-bound loop, not the run's own loop; the production loop's
+    block is K08's watchdog leg, which waits on the heartbeat call site."""
     rig = _rig(docker_session)
     data = tmp_path / "k10"
     writer = _writer(data)
