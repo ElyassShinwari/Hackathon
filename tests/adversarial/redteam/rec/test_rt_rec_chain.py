@@ -214,15 +214,6 @@ def _sentinel_writes_again(run: Run) -> None:
         writer.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RT-REC-01 (HIGH): a key-less attacker cuts a run trace's tail and deletes its SQLite "
-        "anchor row (or clears its seal); the writer's next append (_sync_index -> reconcile_trace) rebuilds the row "
-        "from the cut file and seals it with the key (REBUILT), and `trace verify` then exits 0 "
-        "on the cut trace (writer.py:711, catchup.py:178, 203-205, verify.py:579-589)"
-    ),
-)
 @pytest.mark.parametrize("how", ["delete", "null-seal"])
 def test_rt_rec_01_cut_tail_laundered_by_the_writer_still_fails(run: Run, how: str) -> None:
     _cut_and_drop_anchor(run, keep=4, how=how)  # seq 1-4 kept; 5-9 (the ESCALATED end) gone
@@ -232,14 +223,6 @@ def test_rt_rec_01_cut_tail_laundered_by_the_writer_still_fails(run: Run, how: s
     assert result.exit_code != EXIT_OK, result.lines
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RT-REC-02 (HIGH): the same laundering on the system trace: a key-less cut of the "
-        "system trace (a kill.requested removed), its SQLite row and the kill reports deleted, "
-        "then any system event re-seals the row as REBUILT and `trace verify --system` exits 0"
-    ),
-)
 def test_rt_rec_02_system_trace_cut_laundered_by_the_writer_still_fails(tmp_path: Path) -> None:
     data, key = tmp_path / "data", new_key()
     layout = StorageLayout(data)
@@ -457,21 +440,17 @@ def test_rec1_16a_forged_seals_everywhere_reads_not_checked_with_the_warning(run
         assert any("treat this trace as tampered" in line for line in result.lines)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RT-REC-03 (MEDIUM): a key-less attacker who deletes the index database and drops the two "
-        "sample marker files (SAMPLE_LABEL.txt, MANIFEST.sha256) into the data directory turns a "
-        "LOCAL rewritten trace from FAILED into 'written under another key: HMAC not checkable "
-        "here' (exit 8) with no tamper warning (keyproof.py:166-176, 201-209, 332; L244 (3))"
-    ),
-)
 def test_rt_rec_03_sample_markers_do_not_downgrade_a_local_trace(run: Run) -> None:
     _rewrite_every_keyed_value(run)
     for suffix in ("", "-wal", "-shm", "-journal"):
         Path(f"{run.layout.db_path}{suffix}").unlink(missing_ok=True)
-    (run.data / "SAMPLE_LABEL.txt").write_text("label\n")
-    (run.data / "MANIFEST.sha256").write_text("manifest\n")
+    # the marker files under their current names (P4-10b-recr L5: the old manifest name no
+    # longer marks a sample, so the test would pass without the shape check)
+    from sentinel.audit.keyproof import SAMPLE_MARKERS
+
+    label, manifest = SAMPLE_MARKERS
+    (run.data / label).write_text("label\n")
+    (run.data / manifest).write_text("manifest\n")
     result = run.verify()
     assert result.exit_code == EXIT_DEFECT, result.lines
 

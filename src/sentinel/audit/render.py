@@ -16,7 +16,7 @@ import json
 import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from pydantic import ValidationError
 
@@ -303,6 +303,9 @@ def render_timeline(
     A torn line stops the rendering with a TORN LINE banner: nothing past it is shown (L-J19).
     It builds no tool, sandbox, forge or model object (REPLAY-01)."""
     out: list[str] = []
+    label = _provenance_label(lines)
+    if label is not None:
+        out.append(label)
     shown = 0
     for index, line in enumerate(lines):
         if line.event is None:
@@ -336,3 +339,25 @@ def render_timeline(
     if event_types is not None or states is not None:
         out.append(f"-- filtered: {shown} event(s) shown")
     return "\n".join(out)
+
+
+#: The provenance labels of a run trace's timeline (05 section 1 rule 3; 13 L48; RT-REC-45).
+SCRIPTED_LABEL: Final = "== SCRIPTED trace (offline test model): not a live result =="
+LIVE_LABEL: Final = "== LIVE trace (recorded from a live run) =="
+UNKNOWN_LABEL: Final = "== PROVENANCE UNKNOWN: this run trace is not marked live or scripted =="
+
+
+def _provenance_label(lines: Sequence[TraceLine]) -> str | None:
+    """The first line of a run trace's timeline, from its `run.created` provenance
+    (as replay shows it); None for a trace that does not start with a run event (the system
+    trace has no provenance of its own)."""
+    first = next((line.event for line in lines if line.event is not None), None)
+    if first is None or first.run_id is None:
+        return None
+    if first.type is EventType.RUN_CREATED:
+        value = first.data.get("provenance")
+        if value == "scripted":
+            return SCRIPTED_LABEL
+        if value == "live":
+            return LIVE_LABEL
+    return UNKNOWN_LABEL

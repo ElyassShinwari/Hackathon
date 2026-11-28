@@ -37,7 +37,6 @@ from sentinel.audit.export_gate import (
     ALLOWED_DIRS,
     ALLOWED_FILES,
     ExportVerdict,
-    check_export,
     export_artefact,
 )
 from sentinel.audit.verify import verify_trace
@@ -829,36 +828,14 @@ def test_m5_h3_repository_only_from_settings(tmp_path: Path) -> None:
                         repo_root=other.repo, h3_repo_ids=frozenset({"sentinel-h3"}))
 
 
-# --- check_export (P4-04's curated samples) -----------------------------------------------------
+# --- No second entry (RT-REC-23): curated samples go through export_artefact --------------------
 
 
-def test_check_export_runs_the_same_core_on_bytes_in_memory(world: World, tmp_path: Path) -> None:
-    path, run_id, _ = world.trace(blobs=["clean output\n"])
-    data = path.read_bytes()
-    sha = next(
-        json.loads(x)["data"]["output_blob"] for x in data.splitlines()
-        if json.loads(x)["type"] == "tool.finished"
-    )
-    blob = StorageLayout(world.data).blob_path(sha).read_bytes()
-    path2, _rid, _ = world.trace({"k": Fakes(15).provider()})
-    before = sorted(p for p in tmp_path.rglob("*"))
-    allowed, findings = check_export(data, {sha: blob}, settings=world.settings)
-    assert allowed and findings == []
-    leaky = blob + ("k " + Fakes(14).provider() + "\n").encode()
-    allowed, findings = check_export(data, {sha: leaky}, settings=world.settings)
-    assert not allowed and {f.rule for f in findings} >= {"blob:hash-mismatch"}
-    assert not check_export(data, {}, settings=world.settings)[0]  # missing blob
-    extra = b"unreferenced\n"
-    extra_sha = hashlib.sha256(extra).hexdigest()
-    allowed, findings = check_export(data, {sha: blob, extra_sha: extra}, settings=world.settings)
-    assert not allowed and "blob:not-referenced" in {f.rule for f in findings}
-    allowed, findings = check_export(path2.read_bytes(), {}, settings=world.settings)
-    assert not allowed and "; ".join(findings[:5])  # findings are strings: callers may join them
-    allowed, findings = check_export(
-        data, {sha: blob}, settings=world.settings, gitleaks_bin=str(tmp_path / "nope")
-    )
-    assert not allowed and [f.rule for f in findings] == ["scanner:missing"]
-    assert sorted(p for p in tmp_path.rglob("*")) == before  # it writes nothing
+def test_there_is_no_in_memory_entry_that_skips_the_trace_conditions() -> None:
+    """The in-memory `check_export` (content scans only) was the separate path RT-REC-23 found;
+    curated samples now go through `export_artefact` (sample.curate_sample)."""
+    assert not hasattr(export_gate, "check_export")
+    assert "check_export" not in export_gate.__all__
 
 
 # --- CLI ---------------------------------------------------------------------------------------------
@@ -950,8 +927,6 @@ def test_l247_the_same_hex_in_any_other_field_or_event_type_is_refused(world: Wo
         path, run_id, _ = world.trace(data)
         verdict = world.export(path, f"traces/{run_id}.jsonl")
         assert "gitleaks:generic-api-key" in rules(verdict), data
-        allowed, findings = check_export(path.read_bytes(), {}, settings=world.settings)
-        assert not allowed and "gitleaks:generic-api-key" in {f.rule for f in findings}, data
     assert nothing_new(world)
 
 
@@ -960,8 +935,13 @@ def test_l247_no_masking_without_a_passing_keyed_verify(world: World) -> None:
     data = path.read_bytes()
     # Under another key the chain does not verify: the key is scanned as it is, and flagged.
     other = settings_for(world.data, new_key())
-    allowed, findings = check_export(data, {}, settings=other)
-    assert not allowed and "gitleaks:generic-api-key" in {f.rule for f in findings}
+    sink = make_writer(world.base / "other-data", new_key())
+    try:
+        verdict = export_artefact(other, path, world.repo / f"traces/{run_id}.jsonl",
+                                  repo_root=world.repo, source_data_dir=world.data, events=sink)
+    finally:
+        sink.close()
+    assert not verdict.allowed and "gitleaks:generic-api-key" in rules(verdict)
     # A provider token planted in idempotency_key breaks the HMAC: refused, and scanned.
     token = Fakes(21).provider()
     planted = world.file(data.replace(IDEMPOTENCY.encode(), token.encode()), "planted.jsonl")
@@ -970,9 +950,6 @@ def test_l247_no_masking_without_a_passing_keyed_verify(world: World) -> None:
     assert not verdict.allowed
     assert refused_with(verdict, {"trace:keyed-verify-failed", "provider:github_token"})
     assert token not in shown(verdict) and token not in recorded_text(world)
-    allowed, findings = check_export(planted.read_bytes(), {}, settings=world.settings)
-    assert not allowed and "provider:github_token" in {f.rule for f in findings}
-    assert token not in " ".join(findings)
     assert nothing_new(world)
 
 

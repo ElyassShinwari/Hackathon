@@ -18,8 +18,23 @@ key, or a trace from elsewhere has no anchor in this data directory; L244, `keyp
 inside this data directory's own traces folder is always checked: without its anchor it is
 FAILED. CHAIN NOT CHECKED is never tamper evidence (16 L-J6).
 
-Exit codes: 0 the trace was rendered and its chain is not FAILED; 1 it was rendered and the chain
-FAILED, or it was rendered up to a torn line (a defect, marked TORN LINE at byte N); 2 it was rejected or could not be read (nothing was rendered).
+A torn line is rendered up to (L-J19), but its chain is still checked (RT-REC-40): the events
+after a middle torn line (its `trace.torn_tail` marker and everything later) are read, not shown,
+and must parse, follow in seq and prev_hash and, under this trace's key, recompute their HMACs,
+the marker's included, so an unkeyed marker never makes a key-less cut look like a crash; and
+the sealed anchor is compared with the last event of the whole file, so a final unterminated
+tail behind a sealed anchor reads "the tail was cut", not "a crash left it". Every blob
+reference must fully match 64 lowercase hex characters, or the trace is rejected (14 L186;
+RT-REC-43); replay never dereferences one.
+
+A trace whose chain checks but whose SQLite anchor row was REBUILT from the file (the writer's
+J-12 rebuild) shows `chain: REBUILT`, never VERIFIED: a cut made before the rebuild is not
+excluded (RT-REC-01; as `trace verify`, which exits 9 for it).
+
+Exit codes: 0 the trace was rendered and its chain is not FAILED or REBUILT; 1 it was rendered and
+the chain FAILED, or it was rendered up to a torn line (a defect, marked TORN LINE at byte N); 2 it
+was rejected or could not be read (nothing was rendered); 9 it was rendered, the chain checks,
+but the SQLite anchor is REBUILT (completeness not proven; never a pass).
 """
 
 from __future__ import annotations
@@ -33,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
 
+from sentinel.audit.blobs import BLOB_REF_RE, blob_refs
 from sentinel.audit.chain import Chain, ChainKeyError
 from sentinel.audit.keyproof import NO_ANCHOR_HERE, KeyStatus, key_status
 from sentinel.audit.render import render_event, safe_line
@@ -47,12 +63,15 @@ __all__ = ["replay_trace"]
 EXIT_OK: Final = 0
 EXIT_CHAIN_FAILED: Final = 1
 EXIT_REJECTED: Final = 2
+#: As `verify.EXIT_REBUILT`: the chain checks, the SQLite anchor was rebuilt (RT-REC-01).
+EXIT_REBUILT: Final = 9
 
 BANNER: Final = "=== REPLAY of a recorded trace: no action is being taken ==="
 SCRIPTED_TEXT: Final = "SCRIPTED (offline test model): not a live result"
 UNKNOWN_TEXT: Final = "PROVENANCE UNKNOWN: not marked live or scripted"
 LIVE_TEXT: Final = "LIVE (recorded from a live run)"
 NOT_CHECKED: Final = "CHAIN NOT CHECKED"
+REBUILT_TEXT: Final = "REBUILT"
 OTHER_KEY_TEXT: Final = "written under another key: HMAC not checkable here"
 
 #: Output limits. Config keys `replay.max_events` and `replay.max_event_lines` are requested.
@@ -100,6 +119,18 @@ class _Trace:
     #: Byte offset of a torn line (14 L183; 16 L-I24): the final unterminated tail, or a line that
     #: the next `trace.torn_tail` marker names. Nothing from it on is rendered (L-J19).
     torn_offset: int | None = None
+    #: The events after a middle torn line (its marker first): read for the chain check only,
+    #: never rendered (RT-REC-40).
+    rest: list[Event] | None = None
+    rest_raws: list[dict[str, Any]] | None = None
+    #: Why the part after the torn line cannot be checked (a line there is not a valid event).
+    rest_problem: str | None = None
+
+    def all_events(self) -> list[Event]:
+        return [*self.events, *(self.rest or [])]
+
+    def all_raws(self) -> list[dict[str, Any]]:
+        return [*self.raws, *(self.rest_raws or [])]
 
 
 def _parse_line(number: int, raw: bytes) -> tuple[Event, dict[str, Any]]:
@@ -134,6 +165,7 @@ def _read_trace(path: Path, max_file_bytes: int, max_line_bytes: int) -> _Trace:
     events: list[Event] = []
     raws: list[dict[str, Any]] = []
     torn_offset: int | None = None
+    trace: _Trace | None = None
     with os.fdopen(fd, "rb") as handle:
         number = 0
         offset = 0
@@ -154,9 +186,13 @@ def _read_trace(path: Path, max_file_bytes: int, max_line_bytes: int) -> _Trace:
             except _Rejected:
                 # A malformed line is accepted only when the next line is the trace.torn_tail
                 # marker that names it (the writer's restart record, L-I24).
-                if not events or not _marker_names(handle.readline(max_line_bytes + 1), number):
+                following = handle.readline(max_line_bytes + 1)
+                marker = _marker_of(following, number) if events else None
+                if marker is None:
                     raise
                 torn_offset = offset
+                trace = _Trace(events, raws, torn_offset, [marker[0]], [marker[1]])
+                _read_rest(handle, trace, number + 1, max_line_bytes)
                 break
             events.append(event)
             raws.append(doc)
@@ -164,17 +200,61 @@ def _read_trace(path: Path, max_file_bytes: int, max_line_bytes: int) -> _Trace:
     if not events:
         raise _Rejected("the trace is empty")
     _check_structure(events)
-    return _Trace(events, raws, torn_offset)
+    if trace is None:
+        return _Trace(events, raws, torn_offset)
+    for event in trace.rest or []:
+        _check_blob_refs(event.seq, event)
+    return trace
 
 
-def _marker_names(raw: bytes, torn_line: int) -> bool:
+def _read_rest(handle: Any, trace: _Trace, number: int, max_line_bytes: int) -> None:
+    """The events after a middle torn line and its marker, for the chain check only (never
+    rendered; RT-REC-40). A further torn line needs its own marker; anything else that is not a
+    valid event is a problem of the chain, never a reason to render more."""
+    assert trace.rest is not None and trace.rest_raws is not None
+    while True:
+        raw = handle.readline(max_line_bytes + 1)
+        if not raw:
+            return
+        number += 1
+        if len(raw) > max_line_bytes or not raw.endswith(b"\n"):
+            if not raw.endswith(b"\n") and len(raw) <= max_line_bytes:
+                return  # a final unterminated tail after the marker: checked by the anchor
+            trace.rest_problem = f"line {number}, after the torn line, is over the line cap"
+            return
+        try:
+            event, doc = _parse_line(number, raw)
+        except _Rejected:
+            following = handle.readline(max_line_bytes + 1)
+            marker = _marker_of(following, number)
+            if marker is None:
+                trace.rest_problem = f"line {number}, after the torn line, is not a valid event"
+                return
+            event, doc = marker
+            number += 1
+        trace.rest.append(event)
+        trace.rest_raws.append(doc)
+
+
+def _marker_of(raw: bytes, torn_line: int) -> tuple[Event, dict[str, Any]] | None:
+    """The `trace.torn_tail` marker that names `torn_line`, parsed, or None."""
     try:
-        event, _ = _parse_line(torn_line + 1, raw)
+        event, doc = _parse_line(torn_line + 1, raw)
     except _Rejected:
-        return False
-    return (
-        event.type is EventType.TRACE_TORN_TAIL and event.data.get("torn_line_number") == torn_line
-    )
+        return None
+    if event.type is EventType.TRACE_TORN_TAIL and event.data.get("torn_line_number") == torn_line:
+        return event, doc
+    return None
+
+
+def _check_blob_refs(where: int, event: Event) -> None:
+    """14 L186 (RT-REC-43): a blob reference that is not 64 lowercase hex characters rejects
+    the trace. Replay never reads a blob; a path in a reference is refused all the same."""
+    for name, ref in blob_refs(event.data):
+        if ref is not None and (not isinstance(ref, str) or BLOB_REF_RE.fullmatch(ref) is None):
+            raise _Rejected(
+                f"line {where}: {name} is not a blob reference (64 lowercase hex characters)"
+            )
 
 
 def _check_structure(events: list[Event]) -> None:
@@ -187,6 +267,7 @@ def _check_structure(events: list[Event]) -> None:
             raise _Rejected(f"line {number}: run and system events are mixed")
         if event.run_id != first.run_id:
             raise _Rejected(f"line {number}: a different run_id from line 1")
+        _check_blob_refs(number, event)
     if scope is EventScope.RUN and first.type is not EventType.RUN_CREATED:
         raise _Rejected("line 1: a run trace starts with run.created")
 
@@ -205,15 +286,22 @@ def _provenance(first: Event) -> str:
 
 
 def _links_ok(trace: _Trace) -> str | None:
-    """The structure check that needs no key: seq follows, each prev_hash is the hash before it.
-    Returns the first problem, or None."""
+    """The structure check that needs no key: seq follows, each prev_hash is the hash before it,
+    across a torn line too (its marker follows the last event before it). Returns the first
+    problem, or None."""
+    if trace.rest_problem is not None:
+        return trace.rest_problem
     prev: str | None = None
-    for index, event in enumerate(trace.events):
-        if event.seq != trace.events[0].seq + index:
+    events = trace.all_events()
+    for index, event in enumerate(events):
+        if event.seq != events[0].seq + index:
             return f"seq does not follow at seq {event.seq}"
         if prev is not None and event.prev_hash != prev:
             return f"prev_hash does not follow at seq {event.seq}"
         prev = event.hash
+    for event in trace.rest or []:
+        if event.scope is not events[0].scope or event.run_id != events[0].run_id:
+            return f"an event of another trace after the torn line (seq {event.seq})"
     return None
 
 
@@ -238,6 +326,7 @@ def _chain_status(settings: Settings, trace: _Trace, path: Path, *, no_key: bool
     trace_id = "system" if first.scope is EventScope.SYSTEM else str(first.run_id)
     try:
         hmac_ok = [chain.verify_fields(raw) for raw in trace.raws]
+        rest_ok = [chain.verify_fields(raw) for raw in trace.rest_raws or []]
     except (ValueError, TypeError):
         raise _Rejected("a value has no canonical JSON form") from None
     claimed = next(
@@ -264,10 +353,18 @@ def _chain_status(settings: Settings, trace: _Trace, path: Path, *, no_key: bool
         return f"FAILED ({status.defect})"
     problems = [] if status.defect is None else [status.defect]
     bad = next((e.seq for e, ok in zip(trace.events, hmac_ok, strict=True) if not ok), None)
+    rest_bad = next(
+        (e.seq for e, ok in zip(trace.rest or [], rest_ok, strict=True) if not ok), None
+    )
     if bad is not None:
         problems.append(f"HMAC does not recompute at seq {bad}")
     elif not genesis_ok:
         problems.append("the first prev_hash is not this trace's genesis under this key")
+    if rest_bad is not None:
+        problems.append(
+            f"HMAC does not recompute at seq {rest_bad}, after the torn line: the torn line and "
+            "its marker were not written by SENTINEL under this key"
+        )
     if isinstance(claimed, str) and claimed != chain.fingerprint():
         problems.append(f"the key fingerprint was changed: {status.basis}")
     head = (
@@ -279,12 +376,21 @@ def _chain_status(settings: Settings, trace: _Trace, path: Path, *, no_key: bool
         problems.append(head)
     if problems:
         return f"FAILED ({'; '.join(problems)})"
+    after = (
+        f", {len(trace.rest)} after the torn line checked, not shown" if trace.rest else ""
+    )
     if status.row is None:
         return (
-            f"VERIFIED ({len(trace.events)} events; {NO_ANCHOR_HERE}, so a cut tail would not "
-            "be seen)"
+            f"VERIFIED ({len(trace.events)} events{after}; {NO_ANCHOR_HERE}, so a cut tail "
+            "would not be seen)"
         )
-    return f"VERIFIED ({len(trace.events)} events)"
+    if status.row.rebuilt:
+        return (
+            f"{REBUILT_TEXT} ({len(trace.events)} events{after} check under this key; the SQLite "
+            "anchor was rebuilt from this file, so a cut made before the rebuild is not "
+            "excluded: not a pass)"
+        )
+    return f"VERIFIED ({len(trace.events)} events{after})"
 
 
 def _reread(path: Path, settings: Settings) -> _Trace | None:
@@ -306,23 +412,26 @@ def _split_warning(chain: str) -> tuple[str | None, str]:
 def _anchor_problem(
     trace: _Trace, status: KeyStatus, reread: Callable[[], _Trace | None]
 ) -> str | None:
-    """The cut-tail check against this trace's own sealed anchor row (L244 case 1). Skipped for
-    a trace rendered up to a torn line (already a defect, marked TORN LINE). The row is read
+    """The cut-tail check against this trace's own sealed anchor row (L244 case 1), against the
+    last event of the whole file, a torn trace included (RT-REC-40): a crash leaves the anchor
+    at the last complete event, so an anchor beyond it means the tail was cut. The row is read
     after the file, so a row ahead of it may only mean that a live run appended in between:
     the file is read once more, and the anchor must then be one of its events."""
     row = status.row
-    if row is None or trace.torn_offset is not None:
+    if row is None:
         return None
-    last = trace.events[-1]
-    hash_at = {event.seq: event.hash for event in trace.events}
+    events = trace.all_events()
+    last = events[-1]
+    hash_at = {event.seq: event.hash for event in events}
     if row.seq > last.seq:
         again = reread()
-        grown = {e.seq: e.hash for e in again.events} if again is not None else {}
+        grown = {e.seq: e.hash for e in again.all_events()} if again is not None else {}
         if grown.get(row.seq) == row.hash and all(grown.get(k) == v for k, v in hash_at.items()):
             return None
+        crash = " (not a crash: a crash leaves the anchor at the last complete event)"
         return (
             f"the file ends at seq {last.seq}, but its sealed anchor is at seq {row.seq}: "
-            "the tail was cut"
+            f"the tail was cut{crash if trace.torn_offset is not None else ''}"
         )
     if hash_at.get(row.seq) != row.hash:
         return f"the sealed anchor's head at seq {row.seq} is not an event of this trace"
@@ -351,6 +460,7 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
     except _Rejected as exc:
         return _reject(name, str(exc))
     failed = chain.startswith("FAILED")
+    failed_chain = failed
     warning, chain = _split_warning(chain)
     total = len(trace.events)
     shown = trace.events[:MAX_EVENTS]
@@ -376,8 +486,15 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
         if len(rendered) > MAX_LINES_PER_EVENT:
             _say(f"    ... truncated: {len(rendered) - MAX_LINES_PER_EVENT} more line(s)")
     if trace.torn_offset is not None:
+        cause = (
+            "the chain FAILED, see above"
+            if failed_chain
+            else "cause unknown (the SQLite anchor is REBUILT)"
+            if chain.startswith(REBUILT_TEXT)
+            else "a crash left it"
+        )
         _say(
-            f"=== TORN LINE at byte {trace.torn_offset}: a crash left it; nothing from it on is shown ==="
+            f"=== TORN LINE at byte {trace.torn_offset}: {cause}; nothing from it on is shown ==="
         )
     if total > len(shown):
         _say(f"... truncated: {total - len(shown)} more event(s) not shown (cap {MAX_EVENTS})")
@@ -385,4 +502,6 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
     for line in header[1:]:
         _say(line)
     _say(BANNER)
-    return EXIT_CHAIN_FAILED if failed else EXIT_OK
+    if failed:
+        return EXIT_CHAIN_FAILED
+    return EXIT_REBUILT if chain.startswith(REBUILT_TEXT) else EXIT_OK
