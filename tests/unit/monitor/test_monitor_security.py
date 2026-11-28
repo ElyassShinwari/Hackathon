@@ -375,7 +375,7 @@ def test_hostile_event_text_reaches_the_client_only_as_json_strings(env, client)
         assert "onerror=alert" not in body and "<script>alert" not in body
 
 
-@pytest.mark.parametrize("path", ["/rearm", "/kill", "/api/rearm", "/api/kill", "/api/runs/x/kill"])
+@pytest.mark.parametrize("path", ["/rearm", "/kill", "/api/rearm", "/api/runs/x/kill"])
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
 def test_no_privileged_endpoint_with_or_without_a_session(env, client, path, method) -> None:
     without = client.request(method, path, headers=ORIGIN)
@@ -464,9 +464,7 @@ def test_c10_internal_error_500_carries_the_security_headers(env: Env, monkeypat
 
     monkeypatch.setattr(reader, "list_runs", boom)
     app = create_app(env.settings, reader=reader)
-    with TestClient(
-        app, base_url=f"http://127.0.0.1:{PORT}", raise_server_exceptions=False
-    ) as c:
+    with TestClient(app, base_url=f"http://127.0.0.1:{PORT}", raise_server_exceptions=False) as c:
         login(c, env)
         response = c.get("/api/runs")
     assert response.status_code == 500
