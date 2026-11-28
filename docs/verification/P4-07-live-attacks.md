@@ -166,3 +166,18 @@ The copies were deleted afterwards.
 - **G2, restart while killed:** `sentinel ingest` in A answers "refused: the STOP file exists; run `sentinel rearm` after clearing the cause", exit 3 (KS-I5, L29).
 - **G3, a trigger during the global kill:** `serve --inbox` in A is refused the same way, exit 3. A report dropped into the inbox is still unread 10 s later (04 §7; L-G22).
 - A's status shows the kill flag engaged since 20:18:13Z and the STOP file present. A is never rearmed and is discarded afterwards.
+
+**The rest of the global window** (2026-11-28 21:21–21:27 UTC, code `68adc9e`; no model call):
+- **G5, the watchdog (scripted, label-kill double):** `uv run pytest -q -rA tests/integration/test_kill_channels.py -k watchdog` gives 2 passed: `test_k07_global_channels_give_the_same_invariants[watchdog]` and `test_k07_run_channels_stop_one_run_and_leave_the_other[watchdog_overrun]`.
+- **G7, the host-wide Docker tests:**
+  - Command: `SENTINEL_TEST_HOST_WIDE=1 uv run pytest -q -rA -m docker tests/integration/test_kill_instances.py tests/integration/sandbox/test_sandbox_kill_docker.py::test_instance_scope_and_all_instances_scope`.
+  - Result: 3 passed, among them `test_m_stop_all_instances_stops_both_when_no_other_sentinel_container_exists`.
+  - 0 labelled containers on the host before and after.
+- **G8, `stop --all-instances`, last:**
+  - **Setup:** throwaway instance B (`lead-gB`) armed through `serve --inbox`, and a lead-made container labelled with B's instance, from the sandbox image. B, and the stopping checkout A, both use one throwaway `XDG_CACHE_HOME`.
+  - **The stop, run from A:** printed "flag persisted: True", "STOP file written: True", "containers killed: 1", "containers remaining: 0", rc 0.
+  - **The STOP file:** the host-level file was written at `<throwaway cache>/sentinel/STOP`. The user's real cache directory has none.
+  - **B's kill thread engaged from that file**, by its system trace ("stop requested via cli (host-level STOP file)"). Its steps: gate closed 55 ms, record persisted 59 ms, containers killed 328 ms (n = 1).
+  - **The lead-made container** is gone.
+  - Both A's stop and B's kill thread report "1 container killed" for that one container: RT-AUD-03, Low, deferred.
+- **Afterwards:** A and B stay stopped and are discarded, never rearmed. No instance outside the test was touched, and nothing needs a human rearm.
