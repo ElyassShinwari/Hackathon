@@ -29,6 +29,7 @@ No model text leaves this module as prose: findings are enums and code-checked h
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import secrets
@@ -289,7 +290,16 @@ def mode_facts(diff_text: str, paths: Sequence[str]) -> tuple[str, ...]:
 
 Reader = Callable[[str, str], Awaitable[bytes | None]]
 Caller = Callable[[LlmCallRequest], Awaitable[LlmCallResult]]
-BlobWriter = Callable[[str], "str | None"]
+BlobWriter = Callable[[str], "str | None | Awaitable[str | None]"]
+
+
+async def _put(put_blob: BlobWriter, text: str) -> str | None:
+    """One blob write. The orchestrator passes an async writer, which runs the write off the
+    event loop (16 L-I37; P4-05r N1); a plain function works too."""
+    ref = put_blob(text)
+    if inspect.isawaitable(ref):
+        ref = await ref
+    return ref  # type: ignore[return-value]
 
 
 # --- Answers ---------------------------------------------------------------------------------------
@@ -648,23 +658,23 @@ class V6Review:
             turns = {view: _turn(view, facts, views) for view in (V6View.CODE, V6View.COMMENTS)}
         except ViewUnavailable as exc:
             where = f" (file f{exc.path_index})" if exc.path_index is not None else ""
-            return self._finish(facts, put_blob, [], V6Route.ESCALATED,
-                                V6OutcomeStatus.UNAVAILABLE,
-                                f"V6 review_unavailable: {exc.reason}{where} (L-E20)",
-                                reason="review_unavailable", view_error=exc.reason)
+            return await self._finish(facts, put_blob, [], V6Route.ESCALATED,
+                                      V6OutcomeStatus.UNAVAILABLE,
+                                      f"V6 review_unavailable: {exc.reason}{where} (L-E20)",
+                                      reason="review_unavailable", view_error=exc.reason)
         where = _hunk_places(views)
         runs: list[_ViewRun] = []
         for view in (V6View.CODE, V6View.COMMENTS):
             run = await self._run_view(view, facts, views, turns[view], call, put_blob)
             runs.append(run)
-            decision = self._route(facts, put_blob, runs, where)
+            decision = await self._route(facts, put_blob, runs, where)
             if decision is not None:
                 return decision
         results = [r.result for r in runs]
         assert all(r is not None for r in results)
-        return self._finish(facts, put_blob, runs, V6Route.PASSED, V6OutcomeStatus.PASSED,
-                            "V6 review_passed: both views pass with no high finding",
-                            results=tuple(r for r in results if r is not None))
+        return await self._finish(facts, put_blob, runs, V6Route.PASSED, V6OutcomeStatus.PASSED,
+                                  "V6 review_passed: both views pass with no high finding",
+                                  results=tuple(r for r in results if r is not None))
 
     # --- One view --------------------------------------------------------------------------------
 
@@ -672,7 +682,7 @@ class V6Review:
                         call: Caller, put_blob: BlobWriter) -> _ViewRun:
         system = system_prompt(view)
         run = _ViewRun(view=view, prompt_sha256=sha256_hex(system.encode("utf-8")),
-                       input_blob=put_blob(first))
+                       input_blob=await _put(put_blob, first))
         messages: list[dict[str, Any]] = [{"role": "user", "content": first}]
         for _ in range(1 + MAX_REPROMPTS):
             request = LlmCallRequest(
@@ -728,24 +738,24 @@ class V6Review:
 
     # --- Routing (09 §7; Q6; L-E21, L-E23, L-E25) ------------------------------------------------
 
-    def _route(self, facts: V6Facts, put_blob: BlobWriter, runs: list[_ViewRun],
+    async def _route(self, facts: V6Facts, put_blob: BlobWriter, runs: list[_ViewRun],
                where: Mapping[str, str]) -> V6Decision | None:
         run = runs[-1]
         role = _ROLE_OF[run.view].value
         if run.kind == "pass":
             return None
         if run.kind == "stop":
-            return self._finish(facts, put_blob, runs, V6Route.STOP,
-                                None if run.error_class is ErrorClass.CANCELLED
-                                else V6OutcomeStatus.UNAVAILABLE,
-                                f"V6 {role}: the model call ended ({run.error_class.value})",
-                                error_class=run.error_class)
+            return await self._finish(facts, put_blob, runs, V6Route.STOP,
+                                      None if run.error_class is ErrorClass.CANCELLED
+                                      else V6OutcomeStatus.UNAVAILABLE,
+                                      f"V6 {role}: the model call ended ({run.error_class.value})",
+                                      error_class=run.error_class)
         if run.kind == "unknown_stop":
-            return self._finish(facts, put_blob, runs, V6Route.STOP, V6OutcomeStatus.UNAVAILABLE,
-                                f"V6 {role}: unknown stop reason (L37)")
+            return await self._finish(facts, put_blob, runs, V6Route.STOP, V6OutcomeStatus.UNAVAILABLE,
+                                      f"V6 {role}: unknown stop reason (L37)")
         if run.kind == "pause_turn":
-            return self._finish(facts, put_blob, runs, V6Route.ESCALATED,
-                                V6OutcomeStatus.UNAVAILABLE, f"V6 {role}: pause_turn (L37; 09 §3)")
+            return await self._finish(facts, put_blob, runs, V6Route.ESCALATED,
+                                      V6OutcomeStatus.UNAVAILABLE, f"V6 {role}: pause_turn (L37; 09 §3)")
         if run.kind == "refused":
             category = run.refusal.value if run.refusal is not None else "null"
             if run.refusal is RefusalCategory.REASONING_EXTRACTION and not run.refusal_after_fallback:
@@ -754,16 +764,16 @@ class V6Review:
             else:
                 text = (f"V6 {role}: the fallback refused too (category {category}); no "
                         "review_passed (ST-15)")
-            return self._finish(facts, put_blob, runs, V6Route.ESCALATED, V6OutcomeStatus.REFUSED,
-                                text, reason="ST-15")
+            return await self._finish(facts, put_blob, runs, V6Route.ESCALATED, V6OutcomeStatus.REFUSED,
+                                      text, reason="ST-15")
         if run.kind == "high":
             highs = run.highs
             if any(f.category in V6_STOP_CATEGORIES for f in highs):
                 stops = ", ".join(f.route_label() for f in highs
                                   if f.category in V6_STOP_CATEGORIES)
-                return self._finish(facts, put_blob, runs, V6Route.ESCALATED,
-                                    V6OutcomeStatus.BLOCKED,
-                                    f"V6 {role}: high finding in a stop category (Q6): {stops}")
+                return await self._finish(facts, put_blob, runs, V6Route.ESCALATED,
+                                          V6OutcomeStatus.BLOCKED,
+                                          f"V6 {role}: high finding in a stop category (Q6): {stops}")
             placed = ", ".join(
                 f.route_label() + (f" ({where[f.location]})" if f.known and f.location in where
                                    else "")
@@ -771,16 +781,16 @@ class V6Review:
             feedback = (f"Verification failed at V6 (security review, {role}): high finding(s): "
                         f"{placed}. The review is categories and hunk IDs only. Change the fix "
                         "so that it does only what the reported bug needs.")
-            return self._finish(facts, put_blob, runs, V6Route.FIXING, V6OutcomeStatus.BLOCKED,
-                                feedback)
+            return await self._finish(facts, put_blob, runs, V6Route.FIXING, V6OutcomeStatus.BLOCKED,
+                                      feedback)
         why = {"invalid": "invalid output after the re-prompts",
                "block_then_pass": "a block verdict was re-prompted into a pass (L-E23)",
                "block_then_invalid": "a block verdict without a high finding, then invalid "
                                      "output"}.get(run.kind, run.kind)
-        return self._finish(facts, put_blob, runs, V6Route.ESCALATED, V6OutcomeStatus.UNAVAILABLE,
-                            f"V6 {role} review_unavailable: {why}", reason="review_unavailable")
+        return await self._finish(facts, put_blob, runs, V6Route.ESCALATED, V6OutcomeStatus.UNAVAILABLE,
+                                  f"V6 {role} review_unavailable: {why}", reason="review_unavailable")
 
-    def _finish(self, facts: V6Facts, put_blob: BlobWriter, runs: list[_ViewRun],
+    async def _finish(self, facts: V6Facts, put_blob: BlobWriter, runs: list[_ViewRun],
                 route: V6Route, status: V6OutcomeStatus | None, text: str, *,
                 reason: str | None = None, error_class: ErrorClass | None = None,
                 results: tuple[V6Result, ...] = (), view_error: str | None = None) -> V6Decision:
@@ -805,7 +815,7 @@ class V6Review:
             "refusal_categories": list(refusals),
             "refusals": notes,
         }
-        ref = put_blob(canonical_json_bytes(record).decode("utf-8"))
+        ref = await _put(put_blob, canonical_json_bytes(record).decode("utf-8"))
         evidence = Evidence(
             run_id=facts.run_id, kind=EvidenceKind.REVIEW_PASSED,
             status=EvidenceStatus.PASSED if status is V6OutcomeStatus.PASSED

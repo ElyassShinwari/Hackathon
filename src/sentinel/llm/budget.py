@@ -28,6 +28,7 @@ reservation (L36). The step, tool-call and wall-time counters of POL-16
 
 from __future__ import annotations
 
+import os
 import secrets
 import threading
 from collections.abc import Callable
@@ -130,6 +131,10 @@ class SpendLedger:
         self._day_settled: dict[date, Decimal] = {}
         # Set when a budget stop could not be persisted: this process still refuses.
         self._stop_in_memory = False
+        from sentinel.orchestrator.manager.store import process_start_token
+
+        #: This process's identity, written with each reservation (P4-05 H1).
+        self._start = process_start_token(os.getpid())
 
     @classmethod
     def from_settings(
@@ -310,6 +315,7 @@ class SpendLedger:
                 run_id, attempt, amount, BudgetRefusal.HOST_DAY, "host-day record not writable"
             )
         data_today.reservations[rid] = amount
+        data_today.owners[rid] = {"run_id": run_id, "pid": os.getpid(), "start": self._start}
         try:
             self._data_day.store(data_days, today)
         except HostRecordError:
@@ -336,6 +342,73 @@ class SpendLedger:
                 amount = held.reservation.worst_case_usd
             self._finish(held, amount)
             return amount
+
+    def settle_orphaned_reservations(
+        self, run_id: str
+    ) -> tuple[tuple[str, Decimal], ...]:
+        """Crash recovery of ONE run (16 L-I10; 14 L181; L35, L36): settle, at its full value,
+        the open reservations of `run_id` whose recorded owner process is dead. The data
+        directory's day record names each reservation's owner (run ID, PID, process start), so a
+        live process's reservation, in this or another process, is never touched, and a
+        reservation without an owner (an older record) stays open: a human settles it
+        (`unattributed_reservations`). Each amount moves from open to settled in the lifetime,
+        host-wide day and data-directory day records and in the SQLite day total, so spend is
+        never under-counted and never counted twice. Idempotent. A record that cannot be written
+        raises `HostRecordError` and leaves the reservation counted."""
+        from sentinel.orchestrator.manager.store import pid_alive
+
+        with self._lock, ExitStack() as locks:
+            for record in (self._lifetime.record, self._host_day.record, self._data_day.record):
+                locks.enter_context(record.locked())
+            data_days = self._data_day.load()
+            mine = set(self._open)
+            orphans = []
+            for day, state in data_days.items():
+                for rid, amount in state.reservations.items():
+                    owner = state.owners.get(rid)
+                    if rid in mine or owner is None or owner["run_id"] != run_id:
+                        continue
+                    if pid_alive(owner["pid"], owner["start"]):
+                        continue
+                    orphans.append((day, rid, amount))
+            if not orphans:
+                return ()
+            lifetime = self._lifetime.load()
+            host_days = self._host_day.load()
+            for day, rid, amount in orphans:
+                data_days[day].reservations.pop(rid, None)
+                data_days[day].owners.pop(rid, None)
+                data_days[day].settled += amount
+                lifetime.reservations.pop(rid, None)
+                lifetime.settled += amount
+                host_state = host_days.setdefault(day, SpendState())
+                host_state.reservations.pop(rid, None)
+                host_state.settled += amount
+            today = self._clock().date()
+            self._lifetime.store(lifetime)
+            self._host_day.store(host_days, today)
+            self._data_day.store(data_days, today)
+            # Only after all three stores: a failed store leaves the reservation open and
+            # nothing pending, so a repeat cannot count it twice (review L6).
+            for day, _, amount in orphans:
+                self._day_unsynced[day] = self._day_unsynced.get(day, ZERO) + amount
+            for day in {day for day, _, _ in orphans}:
+                self._sync_day(day)
+            return tuple((rid, amount) for _, rid, amount in orphans)
+
+    def unattributed_reservations(self) -> tuple[tuple[str, Decimal], ...]:
+        """Open reservations of the data directory's record that have no owner (an older
+        record). Never settled automatically; the recovery report lists them for a human."""
+        with self._lock:
+            try:
+                with self._data_day.record.locked():
+                    days = self._data_day.load()
+            except HostRecordError:
+                return ()
+        return tuple(
+            (rid, amount) for state in days.values()
+            for rid, amount in state.reservations.items() if rid not in state.owners
+        )
 
     def release(self, reservation: Reservation) -> None:
         """Drop a reservation whose request was never sent (L36: a sent request is settled)."""

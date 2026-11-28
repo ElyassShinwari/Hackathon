@@ -20,6 +20,7 @@ reaches it only through `create_run(..., model_adapter=...)` (14 L178).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from sentinel.domain.budget import ModelCallGate
@@ -51,6 +52,8 @@ def build_model_client(
     budget: SpendLedger,
     sink: EventSink,
     model_adapter: ModelAdapter | None = None,
+    wall_remaining: Callable[[str], float | None] | None = None,
+    on_ramp_limit: Callable[[], None] | None = None,
 ) -> ModelClient:
     """The client of one run. Without `model_adapter` it is live and needs the key in `.env`
     (raises `ApiKeyMissing` otherwise; no other credential is tried, L34). An injected adapter
@@ -68,4 +71,6 @@ def build_model_client(
         gate=gate,
         budget=budget,
         sink=sink,
+        wall_remaining=wall_remaining,
+        on_ramp_limit=on_ramp_limit,
     )

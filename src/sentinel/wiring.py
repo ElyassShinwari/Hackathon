@@ -313,6 +313,9 @@ def make_run_manager(
         day_cap_usd=settings.host_day_usd,
         recover_interval_s=cfg.recover_interval_s,
     )
+    from sentinel.orchestrator.entry import process_ledger, register_ramp_limit_handler
+
+    ledger = process_ledger(settings, state_store=state_store, events=events)
     deps = Deps(
         create_run=create_run,
         start_run=start if finished else start_run,
@@ -322,8 +325,14 @@ def make_run_manager(
                               unstarted=end_unstarted),
         process_flag=process_flag,
         on_cancelled=closer,
+        ledger=index,
+        settle_reservations=ledger.settle_orphaned_reservations,
+        unattributed_reservations=ledger.unattributed_reservations,
+        keep_worktree_on_failure=settings.sandbox.keep_worktree_on_failure,
     )
-    return RunManager(settings.data_dir, deps, config)
+    manager = RunManager(settings.data_dir, deps, config)
+    register_ramp_limit_handler(manager.note_ramp_limit)  # a ramp-limit 429 halves concurrency
+    return manager
 
 
 def start_kill_handoff(manager: Any, kill_switch: Any) -> threading.Thread:

@@ -17,7 +17,10 @@ provenance is `run_provenance(model_adapter)`, never the adapter's own claim (L4
 
 from __future__ import annotations
 
+import inspect
 import threading
+import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -132,6 +135,7 @@ def start_run(handle: RunHandle) -> Outcome:
             table=proc.table,
             kill_flag=kill_switch.flag,
             kill_switch=kill_switch,
+            on_ramp_limit=_ramp_limit_signal,
         )
     except Exception as exc:
         from sentinel.wiring import NotBuiltError
@@ -249,6 +253,68 @@ def _creator(proc: _Process) -> Orchestrator:
         return _ORCHESTRATOR
 
 
+_LEDGERS: dict[str, Any] = {}
+#: Every registered ramp-limit handler (P4-05r N5). A bound method is held weakly, so a run
+#: manager that is gone drops out by itself; any other callable is held as given.
+_RAMP_HANDLERS: list[Callable[[], Callable[[], object] | None]] = []
+_RAMP_LOCK = threading.Lock()
+
+
+def register_ramp_limit_handler(handler: Callable[[], object] | None) -> Callable[[], None]:
+    """Add a run manager's `note_ramp_limit` to the handlers that every ramp-limit 429 of any run
+    of this process calls (L37; L-I22). Every registered handler is called, never only the last
+    one registered (P4-05r N5): the provider's limit is shared by all of the process's runs.
+    The same handler registered twice is called once. `make_run_manager` registers it. Returns
+    the function that removes it; `None` removes every handler."""
+    with _RAMP_LOCK:
+        if handler is None:
+            _RAMP_HANDLERS.clear()
+            return lambda: None
+        for ref in _RAMP_HANDLERS:
+            if ref() == handler:
+                return lambda: _remove_ramp_limit_handler(handler)
+        if inspect.ismethod(handler):
+            _RAMP_HANDLERS.append(weakref.WeakMethod(handler))
+        else:
+            _RAMP_HANDLERS.append(lambda h=handler: h)
+    return lambda: _remove_ramp_limit_handler(handler)
+
+
+def _remove_ramp_limit_handler(handler: Callable[[], object]) -> None:
+    with _RAMP_LOCK:
+        _RAMP_HANDLERS[:] = [ref for ref in _RAMP_HANDLERS if ref() not in (None, handler)]
+
+
+def ramp_limit_handlers() -> tuple[Callable[[], object], ...]:
+    """The live registered handlers, in registration order."""
+    with _RAMP_LOCK:
+        live = [h for h in (ref() for ref in _RAMP_HANDLERS) if h is not None]
+        _RAMP_HANDLERS[:] = [ref for ref in _RAMP_HANDLERS if ref() is not None]
+    return tuple(live)
+
+
+def _ramp_limit_signal() -> None:
+    for handler in ramp_limit_handlers():
+        try:
+            handler()
+        except Exception:
+            pass  # one failing handler never keeps the signal from the others
+
+
+def process_ledger(settings: Any, *, state_store: Any, events: Any) -> Any:
+    """The one `SpendLedger` of this process for this data directory (P4-05 M5). The orchestrator
+    of every run reserves through it, and the run manager's recovery settles through it, so both
+    see the same instance. Settling is by recorded owner, so even a second instance would never
+    touch a live process's reservation (H1)."""
+    from sentinel.llm import SpendLedger
+
+    key = str(settings.data_dir)
+    with _LOCK:
+        if key not in _LEDGERS:
+            _LEDGERS[key] = SpendLedger.from_settings(settings, state_store=state_store, sink=events)
+        return _LEDGERS[key]
+
+
 def build_orchestrator(
     settings: Any,
     *,
@@ -258,6 +324,8 @@ def build_orchestrator(
     table: RunTable,
     kill_flag: KillFlag,
     kill_switch: Any,
+    ledger: Any = None,
+    on_ramp_limit: Callable[[], None] | None = None,
 ) -> Orchestrator:
     """Production wiring (13 §4 P2-06a "Wiring"; P2-04, P2-05a, P2-06b, P2-06c, P2-09 notes).
 
@@ -265,7 +333,7 @@ def build_orchestrator(
     tools (L120). The write policy is shared by the gate's engine and V5 (P2-06c). The ledger
     is the one the gate's budget step reserves on (P2-04 note)."""
     from sentinel.hostgit import HostGit
-    from sentinel.llm import SpendLedger, build_model_client
+    from sentinel.llm import build_model_client
     from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
     from sentinel.policy.redactor import Redactor
     from sentinel.sandbox.docker_sandbox import DockerSandbox
@@ -281,7 +349,8 @@ def build_orchestrator(
     engine = PolicyEngine(repos=settings.repos, write_policy=write_policy,
                           forge_kind=ForgeKind(settings.forge.kind))
     redactor = Redactor.from_settings(settings)
-    ledger = SpendLedger.from_settings(settings, state_store=state_store, sink=events)
+    if ledger is None:
+        ledger = process_ledger(settings, state_store=state_store, events=events)
     sandbox = DockerSandbox(settings, permits=issuer.registry, kill_flag=kill_flag)
     # P3-INT: the configured forge; the GitHub forge only with forge.kind = "github", its
     # repository and a token, else this raises and the run ends ERROR (never another forge).
@@ -314,6 +383,10 @@ def build_orchestrator(
 
     def llm_factory(profile: str, adapter: ModelAdapter | None) -> Any:
         return build_model_client(settings, profile, gate=gate, budget=ledger, sink=events,
+                                  wall_remaining=lambda rid: (
+                                      table.limits(rid).max_wall_seconds
+                                      - table.usage(rid).wall_seconds),
+                                  on_ramp_limit=on_ramp_limit,
                                   model_adapter=adapter)
 
     def register_budget(run_id: str, run_usd: Decimal, day_usd: Decimal) -> None:

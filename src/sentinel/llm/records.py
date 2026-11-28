@@ -73,6 +73,19 @@ def _reservations(value: Any, where: str) -> dict[str, Decimal]:
     return {str(key): _amount(item, f"{where}.{key}") for key, item in value.items()}
 
 
+def _owners(value: Any) -> dict[str, dict[str, Any]]:
+    """Owners are advisory: anything malformed reads as "no owner" (never settled)."""
+    if not isinstance(value, dict):
+        return {}
+    owners: dict[str, dict[str, Any]] = {}
+    for key, item in value.items():
+        if (isinstance(item, dict) and isinstance(item.get("run_id"), str)
+                and isinstance(item.get("pid"), int) and isinstance(item.get("start"), str)):
+            owners[str(key)] = {"run_id": item["run_id"], "pid": item["pid"],
+                                "start": item["start"]}
+    return owners
+
+
 class LockedRecord:
     """One JSON record with an exclusive file lock (`flock`, so every process and thread that
     opens the lock file is serialised)."""
@@ -187,16 +200,24 @@ class SpendState:
 
     settled: Decimal = Decimal("0")
     reservations: dict[str, Decimal] = field(default_factory=dict)
+    #: Reservation ID -> {"run_id", "pid", "start"}: who holds it (16 L-I10; P4-05 H1). Written
+    #: for the data directory's record only. An entry without an owner (a record written before
+    #: this field) is never settled automatically.
+    owners: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def total(self) -> Decimal:
         return self.settled + sum(self.reservations.values(), Decimal("0"))
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "settled_usd": str(self.settled),
             "reservations": {key: str(value) for key, value in sorted(self.reservations.items())},
         }
+        owners = {k: v for k, v in sorted(self.owners.items()) if k in self.reservations}
+        if owners:  # an older reader ignores the key; an older record simply has none
+            out["owners"] = owners
+        return out
 
     @classmethod
     def from_json(cls, value: Any, where: str) -> SpendState:
@@ -205,6 +226,7 @@ class SpendState:
         return cls(
             settled=_amount(value.get("settled_usd"), f"{where}.settled_usd"),
             reservations=_reservations(value.get("reservations", {}), f"{where}.reservations"),
+            owners=_owners(value.get("owners", {})),
         )
 
 
