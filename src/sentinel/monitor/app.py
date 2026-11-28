@@ -10,10 +10,10 @@ the few in `security.py`; the security layer runs before them (Host, Origin, ses
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -21,8 +21,18 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from sentinel.config import Settings
-from sentinel.domain.events import Event, EventScope, TraceReader
+from sentinel.domain.common import Actor
+from sentinel.domain.events import EventScope, TraceReader
 from sentinel.domain.grammars import ULID_RE, matches
+from sentinel.monitor import stream
+from sentinel.monitor.kill_route import (
+    CHANNELS,
+    CLIENT_HEADER,
+    KILL_BODY_MAX,
+    KillApi,
+    parse_kill_body,
+    resolve_kill_api,
+)
 from sentinel.monitor.security import (
     LOGIN_BODY_MAX,
     SESSION_COOKIE,
@@ -35,9 +45,39 @@ from sentinel.monitor.security import (
 
 logger = logging.getLogger("sentinel.monitor")
 
-BATCH = 200
-POLL_S = 0.5
-KEEPALIVE_S = 15.0
+
+UNAVAILABLE = "dashboard kill unavailable: use `sentinel stop`"
+FAILED = "kill request failed: use `sentinel stop`"
+MAX_STREAMS_PER_SESSION = 4
+MAX_STREAMS_TOTAL = 16
+
+
+class StreamLimiter:
+    """Open SSE streams per session and in total; a stream over the cap is refused with 429."""
+
+    def __init__(self) -> None:
+        self.per: dict[str, int] = {}
+        self.total = 0
+
+    def acquire(self, sid: str) -> bool:
+        if self.total >= MAX_STREAMS_TOTAL or self.per.get(sid, 0) >= MAX_STREAMS_PER_SESSION:
+            return False
+        self.total += 1
+        self.per[sid] = self.per.get(sid, 0) + 1
+        return True
+
+    def release(self, sid: str) -> None:
+        self.total -= 1
+        self.per[sid] -= 1
+        if self.per[sid] <= 0:
+            del self.per[sid]
+
+    async def guard(self, sid: str, body: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in body:
+                yield chunk
+        finally:
+            self.release(sid)
 
 
 class MonitorConfigError(RuntimeError):
@@ -48,32 +88,20 @@ def _html(name: str, status: int = 200) -> Response:
     return Response(_static(name), status_code=status, media_type="text/html; charset=utf-8")
 
 
-def _public(event: Event) -> dict[str, Any]:
-    return {
-        "seq": event.seq,
-        "ts": event.model_dump(mode="json")["ts"],
-        "type": event.type.value,
-        "state": event.state.value if event.state is not None else None,
-        "actor": event.actor.value,
-        "summary": event.summary,
-        "data": event.model_dump(mode="json")["data"],
-    }
-
-
-def _sse(event: Event) -> bytes:
-    # One JSON object per message; json.dumps escapes newlines and U+2028/9, so no field can
-    # change the framing (P7).
-    payload = json.dumps(_public(event), separators=(",", ":"), ensure_ascii=True)
-    return f"id: {event.seq}\ndata: {payload}\n\n".encode("ascii")
-
-
 def _open_reader(settings: Settings) -> TraceReader:
     from sentinel.wiring import open_trace_reader
 
     return open_trace_reader(settings)
 
 
-def create_app(settings: Settings, *, reader: TraceReader | None = None) -> FastAPI:
+def create_app(
+    settings: Settings,
+    *,
+    reader: TraceReader | None = None,
+    kill_api: KillApi | None = None,
+    kill_switch: Any = None,
+    clock: stream.Clock = time.monotonic,
+) -> FastAPI:
     """Build the ASGI app. Fails closed without a dashboard token (03 §1 principle 7)."""
     if settings.monitor_host != "127.0.0.1" or settings.monitor.host != "127.0.0.1":
         raise MonitorConfigError("the monitor binds 127.0.0.1 only (14 L104)")
@@ -85,6 +113,14 @@ def create_app(settings: Settings, *, reader: TraceReader | None = None) -> Fast
         )
     source: TraceReader = reader if reader is not None else _open_reader(settings)
     sessions = SessionStore()
+    # Resolved once, at start (14 L80). None: both scopes answer 501 and the page says so.
+    kill = kill_api if kill_api is not None else resolve_kill_api()
+    kill_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="monitor-kill")
+    try:
+        stale_s = stream.stale_after_s(settings)
+    except ValueError as exc:
+        raise MonitorConfigError(str(exc)) from None
+    limiter = StreamLimiter()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="SENTINEL monitor")
 
@@ -140,17 +176,23 @@ def create_app(settings: Settings, *, reader: TraceReader | None = None) -> Fast
     async def runs() -> JSONResponse:
         found = await asyncio.to_thread(source.list_runs)
         ordered = sorted(found, key=lambda r: (r.created_at, r.id), reverse=True)
-        body = [
-            {
-                "id": r.id,
-                "state": r.state.value,
-                "outcome": r.outcome.value if r.outcome is not None else None,
-                "started_at": r.model_dump(mode="json")["created_at"],
-                "scripted": r.scripted,
-            }
-            for r in ordered
-        ]
+        body = [stream.run_row(r) for r in ordered[: stream.RUNS_MAX]]
+        more = max(0, len(ordered) - stream.RUNS_MAX)
+        return JSONResponse(body, headers={"x-sentinel-more-runs": str(more)})
+
+    @app.get("/api/system")
+    async def system(request: Request) -> JSONResponse:
+        body = await asyncio.to_thread(stream.system_snapshot, source, (settings.stop_file,))
         return JSONResponse(body)
+
+    @app.get("/api/runs/{run_id}")
+    async def run_detail(run_id: str) -> Response:
+        if not matches(ULID_RE, run_id):
+            return Response("not found", status_code=404, media_type="text/plain")
+        run = await asyncio.to_thread(source.read_run, run_id)
+        if run is None:
+            return Response("not found", status_code=404, media_type="text/plain")
+        return JSONResponse(stream.run_detail(run))
 
     @app.get("/api/runs/{run_id}/events")
     async def events(run_id: str, request: Request) -> Response:
@@ -159,16 +201,73 @@ def create_app(settings: Settings, *, reader: TraceReader | None = None) -> Fast
         known = await asyncio.to_thread(_run_known, source, run_id)
         if not known:
             return Response("not found", status_code=404, media_type="text/plain")
-        raw = request.headers.get("last-event-id", "0").strip()
-        after = int(raw) if raw.isascii() and raw.isdigit() and len(raw) < 12 else 0
-        return StreamingResponse(
-            _stream(source, request, run_id, after),
-            media_type="text/event-stream",
-            headers={"x-accel-buffering": "no"},
+        sid = request.scope.get("sentinel_session") or ""
+        if not limiter.acquire(sid):
+            return Response("too many streams", status_code=429, media_type="text/plain")
+        return _sse_response(
+            limiter.guard(
+                sid,
+                stream.run_stream(
+                    source,
+                    run_id,
+                    _last_event_id(request),
+                    disconnected=request.is_disconnected,
+                    clock=clock,
+                    stale_s=stale_s,
+                ),
+            )
         )
+
+    @app.post("/api/kill")
+    async def kill_route(request: Request) -> Response:
+        # The thin route (L-J3): parse, then one call to the kill API. Host, Origin, cookie
+        # and the custom header were checked by the security layer. No index pre-check (L6).
+        received_at = request.scope["sentinel_received_at"]
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > KILL_BODY_MAX:
+                return Response("too large", status_code=413, media_type="text/plain")
+        parsed = parse_kill_body(body)
+        if parsed is None:
+            return Response("bad request", status_code=400, media_type="text/plain")
+        if kill is None:
+            return Response(UNAVAILABLE, status_code=501, media_type="text/plain")
+        scope, run_id = parsed
+        channel = CHANNELS[request.headers[CLIENT_HEADER].lower()]
+        loop = asyncio.get_running_loop()
+        try:
+            receipt = await loop.run_in_executor(
+                kill_pool,
+                lambda: kill(
+                    scope,
+                    run_id,
+                    channel,
+                    Actor.OPERATOR,
+                    received_at,
+                    settings=settings,
+                    switch=kill_switch,
+                ),
+            )
+        except Exception as exc:  # the class name only; never 202 on any exception
+            logger.error("kill request failed: %s", type(exc).__name__)
+            return Response(FAILED, status_code=500, media_type="text/plain")
+        request_id = getattr(receipt, "request_id", None)
+        return JSONResponse({"status": "kill requested", "request_id": request_id}, status_code=202)
 
     app.add_middleware(SecurityMiddleware, port=settings.monitor.port, sessions=sessions)
     return app
+
+
+def _last_event_id(request: Request) -> int:
+    raw = request.headers.get("last-event-id", "0").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) < 12 else 0
+
+
+def _sse_response(body: AsyncIterator[bytes]) -> StreamingResponse:
+    return StreamingResponse(
+        body, media_type="text/event-stream", headers={"x-accel-buffering": "no"}
+    )
 
 
 def _run_known(source: TraceReader, run_id: str) -> bool:
@@ -178,39 +277,3 @@ def _run_known(source: TraceReader, run_id: str) -> bool:
     if head is None:
         return False
     return head(EventScope.RUN, run_id).seq > 0
-
-
-def _is_final(source: TraceReader, run_id: str) -> bool:
-    head = getattr(source, "head", None)
-    return bool(head is not None and head(EventScope.RUN, run_id).final)
-
-
-async def _stream(
-    source: TraceReader, request: Request, run_id: str, after: int
-) -> AsyncIterator[bytes]:
-    last = after
-    quiet_since = time.monotonic()
-    while True:
-        try:
-            final = await asyncio.to_thread(_is_final, source, run_id)
-            batch = await asyncio.to_thread(
-                source.events_since, EventScope.RUN, run_id, last, BATCH
-            )
-        except Exception as exc:  # fail closed; the class name only, never request data
-            logger.error("event stream read failed: %s", type(exc).__name__)
-            return
-        for event in batch:
-            yield _sse(event)
-            last = event.seq
-        if batch:
-            quiet_since = time.monotonic()
-            continue
-        if final:
-            yield b"event: end\ndata: {}\n\n"
-            return
-        if await request.is_disconnected():
-            return
-        if time.monotonic() - quiet_since >= KEEPALIVE_S:
-            yield b": keepalive\n\n"
-            quiet_since = time.monotonic()
-        await asyncio.sleep(POLL_S)

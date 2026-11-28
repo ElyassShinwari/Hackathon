@@ -8,9 +8,12 @@ One pure-ASGI layer in front of every route. In this order, for every HTTP reque
    (DNS rebinding, HOST-01); anything else gets 421 and no data.
 2. The method and path must be one of the few routes below; anything else gets 404 or 405.
    There is no kill, rearm, approve or write endpoint (P9).
-3. `POST /login` needs an Origin of `http://127.0.0.1:<port>` or `http://localhost:<port>`.
+3. Every POST (`/login`, `/api/kill`) needs an Origin of `http://127.0.0.1:<port>` or
+   `http://localhost:<port>`; a missing Origin is refused.
 4. Every route except the login page, the stylesheet and `POST /login` needs a valid session
    cookie (a random ID kept in server memory; never the token).
+5. `POST /api/kill` also needs the custom header `X-Sentinel-Client` (`dashboard` or `http`)
+   and a JSON body type, which a cross-site form cannot send. There is no rearm route.
 
 Every response, errors included, gets the CSP and the other fixed headers (P8). The query string
 is never read, so a token sent in a URL is ignored; nothing here logs a path or a query.
@@ -28,6 +31,8 @@ from collections.abc import Awaitable, Callable, MutableMapping
 from http.cookies import CookieError, SimpleCookie
 from importlib import resources
 from typing import Any
+
+from sentinel.domain.common import utc_now
 
 logger = logging.getLogger("sentinel.monitor")
 
@@ -55,6 +60,9 @@ FIXED_HEADERS: tuple[tuple[bytes, bytes], ...] = (
 _FIXED_NAMES = frozenset(name for name, _ in FIXED_HEADERS)
 
 _EVENTS_PATH = re.compile(r"^/api/runs/[^/]+/events$")
+_DETAIL_PATH = re.compile(r"^/api/runs/[^/]+$")
+CLIENT_HEADER = b"x-sentinel-client"
+CLIENT_VALUES = frozenset({b"dashboard", b"http"})
 
 #: (method, exact path) -> needs a session. The login page and the stylesheet are the only
 #: unauthenticated pages (L105).
@@ -65,6 +73,8 @@ _EXACT_ROUTES: dict[tuple[str, str], bool] = {
     ("GET", "/"): True,
     ("GET", "/static/app.js"): True,
     ("GET", "/api/runs"): True,
+    ("GET", "/api/system"): True,
+    ("POST", "/api/kill"): True,
 }
 _KNOWN_PATHS = frozenset(path for _, path in _EXACT_ROUTES)
 
@@ -144,6 +154,7 @@ class SecurityMiddleware:
                 message = {**message, "headers": [*kept, *FIXED_HEADERS]}
             await send(message)
 
+        scope.setdefault("sentinel_received_at", utc_now())
         refusal = self._check(scope)
         if refusal is not None:
             status, body, ctype, extra = refusal
@@ -195,26 +206,49 @@ class SecurityMiddleware:
         method: str = scope["method"]
         path: str = scope["path"]
         needs_session = _EXACT_ROUTES.get((method, path))
-        if needs_session is None and method == "GET" and _EVENTS_PATH.match(path):
+        if (
+            needs_session is None
+            and method == "GET"
+            and (_EVENTS_PATH.match(path) or _DETAIL_PATH.match(path))
+        ):
             needs_session = True
         if needs_session is None:
-            known = path in _KNOWN_PATHS or bool(_EVENTS_PATH.match(path))
+            known = (
+                path in _KNOWN_PATHS
+                or bool(_EVENTS_PATH.match(path))
+                or bool(_DETAIL_PATH.match(path))
+            )
             if known:
-                allow = b"GET, POST" if path == "/login" else b"GET"
+                allow = (
+                    b"GET, POST" if path == "/login" else b"POST" if path == "/api/kill" else b"GET"
+                )
                 return 405, b"method not allowed", b"text/plain; charset=utf-8", [(b"allow", allow)]
             return 404, b"not found", b"text/plain; charset=utf-8", []
 
         if method == "POST":
             origins = [v for k, v in headers if k.lower() == b"origin"]
             if len(origins) != 1 or origins[0].decode("latin-1") not in self.origins:
-                logger.warning("login refused: missing or foreign Origin")
+                logger.warning("POST refused: missing or foreign Origin")
                 return 403, b"forbidden", b"text/plain; charset=utf-8", []
 
-        if needs_session and not self._has_session(headers):
+        sid = self._session_id(headers)
+        scope["sentinel_session"] = sid
+        if needs_session and sid is None:
             return 401, _static("unauthorized.html"), b"text/html; charset=utf-8", []
+        if path == "/api/kill":
+            client = [v for k, v in headers if k.lower() == CLIENT_HEADER]
+            ctype = [v for k, v in headers if k.lower() == b"content-type"]
+            if (
+                len(client) != 1
+                or client[0].lower() not in CLIENT_VALUES
+                or len(ctype) != 1
+                or ctype[0].split(b";")[0].strip().lower() != b"application/json"
+            ):
+                logger.warning("kill refused: custom header or content type missing")
+                return 403, b"forbidden", b"text/plain; charset=utf-8", []
         return None
 
-    def _has_session(self, headers: list[tuple[bytes, bytes]]) -> bool:
+    def _session_id(self, headers: list[tuple[bytes, bytes]]) -> str | None:
         for key, value in headers:
             if key.lower() != b"cookie":
                 continue
@@ -225,5 +259,5 @@ class SecurityMiddleware:
                 continue
             morsel = jar.get(SESSION_COOKIE)
             if morsel is not None and self.sessions.valid(morsel.value):
-                return True
-        return False
+                return morsel.value
+        return None
