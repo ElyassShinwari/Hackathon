@@ -4,7 +4,8 @@
 
 Commands: `doctor`, `ingest`, `serve`, `status`, `stop` (`stop <run>` for one run, P4-02),
 `rearm` (`--budget`), `trace show` (`--blobs`, `--type`, `--state`, `--questions`), `trace
-verify` (`--no-key`), `trace check` (P4-04), `replay` (`--no-key`) and `trap run` (P3-13). Every
+verify` (`--no-key`), `trace check` (P4-04), `replay` (`--no-key`), `trap run` (P3-13) and
+`drill kill` (P4-02b, live only). Every
 command that another task builds is imported lazily through
 `_resolve`; a missing seam makes the command exit with `Exit.NOT_BUILT` and a "not built yet"
 message, never a silent no-op (14 L80).
@@ -310,6 +311,15 @@ trap_app = typer.Typer(
     rich_markup_mode=None,
 )
 app.add_typer(trap_app, name="trap")
+drill_app = typer.Typer(
+    help="Kill-switch drills (live only).",
+    add_completion=False,
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    pretty_exceptions_show_locals=False,
+    rich_markup_mode=None,
+)
+app.add_typer(drill_app, name="drill")
 
 
 @app.callback()
@@ -1744,6 +1754,45 @@ def demo(
     except demo_module.DemoError as exc:
         raise _fail(Exit.REFUSED, str(exc)) from None
     raise typer.Exit(int(Exit.OK if result.outcome is Outcome.FIXED else Exit.OUTCOME))
+
+
+# --- drill kill (P4-02b; 16 L-I17, L-I20, L-I32) ---------------------------------------------------
+
+
+@drill_app.command("kill")
+@guarded
+def drill_kill(
+    point: str = typer.Option(
+        "test", "--point", help="model (in-flight model call), test (default) or push."
+    ),
+    channel: str = typer.Option("cli", "--channel", help="cli (default) or stop_file."),
+    repeat: int = typer.Option(
+        1, "--repeat", min=1, max=10, help="Drills in a row, each in a fresh throwaway directory."
+    ),
+    directory: Path | None = typer.Option(
+        None, "--dir", help="A new or empty directory for one drill (default: a fresh one)."
+    ),
+) -> None:
+    """Start a LIVE run in a throwaway instance, kill it, and check KS-I1 to KS-I6.
+
+    Live only: it refuses without a model key or Docker (L-I20). It never rearms.
+    """
+    from sentinel.killswitch import drill
+
+    try:
+        chosen_point = drill.DrillPoint(point)
+        chosen_channel = drill.DrillChannel(channel)
+    except ValueError:
+        raise _fail(Exit.USAGE, "--point is model, test or push; --channel is cli or stop_file") from None
+    settings = _settings()
+    try:
+        results = drill.run_drills(
+            settings, repeat=repeat, point=chosen_point, channel=chosen_channel,
+            build_image=_resolve("build_image"), drill_dir=directory, say=_say,
+        )
+    except drill.DrillRefused as exc:
+        raise _fail(Exit.REFUSED, str(exc)) from None
+    raise typer.Exit(int(Exit.OK if results and all(r.passed for r in results) else Exit.OUTCOME))
 
 
 # --- entry --------------------------------------------------------------------------------------
