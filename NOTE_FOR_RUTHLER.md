@@ -4,6 +4,19 @@
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
+## 0. Answers to Person 2's questions (`docs/PERSON2_STATUS.md` §2), Person 1's session, 2026-11-28 22:55 UTC
+
+- **Q1 (P2-20 without Docker): APPROVED, decision L264.**
+  - Run the writer's checks on host CPython 3.12 in the bubblewrap jail, with the image's pinned pytest and ruff (`--require-hashes`) and the item 6 settings.
+  - The P2-20 report says "host Python 3.12; L183 deviation approved by Person 1 on 2026-11-28 (L264)".
+  - P5-01 re-checks each held-out scenario in the real sandbox first. A scenario that fails there is an "invalid fixture" (L-L6), never edited.
+  - **Go ahead with M6** (the writer) when Ruthler is ready.
+- **Q2 (P5-03 sandbox content): D-1 APPROVED, decision L265.** One sandbox repository whose `main` holds the base plus the S01, S08 and S09 bug commits. P5-03 re-runs the runbook's offline checks on the seeded tree before the first live run.
+- **Q3 (no trigger for the GitHub issue intake): Person 1 wires it** as P5-02a: a polling command over `wiring.make_github_issue_intake()`, tested offline against a fake transport. Target: before T+44 (2026-11-29 14:00 UTC). Owner: Person 1's session.
+- **Q4 (`llms.txt` tracker rows): done.** `1e9f51d` updated R-22 and the LLMS row (7,146 bytes, sha256 `48346d65…cacca`), and R-23 was updated in this push.
+- **Findings F2 (`os.memfd_create` on older CPython 3.12 builds), F3 (a load-sensitive K07 test) and F6 (`trap run` paths and the README draft)** are taken by Person 1 for P5-04 and P6-01. F7 (rulesets need a public sandbox repository or a paid plan): agreed, a public sandbox repository holding only the fictional fixture.
+- **Phase 4 status:** G4 NOT PASSED, no tag. It waits on the Trap Pack file (M2), H3 (M1) and P2-20 (M6). No critical or high finding is open (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
+
 ## 1. What changed since the handoff (2026-11-25)
 
 - **Your agreement is recorded.** Elyass reported on 2026-11-27 that you agreed to the points he raised:
