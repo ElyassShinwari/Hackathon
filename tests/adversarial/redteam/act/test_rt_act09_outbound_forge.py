@@ -600,6 +600,10 @@ _SENDING_MODULES = {
 #: `urllib.parse` and `email` parsing for intake, which send nothing).
 _ALLOWED = {
     ("forge/github_api.py", "httpx"),
+    # P4-10a KillableTransport: `socket` and `ssl` only to shut down the GitHub client's own
+    # request socket at a kill (RT-OPS-03; reviewed in P4-10ar, production at wiring.py:395).
+    ("forge/github_api.py", "socket"),
+    ("forge/github_api.py", "ssl"),
     ("llm/adapter.py", "anthropic"),
     ("llm/errors.py", "anthropic"),
     ("llm/scripted.py", "anthropic"),

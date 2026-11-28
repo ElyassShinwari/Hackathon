@@ -104,6 +104,9 @@ CENSUS = {
     ("sandbox/dockercli.py", "subprocess.Popen"),
     ("llm/adapter.py", "anthropic.AsyncAnthropic"),
     ("forge/github_api.py", "httpx.Client"),
+    # P4-10a: `socket.socket.shutdown` on the request's own socket at a kill; it opens nothing
+    # (RT-OPS-03; reviewed in P4-10ar).
+    ("forge/github_api.py", "socket.socket"),
 }
 
 _SPAWNERS = {
