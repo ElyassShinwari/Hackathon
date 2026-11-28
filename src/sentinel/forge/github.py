@@ -39,8 +39,11 @@ a closed or merged PR, another head SHA (a prefix too), head ref or base, a fork
 unreadable or incomplete list. `open_pr` FAILED is written only after the pre-POST lookup listed
 no PR of ours, and only when this attempt sent no POST (kill, permit, push failure, connection
 never made) or GitHub definitely refused it: 401 or 403, or another 4xx except 422 when the
-lookup after it lists no PR. A PR this forge already recorded at the request's commit is
-returned with no ledger write.
+lookup after it lists no PR. Never while an earlier attempt's POST is still in doubt (the
+`posted` marker, written before every POST and removed once its outcome is known; R4-1): the
+ledger key is per item, so that FAILED would close the earlier IN_DOUBT too. A PR this forge
+already recorded at the request's commit is returned with no ledger write. Every `open_pr` and
+`push_branch` entry's `target` names the branch, commit and tree of its attempt (R4-2).
 """
 
 from __future__ import annotations
@@ -328,6 +331,13 @@ class GithubForge:
         if self._read_marker("inflight", work_item_id) is not None:
             raise ForgeRefused("a previous push is in doubt; reconcile it first (D12)")
 
+    @staticmethod
+    def _ledger_target(request: OpenPrRequest) -> str:
+        """R4-2: every `open_pr` and `push_branch` entry names the branch, the commit and the tree
+        of its attempt, so reconciliation sees what each attempt pushed. `LedgerEntry` has no
+        typed field for them yet (a lead contract request)."""
+        return f"{request.branch} commit={request.commit_id} tree={request.tree_id}"
+
     def _write_marker(self, kind: str, work_item_id: str, commit_id: str) -> None:
         path = self._marker_path(kind, work_item_id)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -375,7 +385,7 @@ class GithubForge:
             "run_id": request.run_id,
             "action": LedgerAction.PUSH_BRANCH,
             "work_item_id": request.work_item_id,
-            "target": request.branch,
+            "target": self._ledger_target(request),
             "created_at": datetime.now(UTC),
         }
         if not self._ledger.write(
@@ -462,9 +472,12 @@ class GithubForge:
                 "run_id": request.run_id,
                 "action": LedgerAction.OPEN_PR,
                 "work_item_id": request.work_item_id,
-                "target": request.branch,
+                "target": self._ledger_target(request),
                 "created_at": datetime.now(UTC),
             }
+            # R4-1: an earlier attempt's POST whose outcome is still unknown. The ledger key is
+            # per item, so while it is open this attempt writes no FAILED (see `_fail`).
+            earlier = self._read_marker("posted", request.work_item_id) is not None
             # N1: the open_pr INTENT comes BEFORE the push and names the ref it may push, so a
             # crash at any later point leaves an open INTENT that the reconciler reports
             # IN_DOUBT; the PR lookup by head then decides (D12).
@@ -483,10 +496,10 @@ class GithubForge:
             except (ForgeInDoubt, ForgeLedgerFailed):
                 raise  # the INTENT stays open for the reconciler
             except (ForgeKilled, PermitRefused, ForgeFailed, ForgeRefused):
-                self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
+                self._fail(args, earlier)
                 raise
             head = self._events.head(EventScope.RUN, request.run_id)
-            pr = self._create(request, args, title, body)
+            pr = self._create(request, args, title, body, earlier)
             record = self._record(request, head, self._pr_url(pr), datetime.now(UTC))
             self._store(record, request, json_path, md_path)
             if not self._ledger.write(
@@ -495,15 +508,42 @@ class GithubForge:
                 raise ForgeLedgerFailed(
                     "COMMITTED not persisted; the INTENT stays for the reconciler"
                 )
+            self._clear_marker("posted", request.work_item_id)
             return record
 
+    def _fail(self, args: dict[str, Any], earlier: bool) -> None:
+        """This attempt's `open_pr` FAILED. The ledger key is per item, so a FAILED would also
+        close an EARLIER attempt's IN_DOUBT (P3-04r R4-1). While an earlier POST's outcome is
+        unknown (`earlier`), nothing is written and the open INTENT stays for the reconciler."""
+        if not earlier:
+            self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
+
+    def _not_created(self, args: dict[str, Any], earlier: bool) -> None:
+        """This attempt's POST provably created nothing: FAILED, and its own `posted` marker goes.
+        With an earlier POST still in doubt, both stay and the attempt ends IN_DOUBT (R4-1)."""
+        if earlier:
+            raise ForgeInDoubt(
+                "an earlier pull-request attempt is still IN_DOUBT; this attempt created nothing "
+                "and its INTENT stays open"
+            ) from None
+        self._fail(args, earlier)
+        self._clear_marker("posted", str(args["work_item_id"]))
+
     def _create(
-        self, request: OpenPrRequest, args: dict[str, Any], title: str, body: str
+        self, request: OpenPrRequest, args: dict[str, Any], title: str, body: str, earlier: bool
     ) -> dict[str, Any]:
         """POST the pull request once. Returns the PR only when THIS POST returned it and it
         passes `_is_exact_open_match` (path 2), or when the lookup after an unknown or refused
-        answer adopts exactly one exact match (path 4). Never a blind retry (03 §10; D12)."""
+        answer adopts exactly one exact match (path 4). Never a blind retry (03 §10; D12).
+
+        The `posted` marker is written before the POST and removed only once the outcome is
+        known: a COMMITTED, or a FAILED of a POST that provably created nothing."""
         pr: dict[str, Any] | None = None
+        try:
+            self._write_marker("posted", request.work_item_id, request.commit_id)
+        except OSError:
+            self._fail(args, earlier)
+            raise ForgeFailed("the pull request could not be recorded before the POST") from None
         try:
             response = self._writer.create(
                 title=title, body=body, head=request.branch, base=request.base_branch
@@ -515,7 +555,7 @@ class GithubForge:
             pr = response.data
         except GithubTransientError as exc:
             if exc.not_sent:
-                self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
+                self._not_created(args, earlier)
                 raise
             pr = self._adopt_by_lookup(request)
             if pr is None:
@@ -533,11 +573,11 @@ class GithubForge:
                     raise ForgeInDoubt(
                         "the pull-request outcome is unknown; the ledger entry is IN_DOUBT"
                     ) from None
-                self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
+                self._not_created(args, earlier)  # R4-1: IN_DOUBT while an earlier POST is
                 raise
             return pr
         except (ForgeFailed, ForgeRefused):
-            self._ledger.write(self._ledger.entry(status=LedgerStatus.FAILED, **args))
+            self._not_created(args, earlier)
             raise
         # THIS POST returned the PR (201): the effect is certain.
         if self._is_exact_open_match(pr, request):
@@ -554,6 +594,7 @@ class GithubForge:
             self._ledger.entry(status=LedgerStatus.COMMITTED, external_ref=url, **args)
         ).persisted:
             raise ForgeLedgerFailed("COMMITTED not persisted; the INTENT stays for the reconciler")
+        self._clear_marker("posted", request.work_item_id)
         raise ForgeFailed("the pull request is not the one the request asked for")
 
     def _reuse(
@@ -593,13 +634,14 @@ class GithubForge:
                 run_id=request.run_id,
                 action=LedgerAction.OPEN_PR,
                 work_item_id=request.work_item_id,
-                target=request.branch,
+                target=self._ledger_target(request),
                 status=LedgerStatus.COMMITTED,
                 created_at=datetime.now(UTC),
                 external_ref=f"prs/{request.repo_id}/{request.work_item_id}.json",
             )
         ).persisted:
             raise ForgeLedgerFailed("COMMITTED not persisted; the INTENT stays for the reconciler")
+        self._clear_marker("posted", request.work_item_id)
         return record
 
     # ------------------------------------------------------------------ API reads
