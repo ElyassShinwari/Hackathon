@@ -444,8 +444,13 @@ def test_rt_rec_03_sample_markers_do_not_downgrade_a_local_trace(run: Run) -> No
     _rewrite_every_keyed_value(run)
     for suffix in ("", "-wal", "-shm", "-journal"):
         Path(f"{run.layout.db_path}{suffix}").unlink(missing_ok=True)
-    (run.data / "SAMPLE_LABEL.txt").write_text("label\n")
-    (run.data / "MANIFEST.sha256").write_text("manifest\n")
+    # the marker files under their current names (P4-10b-recr L5: the old manifest name no
+    # longer marks a sample, so the test would pass without the shape check)
+    from sentinel.audit.keyproof import SAMPLE_MARKERS
+
+    label, manifest = SAMPLE_MARKERS
+    (run.data / label).write_text("label\n")
+    (run.data / manifest).write_text("manifest\n")
     result = run.verify()
     assert result.exit_code == EXIT_DEFECT, result.lines
 

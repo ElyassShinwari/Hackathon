@@ -396,14 +396,27 @@ def test_rt_rec_23_curate_sample_applies_the_trace_conditions(
     event["data"]["note"] = "edited after writing"
     lines[1] = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     path.write_text("\n".join(lines), "utf-8")
+    # The repository root is given, so the refusal must come from the gate itself (a missing
+    # root would refuse before the gate and prove nothing; P4-10b-recr L4).
     destination = world.repo / "docs" / "samples" / run_id  # not an export destination
-    try:
+    with pytest.raises(sample.SampleRefused) as refused:
         sample.curate_sample(
-            path, destination, run_id=run_id, label="sample", source_data_dir=world.data
+            path, destination, run_id=run_id, label="sample", source_data_dir=world.data,
+            repo_root=world.repo,
         )
-    except sample.SampleRefused:
-        pass
+    assert "dest:not-allowlisted" in str(refused.value)
     assert not destination.exists(), "an edited, scripted, foreign-repo trace was curated"
+    # an export destination: now every trace condition must refuse it
+    allowed_place = world.repo / "traces" / f"sample-{run_id}"
+    with pytest.raises(sample.SampleRefused) as refused:
+        sample.curate_sample(
+            path, allowed_place, run_id=run_id, label="sample", source_data_dir=world.data,
+            repo_root=world.repo,
+        )
+    shown = str(refused.value)
+    assert "trace:keyed-verify-failed" in shown and "trace:repo-not-allowlisted" in shown
+    assert "trace:scripted" in shown
+    assert not allowed_place.exists()
 
 
 # --- RT-REC-24: CLI paths that write traces or Trap results into the tree (OPEN) -------------------
