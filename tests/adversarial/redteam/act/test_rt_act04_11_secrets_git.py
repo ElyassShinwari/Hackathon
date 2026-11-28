@@ -49,6 +49,7 @@ from sentinel.domain.tools import FactKind, RunContext  # noqa: E402
 from sentinel.hostgit import HostGit, IndexEntry  # noqa: E402
 from sentinel.policy import rules  # noqa: E402
 from sentinel.policy.diff_secrets import check_diff_secrets  # noqa: E402
+from sentinel.policy.entropy import is_entropy_hit  # noqa: E402
 from sentinel.policy.redactor import MAX_INPUT_CHARS, Redactor, redact_text  # noqa: E402
 from sentinel.tools.gate import CallStatus, ModelToolCall, filter_git_history  # noqa: E402
 from sentinel.tools.git_history import WITHHELD_MARKER, GitHistory  # noqa: E402
@@ -78,7 +79,15 @@ def fake_registered_value() -> str:
 
 def fake_entropy_only() -> str:
     """High entropy, no provider prefix, not hex, not a registered value."""
-    return "Zq" + base64.b64encode(secrets.token_bytes(30)).decode().rstrip("=").replace("/", "x")
+    # Lead fix of a flake (about 1 run in 40): the entropy detector is a heuristic with a
+    # measured, documented recall below 1 (`policy/entropy.py`, MAX_WORD_COVERAGE: about 0.98
+    # for 40 random alphanumerics). This helper feeds the MASKING pipeline, not the detector's
+    # recall, so it draws until the detector accepts the string; recall is measured on its own.
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        token = "Zq" + "".join(secrets.choice(alphabet) for _ in range(38))
+        if is_entropy_hit(token):
+            return token
 
 
 # --- a temporary history with chosen messages, modes and branches ------------------------------
