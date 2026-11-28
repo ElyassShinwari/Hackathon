@@ -96,3 +96,9 @@ Genuine incidents only — never invented. Source material for the optional Near
 - **Lesson:**
   - Never pipe a gate command. Check `gitleaks` and `pytest` by their own exit codes before `git commit` or `git push`.
   - INC-005 fixed this for pytest only; it now applies to every gate command.
+
+### INC-008 · 2026-11-28 · Phase 3 · process (lead rule, test selection)
+- **What happened:** At 01:50 UTC the lead added a rule to the shared agent rules file: run the local suite with `-m "not docker"`, to stop parallel agents from queuing on the host-wide Docker test lock. A command-line `-m` replaces the default filter in `pyproject.toml` (`-m "not live and not browser"`), so that command also selected the `live` tests, which call paid services. The P3-12 agent's run showed the live tests as selected and skipped, and the agent reported it at about 01:57 UTC.
+- **Impact:** None. No live call was made and nothing was spent. Every agent runs in its own git worktree, and `config.py` reads `.env` only from the project root that holds the running code (the worktree, `Path(__file__).parents[2]`), where no `.env` exists, so each live test skipped for lack of a key. The lead's own runs in the main checkout use the default filter.
+- **Fix:** The rule now reads `-m "not docker and not live and not browser"`, with a warning against a bare `-m "not docker"`. It was sent to every running agent at about 01:58 UTC.
+- **Lesson:** A test-selection change can change which paid or external services run. Write every marker expression in full, starting from the default filter.
