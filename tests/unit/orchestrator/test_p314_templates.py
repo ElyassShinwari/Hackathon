@@ -149,6 +149,14 @@ def test_a_refused_text_ends_error_before_any_commit_or_push(tmp_path, monkeypat
     assert rule and set(rule) <= {"POL-10", "POL-25"}
 
 
+def test_run_table_records_code_links(tmp_path):
+    h = make_harness(tmp_path)
+    run_id, _ = h.run(fix_turns(reproduce_turns(Script())))
+    assert h.table.code_links(run_id) == frozenset({f"sentinel trace show {run_id}"})
+    h.table.add_code_link(run_id, "link-two")
+    assert "link-two" in h.table.code_links(run_id)
+
+
 def test_triage_stop_facts_map_onto_the_templates():
     facts = TriageStopFacts(
         outcome=Outcome.NEEDS_INFO, reason=None, row="R6", category="bug",
