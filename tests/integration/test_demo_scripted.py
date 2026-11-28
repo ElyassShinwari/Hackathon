@@ -10,11 +10,11 @@ import json
 from pathlib import Path
 
 import pytest
-from p211_kit import V6_PASS, build_env, containers_left, s01_turns, sweep_instance
+from p211_kit import V6_PASS, build_env, containers_left, s01_triage_turn, s01_turns, sweep_instance
 
 from sentinel import demo
 from sentinel.domain.run import Outcome
-from sentinel.llm.scripted import ScriptedModel
+from sentinel.llm.scripted import ScriptedModel, ScriptedTurn
 from sentinel.sandbox.builder import build_image
 
 pytestmark = pytest.mark.docker
@@ -25,7 +25,12 @@ def test_scripted_demo_ends_fixed_with_a_local_pr_in_a_fresh_directory(
 ) -> None:
     env = build_env(tmp_path / "main")
     lines: list[str] = []
-    model = ScriptedModel([*s01_turns(), V6_PASS, V6_PASS])
+    # The .eml has other segment IDs than report.txt: the claim is in s6 and the quoted s8.
+    answer = json.loads(s01_triage_turn().content[0]["text"])
+    answer["claim_segments"] = ["s6", "s8"]
+    triage = ScriptedTurn(content=({"type": "text", "text": json.dumps(answer)},),
+                          stop_reason="end_turn")
+    model = ScriptedModel([triage, *s01_turns()[1:], V6_PASS, V6_PASS])
     demo_dir = tmp_path / "fresh"
     try:
         result = demo.run_demo(env.settings, demo_dir=demo_dir, model_adapter=model,

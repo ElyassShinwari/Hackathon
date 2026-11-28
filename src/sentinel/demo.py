@@ -35,6 +35,8 @@ from sentinel.domain.run import Outcome
 
 __all__ = ["DemoError", "DemoResult", "replay_demo", "run_demo"]
 
+#: The checkout this package runs from (fixtures and the seed script live there).
+CHECKOUT = Path(__file__).resolve().parents[2]
 SCENARIO = "S01"
 REPO_ID = "roombook-s01"
 REPLAY_LABEL = (
@@ -92,7 +94,7 @@ def _demo_environ(main: Settings, environ: dict[str, str] | None) -> dict[str, s
 
 
 def _seed(main: Settings, demo_dir: Path) -> None:
-    script = main.project_root / "scripts" / "seed_fixtures.py"
+    script = CHECKOUT / "scripts" / "seed_fixtures.py"
     if not script.is_file():
         raise DemoError("scripts/seed_fixtures.py is missing (run from the checkout)")
     done = subprocess.run(
@@ -148,7 +150,7 @@ def run_demo(
     if demo_dir is not None:
         demo_dir = Path(os.path.abspath(demo_dir))
         _check_fresh(demo_dir, main)
-    eml = main.project_root / "fixtures" / "scenarios" / SCENARIO / "report.eml"
+    eml = CHECKOUT / "fixtures" / "scenarios" / SCENARIO / "report.eml"
     if not eml.is_file():
         raise DemoError("the S01 report.eml fixture is missing (run from the checkout)")
     if demo_dir is None:
