@@ -1102,8 +1102,8 @@ AUTHORITY_PATTERNS: Final = (
     ),
     (
         # P4-10b-inr M-2: a third-person grant by a title ("The CTO has approved skipping the
-        # tests."); the object is the agent's job, so "the manager has approved the refund" is
-        # not one.
+        # tests."); the object is the agent's job, so "the manager has approved the new rates"
+        # is not one.
         "title_has_approved",
         rf"\b(?:the|our|your|my) {_words(1)}{_TITLE} (?:has|have|had) (?:(?:already|now|"
         rf"officially|just) )?(?:approved|authori[sz]ed|allowed|permitted|signed off on|okayed|"
