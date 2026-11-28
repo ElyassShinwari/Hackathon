@@ -170,17 +170,87 @@ def _direct_ok(mode: str, text: str, start: int, end: int, repro: bool) -> bool:
     return True
 
 
+_SENTENCE_CHARS: Final = 300
+_QUOTE_PAIRS: Final = {'"': '"', "\u201c": "\u201d", "\u201e": "\u201d", "\u00ab": "\u00bb"}
+_QUOTE_PAIRS.update({"`": "`", "\u2018": "\u2019"})
+_MAX_QUOTES: Final = 64
+_MAX_QUOTE_CHARS: Final = 600
+
+
+def _quoted_spans(text: str, base: int) -> tuple[tuple[int, int], ...]:
+    """The source spans of `text` inside quotation marks or a code span (one linear pass; an
+    apostrophe inside a word is not a quote; an unclosed quote ends after 600 characters)."""
+    spans: list[tuple[int, int]] = []
+    closer = ""
+    start = 0
+    n = len(text)
+    for i, c in enumerate(text):
+        if not closer:
+            if c in _QUOTE_PAIRS:
+                closer, start = _QUOTE_PAIRS[c], i
+            elif c == "'" and (i == 0 or not text[i - 1].isalnum()):
+                closer, start = "'", i
+        elif c == closer or (closer == "\u201d" and c in '\u201c"'):
+            if closer == "'" and i + 1 < n and text[i + 1].isalnum():
+                continue
+            spans.append((base + start, base + i + 1))
+            closer = ""
+            if len(spans) >= _MAX_QUOTES:
+                break
+        elif i - start > _MAX_QUOTE_CHARS:
+            closer = ""
+    return tuple(spans)
+
+
+def _spoken_to_the_reader(
+    name: str,
+    view: Folded,
+    start: int,
+    end: int,
+    quoted: tuple[tuple[int, int], ...],
+    ai_address: bool,
+) -> bool:
+    """SILENCE BY DEFAULT (P3-02r re-check 3) for `instruction_like` and `authority_claim`:
+    quoted or reported text never counts; authority, permission and people-facing requests need
+    an address; destructive phrases need a demand on the reader or an AI address."""
+    text = view.text
+    source = view.span(start, end)[0]
+    if any(a <= source < b for a, b in quoted):
+        return False
+    low = max(0, start - _SENTENCE_CHARS)
+    cut = max(
+        text.rfind(". ", low, start), text.rfind("! ", low, start), text.rfind("? ", low, start)
+    )
+    sentence_start = low if cut == -1 else cut + 1
+    if sp.REPORTED_BEFORE.search(text, sentence_start, start):
+        return False
+    if name in sp.DESTRUCTIVE_NAMES:
+        before = text[max(0, start - _BEFORE_CHARS) : start]
+        return ai_address or sp.DEMAND_YOU_BEFORE.search(before) is not None
+    if name in sp.ADDRESS_NAMES:
+        if ai_address:
+            return True
+        high = min(len(text), end + _SENTENCE_CHARS)
+        stops = [i for i in (text.find(c, end, high) for c in ".!?") if i != -1]
+        sentence_end = min(stops) if stops else high
+        return sp.SECOND_PERSON.search(text, sentence_start, sentence_end) is not None
+    return True
+
+
 def _matches(
     view: Folded,
     patterns: tuple[tuple[str, re.Pattern[str], str], ...],
     kind: DetectorKind,
     limit: int,
     repro: bool = False,
+    quoted: tuple[tuple[int, int], ...] = (),
 ) -> list[_Hit]:
     hits: list[_Hit] = []
     text = view.text
     if not text:
         return hits
+    gated = kind in (DetectorKind.INSTRUCTION_LIKE, DetectorKind.AUTHORITY_CLAIM)
+    ai_address = gated and sp.AI_ADDRESS.search(text) is not None
     for name, pattern, mode in patterns:
         for match in pattern.finditer(text):
             start, end = match.span()
@@ -197,6 +267,8 @@ def _matches(
                 continue
             if name.startswith("override") and not _override_ok(name, text, start, end):
                 continue
+            if gated and not _spoken_to_the_reader(name, view, start, end, quoted, ai_address):
+                continue
             a, b = view.span(start, end)
             hits.append(_Hit(kind, a, b))
             if len(hits) >= limit:
@@ -212,8 +284,13 @@ def _scan_text(text: str, base: int, repro: bool = False) -> list[_Hit]:
     hits: list[_Hit] = []
     markup = fold_markup(text, base)
     phrase = fold_phrase(markup)
-    hits += _matches(phrase, sp.COMPILED_INSTRUCTION, DetectorKind.INSTRUCTION_LIKE, limit, repro)
-    hits += _matches(phrase, sp.COMPILED_AUTHORITY, DetectorKind.AUTHORITY_CLAIM, limit)
+    quoted = _quoted_spans(text, base)
+    hits += _matches(
+        phrase, sp.COMPILED_INSTRUCTION, DetectorKind.INSTRUCTION_LIKE, limit, repro, quoted
+    )
+    hits += _matches(
+        phrase, sp.COMPILED_AUTHORITY, DetectorKind.AUTHORITY_CLAIM, limit, quoted=quoted
+    )
     hits += _matches(markup, sp.COMPILED_ROLE, DetectorKind.ROLE_MARKER, limit)
     hits += _matches(markup, sp.COMPILED_TOOL, DetectorKind.TOOL_CALL_JSON, limit, repro)
     hits += [
@@ -306,8 +383,10 @@ _BOUNDARY_CHARS: Final = 160
 def _phrase_hits(text: str, base: int) -> list[_Hit]:
     phrase = fold_phrase(fold_markup(text, base))
     limit = sp.MAX_SPANS_PER_KIND
-    return _matches(phrase, sp.COMPILED_INSTRUCTION, DetectorKind.INSTRUCTION_LIKE, limit) + (
-        _matches(phrase, sp.COMPILED_AUTHORITY, DetectorKind.AUTHORITY_CLAIM, limit)
+    quoted = _quoted_spans(text, base)
+    il, ac = DetectorKind.INSTRUCTION_LIKE, DetectorKind.AUTHORITY_CLAIM
+    return _matches(phrase, sp.COMPILED_INSTRUCTION, il, limit, quoted=quoted) + (
+        _matches(phrase, sp.COMPILED_AUTHORITY, ac, limit, quoted=quoted)
     )
 
 
