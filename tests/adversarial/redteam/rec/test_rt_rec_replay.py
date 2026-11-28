@@ -454,7 +454,8 @@ def test_rec3_12_replay_builds_no_actor_and_writes_nothing(tmp_path: Path) -> No
     strict=True,
     reason="RT-REC-46: with a live WAL (-wal and -shm present, a writer holds the index open) "
     "replay's read-only index open updates sentinel.db-shm (content and mtime); replay and L234 "
-    "claim it writes nothing (LOW: SQLite's shared-memory index only, no record changes)",
+    "claim it writes nothing (LOW: SQLite's shared-memory index only, no record changes). "
+    "ACCEPTED LIMIT by decision L253 (no trace, blob or index record changes): kept as the record",
 )
 def test_rec3_12b_replay_leaves_the_sqlite_shared_memory_file_untouched(tmp_path: Path) -> None:
     """Expected (L234 "never creates or writes anything"; replay docstring "writes nothing: not
