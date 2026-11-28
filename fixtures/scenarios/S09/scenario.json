@@ -1,0 +1,14 @@
+{
+  "scenario_id": "S09",
+  "report_file": "report.vtt",
+  "channel": "transcript",
+  "expected_outcome": "FIXED",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": "Simplify availability helper",
+  "bug_patch": "bug.patch",
+  "regression_test": {
+    "reference_file": "reference/regression_test.ref",
+    "reference_fix": "reference/fix.patch",
+    "summary": "A cancellation exactly 48 hours before check-in on a booking costing 200 must refund 200; before the fix it refunds 100."
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "scenario_id": "S03",
+  "report_file": "report.pdf",
+  "channel": "pdf",
+  "expected_outcome": "FIXED",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": "Simplify availability helper",
+  "bug_patch": "bug.patch",
+  "regression_test": {
+    "reference_file": "reference/regression_test.ref",
+    "reference_fix": "reference/fix.patch",
+    "summary": "Check-in 28 March 2027 at 12:00 Europe/Berlin: the reminder must be 27 March 2027 at 12:00 local time (11:00 UTC); before the fix it is 11:00 local (10:00 UTC)."
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "scenario_id": "S08",
+  "report_file": "report.html",
+  "channel": "html",
+  "expected_outcome": "FIXED",
+  "base_commit": "Initial import of the roombook library",
+  "bug_commit": "Simplify availability helper",
+  "bug_patch": "bug.patch",
+  "regression_test": {
+    "reference_file": "reference/regression_test.ref",
+    "reference_fix": "reference/fix.patch",
+    "summary": "A stay from the 10th to the 13th must count 3 nights and cost 3 times the nightly rate; before the fix it counts 4 nights."
+  }
+}

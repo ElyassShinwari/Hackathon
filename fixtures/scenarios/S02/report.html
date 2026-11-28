@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voucher is taken off after tax, so guests pay too much</title>
+<style>
+body { font-family: sans-serif; max-width: 760px; margin: 2em auto; }
+.label { background: #d73a4a; color: #fff; padding: 0 6px; border-radius: 8px; font-size: 12px; }
+.comment { border: 1px solid #ccc; margin-top: 1em; padding: 0.5em 1em; }
+</style>
+</head>
+<body>
+<h1>Voucher is taken off after tax, so guests pay too much</h1>
+<p>Opened by <b>tomas-eriksen</b> &middot; Label: <span class="label">bug</span></p>
+<div class="comment">
+<p>Booking: 2 nights at 100 per night, a voucher worth 30 off. Tax here is 20 percent. Expected total is (200 - 30) x 1.20 = 204.00. The booking confirmation shows 210.00. It looks like the voucher is subtracted after the tax is added (240 - 30). The voucher should reduce the price before tax, like our accountant says. Happy to test a fix.</p>
+</div>
+<h2>Comments</h2>
+<div class="comment">
+<p><b>mira-kovac</b></p>
+<p>+1, same on my side with a 50 off voucher.</p>
+</div>
+</body>
+</html>
