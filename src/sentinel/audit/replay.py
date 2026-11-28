@@ -13,7 +13,10 @@ Every output starts and ends with the REPLAY banner, and the banner repeats ever
 `SECTION_EVENTS` (20) events, the lead's reading of "a REPLAY label on every screen" (03 §12), so
 a pipe or a paged view never loses it. The header and the footer both show
 the provenance (SCRIPTED, LIVE, or `PROVENANCE UNKNOWN`) and the chain status (VERIFIED, FAILED,
-or `CHAIN NOT CHECKED` when no audit key is configured or the trace is from another key).
+or `CHAIN NOT CHECKED` when no audit key is configured, the trace was recorded under another
+key, or a trace from elsewhere has no anchor in this data directory; L244, `keyproof`). A trace
+inside this data directory's own traces folder is always checked: without its anchor it is
+FAILED. CHAIN NOT CHECKED is never tamper evidence (16 L-J6).
 
 Exit codes: 0 the trace was rendered and its chain is not FAILED; 1 it was rendered and the chain
 FAILED, or it was rendered up to a torn line (a defect, marked TORN LINE at byte N); 2 it was rejected or could not be read (nothing was rendered).
@@ -23,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -30,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Final
 from pydantic import ValidationError
 
 from sentinel.audit.chain import Chain, ChainKeyError
-from sentinel.audit.keyproof import key_vouched_by_index
+from sentinel.audit.keyproof import NO_ANCHOR_HERE, KeyStatus, key_status
 from sentinel.audit.render import render_event, safe_line
 from sentinel.audit.safeio import UnsafeFile, open_regular, strict_loads
 from sentinel.domain.events import Event, EventScope, EventType
@@ -213,10 +217,11 @@ def _links_ok(trace: _Trace) -> str | None:
     return None
 
 
-def _chain_status(settings: Settings, trace: _Trace, *, no_key: bool = False) -> str:
-    """VERIFIED / FAILED only when the key is this trace's key. A trace recorded under another
-    key is never called FAILED for that reason (P3-11 F2): its structure is checked, its HMAC is
-    reported as not checkable here (14 L185)."""
+def _chain_status(settings: Settings, trace: _Trace, path: Path, *, no_key: bool = False) -> str:
+    """VERIFIED / FAILED only when the key is this trace's key, decided per L244
+    (`keyproof.key_status`): a trace recorded under another key, or a shipped trace with no
+    anchor in this data directory, is never called FAILED for that reason (P3-11 F2); its
+    structure is checked and its HMAC is reported as not checkable here (14 L185)."""
     problem = _links_ok(trace)
     chain: Chain | None = None
     if not no_key:
@@ -239,23 +244,81 @@ def _chain_status(settings: Settings, trace: _Trace, *, no_key: bool = False) ->
         (e.data.get("key_fingerprint") for e in trace.events if e.type is EventType.RUN_CREATED),
         None,
     )
-    ours = (
-        any(hmac_ok)
-        or key_vouched_by_index(settings.data_dir, chain, trace_id)
-        or first.prev_hash == chain.genesis(trace_id)
-        or claimed == chain.fingerprint()
+    genesis_ok = first.prev_hash == chain.genesis(trace_id)
+    status = key_status(
+        settings.data_dir,
+        chain,
+        trace_id,
+        path,
+        keyed_match=any(hmac_ok) or genesis_ok,
+        claimed=claimed,
     )
-    if not ours:
+    if status.not_checked is not None:
         return (
-            f"{NOT_CHECKED}: structure intact; {OTHER_KEY_TEXT} "
-            "(no keyed value of this trace verifies under the configured key, and this data "
-            "directory holds no anchor sealed under it; a trace in which every keyed value was "
-            "changed looks the same; use --no-key for the structure-only check)"
+            f"{NOT_CHECKED}: structure intact; {OTHER_KEY_TEXT} ({status.not_checked}; no "
+            "keyed value verifies under the configured key; not tamper evidence; --no-key "
+            "checks the structure only)"
         )
-    for event, ok in zip(trace.events, hmac_ok, strict=True):
-        if not ok:
-            return f"FAILED (HMAC does not recompute at seq {event.seq})"
+    if not status.ours:
+        return f"FAILED ({status.defect})"
+    problems = [] if status.defect is None else [status.defect]
+    bad = next((e.seq for e, ok in zip(trace.events, hmac_ok, strict=True) if not ok), None)
+    if bad is not None:
+        problems.append(f"HMAC does not recompute at seq {bad}")
+    elif not genesis_ok:
+        problems.append("the first prev_hash is not this trace's genesis under this key")
+    if isinstance(claimed, str) and claimed != chain.fingerprint():
+        problems.append(f"the key fingerprint was changed: {status.basis}")
+    head = (
+        _anchor_problem(trace, status, lambda: _reread(path, settings))
+        if status.row_sealed and not problems
+        else None
+    )
+    if head is not None:
+        problems.append(head)
+    if problems:
+        return f"FAILED ({'; '.join(problems)})"
+    if status.row is None:
+        return (
+            f"VERIFIED ({len(trace.events)} events; {NO_ANCHOR_HERE}, so a cut tail would not "
+            "be seen)"
+        )
     return f"VERIFIED ({len(trace.events)} events)"
+
+
+def _reread(path: Path, settings: Settings) -> _Trace | None:
+    try:
+        return _read_trace(path, settings.trace.max_file_bytes, settings.trace.max_line_bytes)
+    except (_Rejected, OSError):
+        return None
+
+
+def _anchor_problem(
+    trace: _Trace, status: KeyStatus, reread: Callable[[], _Trace | None]
+) -> str | None:
+    """The cut-tail check against this trace's own sealed anchor row (L244 case 1). Skipped for
+    a trace rendered up to a torn line (already a defect, marked TORN LINE). The row is read
+    after the file, so a row ahead of it may only mean that a live run appended in between:
+    the file is read once more, and the anchor must then be one of its events."""
+    row = status.row
+    if row is None or trace.torn_offset is not None:
+        return None
+    last = trace.events[-1]
+    hash_at = {event.seq: event.hash for event in trace.events}
+    if row.seq > last.seq:
+        again = reread()
+        grown = {e.seq: e.hash for e in again.events} if again is not None else {}
+        if grown.get(row.seq) == row.hash and all(grown.get(k) == v for k, v in hash_at.items()):
+            return None
+        return (
+            f"the file ends at seq {last.seq}, but its sealed anchor is at seq {row.seq}: "
+            "the tail was cut"
+        )
+    if hash_at.get(row.seq) != row.hash:
+        return f"the sealed anchor's head at seq {row.seq} is not an event of this trace"
+    if row.final and row.seq != last.seq:
+        return f"events follow the sealed final anchor at seq {row.seq}"
+    return None
 
 
 # --- entry --------------------------------------------------------------------------------------
@@ -274,7 +337,7 @@ def replay_trace(path: Path, settings: Settings, *, no_key: bool = False) -> int
 
     provenance = _provenance(trace.events[0])
     try:
-        chain = _chain_status(settings, trace, no_key=no_key)
+        chain = _chain_status(settings, trace, path, no_key=no_key)
     except _Rejected as exc:
         return _reject(name, str(exc))
     failed = chain.startswith("FAILED")

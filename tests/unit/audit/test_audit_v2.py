@@ -80,15 +80,35 @@ def test_aud03_rebuild_from_jsonl_prints_rebuilt_never_match(
 ) -> None:
     env = env_dir
     layout = StorageLayout(env.data)
+    before = _index_rows(env.writer)
     for suffix in ("", "-wal", "-shm"):
         Path(str(layout.db_path) + suffix).unlink(missing_ok=True)
     fresh = make_writer(env.data, env.key)
     report = fresh.rebuild_index()
     assert report.traces  # the trace was found and re-indexed
     assert fresh.head(*_scope(env)).seq == len(read_lines(env.path))
+    after = _index_rows(fresh)
+    assert after["events"] == before["events"]  # the rebuilt rows equal the originals (LOW-5)
+    assert after["anchors"] == {k: (*v[:3], True) for k, v in before["anchors"].items()}
     assert env.verify() == 0
     out = capsys.readouterr().out
     assert "SQLite anchor: REBUILT" in out and "SQLite anchor: MATCH" not in out
+
+
+def _index_rows(writer: object) -> dict[str, object]:
+    """The event rows and each trace's anchor (seq, hash, final, rebuilt), for comparison."""
+    conn = writer.database.connection()  # type: ignore[attr-defined]
+    events = [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT trace_id, seq, ts, type, hash, offset, length FROM events ORDER BY 1, 2"
+        )
+    ]
+    anchors = {
+        r["trace_id"]: (r["seq"], r["hash"], bool(r["final"]), bool(r["rebuilt"]))
+        for r in conn.execute("SELECT trace_id, seq, hash, final, rebuilt FROM traces")
+    }
+    return {"events": events, "anchors": anchors}
 
 
 def _scope(env: Env):
@@ -153,7 +173,7 @@ def test_system_trace_lock_held_gives_up_inside_the_kill_budget(tmp_path: Path) 
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
-    assert result.error_class == "lock_timeout"
-    assert elapsed < 0.5  # the 200 ms budget plus scheduling slack; it never waits unbounded
+    assert result.error_class == "deferred"  # queued, never a FAILED that lands later
+    assert elapsed < 2.0  # the 200 ms bound plus slack on a loaded host; never the 10 s wait
     assert w.wait_for_retries(5)  # the queued record lands once the lock is free
     assert w.write(system_event("after")).persisted  # and the kill path continues

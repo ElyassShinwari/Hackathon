@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 from test_verify import Env, settings_for
 
-from sentinel.audit.verify import verify_trace_result
-from sink_support import read_lines
+from sentinel.audit.verify import NO_KEY_LABEL, verify_trace, verify_trace_result
+from sentinel.storage.layout import StorageLayout
+from sink_support import heartbeat, read_lines
 
 
 def quarantine(env: Env, tmp_path: Path) -> Path:
@@ -65,3 +66,26 @@ def test_no_key_and_other_key_verdicts(tmp_path: Path) -> None:
     assert nokey.verdict == "PASS" and all("HMAC not checked" in line for line in nokey.lines)
     cannot = verify_trace_result(settings_for(env.data, None), env.run_id, trace_file=copy)
     assert cannot.verdict == "CANNOT_RUN"
+
+
+def test_verify_checks_blob_hashes_with_and_without_the_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """16 L-J6 lists blob hashes among the `--no-key` checks (P4-04r LOW-2)."""
+    env = Env(tmp_path)
+    stored = env.writer.put_blob(b"model output")
+    assert stored.status.value == "persisted" and stored.sha256 is not None
+    assert env.writer.write(heartbeat(env.run_id, data={"output_blob": stored.sha256})).persisted
+    settings = settings_for(env.data, env.key)
+    assert verify_trace(settings, env.run_id, system=False) == 0
+    assert verify_trace(settings, env.run_id, system=False, no_key=True) == 0
+    capsys.readouterr()
+    blob = StorageLayout(env.data).blob_path(stored.sha256)
+    blob.chmod(0o600)
+    blob.write_bytes(b"model output, changed")
+    assert verify_trace(settings, env.run_id, system=False) == 1
+    assert "[blob]" in capsys.readouterr().out
+    assert verify_trace(settings, env.run_id, system=False, no_key=True) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert any("[blob]" in line for line in lines)
+    assert all(line.startswith(NO_KEY_LABEL) for line in lines)

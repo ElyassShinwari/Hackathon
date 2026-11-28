@@ -129,3 +129,24 @@ def test_torn_line_named_by_a_marker_gets_its_byte_offset(tmp_path: Path) -> Non
     found = fails(run_check(data, run_id))
     assert any(f"byte offset {size}" in m and "torn line" in m for m in found)
     assert any("trace.torn_tail marker" in m for m in found)
+
+
+def test_a_kill_explains_only_the_calls_still_pending_at_the_end() -> None:
+    """P4-04r R-LOW-1: a result missing in the middle of a CANCELLED run stays a FAIL."""
+    events = [
+        ev(1, T.TOOL_REQUESTED),
+        ev(2, T.POLICY_DECISION, decision="ALLOW"),
+        ev(3, T.TOOL_REQUESTED),  # the first call never got its result: not explained
+        ev(4, T.POLICY_DECISION, decision="ALLOW"),
+    ]
+    findings = check_module._calls(events, "the run's own CANCELLED outcome")
+    assert [f.seq for f in findings if f.level == "FAIL"] == [1]
+    assert [f.seq for f in findings if f.level == "INFO"] == [3]
+
+
+def test_a_run_starts_its_transitions_at_queued() -> None:
+    created = ev(1, T.RUN_CREATED)
+    late = [created, transition(2, "TRIAGING", "REPRODUCING")]
+    assert any("starts at TRIAGING" in m for m in messages(check_module._transitions(late)))
+    right = [created, transition(2, "QUEUED", "TRIAGING")]
+    assert messages(check_module._transitions(right)) == []

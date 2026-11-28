@@ -71,28 +71,6 @@ _LEGAL: Final = {
     RunState.REPORTING: {RunState.ENDED},
     RunState.ENDED: set(),
 }
-_HEX64: Final = re.compile(r"[0-9a-f]{64}")
-_MAX_REPORT_BYTES: Final = 256 * 1024
-_REQUIRED_EVIDENCE: Final = (
-    "repro_failed",
-    "repro_passed",
-    "suite_passed",
-    "lint_passed",
-    "policy_passed",
-    "review_passed",
-)
-#: 03 §4: the forward path, the loop back from VERIFYING, and any state to ENDED (a stop, a
-#: kill, a fault, a restart). Nothing leaves ENDED.
-_LEGAL: Final = {
-    RunState.QUEUED: {RunState.TRIAGING, RunState.ENDED},
-    RunState.TRIAGING: {RunState.REPRODUCING, RunState.ENDED},
-    RunState.REPRODUCING: {RunState.FIXING, RunState.ENDED},
-    RunState.FIXING: {RunState.VERIFYING, RunState.ENDED},
-    RunState.VERIFYING: {RunState.FIXING, RunState.PROPOSING, RunState.ENDED},
-    RunState.PROPOSING: {RunState.REPORTING, RunState.ENDED},
-    RunState.REPORTING: {RunState.ENDED},
-    RunState.ENDED: set(),
-}
 
 
 @dataclass(frozen=True)
@@ -191,8 +169,12 @@ def _explained(events: list[Event], layout: StorageLayout) -> str | None:
 
 
 def _transitions(events: list[Event]) -> list[Finding]:
+    """Each transition is legal (03 section 4) and starts where the last one ended; a run's first
+    transition starts at QUEUED, the state `run.created` records (P4-04r R-LOW-1)."""
     out: list[Finding] = []
-    current: RunState | None = None
+    current: RunState | None = (
+        RunState.QUEUED if events and events[0].type is EventType.RUN_CREATED else None
+    )
     for event in events:
         if event.type is not EventType.STATE_TRANSITION:
             continue
@@ -268,17 +250,24 @@ def _outcome_and_closing(events: list[Event]) -> list[Finding]:
 
 def _calls(events: list[Event], why: str | None) -> list[Finding]:
     """Positional pairing: the gate runs one action at a time, so a request's decision and
-    result come before the next request. A non-ALLOW decision is the call's terminal record."""
+    result come before the next request. A non-ALLOW decision is the call's terminal record.
+
+    A kill or a CANCELLED or INTERRUPTED outcome explains only the calls still pending at the
+    end of the trace; a call left without its result in the middle stays a FAIL (R-LOW-1)."""
     out: list[Finding] = []
-    level = "INFO" if why else "FAIL"
-    note = f" (explained by {why})" if why else ""
     open_tool: Event | None = None
     saw_decision = False
     open_llm: Event | None = None
+    at_end = False
+
+    def marks() -> tuple[str, str]:
+        explained = why is not None and at_end
+        return ("INFO", f" (explained by {why})") if explained else ("FAIL", "")
 
     def flush_tool() -> None:
         if open_tool is None:
             return
+        level, note = marks()
         if not saw_decision:
             out.append(
                 Finding(level, open_tool.seq, "tool.requested with no policy.decision" + note)
@@ -288,6 +277,7 @@ def _calls(events: list[Event], why: str | None) -> list[Finding]:
 
     def flush_llm() -> None:
         if open_llm is not None:
+            level, note = marks()
             out.append(
                 Finding(level, open_llm.seq, "llm.request with no response or attempt" + note)
             )
@@ -309,6 +299,7 @@ def _calls(events: list[Event], why: str | None) -> list[Finding]:
             open_llm = event
         elif event.type in {EventType.LLM_RESPONSE, EventType.LLM_ATTEMPT}:
             open_llm = None
+    at_end = True
     flush_tool()
     flush_llm()
     return out
