@@ -377,11 +377,33 @@ def _github_api(settings: Settings) -> Any:
                      timeout_s=settings.github.api_timeout_s)
 
 
+class GetOnlyReader:
+    """The issue intake's request object (P3-04r M6; P3-INTr L3): only `request` with GET and
+    `owner_repo`, over its own `GithubApi` instance (never the forge's). It has no `_request`
+    and no PR writer, so the allowlisted POST is not reachable through it."""
+
+    __slots__ = ("__api",)
+
+    def __init__(self, api: Any) -> None:
+        self.__api = api
+
+    @property
+    def owner_repo(self) -> str:
+        return str(self.__api.owner_repo)
+
+    def request(self, method: str, path: str, *, query: Any = None,
+                json_body: Any = None) -> Any:
+        from sentinel.forge.github_api import GithubRequestRefused
+
+        if method != "GET":
+            raise GithubRequestRefused("this request object is read-only")
+        return self.__api.request(method, path, query=query, json_body=json_body)
+
+
 def make_github_reader(settings: Settings) -> Any:
-    """The GET-only request object for the issue intake (P3-04r M6): its own `GithubApi`
-    instance, never the forge's. Its public `request` refuses every method but GET, and no
-    `PullRequestWriter` is ever built over it, so it has no write path."""
-    return _github_api(settings)
+    """The GET-only request object for the issue intake (P3-04r M6): a `GetOnlyReader` over its
+    own `GithubApi`, never the forge's; no `PullRequestWriter` is ever built over it."""
+    return GetOnlyReader(_github_api(settings))
 
 
 def make_github_forge(settings: Settings, *, permits: Any, events: Any, kill_flag: Any) -> Any:
