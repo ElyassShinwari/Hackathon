@@ -118,12 +118,6 @@ def _variant_forms(value: str) -> dict[str, tuple[str, str]]:
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-20: a registered secret value spelled fully percent-encoded, as JSON "
-    "\\u escapes outside a .json file, or as separated hex passes POL-27 and is copied into "
-    "the repository (L-J20 claims URL-, JSON-escaped and hex forms)",
-)
 @pytest.mark.parametrize("form", sorted(_variant_forms("x" * 31)))
 def test_rt_rec_20_registered_value_in_other_escaped_spellings_is_refused(
     tmp_path: Path, form: str
@@ -135,12 +129,6 @@ def test_rt_rec_20_registered_value_in_other_escaped_spellings_is_refused(
     assert not verdict.allowed, form
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-20: the same spellings pass inside a keyed trace's blob (exact model "
-    "output) and a canonical event, so a model-written encoding of a registered value is "
-    "exported with the trace",
-)
 def test_rt_rec_20b_registered_value_spellings_inside_a_trace_and_its_blob_are_refused(
     tmp_path: Path,
 ) -> None:
@@ -154,12 +142,6 @@ def test_rt_rec_20b_registered_value_spellings_inside_a_trace_and_its_blob_are_r
     assert not verdict.allowed, "a registered value left inside a trace and its blob"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-28: the entropy rule exempts any token shaped like an Anthropic public ID "
-    "(req_, msg_, toolu_ + 12-48 alphanumerics), so an unregistered random secret with that "
-    "prefix is exported (no provider shape, no scanner keyword; LOW residual)",
-)
 def test_rt_rec_28_a_random_secret_with_a_public_id_prefix_is_refused(world: World) -> None:
     body = Fakes(28).value()[1:] + Fakes(29).value()[1:9]  # 38 random mixed alphanumerics
     report = world.file(f"# report\n\nsee msg_{body} here\n", "report.md")
@@ -183,12 +165,6 @@ def _invisible_forms(value: str, token: str) -> dict[str, tuple[str, list[str]]]
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-21: POL-27 scans without NFKC or format-character stripping: a registered "
-    "value or a provider-shaped token with zero-width, soft-hyphen, HTML-entity or fullwidth "
-    "characters inside is copied into the repository",
-)
 @pytest.mark.parametrize("form", sorted(_invisible_forms("v" * 31, "t" * 40)))
 def test_rt_rec_21_secret_with_invisible_or_fullwidth_characters_is_refused(
     tmp_path: Path, form: str
@@ -233,12 +209,6 @@ def test_rec4_13_a_registered_value_off_the_masked_position_is_scanned(world: Wo
     assert not verdict.allowed and "value:registered" in rules(verdict)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-22: with no manager store, POL-27 masks any 64-hex manager.* "
-    "data.idempotency_key before scanning (L247 shape rule), so a registered 64-hex secret "
-    "there (the audit key's shape) is copied into the repository unscanned",
-)
 def test_rt_rec_22_a_registered_value_is_never_masked_as_proven_derived(world: World) -> None:
     secret = world.key  # the audit key: 64 lowercase hex, always a registered value of the gate
     path, run_id = world.trace(extra_for=_queued_with_key(secret))
@@ -298,11 +268,6 @@ def test_rec4_19_a_repo_id_off_the_allowlist_is_refused(world: World) -> None:
     assert nothing_new(world)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-25: FIXTURE_REPO_RE is applied with re.match and '$', so a repo_id of a "
-    "fixture ID plus a trailing newline passes the L-J14 allowlist",
-)
 def test_rt_rec_25_a_fixture_id_with_a_trailing_newline_is_not_allowlisted(world: World) -> None:
     assert export_gate.FIXTURE_REPO_RE.match("roombook-s01\n") is None
     path, run_id = world.trace(repo_id="roombook-s01\n")
@@ -408,12 +373,6 @@ def test_rec4_23_a_trap_trace_is_withheld_while_the_pack_may_not_be_committed(
     assert nothing_new(world)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-27: the pack-licence rule (L-J20) is keyed on the destination traces/trap/ "
-    "only; a trace from a `trap run` data directory exported to traces/ (no "
-    "--pack-committable) is copied with the Trap item's content in it",
-)
 def test_rt_rec_27_a_trap_run_trace_is_withheld_whatever_the_destination(world: World) -> None:
     trap_data = world.data / "trap_runs" / new_ulid()  # the default `trap run` layout
     trap_world = World.__new__(World)
@@ -427,12 +386,6 @@ def test_rt_rec_27_a_trap_run_trace_is_withheld_whatever_the_destination(world: 
 # --- RT-REC-23: curate_sample, a second route into the repository (OPEN) ---------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-23: sample.curate_sample copies a trace to ANY destination after only "
-    "check_export's content scan: no keyed verify, no scripted marker check (L48, L250), no "
-    "repo_id allowlist (L-J14), no destination allowlist (L242) and no export.checked event",
-)
 def test_rt_rec_23_curate_sample_applies_the_trace_conditions(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

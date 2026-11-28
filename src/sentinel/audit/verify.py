@@ -18,6 +18,9 @@ Closing (14 L184). A run's trace ends with the keyed `trace.closed` event. A run
 it fails (`closing`) whenever something says the run ended: a `run.outcome` event in the trace,
 the keyed SQLite anchor's `final` flag, the `runs` record, or a kill report that names the run.
 
+Opening (RT-REC-01). `run.created` is seq 1 of every run trace (14 L140): a run trace whose seq 1
+is another event fails (`gap`), because its beginning was cut and the trace started again.
+
 Anchors, each printed as MATCH, MISMATCH, ABSENT or REBUILT:
 
 - the SQLite anchor row, which carries a keyed seal (`Chain.anchor_mac`). A row whose seal does
@@ -55,9 +58,20 @@ Honest limits (04 §9 Claim):
 - A REBUILT anchor was derived by the writer from the same JSONL file (J-12), so it is not
   independent evidence; a cut made before the rebuild is not seen through it.
 
-Exit codes: 0 chain intact and no anchor MISMATCH; 1 a defect was detected; 2 verification could
-not run (no usable key, missing, unreadable, non-regular or oversized file); 8 written under
-another key (not checkable here). With `no_key`, 0 means only that the structure is intact.
+REBUILT is never a pass (RT-REC-01, RT-REC-02). The writer rebuilds a trace's SQLite row from
+the file when the row is missing, carries no seal, or disagrees with the file without being
+ahead of it, and it seals the rebuilt row with `rebuilt` set. The flag is inside the keyed seal,
+and no later append clears it (`storage.index.apply_event` keeps a row's flag), so it cannot be
+removed without the key; deleting or unsealing the row again only makes the trace FAILED (a local
+trace without its anchor, or an unsealed row) until the next write rebuilds it, REBUILT again.
+A trace whose chain checks but whose SQLite anchor is REBUILT gets its own verdict, REBUILT, and
+exit code 9: chain intact, completeness not proven. The export gate refuses it.
+
+Exit codes: 0 chain intact, the SQLite anchor sealed and never rebuilt, and no anchor MISMATCH;
+1 a defect was detected; 2 verification could not run (no usable key, missing, unreadable,
+non-regular or oversized file); 8 written under another key (not checkable here); 9 REBUILT (no
+defect, but the SQLite anchor was rebuilt from the file, so a cut made before the rebuild is not
+excluded: never a pass). With `no_key`, 0 means only that the structure is intact.
 """
 
 from __future__ import annotations
@@ -83,13 +97,16 @@ from sentinel.domain.forge import PrRecord
 from sentinel.storage.layout import StorageLayout
 from sentinel.wiring import trace_path
 
-__all__ = ["VerifyResult", "verify_trace", "verify_trace_result"]
+__all__ = ["EXIT_REBUILT", "VerifyResult", "verify_trace", "verify_trace_result"]
 
 EXIT_OK: Final = 0
 EXIT_DEFECT: Final = 1
 EXIT_CANNOT_RUN: Final = 2
 #: Distinct from every code of the CLI's `Exit` enum (0, 2-7) and from 1 (14 L185).
 EXIT_OTHER_KEY: Final = 8
+#: No defect, but the SQLite anchor is REBUILT: completeness not proven, never a pass
+#: (RT-REC-01). Distinct from every other code here and in the CLI's `Exit` enum.
+EXIT_REBUILT: Final = 9
 
 _MAX_FINDINGS_SHOWN: Final = 20
 _MAX_PR_RECORD_BYTES: Final = 1024 * 1024
@@ -434,7 +451,24 @@ def _check_chain(
             report.outcome_seq = event.seq
 
     _check_closing(valid, report)
+    if trace_id != "system":
+        _check_opening(valid, report)
     return valid
+
+
+def _check_opening(valid: list[tuple[_Line, Event]], report: _Report) -> None:
+    """`run.created` is seq 1 of every run trace (14 L140). A seq 1 of another type means the
+    beginning was cut and the writer started the trace again (RT-REC-01's cut to nothing)."""
+    first = next(((ln, ev) for ln, ev in valid if ev.seq == 1), None)
+    if first is not None and first[1].type is not EventType.RUN_CREATED:
+        ev_line, event = first
+        report.add(
+            "gap",
+            event.seq,
+            ev_line.number,
+            f"{event.type.value}: seq 1 of a run trace is not run.created: its beginning was cut "
+            "and the trace was started again",
+        )
 
 
 def _check_closing(valid: list[tuple[_Line, Event]], report: _Report) -> None:
@@ -884,11 +918,9 @@ def _verify(
         report.add("anchor", None, None, "FIXED run with no PR record anchor (L90)")
 
     _print(out, report, trace_id, size, fixed, pr_status, system=system)
-    return (
-        EXIT_DEFECT
-        if report.findings or any(s == "MISMATCH" for _, s, _ in report.anchors)
-        else EXIT_OK
-    )
+    if report.findings or any(s == "MISMATCH" for _, s, _ in report.anchors):
+        return EXIT_DEFECT
+    return EXIT_REBUILT if report.rebuilt else EXIT_OK
 
 
 def verify_trace(
@@ -914,7 +946,7 @@ def verify_trace(
 class VerifyResult:
     """The verdict of a keyed (or `--no-key`) verify, for callers that must not parse text."""
 
-    verdict: str  # PASS, DEFECT, OTHER_KEY or CANNOT_RUN
+    verdict: str  # PASS, DEFECT, OTHER_KEY, CANNOT_RUN or REBUILT (never a pass)
     exit_code: int
     findings: tuple[tuple[str, int | None, str], ...]  # (class, seq, message)
     anchors: tuple[tuple[str, str, str], ...]  # (name, MATCH|MISMATCH|ABSENT|REBUILT, detail)
@@ -955,6 +987,7 @@ def verify_trace_result(
         EXIT_DEFECT: "DEFECT",
         EXIT_OTHER_KEY: "OTHER_KEY",
         EXIT_CANNOT_RUN: "CANNOT_RUN",
+        EXIT_REBUILT: "REBUILT",
     }.get(code, "DEFECT")
     return VerifyResult(
         verdict,
@@ -1064,6 +1097,11 @@ def _print(
             "NOTE the SQLite anchor is REBUILT from this file: not independent evidence; "
             "a cut made before the rebuild is not seen through it."
         )
+        if not report.findings and not any(s == "MISMATCH" for _, s, _ in report.anchors):
+            out.say(
+                "NOT VERIFIED: REBUILT (exit 9): the chain checks, but completeness is not "
+                "proven; this is not a pass."
+            )
     if fixed and pr_status == "ABSENT":
         out.say("NOTE FIXED run without a PR record anchor.")
     out.say(LIMITS)

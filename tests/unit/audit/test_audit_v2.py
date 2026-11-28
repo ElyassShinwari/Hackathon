@@ -18,6 +18,7 @@ from test_verify import Env, settings_for
 
 from sentinel.audit.check import Finding
 from sentinel.audit.replay import replay_trace
+from sentinel.audit.verify import EXIT_REBUILT
 from sentinel.domain.events import WriteStatus
 from sentinel.storage.layout import StorageLayout
 from sink_support import (
@@ -90,9 +91,11 @@ def test_aud03_rebuild_from_jsonl_prints_rebuilt_never_match(
     after = _index_rows(fresh)
     assert after["events"] == before["events"]  # the rebuilt rows equal the originals (LOW-5)
     assert after["anchors"] == {k: (*v[:3], True) for k, v in before["anchors"].items()}
-    assert env.verify() == 0
+    # REBUILT is never a pass (RT-REC-01): the chain checks, completeness is not proven (exit 9).
+    assert env.verify() == EXIT_REBUILT
     out = capsys.readouterr().out
     assert "SQLite anchor: REBUILT" in out and "SQLite anchor: MATCH" not in out
+    assert "NOT VERIFIED: REBUILT" in out
 
 
 def _index_rows(writer: object) -> dict[str, object]:
