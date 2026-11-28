@@ -123,6 +123,14 @@ _UA_BOX = frozenset(
 #: Elements whose own user-agent padding gives a clipping box a height.
 _UA_PADDED = frozenset("td th button input textarea select fieldset legend dialog".split())
 _CLASS_SPLIT = re.compile(r"[ \t\n\r\f]+")
+#: ASCII whitespace runs (HTML collapses these, never U+00A0); a single character class.
+_WS_RUN = re.compile(r"[ \t\n\r\f]+")
+#: Background values painted over the colour, whose colour cannot be evaluated (R2-2).
+_BG_IMAGES = ("url(", "image-set(", "element(", "gradient(", "image(", "cross-fade(", "paint(")
+#: SVG elements that paint, so text drawn after them may lie over them (R2-2).
+_SVG_SHAPES = frozenset(
+    "rect circle ellipse line polyline polygon path image use foreignobject".split()
+)
 _MAX_AFE = 64
 _MAX_TREE_WORK = 300_000
 _BENIGN_META = frozenset(
@@ -271,6 +279,10 @@ class _Frame:
         "unsure",
         "vis_hidden",
         "canvas",
+        "bg_unknown",
+        "positioned",
+        "painted",
+        "texted",
     )
 
     def __init__(self, tag: str, attr: dict[str, str]) -> None:
@@ -293,6 +305,13 @@ class _Frame:
         self.fill: tuple[int, int, int, float] | None = (0, 0, 0, 1.0)
         self.stroke: tuple[int, int, int, float] | None = None
         self.canvas: tuple[float, float, float, float] | None = (0.0, 0.0, 300.0, 150.0)
+        #: The background is an image or gradient (or under one): colour tests are unresolved.
+        self.bg_unknown = False
+        #: Absolutely, fixed or sticky positioned (or under such an element): may overlap.
+        self.positioned = False
+        #: On an <svg>: a shape was drawn in it (painted) / visible text was drawn in it (texted).
+        self.painted = False
+        self.texted = False
         #: (code, detail) when the hiding of text in this frame cannot be evaluated (L-G10).
         self.unsure: tuple[str, str] | None = None
         self.open = True
@@ -366,6 +385,7 @@ class _Extractor(HTMLParser):
         index: cssx.RuleIndex,
         md_mode: bool,
         has_use: bool = False,
+        negative_z: bool = False,
     ) -> None:
         super().__init__(convert_charrefs=True)
         self.limits = limits
@@ -374,6 +394,8 @@ class _Extractor(HTMLParser):
         self.index = index
         self.md_mode = md_mode
         self.has_use = has_use
+        #: The page uses a negative z-index somewhere: an element may be painted behind text.
+        self.negative_z = negative_z
         root = _Frame("#root", {})
         root.decls = {}
         self.stack: list[_Frame] = [root]
@@ -526,6 +548,7 @@ class _Extractor(HTMLParser):
                 if colour is not None:
                     fg = colour
         bg = parent.bg
+        bg_unknown = parent.bg_unknown
         for key in ("background-color", "background"):
             if key in decls:
                 for token in decls[key].replace(",", " , ").split()[:8]:
@@ -534,7 +557,18 @@ class _Extractor(HTMLParser):
                         base = bg if bg is not None else (255.0, 255.0, 255.0)
                         a = colour[3]
                         bg = tuple(b + (c - b) * a for c, b in zip(colour[:3], base, strict=True))  # type: ignore[assignment]
+                        if a >= 0.95:
+                            bg_unknown = False  # an opaque colour covers whatever is behind
                         break
+        # R2-2: an image or gradient is painted over the background colour; its colour cannot
+        # be evaluated, so a colour test against it is unresolved (L-G10), never hidden.
+        if any(
+            image in decls.get(key, "")
+            for key in ("background", "background-image")
+            for image in _BG_IMAGES
+        ):
+            bg_unknown = True
+        positioned = parent.positioned or decls.get("position") in ("absolute", "fixed", "sticky")
         vis_hidden = parent.vis_hidden
         if decls.get("visibility") in ("hidden", "collapse"):
             vis_hidden = True
@@ -629,9 +663,30 @@ class _Extractor(HTMLParser):
                 if not fill_ok and not stroke_ok:
                     soft = True
                 elif fill_ok and not stroke_ok:
-                    soft = soft or self._near_background(fill, bg, alpha)  # type: ignore[arg-type]
+                    # Shapes drawn before the text in the same <svg> are its background; SVG
+                    # painting order is not modelled, so the colour test is unresolved.
+                    painted = self._svg_root_painted()
+                    near, colour_unsure = self._colour_test(
+                        fill,  # type: ignore[arg-type]
+                        bg,
+                        alpha,
+                        unknown=bg_unknown or painted,
+                        overlay=positioned or self.negative_z,
+                        code="svg_unresolved" if painted else "css_unresolved",
+                    )
+                    soft = soft or near
+                    unsure = colour_unsure or unsure
         elif fg is not None:
-            soft = soft or self._near_background(fg, bg, alpha)
+            near, colour_unsure = self._colour_test(
+                fg,
+                bg,
+                alpha,
+                unknown=bg_unknown,
+                overlay=positioned or self.negative_z,
+                code="css_unresolved",
+            )
+            soft = soft or near
+            unsure = colour_unsure or unsure
 
         hidden = hard or soft
         key = parent.hid_key
@@ -643,6 +698,36 @@ class _Extractor(HTMLParser):
         frame.in_text, frame.alpha, frame.scale = in_text, alpha, scale
         frame.lh_zero, frame.lh_clip, frame.fill, frame.stroke = lh_zero, lh_clip, fill, stroke
         frame.canvas, frame.unsure = canvas, unsure
+        frame.bg_unknown, frame.positioned = bg_unknown, positioned
+
+    def _colour_test(
+        self,
+        colour: tuple[int, int, int, float],
+        bg: tuple[float, float, float] | None,
+        alpha: float,
+        *,
+        unknown: bool,
+        overlay: bool,
+        code: str,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        """(hidden, unsure). Transparent text is hidden whatever lies behind it. Against an
+        unknown background (an image, a gradient, earlier SVG shapes) the test is unresolved;
+        a match with the inferred background is unresolved too when the text is positioned or
+        the page uses a negative z-index (something else may be painted behind it)."""
+        if colour[3] * alpha <= cssx.ALPHA_HIDDEN:
+            return True, None
+        if unknown:
+            return False, (code, "text over a background that cannot be evaluated")
+        near = self._near_background(colour, bg, alpha)
+        if near and overlay:
+            return False, ("css_unresolved", "positioned text over an unknown background")
+        return near, None
+
+    def _svg_root_painted(self) -> bool:
+        for frame in reversed(self.stack):
+            if frame.tag == "svg" and frame.ns == "svg":
+                return frame.painted
+        return False
 
     @staticmethod
     def _near_background(
@@ -1036,6 +1121,12 @@ class _Extractor(HTMLParser):
         if tag in _VOID and not foreign:
             return
         frame = self._push(tag, attr)
+        if frame.ns == "svg" and tag in _SVG_SHAPES:
+            root = next((f for f in reversed(self.stack) if f.tag == "svg" and f.ns == "svg"), None)
+            if root is not None:
+                if root.texted:  # drawn over text already filed: it may cover that text
+                    self.warn("svg_unresolved", self.location, "shape drawn over text")
+                root.painted = True
         if frame.ns == "html":
             if tag in _FORMATTING:
                 self._push_formatting(frame)
@@ -1111,8 +1202,14 @@ class _Extractor(HTMLParser):
             return
         if frame.unsure is not None and data.strip():
             self.warn(frame.unsure[0], self.location, frame.unsure[1])
+        if frame.ns == "svg" and data.strip():
+            root = next((f for f in reversed(self.stack) if f.tag == "svg" and f.ns == "svg"), None)
+            if root is not None:
+                root.texted = True
         if not self.md_mode:
-            data = " ".join(data.split()) if data.strip() else " "
+            # R2-3: HTML whitespace collapses to one space but is kept at the node's edges, so
+            # words do not merge across inline tags; `finish` strips each line.
+            data = _WS_RUN.sub(" ", data)
         self.visible.append(data)
 
     def handle_comment(self, data: str) -> None:
@@ -1183,7 +1280,10 @@ def extract_html(
             warn("html_parse_failed", location, "css pass")
         rules = collector.rules
     has_use = "<use" in lowered
-    extractor = _Extractor(limits, warn, location, cssx.RuleIndex(rules), md_mode, has_use)
+    negative_z = "z-index:-" in lowered.replace(" ", "")
+    extractor = _Extractor(
+        limits, warn, location, cssx.RuleIndex(rules), md_mode, has_use, negative_z
+    )
     try:
         extractor.feed(text)
         extractor.close()

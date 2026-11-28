@@ -109,6 +109,7 @@ def _empty_item(
     settings: Any,
     github: GithubItemMeta | None,
     idempotency_key: str | None,
+    truncated: bool = False,
 ) -> WorkItem:
     ref = _store_canonical(settings, received.content_hash, "")
     return WorkItem(
@@ -125,6 +126,7 @@ def _empty_item(
         repo_id=repo_id,
         raw_path=received.raw_path or f"rejected:{received.reject_code}",
         github=github,
+        truncated=truncated,
     )
 
 
@@ -378,13 +380,20 @@ def normalise(
     outcome = run_child(request, payload, limits, registry=registry)
     if (registry or parse_children()).closed:
         raise KillEngaged("the kill switch is engaged; intake stopped")  # not a parse failure
+    # A timeout, crash or invalid answer is never a silent empty item: the warning names the
+    # cause and the item is marked truncated (nothing of the input was kept).
     if outcome.result is None:
         return _empty_item(
-            received, [*warnings, _warning(outcome.failure or "child_failure")], **common
+            received,
+            [*warnings, _warning(outcome.failure or "child_failure")],
+            truncated=True,
+            **common,
         )
     item = _build(received, outcome.result, warnings, redactor=redactor, limits=limits, **common)
     if item is None:
-        return _empty_item(received, [*warnings, _warning("child_output_invalid")], **common)
+        return _empty_item(
+            received, [*warnings, _warning("child_output_invalid")], truncated=True, **common
+        )
     return item
 
 

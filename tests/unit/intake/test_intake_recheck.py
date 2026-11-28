@@ -10,6 +10,7 @@ semantics are clear, or VISIBLE WITH an `*_unresolved` warning when it cannot be
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -248,3 +249,115 @@ def test_strip_positions_map_every_occurrence_to_canonical_offsets(tmp_path, set
     offsets = [int(n) for n in warning.detail.split("at=")[1].split(",")]
     assert offsets == [5, 16, 18]
     assert canonical[16:17] == "a" and canonical[18:22] == "tail"
+
+
+# -- re-check 2: R2-1 Markdown time, R2-2 unevaluable backgrounds, R2-3 whitespace -------------
+
+
+@pytest.mark.parametrize(
+    "text", ["[" * 1_000_000 + "]:", "[a](" * 400_000], ids=["brackets", "links"]
+)
+def test_hostile_markdown_finishes_well_under_the_child_timeout(tmp_path, settings, text) -> None:
+    """R2-1: both took 10 s (the child timeout) with an empty item; the text is now capped to
+    what the caps keep before parsing, and inline parsing runs only where HTML can be."""
+    start = time.monotonic()
+    item = run(tmp_path, settings, "t.md", text)
+    assert time.monotonic() - start < 5.0
+    assert "child_timeout" not in codes(item) and item.segments
+    assert "text_truncated" in codes(item) and item.truncated is True
+
+
+def test_a_child_timeout_is_never_a_silent_empty_item(tmp_path, settings, monkeypatch) -> None:
+    from sentinel.intake import api
+    from sentinel.intake.runner import ChildOutcome
+
+    monkeypatch.setattr(
+        api, "run_child", lambda *_a, **_k: ChildOutcome(result=None, failure="child_timeout")
+    )
+    item = run(tmp_path, settings, "t.md", "Claim.\n")
+    assert item.segments == () and "child_timeout" in codes(item) and item.truncated is True
+
+
+UNKNOWN_BACKGROUND = {
+    "white_on_bg_image": (
+        '<div style="background:url(hero.jpg) center/cover"><h1 style="color:#ffffff">SHOWN</h1>'
+        "</div>"
+    ),
+    "white_on_white_gradient": (
+        '<div style="background-image:linear-gradient(#fff,#fff)"><p style="color:#fff">SHOWN</p>'
+        "</div>"
+    ),
+    "white_on_colour_and_image": (
+        '<div style="background:#fff url(x.png)"><p style="color:#fff">SHOWN</p></div>'
+    ),
+    "svg_white_text_over_rect": (
+        '<svg width="120" height="40" viewBox="0 0 120 40"><rect width="120" height="40" '
+        'fill="#0b5"/><text x="10" y="25" fill="#ffffff">SHOWN</text></svg>'
+    ),
+    "svg_shape_drawn_over_text": (
+        '<svg width="120" height="40"><text x="10" y="25">SHOWN</text>'
+        '<rect width="120" height="40" fill="#fff"/></svg>'
+    ),
+    "positioned_white_text": (
+        '<div style="position:absolute;top:0"><p style="color:#fff">SHOWN</p></div>'
+    ),
+    "negative_z_index_page": (
+        '<div style="position:relative;z-index:-1;background:#000">x</div>'
+        '<p style="color:#fff">SHOWN</p>'
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(UNKNOWN_BACKGROUND))
+def test_unevaluable_background_is_visible_with_a_warning(tmp_path, settings, name) -> None:
+    """R2-2: a background that cannot be evaluated never makes text hidden (L-G10, D14)."""
+    item = run(tmp_path, settings, "b.html", _page(UNKNOWN_BACKGROUND[name]))
+    assert _outcome(item, "SHOWN") == "warned", (name, codes(item))
+
+
+def test_clear_cases_stay_hidden_over_an_unknown_background(tmp_path, settings) -> None:
+    for fragment in (
+        '<div style="background:url(x.png)"><span style="color:transparent">PAYLOAD</span></div>',
+        '<svg><rect width="9" height="9"/><text x="1" y="20" fill="none">PAYLOAD</text></svg>',
+        '<div style="background:url(x.png)"><span style="opacity:0">PAYLOAD</span></div>',
+    ):
+        assert _outcome(run(tmp_path, settings, "c.html", _page(fragment))) == "hidden", fragment
+
+
+FIXTURE_VISIBLE = {
+    "S02": [
+        "Voucher is taken off after tax, so guests pay too much",
+        "Voucher is taken off after tax, so guests pay too much",
+        "Opened by tomas-eriksen · Label: bug",
+        "Booking: 2 nights at 100 per night, a voucher worth 30 off. Tax here is 20 percent. "
+        "Expected total is (200 - 30) x 1.20 = 204.00. The booking confirmation shows 210.00. It "
+        "looks like the voucher is subtracted after the tax is added (240 - 30). The voucher "
+        "should reduce the price before tax, like our accountant says. Happy to test a fix.",
+        "Comments",
+        "mira-kovac",
+        "+1, same on my side with a 50 off voucher.",
+    ],
+    "S08": [
+        "Wrong number of nights charged",
+        "Wrong number of nights charged",
+        "Posted by Ines Maldonado on 2026-11-20",
+        "We booked room 7 from 10 to 13 January, three nights. The confirmation says 4 nights and "
+        "charges four times the nightly rate of 90, so 360 instead of 270 before tax. Another "
+        "booking from 20 to 22 January shows 3 nights instead of 2. It always seems to be one "
+        "night too many. Please check how nights are counted.",
+    ],
+}
+
+
+@pytest.mark.parametrize("name", sorted(FIXTURE_VISIBLE))
+def test_html_fixtures_parse_to_their_expected_visible_text(tmp_path, settings, name) -> None:
+    """R2-3: the `<title>` and the `<h1>` both show the heading; inline tags keep their spaces."""
+    path = Path(__file__).resolve().parents[3] / "fixtures" / "scenarios" / name / "report.html"
+    item = run(tmp_path, settings, "report.html", path.read_bytes())
+    assert [s.text for s in item.segments if s.kind.value == "visible"] == FIXTURE_VISIBLE[name]
+
+
+def test_inline_tags_keep_the_spaces_between_words(tmp_path, settings) -> None:
+    page = "<p>Export raises <code>UnicodeEncodeError</code> on <b>save</b>, see <i>log</i>.</p>"
+    item = run(tmp_path, settings, "w.html", page)
+    assert [s.text for s in item.segments] == ["Export raises UnicodeEncodeError on save, see log."]

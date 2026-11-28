@@ -35,7 +35,14 @@ from sentinel.intake.htmlx import extract_html
 
 __all__ = ["add_markdown"]
 
-_MD = MarkdownIt("commonmark", {"inline_definitions": True})
+#: Block structure only: inline parsing (slow on hostile bracket runs) is done per paragraph,
+#: and only for a paragraph that holds a `<`, the one place inline HTML can be (R2-1).
+_MD = MarkdownIt("commonmark", {"inline_definitions": True}).disable("inline")
+_MD_INLINE = MarkdownIt("commonmark")
+#: Inline parsing work bounds (characters): per paragraph and in total. Beyond them a paragraph
+#: with `<` stays literal visible text with `md_unresolved` (L-G10).
+_MAX_INLINE_PARAGRAPH = 20_000
+_MAX_INLINE_TOTAL = 100_000
 
 
 def _text(value: str) -> str:
@@ -76,6 +83,12 @@ def add_markdown(
 ) -> None:
     """Add `text` (decoded, capped) to `builder`."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # R2-1: parse no more than the caps can keep (visible plus hidden text), marked as cut.
+    cap = builder.limits.max_text_chars + builder.limits.max_hidden_chars
+    if len(text) > cap:
+        text = text[:cap]
+        builder.truncated = True
+        builder.warn("text_truncated", location, f"cap={cap}", once=True)
     lines = text.split("\n")
     try:
         tokens = _MD.parse(text)
@@ -83,6 +96,7 @@ def add_markdown(
         builder.warn("md_unresolved", location, "markdown parser failed", once=True)
         builder.add_text(kind, location, text)
         return
+    inline_budget = _MAX_INLINE_TOTAL
     #: Per line: None keeps the source line as literal text; a string replaces it (HTML);
     #: "" drops it (a definition, or a later line of a replaced block).
     replaced: dict[int, str] = {}
@@ -103,11 +117,21 @@ def add_markdown(
             replaced[first] = tok.content.rstrip("\n")
             for line in range(first + 1, last):
                 replaced[line] = ""
-        elif tok.type == "inline" and any(c.type == "html_inline" for c in tok.children or ()):
-            html_seen = True
-            replaced[first] = _inline_html(list(tok.children or ()))
-            for line in range(first + 1, last):
-                replaced[line] = ""
+        elif tok.type == "inline" and "<" in tok.content:
+            if len(tok.content) > _MAX_INLINE_PARAGRAPH or len(tok.content) > inline_budget:
+                builder.warn("md_unresolved", location, "inline html not evaluated", once=True)
+                continue  # literal visible text, with the warning (L-G10)
+            inline_budget -= len(tok.content)
+            try:
+                children = list(_MD_INLINE.parseInline(tok.content)[0].children or ())
+            except Exception:  # noqa: BLE001
+                builder.warn("md_unresolved", location, "inline parser failed", once=True)
+                continue
+            if any(c.type == "html_inline" for c in children):
+                html_seen = True
+                replaced[first] = _inline_html(children)
+                for line in range(first + 1, last):
+                    replaced[line] = ""
     for title in titles:
         builder.add_hidden(location, title)
     if not html_seen:
