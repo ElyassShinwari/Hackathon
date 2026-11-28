@@ -53,6 +53,15 @@ def _wire(monkeypatch: pytest.MonkeyPatch, h: Any, model: ScriptedModel) -> list
         return wiring.make_run_manager(settings, events=h.writer, index=h.writer.index,
                                        process_flag=h.kill_flag.is_engaged, **kwargs)
 
+    def runner_start(settings: Any, *, manager: Any) -> Any:
+        # P4-INT D: the REAL startup sequence (runner lock, reconciler, manager adapter) over
+        # the harness's writer and flag; only the container sweep is a fake (no Docker here).
+        calls.append("runner_start")
+        return wiring.start_runner(settings, manager=manager, kill_flag=h.kill_flag,
+                                   events=h.writer)
+
+    monkeypatch.setattr(wiring, "make_label_killer", lambda settings, kill_flag: _NoContainers())
+    monkeypatch.setattr(wiring, "_RUNNER_STARTS", {})
     monkeypatch.setattr(cli, "load_settings", lambda: h.settings)
     monkeypatch.setattr(cli, "_OVERRIDES", {
         "create_run": create_run,
@@ -60,8 +69,18 @@ def _wire(monkeypatch: pytest.MonkeyPatch, h: Any, model: ScriptedModel) -> list
         "arm": lambda: calls.append("arm"),
         "open_state_store": lambda settings: h.store,
         "make_run_manager": make_manager,
+        cli.RUNNER_START_SEAM: runner_start,
     })
     return calls
+
+
+class _NoContainers:
+    """The startup sweep's stand-in: this instance has no labelled container to reap."""
+
+    def reap_startup(self) -> Any:
+        from sentinel.domain.sandbox import ContainerScope, LabelKillReport
+
+        return LabelKillReport(scope=ContainerScope.INSTANCE, duration_seconds=0.0)
 
 
 def test_s01_eml_through_ingest_the_intake_and_the_manager_ends_fixed(tmp_path, monkeypatch):
@@ -80,7 +99,15 @@ def test_s01_eml_through_ingest_the_intake_and_the_manager_ends_fixed(tmp_path, 
 
     assert result.exit_code == 0, result.output
     assert "outcome: FIXED" in result.output
-    assert calls == ["arm"]
+    assert calls == ["arm", "runner_start"]
+    # P4-INT D: the startup sequence ran before the run existed, under the runner lock.
+    from sentinel.audit.chain import SYSTEM_TRACE_ID
+    from sentinel.killswitch.runner_lock import runner_alive
+
+    assert runner_alive(h.settings.data_dir)
+    assert "startup.reconciled" in h.types(SYSTEM_TRACE_ID)
+    (held,) = wiring._RUNNER_STARTS.values()
+    held.lock.release()  # the test process lives on: free the data directory's lock
     run_id = result.output.split("run: ", 1)[1].split()[0]
     # The real intake: the work item is S01's email, segmented by the P3-01 eml adapter.
     item = h.table.work_item(run_id)

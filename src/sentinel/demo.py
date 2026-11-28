@@ -222,6 +222,7 @@ def _run(
         settings, create_run=create, start_run=start_run,
         state_store=open_state_store(settings), **cli._unstarted_hooks(),
     )
+    _runner_start(settings, manager)
     result = manager.submit(work_item, profile)
     if result.run_id is None or result.status.value != "queued":
         raise DemoError(f"the run was not queued ({result.status.value})")
@@ -254,6 +255,24 @@ def _run(
         run_id=result.run_id, outcome=outcome, scripted=is_scripted, pr_record=pr_path,
         trace_path=trace, demo_dir=demo_dir,
     )
+
+
+def _runner_start(settings: Settings, manager: Any) -> Any:
+    """P4-INT D (16 L-I10, L-I11, L-I39): the one startup sequence before the demo's run is
+    submitted, under the demo data directory's runner lock (`wiring.start_runner`). The demo
+    refuses unless the reconciliation is ok; nothing has started then."""
+    from sentinel import cli
+    from sentinel.killswitch.runner_lock import RunnerLocked
+    from sentinel.wiring import start_runner
+
+    start = cli._OVERRIDES.get(cli.RUNNER_START_SEAM, start_runner)
+    try:
+        outcome = start(settings, manager=manager)
+    except RunnerLocked as exc:
+        raise DemoError(f"refused: {safe_line(exc, max_line=300)}") from None
+    if not outcome.ok:
+        raise DemoError("refused: " + cli._startup_problem(outcome.result))
+    return outcome
 
 
 def _verify(settings: Settings, run_id: str) -> str:
