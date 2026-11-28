@@ -98,7 +98,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] AGENT.md
 - [ ] SAFETY.md
 - [ ] .env.example
-- [ ] .agentware.toml — track and one-line pitch; in the brief's advisory layout (R-28)
+- [ ] .agentware.toml — track and one-line pitch; in the brief's advisory layout (R-28). Written in `e74b898`: track "Developer Workflow", the L-L15 draft pitch; open: the team's approval of the pitch and a re-check against the submission form
 - [x] LICENSE — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code
 - [ ] Automated tests
@@ -191,7 +191,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] AGENT.md complete
 - [ ] SAFETY.md complete
 - [ ] `.env.example` complete
-- [ ] `.agentware.toml` complete (if required)
+- [ ] `.agentware.toml` complete (if required) — written in `e74b898`; the pitch waits for the team's approval (L-L15)
 - [x] OSI-approved LICENSE present — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code complete
 - [ ] Tests included
