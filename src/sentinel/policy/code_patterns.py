@@ -71,6 +71,29 @@ Checked on the would-be content of every `write_new_test` and `edit_source` befo
 - Row 7 identifiers (L243): an identifier holding an invisible letter or mark (the Hangul
   fillers U+115F, U+1160, U+3164, U+FFA0; U+034F, variation selectors, ...) or a format
   character → DENY.
+- Lead decision L246 (P4-01r re-check), for new or changed lines:
+  - (a) any reference to `globals`, `locals`, `vars`, `__builtins__`, `__import__`, `eval`,
+    `exec`, `compile` or `breakpoint` (called, bound, subscripted, passed, or through
+    `builtins.`) → DENY (row 4 still escalates the row-4 ones);
+  - (b) any access, literal or not, to a dangerous attribute (`__dict__`, `__globals__`,
+    `__traceback__`, `tb_next`, `f_back`, `__self__`, ...; `_DANGEROUS_ATTRS`) → DENY;
+  - (c) an underscore-prefixed attribute of a module that is not the repository's own package
+    (`dataclasses._create_fn`, `os._exit`), or such a from-import → DENY;
+  - (d) a module-valued attribute (`os.path`, `logging.os`, `logging.handlers`, found by
+    introspecting the stdlib modules of the lists and their parents once, never repository
+    code) is a module value under the value-use rule; an attribute named after a capability
+    module (`x.os`, `x._os`, `x.sys`) is one whatever its root; `sys.modules` in any form →
+    DENY;
+  - (e) every annotation (an expression or a string) must be a pure type expression: names,
+    attributes, subscripts, `|`, tuples and lists of those, None, Ellipsis, and constants
+    inside `Literal[...]`; anything else → DENY (annotations are evaluated by
+    `get_type_hints`, `singledispatch` and `from __future__ import annotations` readers);
+  - (f) the asyncio loop's network and process starters (`create_connection`, `sock_connect`,
+    `subprocess_shell`, ...) on any receiver, and the modules `wsgiref`, `nntplib`, `select` and
+    `selectors`, join row 3 (ESCALATE).
+- Stopping rule (L246): POL-09 is defense in depth behind the network-less sandbox without
+  secrets, V6 and a human merge; it claims exactly the classes of L243 and L246. A static
+  denylist for Python cannot be complete.
 
 "New" means absent at the base revision (L23), counted per file as a multiset: an occurrence
 the base file did not have is new, so an import or call already present at the base the same
@@ -88,6 +111,7 @@ import codecs
 import hashlib
 import io
 import re
+import sys
 import tokenize
 import unicodedata
 from collections import Counter
@@ -183,6 +207,8 @@ EXTRA_DENYLISTED_MODULES: Final = frozenset(
         # P4-01r M1 (L243): the C twins of listed modules, and mail and pickle-backed stores.
         "_pickle", "_ctypes", "_ssl", "_multiprocessing", "imaplib", "poplib", "shelve",
         "zipimport",
+        # L246 (f): the remaining stdlib network servers and clients, and I/O multiplexing.
+        "wsgiref", "nntplib", "select", "selectors",
     }
 )  # fmt: skip
 #: P4-01: `asyncio`'s process starters count as row-4 calls (stricter; any receiver).
@@ -207,14 +233,32 @@ _RESOLVER_NAMES: Final = frozenset(
 #: L243 (M1): network or process starters on a stdlib module chain (`logging.handlers.X`,
 #: `asyncio.open_connection`, `concurrent.futures.ProcessPoolExecutor`, `pydoc.pipepager`).
 _CAPABILITY_ATTRS: Final = frozenset(
-    {"open_connection", "open_unix_connection", "start_server", "start_unix_server",
+    {"open_unix_connection", "start_unix_server",
      "SocketHandler", "DatagramHandler", "SysLogHandler", "HTTPHandler", "SMTPHandler",
      "NTEventLogHandler", "pipepager", "ProcessPoolExecutor"}
 )  # fmt: skip
-#: ... and the ones refused on any receiver (`loop.subprocess_shell`, `__loader__.load_module`).
+#: ... and the ones refused on any receiver (`__loader__.load_module`).
 _ANY_RECEIVER_CAPABILITY_ATTRS: Final = frozenset(
-    {"subprocess_shell", "subprocess_exec", "load_module", "_syscmd_file",
-     "_get_command_stdout"}
+    {"load_module", "_syscmd_file", "_get_command_stdout"}
+)  # fmt: skip
+#: L246 (f): the asyncio loop's network and process starters, on any receiver: row 3.
+_ROW3_STARTERS: Final = frozenset(
+    {"create_connection", "create_server", "create_unix_connection", "create_unix_server",
+     "create_datagram_endpoint", "sock_connect", "sock_accept", "sock_sendall", "sock_recv",
+     "open_connection", "start_server", "subprocess_exec", "subprocess_shell"}
+)  # fmt: skip
+#: L246 (a): the reflection builtins; any reference is refused.
+_REFLECTION_BUILTIN_NAMES: Final = frozenset(
+    {"globals", "locals", "vars", "__builtins__", "__import__", "eval", "exec", "compile",
+     "breakpoint"}
+)  # fmt: skip
+#: L246 (b): attributes that hand out namespaces, code, frames or the class hierarchy; any
+#: access, literal or not, is refused.
+_DANGEROUS_ATTRS: Final = frozenset(
+    {"__dict__", "__globals__", "__builtins__", "__code__", "__closure__", "__subclasses__",
+     "__mro__", "__bases__", "__base__", "__traceback__", "tb_frame", "tb_next", "f_globals",
+     "f_locals", "f_builtins", "f_back", "gi_frame", "cr_frame", "ag_frame",
+     "__getattribute__", "__reduce__", "__reduce_ex__", "__loader__", "__spec__", "__self__"}
 )  # fmt: skip
 #: L243 (H1): the builtins that read or write an attribute by name.
 _ATTR_NAME_BUILTINS: Final = frozenset({"getattr", "setattr", "delattr", "hasattr"})
@@ -410,7 +454,7 @@ _SAFE_DUNDERS: Final = frozenset(
         # data
         "__name__", "__qualname__", "__doc__", "__module__", "__class__",
         "__file__", "__version__", "__all__", "__slots__", "__annotations__",
-        "__members__", "__dataclass_fields__", "__traceback__", "__cause__", "__context__",
+        "__members__", "__dataclass_fields__", "__cause__", "__context__",
         "__notes__", "__suppress_context__",
         # special methods, as in `super().__init__()`
         "__init__", "__new__", "__post_init__", "__init_subclass__", "__set_name__",
@@ -465,6 +509,71 @@ _CAPABILITY_MODULES: Final = (
 )
 #: The row-3 modules (for the attribute-chain rule, M1).
 _ROW3_MODULES: Final = DENYLISTED_MODULES | EXTRA_DENYLISTED_MODULES
+#: L246 (d): attribute names that stand for a capability module whatever the receiver
+#: (`l = logging; l.os`, `tempfile._os`, `logging.sys`).
+_CAPABILITY_ATTR_NAMES: Final = _CAPABILITY_MODULES | frozenset(
+    f"_{name}" for name in ("os", "sys", "shutil", "subprocess", "socket", "signal", "pickle")
+)
+#: L246 (d): the stdlib modules introspected for module-valued attributes: every stdlib module
+#: of the lists, their parents, and the common re-exporters. Only `sys.stdlib_module_names`
+#: modules are ever imported; repository code never is.
+_INTROSPECTED: Final = (
+    "os", "sys", "logging", "logging.handlers", "logging.config", "asyncio",
+    "asyncio.subprocess", "asyncio.base_subprocess", "importlib", "importlib.util",
+    "importlib.machinery", "shutil", "tempfile", "subprocess", "socket", "ssl", "pickle",
+    "ctypes", "multiprocessing", "http", "http.client", "urllib", "urllib.request", "xmlrpc",
+    "xmlrpc.client", "ftplib", "smtplib", "poplib", "imaplib", "socketserver", "select",
+    "selectors", "signal", "pty", "posixpath", "ntpath", "pkgutil", "inspect", "gc", "types",
+    "builtins", "concurrent", "concurrent.futures", "platform", "uuid", "typing", "dataclasses",
+    "functools", "operator", "string", "unittest", "unittest.mock", "pathlib", "glob",
+    "zipfile", "tarfile", "json", "contextlib", "codecs", "io", "threading", "webbrowser",
+    "wsgiref", "wsgiref.simple_server", "shelve", "zipimport", "runpy", "code", "codeop",
+    "timeit", "trace", "doctest", "pdb", "cProfile", "profile", "pydoc", "marshal", "email",
+    "xml", "xml.etree", "xml.etree.ElementTree", "sqlite3", "random", "secrets", "copy",
+    "weakref", "traceback", "warnings", "linecache", "tokenize", "site", "sysconfig",
+)  # fmt: skip
+
+
+def _module_valued_attrs() -> dict[str, dict[str, str]]:
+    """L246 (d): per introspected module, every attribute that is itself a module, mapped to
+    that module's name (`os.path` -> `posixpath`, `logging.os` -> `os`). Computed once (cached
+    in `_MODULE_VALUED`). Imports stdlib modules only, warnings silenced; a module that cannot
+    be imported here is skipped (its attributes are then judged by the name rules alone)."""
+    import importlib
+    import types
+    import warnings
+
+    stdlib = getattr(sys, "stdlib_module_names", frozenset())
+    loaded: dict[str, types.ModuleType] = {}
+    # Import every listed module first, so a submodule shows on its parent (`logging.handlers`).
+    for name in _INTROSPECTED:
+        if name.split(".", 1)[0] not in stdlib:
+            continue
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                loaded[name] = importlib.import_module(name)
+        except Exception:  # an optional stdlib module: skipped
+            continue
+    table: dict[str, dict[str, str]] = {}
+    for name, module in loaded.items():
+        table[name] = {
+            attr: value.__name__
+            for attr, value in list(vars(module).items())
+            if isinstance(value, types.ModuleType)
+        }
+    return table
+
+
+_MODULE_VALUED: dict[str, dict[str, str]] | None = None
+
+
+def module_valued_attrs() -> dict[str, dict[str, str]]:
+    """The cached L246 (d) table (built on first use, when the policy is first applied)."""
+    global _MODULE_VALUED
+    if _MODULE_VALUED is None:
+        _MODULE_VALUED = _module_valued_attrs()
+    return _MODULE_VALUED
 
 
 def _is_dunder(name: str) -> bool:
@@ -490,7 +599,12 @@ class _Scanner:
       call → DENY.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, path: str = "") -> None:
+        #: The checked file's path components, to tell the repository's own package (L246 c).
+        self.path_parts: frozenset[str] = frozenset(
+            part for part in normalise_path(path).split("/") if part
+        )
+        self.is_test_file = _is_test(path) if path else False
         self.found = _Findings()
         self.os_aliases: set[str] = set(_OS_MODULES)
         self.builtins_aliases: set[str] = set(_BUILTINS_MODULES)
@@ -509,6 +623,8 @@ class _Scanner:
         #: Every name an import binds, with the module it was imported from.
         self.import_bound: set[str] = set()
         self.import_source: dict[str, str] = {}
+        #: Names bound to a module object by an import (L246 c, d).
+        self.module_names: set[str] = set()
         #: L243: names bound to a capability module (the value-use rule).
         self.capability_names: set[str] = set()
         #: L243: names bound to a name resolver, `string.Formatter`, `mock.patch`, `importlib`,
@@ -559,6 +675,7 @@ class _Scanner:
             ):
                 # L243 (H2): a Formatter subclass reaches `get_field` through `self`.
                 self.found.add_reflection("string.Formatter subclass", node.lineno)
+            self._l246(node)
         for node in nodes:
             if isinstance(node, ast.Call):
                 self._call(node)
@@ -606,6 +723,8 @@ class _Scanner:
         if isinstance(expr, ast.Attribute):
             if expr.attr in _OS_ATTRS:
                 return "os"
+            if expr.attr in ("sys", "_sys"):
+                return "sys"  # L246 (d): `logging.sys.modules` is `sys.modules`
             return "builtins" if expr.attr in _BUILTINS_ATTRS else None
         if isinstance(expr, ast.Subscript):
             mapping = self._mapping_of(expr.value)
@@ -653,6 +772,167 @@ class _Scanner:
             return func.id in self.getter_aliases
         return isinstance(func, ast.Attribute) and func.attr in _GETTER_FACTORIES
 
+    # -- L246 --
+
+    def _own_package(self, module: str) -> bool:
+        """The repository's own package (L246 c): a relative import, or a top-level name that
+        is a component of the checked file's path; in a test file, any module outside the
+        stdlib (the package under test)."""
+        top = module.lstrip(".").split(".", 1)[0]
+        if not top or module.startswith("."):
+            return True
+        if top in getattr(sys, "stdlib_module_names", frozenset()):
+            return False
+        return top in self.path_parts or self.is_test_file
+
+    def _static_module(self, expr: ast.AST) -> str | None:
+        """L246 (d): the module an import-rooted expression evaluates to, from the import and
+        the introspected module-valued attributes (`os.path` -> `posixpath`)."""
+        if isinstance(expr, ast.Name):
+            source = self.import_source.get(expr.id)
+            if source is None or expr.id not in self.module_names:
+                return None
+            table = module_valued_attrs()
+            if source in table:
+                return source
+            parent, _, attr = source.rpartition(".")
+            if parent in table and attr in table[parent]:
+                return table[parent][attr]
+            return None
+        if isinstance(expr, ast.Attribute):
+            base = self._static_module(expr.value)
+            if base is None:
+                return None
+            return module_valued_attrs().get(base, {}).get(expr.attr)
+        return None
+
+    def _pure_annotation(self, expr: ast.AST | None, depth: int = 0, literal: bool = False) -> bool:
+        """L246 (e): a pure type expression; a string is parsed and checked the same way."""
+        if expr is None:
+            return True
+        if depth > 32:
+            return False
+        if isinstance(expr, ast.Constant):
+            if expr.value is None or expr.value is Ellipsis:
+                return True
+            if literal and isinstance(expr.value, (str, bytes, int, bool)):
+                return True
+            if isinstance(expr.value, str):
+                try:
+                    parsed = ast.parse(expr.value, mode="eval")
+                except (SyntaxError, ValueError, RecursionError, MemoryError):
+                    return False
+                return self._pure_annotation(parsed.body, depth + 1)
+            return False
+        if isinstance(expr, ast.Name):
+            return True
+        if isinstance(expr, ast.Attribute):
+            return self._pure_annotation(expr.value, depth + 1)
+        if isinstance(expr, ast.Subscript):
+            head = expr.value
+            is_literal = (isinstance(head, ast.Name) and head.id == "Literal") or (
+                isinstance(head, ast.Attribute) and head.attr == "Literal"
+            )
+            return self._pure_annotation(head, depth + 1) and self._pure_annotation(
+                expr.slice, depth + 1, literal=is_literal
+            )
+        if isinstance(expr, (ast.Tuple, ast.List)):
+            return all(self._pure_annotation(e, depth + 1, literal) for e in expr.elts)
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+            return self._pure_annotation(expr.left, depth + 1) and self._pure_annotation(
+                expr.right, depth + 1
+            )
+        if (
+            literal
+            and isinstance(expr, ast.UnaryOp)
+            and isinstance(expr.op, (ast.USub, ast.UAdd))
+            and isinstance(expr.operand, ast.Constant)
+            and isinstance(expr.operand.value, (int, float))
+        ):
+            return True
+        return False
+
+    def _annotations(self, node: ast.AST) -> list[ast.AST]:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = node.args
+            every = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+            every += [a for a in (args.vararg, args.kwarg) if a is not None]
+            found = [a.annotation for a in every if a.annotation is not None]
+            if node.returns is not None:
+                found.append(node.returns)
+            return found
+        if isinstance(node, ast.AnnAssign):
+            return [node.annotation]
+        return []
+
+    def _l246(self, node: ast.AST) -> None:
+        """L246 (a)-(f), per node (see the module docstring)."""
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Name) and node.id in _REFLECTION_BUILTIN_NAMES:
+            self.found.add_reflection(f"reflection builtin {node.id}", line)
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _DANGEROUS_ATTRS:
+                self.found.add_reflection(f"dangerous attribute {node.attr}", line)
+            if node.attr in _REFLECTION_BUILTIN_NAMES and self._module_of(node.value) == "builtins":
+                self.found.add_reflection(f"reflection builtin builtins.{node.attr}", line)
+            if node.attr in _ROW3_STARTERS:
+                self.found.add_import(f"{node.attr} (network or process starter)", line)
+            receiver = node.value
+            receiver_module = self._static_module(receiver)
+            if receiver_module is None and (
+                isinstance(receiver, ast.Name) and receiver.id in self.module_names
+            ):
+                receiver_module = self.import_source.get(receiver.id, receiver.id)
+            if (
+                node.attr.startswith("_")
+                and not _is_dunder(node.attr)
+                and receiver_module is not None
+                and not self._own_package(receiver_module)
+            ):
+                self.found.add_reflection(f"private attribute {node.attr} of a module", line)
+            target = self._static_module(node)
+            if isinstance(node.ctx, ast.Load) and target is not None:
+                self._module_value_use(node, target)
+            if node.attr == "modules" and self._module_of(node.value) == "sys":
+                self.found.add_reflection("sys.modules", line)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value in _DANGEROUS_ATTRS:
+                self.found.add_reflection(f'"{node.value}"', line)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            for alias in node.names:
+                name = alias.name
+                if node.level == 0 and module == "sys" and name == "modules":
+                    self.found.add_reflection("import sys.modules", line)
+                if node.level == 0 and module in _BUILTINS_MODULES and name in _REFLECTION_BUILTIN_NAMES:
+                    self.found.add_reflection(f"reflection builtin {name} imported", line)
+                if name in _ROW3_STARTERS:
+                    self.found.add_import(f"{name} (network or process starter)", line)
+                if (
+                    name.startswith("_")
+                    and not _is_dunder(name)
+                    and node.level == 0
+                    and not self._own_package(module)
+                ):
+                    self.found.add_reflection(f"private name {name} imported from a module", line)
+        for annotation in self._annotations(node):
+            if not self._pure_annotation(annotation):
+                self.found.add_reflection("annotation that is not a pure type expression",
+                                          getattr(annotation, "lineno", line))  # fmt: skip
+
+    def _module_value_use(self, node: ast.AST, what: str) -> None:
+        """L246 (d): a module-valued attribute may only be the base of a further attribute
+        access (or a direct callee or subscript base, which a module cannot be)."""
+        parent = self._parents.get(id(node))
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            return
+        if isinstance(parent, (ast.Call, ast.Subscript)) and (
+            getattr(parent, "func", None) is node or getattr(parent, "value", None) is node
+        ):
+            return
+        self.found.add_reflection(f"module object used as a value ({what})",
+                                  getattr(node, "lineno", 0))  # fmt: skip
+
     def _root(self, expr: ast.AST) -> ast.Name | None:
         """The Name an attribute, call or subscript chain starts from, or None."""
         node = expr
@@ -684,12 +964,13 @@ class _Scanner:
         if isinstance(node, ast.Name):
             return node.id if node.id in self.capability_names else None
         if isinstance(node, ast.Attribute):
+            # L246 (d): an attribute named after a capability module is one whatever its root
+            # (`l = logging; o = l.os`, `t._os`, `get().os`).
+            if node.attr in _CAPABILITY_ATTR_NAMES:
+                return node.attr
             if not self._rooted_at_import(node):
                 return None
-            module = self._module_of(node)
-            if module is not None:
-                return module
-            return node.attr if node.attr in _CAPABILITY_MODULES else None
+            return self._module_of(node)
         if isinstance(node, (ast.Subscript, ast.Call)):
             return self._module_of(node)
         return None
@@ -720,7 +1001,7 @@ class _Scanner:
                 self.found.add_reflection(f"{name} read through a match pattern", line)
             elif name in _CAPABILITY_MODULES or name in _FRAME_ATTRS:
                 self.found.add_reflection(f"{name} read through a match pattern", line)
-            elif _is_dunder(name) and name not in _SAFE_DUNDERS:
+            elif (_is_dunder(name) and name not in _SAFE_DUNDERS) or name in _DANGEROUS_ATTRS:
                 self.found.add_reflection(f"{name} read through a match pattern", line)
 
     def _is_formatter(self, expr: ast.AST) -> bool:
@@ -823,6 +1104,11 @@ class _Scanner:
         mapping = self._mapping_of(node)
         if mapping is None or mapping == "ns:globals":
             return
+        if mapping == "modules":
+            # L246 (d): `sys.modules` in any form, key reads included: uncheckable access to a
+            # sensitive module (the `sys.modules` reference itself is also refused in `_l246`).
+            self.found.dynamic_access.append(getattr(node, "lineno", 0))
+            return
         parent = self._parents.get(id(node))
         if isinstance(parent, ast.Subscript) and parent.value is node:
             return
@@ -852,6 +1138,7 @@ class _Scanner:
             bound = alias.asname or top
             self.import_bound.add(bound)
             self.import_source[bound] = alias.name if alias.asname else top
+            self.module_names.add(bound)
             named = alias.name.split(".") if alias.asname else [top]
             if any(part in _CAPABILITY_MODULES for part in named):
                 self.capability_names.add(bound)
@@ -891,6 +1178,10 @@ class _Scanner:
             bound = alias.asname or alias.name
             self.import_bound.add(bound)
             self.import_source[bound] = full
+            if node.level == 0 and alias.name in module_valued_attrs().get(module, {}):
+                # `from os import path`: the bound name is a module value (L246 d, L243).
+                self.capability_names.add(bound)
+                self.module_names.add(bound)
             if alias.name in _CAPABILITY_MODULES:
                 # `from shutil import os`, `from asyncio import subprocess` (L243).
                 self.capability_names.add(bound)
@@ -1553,7 +1844,7 @@ def _parse(path: str, source: str) -> _Parsed:
         return _Parsed(None, f"refused: {refusal}")
     try:
         tree = ast.parse(source, filename=path)
-        scanner = _Scanner()
+        scanner = _Scanner(path)
         scanner.scan(tree)
         _collect_rows(tree, source, scanner)
         return _Parsed(scanner.found, None)

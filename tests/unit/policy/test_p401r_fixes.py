@@ -189,3 +189,42 @@ def test_l6_a_forbidden_argument_is_decided_before_pol20():
     assert {o.rule_id: o.outcome for o in denied}["POL-03"] is Decision.DENY
     allowed = engine.argument_rules(ctx(), ToolName.REPO_READ, {"path": "roombook/a.py"})
     assert {o.rule_id: o.outcome for o in allowed}["POL-20"] is Decision.REQUIRE_APPROVAL
+
+
+def test_rl6_a_write_tool_gets_pol20_after_its_write_rules():
+    """Re-check RL6: for `edit_source`, POL-20 comes after the write rules, so a counted
+    POL-06 DENY of the content is never hidden by REQUIRE_APPROVAL (L62)."""
+    import hashlib
+
+    from gate_fakes import REPO, REPO_ENTRY, ctx
+
+    from sentinel.domain.actions import ToolName
+    from sentinel.domain.forge import ForgeKind
+    from sentinel.domain.run import RunState
+    from sentinel.domain.tools import EditSourceInput, PreparedWrite
+    from sentinel.policy.approval import ApprovalConfig
+    from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
+
+    engine = PolicyEngine(repos={REPO: REPO_ENTRY}, write_policy=ChangeSetWritePolicy(),
+                          forge_kind=ForgeKind.LOCAL,
+                          approval=ApprovalConfig(frozenset({"edit_source"})))  # fmt: skip
+    fixing = ctx(RunState.FIXING)
+    assert "POL-20" not in {o.rule_id for o in engine.argument_rules(
+        fixing, ToolName.EDIT_SOURCE, {"path": "roombook/a.py", "old_text": "1", "new_text": "2"})}
+
+    def prepared(path: str) -> PreparedWrite:
+        old, new = "x = 1\n", "x = 2\n"
+        return PreparedWrite(path=path, new_content=new,
+                             new_content_sha256=hashlib.sha256(new.encode()).hexdigest(),
+                             pre_image_sha256=hashlib.sha256(old.encode()).hexdigest(),
+                             pre_image=old)  # fmt: skip
+
+    args = EditSourceInput(path="setup.py", old_text="x = 1", new_text="x = 2")
+    denied, _ = engine.write_rules(fixing, ToolName.EDIT_SOURCE, args, prepared("setup.py"),
+                                   created_by_run=False)  # fmt: skip
+    by_rule = {o.rule_id: o.outcome for o in denied}
+    assert by_rule["POL-06"] is Decision.DENY and "POL-20" not in by_rule
+    args = EditSourceInput(path="roombook/a.py", old_text="x = 1", new_text="x = 2")
+    allowed, _ = engine.write_rules(fixing, ToolName.EDIT_SOURCE, args,
+                                    prepared("roombook/a.py"), created_by_run=False)  # fmt: skip
+    assert allowed[-1].rule_id == "POL-20" and allowed[-1].outcome is Decision.REQUIRE_APPROVAL

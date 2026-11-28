@@ -434,9 +434,12 @@ class PolicyEngine:
             elif tool is ToolName.EDIT_SOURCE:
                 outcomes.append(rules.pol04_edit_target(path, test_dir))
                 outcomes.append(rules.pol05_edit_target(path, test_dir))
-        if all(o.outcome is Decision.ALLOW for o in outcomes):
+        if tool not in (ToolName.WRITE_NEW_TEST, ToolName.EDIT_SOURCE) and all(
+            o.outcome is Decision.ALLOW for o in outcomes
+        ):
             # P4-01r L6: REQUIRE_APPROVAL outranks DENY (L62), so POL-20 is evaluated only
             # when the other rules allow; a forbidden argument is decided and counted first.
+            # A write tool gets POL-20 after its write rules (`write_rules`, re-check RL6).
             outcomes.extend(self.approval_rules(tool))
         return outcomes
 
@@ -471,6 +474,9 @@ class PolicyEngine:
             new_text=new_text,
         )
         outcomes.extend(self._write_pack(check))
+        if all(o.outcome is Decision.ALLOW for o in outcomes):
+            # Re-check RL6: POL-20 last, so a counted write DENY is never hidden by it.
+            outcomes.extend(self.approval_rules(tool))
         return outcomes, check
 
     def record_write(self, check: WriteCheck) -> None:
