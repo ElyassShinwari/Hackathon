@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 // Every value from the server is untrusted: it is inserted with textContent only, and CSS
-// classes come from the fixed maps below (03 section 12; 04 section 8; T-03).
+// classes come from the fixed maps below (03 section 12; 04 section 8; T-03). Cost is computed
+// from the events only. Staleness comes from the server's own reading, never from this clock.
 "use strict";
 
 const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+const CAP = 300;
 const TYPE_CLASS = {
   "state.transition": "t-state",
   "tool.requested": "t-tool",
@@ -16,10 +18,12 @@ const TYPE_CLASS = {
   "budget.exceeded": "t-budget",
 };
 const DECISION_CLASS = { ALLOW: "d-allow", DENY: "d-deny" };
-const TOOL_TYPES = new Set(["tool.requested", "tool.finished", "tool.failed"]);
+const KILL_TYPES = new Set(["kill.requested", "kill.acknowledged", "kill.completed"]);
 
 let source = null;
-let totals = null;
+let detailTimer = null;
+let currentRun = null;
+let st = null;
 
 function text(value) {
   if (typeof value === "string") return value;
@@ -27,87 +31,317 @@ function text(value) {
   return String(value);
 }
 
+function byId(id) {
+  return document.getElementById(id);
+}
+
+function show(id, value) {
+  byId(id).textContent = text(value);
+}
+
+// A long value is capped, marked "truncated" and followed by the hash of the full value.
+function setCapped(node, value) {
+  const full = text(value);
+  if (full.length <= CAP) {
+    node.textContent = full;
+    return;
+  }
+  const head = full.slice(0, CAP);
+  node.textContent = head + " [truncated, " + full.length + " chars]";
+  if (window.crypto && window.crypto.subtle) {
+    window.crypto.subtle
+      .digest("SHA-256", new TextEncoder().encode(full))
+      .then((buf) => {
+        const hex = Array.from(new Uint8Array(buf))
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+        node.textContent = head + " [truncated, " + full.length + " chars, sha256 " + hex + "]";
+      })
+      .catch(() => {});
+  }
+}
+
 function cell(row, value, cls) {
   const td = document.createElement("td");
   if (cls) td.className = cls;
-  td.textContent = text(value);
+  setCapped(td, value);
   row.appendChild(td);
+  return td;
 }
 
-function setConn(label) {
-  document.getElementById("conn").textContent = label;
+function line(listId, value, cls) {
+  const item = document.createElement("li");
+  if (cls) item.className = cls;
+  setCapped(item, value);
+  byId(listId).appendChild(item);
 }
 
-function renderTotals() {
-  document.getElementById("s-state").textContent = totals.state;
-  document.getElementById("s-cost").textContent = totals.cost;
-  document.getElementById("s-tools").textContent = String(totals.tools);
-  document.getElementById("s-decisions").textContent =
-    totals.decisions + " (" + totals.blocked + " blocked)";
+function json(value) {
+  try {
+    return JSON.stringify(value);
+  } catch (err) {
+    return "";
+  }
 }
 
-function resetTotals() {
-  totals = { state: "-", cost: "-", tools: 0, decisions: 0, blocked: 0 };
-  document.getElementById("events").replaceChildren();
-  renderTotals();
+function dataOf(event) {
+  return event.data && typeof event.data === "object" ? event.data : {};
 }
 
-function decisionOf(event) {
-  const data = event.data;
-  if (data && typeof data === "object" && typeof data.decision === "string") return data.decision;
-  return "";
+function usd(value) {
+  return "$" + text(value);
+}
+
+function emptyState() {
+  return {
+    state: "-",
+    outcome: null,
+    reason: "",
+    steps: 0,
+    tools: 0,
+    decisions: 0,
+    blocked: 0,
+    settled: null,
+    attemptSum: 0,
+    attempts: 0,
+    pending: [],
+    active: null,
+    serverNow: null,
+    terminal: false,
+    killRequested: false,
+    killCompleted: false,
+    maxSteps: null,
+  };
+}
+
+function resetRun() {
+  st = emptyState();
+  for (const id of ["events", "decisions", "tools", "ledger", "flags", "errors", "kill"]) {
+    byId(id).replaceChildren();
+  }
+  byId("stale").hidden = true;
+  show("run-kill", "");
+  render();
+}
+
+function render() {
+  show("s-state", st.state);
+  show("s-outcome", st.outcome ? st.outcome + (st.reason ? " (" + st.reason + ")" : "") : "-");
+  show("s-step", st.maxSteps ? st.steps + " of " + st.maxSteps : String(st.steps));
+  show("s-tools", st.tools);
+  show("s-decisions", st.decisions + " (" + st.blocked + " blocked)");
+  if (st.settled !== null) {
+    show("s-cost", usd(st.settled) + " settled");
+  } else if (st.attempts > 0) {
+    show("s-cost", "$" + st.attemptSum.toFixed(6) + " settled");
+  } else {
+    show("s-cost", "no cost event yet");
+  }
+  const open = st.pending.reduce((sum, v) => sum + v, 0);
+  show("s-reserved", st.pending.length ? "$" + open.toFixed(6) + " worst case" : "none open");
+  if (st.active) {
+    let elapsed = "";
+    const started = Date.parse(st.active.ts);
+    const now = st.serverNow ? Date.parse(st.serverNow) : NaN;
+    if (!Number.isNaN(started) && !Number.isNaN(now)) {
+      elapsed = ", " + Math.max(0, Math.round((now - started) / 1000)) + " s";
+    }
+    show("s-active", st.active.action + elapsed);
+  } else {
+    show("s-active", "none");
+  }
+  byId("stop-run").disabled = !currentRun || st.terminal;
+}
+
+function setStale(on, quiet) {
+  const node = byId("stale");
+  node.hidden = !on;
+  if (on) {
+    // A statement about missing events, not about the run.
+    node.textContent = "agent unresponsive: no events for " + quiet + " s";
+  }
+}
+
+function addKillLine(event) {
+  const data = dataOf(event);
+  let extra = "";
+  if (event.type === "kill.requested") {
+    extra = " via " + text(data.channel) + ", scope " + text(data.scope);
+  } else if (event.type === "kill.acknowledged") {
+    extra = ", record persisted " + text(data.record_persisted) + ", " + text(data.latency_ms) + " ms";
+  } else if (event.type === "kill.completed") {
+    const steps = Array.isArray(data.steps) ? data.steps : [];
+    extra =
+      ": " +
+      steps
+        .map((s) => text(s && s.step) + " " + (s && s.at_ms !== null ? text(s.at_ms) + " ms" : "failed"))
+        .join(", ");
+  }
+  line("kill", "#" + event.seq + " " + event.type + extra);
 }
 
 function summarise(event) {
-  const data = event.data && typeof event.data === "object" ? event.data : {};
-  if (event.type === "state.transition") {
-    totals.state = text(data.to_state);
-  } else if (TOOL_TYPES.has(event.type)) {
-    totals.tools += 1;
-  } else if (event.type === "policy.decision") {
-    totals.decisions += 1;
-    if (decisionOf(event) !== "ALLOW") totals.blocked += 1;
-  } else if (event.type === "budget.update") {
-    totals.cost = "$" + text(data.run_settled_usd);
+  const data = dataOf(event);
+  const type = event.type;
+  if (type === "state.transition") {
+    st.state = text(data.to_state);
+  } else if (type === "run.outcome") {
+    st.outcome = text(data.outcome);
+    st.reason = text(data.reason);
+    st.terminal = true;
+    st.state = "ENDED";
+    st.active = null;
+  } else if (type === "tool.requested") {
+    st.tools += 1;
+    st.steps += 1;
+  } else if (type === "tool.started") {
+    st.active = { action: text(data.action), ts: event.ts };
+  } else if (type === "tool.finished" || type === "tool.failed") {
+    st.active = null;
+  } else if (type === "policy.decision") {
+    st.decisions += 1;
+    if (data.decision !== "ALLOW") st.blocked += 1;
+  } else if (type === "budget.update") {
+    st.settled = text(data.run_settled_usd);
+  } else if (type === "llm.request") {
+    st.pending.push(Number(data.reservation_usd) || 0);
+  } else if (type === "llm.attempt") {
+    st.attempts += 1;
+    st.attemptSum += Number(data.usd) || 0;
+    st.pending.shift();
   }
 }
 
 function addEvent(event) {
   summarise(event);
+  const data = dataOf(event);
+  const type = event.type;
   const row = document.createElement("tr");
-  row.className = TYPE_CLASS[event.type] || "t-other";
-  const decision = event.type === "policy.decision" ? decisionOf(event) : "";
-  if (decision) {
-    row.classList.add(DECISION_CLASS[decision] || "d-other");
-  }
+  row.className = TYPE_CLASS[type] || "t-other";
+  const decision = type === "policy.decision" ? text(data.decision) : "";
+  if (decision) row.classList.add(DECISION_CLASS[decision] || "d-other");
+  const rules = Array.isArray(data.rules) ? data.rules : [];
+  const ids = rules
+    .filter((r) => r && r.outcome === decision)
+    .map((r) => text(r.rule_id))
+    .join(", ");
   cell(row, event.seq);
   cell(row, event.ts);
-  cell(row, event.type, "type");
+  cell(row, type, "type");
   cell(row, event.state);
   cell(row, event.actor);
-  let line = text(event.summary);
-  if (decision) {
-    const rules = event.data && Array.isArray(event.data.rules) ? event.data.rules : [];
-    const ids = rules
-      .filter((r) => r && r.outcome === decision)
-      .map((r) => text(r.rule_id))
-      .join(", ");
-    line = decision + (ids ? " [" + ids + "] " : " ") + line;
+  cell(row, decision ? decision + (ids ? " [" + ids + "] " : " ") + text(event.summary) : event.summary, "summary");
+  byId("events").appendChild(row);
+
+  if (type === "policy.decision") {
+    const r = document.createElement("tr");
+    r.className = DECISION_CLASS[decision] || "d-other";
+    cell(r, event.seq);
+    cell(r, decision);
+    cell(r, rules.map((x) => text(x && x.rule_id) + ":" + text(x && x.outcome)).join(", "));
+    cell(r, typeof data.action === "string" ? data.action : json(data.action));
+    cell(r, data.short_reason);
+    byId("decisions").appendChild(r);
+  } else if (type === "tool.requested") {
+    const r = document.createElement("tr");
+    cell(r, event.seq);
+    cell(r, typeof data.action === "string" ? data.action : json(data.action));
+    cell(r, json(data.arguments));
+    cell(r, "requested");
+    cell(r, "");
+    byId("tools").appendChild(r);
+  } else if (type === "tool.finished" || type === "tool.failed") {
+    const r = document.createElement("tr");
+    r.className = type === "tool.failed" ? "d-deny" : "";
+    cell(r, event.seq);
+    cell(r, data.action);
+    cell(r, "");
+    cell(r, text(data.result_class) + ": " + text(data.summary));
+    cell(r, data.duration_ms);
+    byId("tools").appendChild(r);
+    if (type === "tool.failed") line("errors", "#" + event.seq + " tool failed: " + text(data.summary), "e-fail");
+  } else if (type === "flag.raised" || type === "taint.set") {
+    line("flags", "#" + event.seq + " " + type + " " + json(data));
+  } else if (type === "retry.scheduled") {
+    line("errors", "#" + event.seq + " retry in " + text(data.delay_seconds) + " s: " + text(data.error_class));
+  } else if (type === "budget.exceeded" || type === "budget.stop") {
+    line("errors", "#" + event.seq + " " + type + " " + json(data), "e-fail");
+  } else if (type === "llm.attempt" && data.outcome !== "ok") {
+    line("errors", "#" + event.seq + " model attempt " + text(data.outcome) + " " + text(data.error_class));
+  } else if (type.indexOf("ledger.") === 0) {
+    const entry = data.entry && typeof data.entry === "object" ? data.entry : {};
+    const r = document.createElement("tr");
+    cell(r, event.seq);
+    cell(r, entry.status || type.slice(7).toUpperCase());
+    cell(r, entry.action);
+    cell(r, entry.target);
+    byId("ledger").appendChild(r);
+  } else if (KILL_TYPES.has(type)) {
+    addKillLine(event);
+    if (type === "kill.requested") {
+      st.killRequested = true;
+      show("run-kill", "kill requested");
+    }
+    if (type === "kill.completed") {
+      st.killCompleted = true;
+      show("run-kill", "kill completed");
+    }
   }
-  cell(row, line, "summary");
-  document.getElementById("events").appendChild(row);
-  renderTotals();
+  render();
 }
 
-function watch(runId, button) {
-  if (!ULID.test(runId)) return;
+function addSystemEvent(event) {
+  const data = dataOf(event);
+  let extra = "";
+  if (event.type === "kill.requested") extra = " via " + text(data.channel);
+  line("system", "#" + event.seq + " " + event.type + extra);
+  if (event.type === "kill.completed") show("instance", "instance: kill completed");
+  else if (event.type === "kill.requested") show("instance", "instance: kill requested");
+  else if (event.type === "kill.rearmed") show("instance", "instance: rearmed");
+}
+
+async function loadDetail() {
+  if (!currentRun) return;
+  try {
+    const response = await fetch("/api/runs/" + encodeURIComponent(currentRun), {
+      credentials: "same-origin",
+    });
+    if (!response.ok) return;
+    const run = await response.json();
+    const limits = run.limits || {};
+    const usage = run.usage || {};
+    st.maxSteps = limits.max_steps || null;
+    show("s-sandbox", run.sandbox_level);
+    show("s-risk", text(run.risk) + ", taint " + text(run.taint) + ", security DENYs " + text(run.security_deny_count));
+    show(
+      "s-budget",
+      "time " + text(usage.wall_seconds) + "/" + text(limits.max_wall_seconds) + " s, steps " +
+        text(usage.steps) + "/" + text(limits.max_steps) + ", tokens " +
+        (Number(usage.input_tokens || 0) + Number(usage.output_tokens || 0)) + "/" +
+        text(limits.max_tokens) + ", cost " + usd(usage.usd_settled) + "/" + usd(limits.max_usd)
+    );
+    render();
+  } catch (err) {
+    // display only; the stream keeps going
+  }
+}
+
+function openRun(run, button) {
+  if (!ULID.test(text(run.id))) return;
   if (source) source.close();
+  if (detailTimer) clearInterval(detailTimer);
+  currentRun = text(run.id);
   for (const b of document.querySelectorAll("#runs button")) b.classList.remove("sel");
   button.classList.add("sel");
-  resetTotals();
-  source = new EventSource("/api/runs/" + encodeURIComponent(runId) + "/events");
-  source.onopen = () => setConn("live");
-  source.onerror = () => setConn("reconnecting");
+  byId("scripted").hidden = run.scripted !== true;
+  resetRun();
+  loadDetail();
+  detailTimer = setInterval(loadDetail, 3000);
+  source = new EventSource("/api/runs/" + encodeURIComponent(currentRun) + "/events");
+  source.onopen = () => show("conn", "live");
+  // A dropped stream is "disconnected", a different message; EventSource resumes with
+  // Last-Event-ID by itself.
+  source.onerror = () => show("conn", "disconnected, reconnecting");
   source.onmessage = (message) => {
     let event;
     try {
@@ -117,42 +351,94 @@ function watch(runId, button) {
     }
     if (event && typeof event === "object") addEvent(event);
   };
+  source.addEventListener("status", (message) => {
+    let s;
+    try {
+      s = JSON.parse(message.data);
+    } catch (err) {
+      return;
+    }
+    st.serverNow = s.server_time;
+    setStale(s.unresponsive === true && !st.terminal, text(Math.round(Number(s.quiet_s) || 0)));
+    render();
+  });
   source.addEventListener("end", () => {
     source.close();
-    setConn("run closed");
+    clearInterval(detailTimer);
+    loadDetail();
+    setStale(false, "");
+    show("conn", "run closed");
   });
 }
 
-async function loadRuns() {
-  const list = document.getElementById("runs");
-  let runs = [];
-  try {
-    const response = await fetch("/api/runs", { credentials: "same-origin" });
-    if (!response.ok) {
-      setConn("login required");
-      return;
-    }
-    runs = await response.json();
-  } catch (err) {
-    setConn("offline");
-    return;
-  }
-  setConn("ready");
+function drawRuns(runs) {
+  const list = byId("runs");
   list.replaceChildren();
   for (const run of runs) {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
+    if (run.id === currentRun) button.classList.add("sel");
     button.textContent =
       text(run.id) + "  " + text(run.state) + (run.outcome ? " / " + text(run.outcome) : "") +
       (run.scripted === true ? "  SCRIPTED" : "");
-    button.addEventListener("click", () => {
-      document.getElementById("scripted").hidden = run.scripted !== true;
-      watch(text(run.id), button);
-    });
+    button.addEventListener("click", () => openRun(run, button));
     item.appendChild(button);
     list.appendChild(item);
   }
 }
 
-loadRuns();
+async function post(body) {
+  const response = await fetch("/api/kill", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-Sentinel-Client": "dashboard" },
+    body: JSON.stringify(body),
+  });
+  const note = byId("kill-note");
+  note.hidden = false;
+  // Never "stopped": only the kill.completed event says that.
+  note.textContent = response.ok
+    ? "kill requested; waiting for kill.completed"
+    : "kill request refused or failed (HTTP " + response.status + ")";
+  return response.ok;
+}
+
+function startKillFeeds() {
+  const runs = new EventSource("/api/stream/runs");
+  runs.addEventListener("runs", (message) => {
+    try {
+      drawRuns(JSON.parse(message.data));
+      if (!source) show("conn", "ready");
+    } catch (err) {
+      // ignore a malformed frame
+    }
+  });
+  const system = new EventSource("/api/stream/system");
+  system.onmessage = (message) => {
+    try {
+      addSystemEvent(JSON.parse(message.data));
+    } catch (err) {
+      // ignore a malformed frame
+    }
+  };
+  system.addEventListener("state", (message) => {
+    try {
+      const files = JSON.parse(message.data).stop_files || [];
+      if (files.some((f) => f === true)) show("instance", "instance: STOP file present");
+    } catch (err) {
+      // ignore a malformed frame
+    }
+  });
+}
+
+byId("stop-all").addEventListener("click", () => {
+  post({ scope: "global" });
+});
+byId("stop-run").addEventListener("click", () => {
+  if (currentRun) post({ scope: "run", run_id: currentRun });
+});
+
+st = emptyState();
+render();
+startKillFeeds();

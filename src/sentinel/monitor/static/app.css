@@ -29,3 +29,13 @@ td.summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-other td.type { color: #9aa7b4; }
 .d-deny { background: #4a1d1d; }
 .d-other { background: #3a331a; }
+.spacer { flex: 1; }
+.stale { background: #7a5a00; color: #fff; padding: 0.1rem 0.5rem; font-size: 0.85rem; }
+.stop-all { background: #b00020; color: #fff; border: 2px solid #ffb4b4; font-weight: bold; letter-spacing: 0.05em; cursor: pointer; }
+.stop-run { background: #3a2a2a; color: #ffd0d0; border: 1px solid #b00020; cursor: pointer; }
+.stop-run:disabled { opacity: 0.4; cursor: default; }
+.kill-note { background: #4a1d1d; padding: 0.4rem 1rem; }
+.bar { display: flex; gap: 1rem; align-items: center; margin-bottom: 0.5rem; }
+.note { color: #9aa7b4; font-size: 0.8rem; margin: 0.2rem 0 0.5rem; }
+li.e-fail { color: #ff9c9c; }
+#flags li, #errors li, #kill li, #system li { font-size: 0.85rem; padding: 0.1rem 0; overflow-wrap: anywhere; }

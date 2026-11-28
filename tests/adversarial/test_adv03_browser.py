@@ -37,6 +37,7 @@ from monitor_testkit import (  # noqa: E402
     _draft,
     make_env,
     make_run,
+    policy_decision,
     run_created,
 )
 
@@ -120,6 +121,43 @@ def write_hostile_run(env: Env) -> str:
             {"requester": "model", "action": "repo_read", "arguments": {"path": text}},
         )
         result = env.writer.write(draft)
+        assert result.status.value == "persisted", result
+    # The other rendered fields of the full dashboard (P4-03): a policy decision, a tool result
+    # and a ledger entry, each carrying hostile text.
+    decision = policy_decision(run_id)
+    decision = decision.model_copy(
+        update={
+            "data": {**decision.data, "short_reason": HOSTILE[1], "full_reason": HOSTILE[0]},
+        }
+    )
+    finished = _draft(
+        run_id,
+        EventType.TOOL_FINISHED,
+        RunState.REPRODUCING,
+        Actor.SYSTEM,
+        "finished",
+        {"action": "repo_read", "result_class": "ok", "summary": HOSTILE[2], "duration_ms": 5},
+    )
+    ledger = _draft(
+        run_id,
+        EventType.LEDGER_INTENT,
+        RunState.REPRODUCING,
+        Actor.SYSTEM,
+        "intent",
+        {
+            "entry": {
+                "run_id": run_id,
+                "action": "open_pr",
+                "target": HOSTILE[4],
+                "idempotency_key": "k1",
+                "status": "INTENT",
+                "created_at": "2026-11-28T00:00:00Z",
+                "updated_at": "2026-11-28T00:00:00Z",
+            }
+        },
+    )
+    for extra in (decision, finished, ledger):
+        result = env.writer.write(extra)
         assert result.status.value == "persisted", result
     assert env.writer.close_run(run_id, Outcome.FAILED).status.value == "persisted"
     return run_id
@@ -234,10 +272,12 @@ def test_adv03_browser_hostile_events_render_inert(live: Live) -> None:
                 " e => window.__csp_violation(e.violatedDirective));"
             )
             page.goto(f"{live.base}/")
-            page.get_by_role("button").first.click()
+            page.locator("#runs button").first.click()
             # A function predicate: the page's CSP forbids eval, which a string predicate needs.
-            page.wait_for_function("() => document.getElementById('conn').textContent === 'run closed'")
-            assert page.locator("#events tr").count() == len(HOSTILE) + 2
+            page.wait_for_function(
+                "() => document.getElementById('conn').textContent === 'run closed'"
+            )
+            assert page.locator("#events tr").count() == len(HOSTILE) + 5
 
             # 1. nothing executed
             assert page.evaluate("window.__pwned") == 0
@@ -262,6 +302,23 @@ def test_adv03_browser_hostile_events_render_inert(live: Live) -> None:
             assert any("javascript:window.__pwned=1" in s for s in shown)
             assert any("[bold red]markup[/bold red]" in s for s in shown)
             assert any("evil" in s and "harmless.txt" in s for s in shown)
+            # 3b. every other rendered field holds the hostile text as plain text too
+            for table, needle in (
+                ("#decisions", HOSTILE[1]),
+                ("#tools", HOSTILE[2]),
+                ("#ledger", HOSTILE[4]),
+            ):
+                cells = page.locator(f"{table} td").all_text_contents()
+                assert any(needle in t for t in cells), table
+            tags_all = page.evaluate(
+                "[...document.querySelectorAll('#decisions *, #tools *, #ledger *, #flags *, "
+                "#errors *, #kill *')].map(e => e.tagName)"
+            )
+            assert set(tags_all) <= {"TR", "TD", "LI"}, set(tags_all)
+            # A rearm POST with the page's own session is refused (T-03).
+            for path in ("/rearm", "/api/rearm", "/api/runs/rearm"):
+                refused = page.request.post(f"{live.base}{path}", headers={"origin": live.base})
+                assert refused.status in (404, 405), (path, refused.status)
             # 4. the CSP blocks an inline script injected on purpose
             page.evaluate(
                 "const s = document.createElement('script');"
