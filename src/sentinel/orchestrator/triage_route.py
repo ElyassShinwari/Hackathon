@@ -9,7 +9,7 @@ module routes a validated answer:
 
 | Row | Condition (code) | Outcome |
 |---|---|---|
-| R4 | `category = bug` and D14 (a) holds on `claim_segments` (`policy.d14a`) | ESCALATED ST-09 |
+| R4 | `category = bug` and D14 (a) holds on `claim_segments` (`policy.d14_gate`) | ESCALATED ST-09 |
 | R5 | `escalate` with ST-05 or ST-06 and L-F2's strict check (any category) | ESCALATED ST-05/06 |
 | R6 | category feature_request, question, spam, not_our_software | NO_ACTION ST-01 (ST-08 if given) |
 | R7 | category unreadable | NEEDS_INFO ST-03 |
@@ -45,7 +45,8 @@ from sentinel.domain.triage import (
     TriageStopReason,
 )
 from sentinel.domain.workitem import Flag, Segment, SegmentKind, WorkItem
-from sentinel.policy.d14a import claim_overlaps_flagged, flagged_segment_ids
+from sentinel.policy.d14_gate import overlap_holds
+from sentinel.policy.d14a import flagged_segment_ids
 
 __all__ = [
     "Consistency",
@@ -155,8 +156,10 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
             return Consistency("L-F29", "claim_segments: must be empty unless category is bug")
         claim, claim_ignored = [], True
     is_bug = result.category is TriageCategory.BUG
-    # R4: D14 (a), for bugs only (L-F29). The one call site of the triage-time check (L-E7).
-    if is_bug and claim and claim_overlaps_flagged(claim, item.segments, flags):
+    # R4: D14 (a), for bugs only (L-F29), through the one POL-14 function (`d14_gate`), the
+    # same one the PROPOSING re-check and the transition guard call (L-E7 switch, P3-INT; the
+    # shared-table proof is `test_d14_gate.py`).
+    if is_bug and claim and overlap_holds(claim, item.segments, flags):
         return Route("R4", RouteKind.STOP, Outcome.ESCALATED, ReasonCode.ST_09,
                      "D14 (a): the claim cites a hidden or flagged segment", ("POL-14",))
     # R5: an honoured escalate (L59; L-F2), any category, before R6.

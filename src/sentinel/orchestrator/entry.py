@@ -85,6 +85,7 @@ def config_from_settings(settings: Any) -> OrchestratorConfig:
         stop_file=settings.stop_file,
         report_dir=settings.data_dir / "reports",
         forge_is_local=settings.forge.kind == "local",
+        triage_user_turn_max_chars=settings.triage.user_turn_max_chars,
     )
 
 
@@ -133,6 +134,27 @@ def start_run(handle: RunHandle) -> Outcome:
     return orchestrator.start_run(handle)
 
 
+def cancel_unstarted(run_id: str, detail: str) -> bool:
+    """P3-INT (the run manager's `on_cancelled`, P3-03 M5): close a run that this process
+    created and never started, CANCELLED (ST-12), through the orchestrator's own unstarted-run
+    path under its terminal lock (L29, L58). False when this process did not create the run or
+    it has started (`start_run` takes it out of the creator first), so the caller never writes
+    over a run another writer owns."""
+    with _LOCK:
+        creator = _ORCHESTRATOR
+    if creator is None or run_id not in creator._memory:
+        return False
+    try:
+        run = creator._table.run(run_id)
+        provenance = creator._table.slot(run_id).provenance
+    except KeyError:
+        return False
+    handle = RunHandle(run_id=run_id, work_item_id=run.work_item_id, profile=run.profile,
+                       provenance=provenance, created_at=run.created_at)
+    creator.end_unstarted(handle, Outcome.CANCELLED, detail)
+    return True
+
+
 def _creator(proc: _Process) -> Orchestrator:
     """An orchestrator that can only create runs and close unstarted ones: its gate, sandbox
     and forge slots hold refusing placeholders, so it can never run an action."""
@@ -164,7 +186,6 @@ def build_orchestrator(
     One PermitIssuer per process: its registry goes to the sandbox, the forge and the write
     tools (L120). The write policy is shared by the gate's engine and V5 (P2-06c). The ledger
     is the one the gate's budget step reserves on (P2-04 note)."""
-    from sentinel.forge import make_local_forge
     from sentinel.hostgit import HostGit
     from sentinel.llm import SpendLedger, build_model_client
     from sentinel.policy.engine import ChangeSetWritePolicy, PolicyEngine
@@ -184,8 +205,11 @@ def build_orchestrator(
     redactor = Redactor.from_settings(settings)
     ledger = SpendLedger.from_settings(settings, state_store=state_store, sink=events)
     sandbox = DockerSandbox(settings, permits=issuer.registry, kill_flag=kill_flag)
-    forge = make_local_forge(settings, permits=issuer.registry, events=events,
-                             kill_flag=kill_flag)
+    # P3-INT: the configured forge; the GitHub forge only with forge.kind = "github", its
+    # repository and a token, else this raises and the run ends ERROR (never another forge).
+    from sentinel.wiring import make_forge
+
+    forge = make_forge(settings, permits=issuer.registry, events=events, kill_flag=kill_flag)
     git = HostGit(settings.hostgit_state_dir, timeout_s=settings.hostgit.timeout_s)
     repo_tools, workspace = _repo_tools(settings, engine, sandbox, issuer, git)
     tools = {

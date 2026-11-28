@@ -108,6 +108,8 @@ class _Outcome:
     request_id: str | None = None
     error: ClassifiedError | None = None
     error_class: ErrorClass | None = None
+    #: The `llm.response` event's `output_blob` (P3-LC item 7; P3-INT), for a response only.
+    output_blob: str | None = None
 
 
 @dataclass
@@ -128,6 +130,9 @@ class _CallState:
     usd: Decimal = ZERO
     last_request_id: str | None = None
     marks: list[str] = field(default_factory=list)
+    #: Each refusal's category in this call, primary first (P3-LC item 6; P3-INT); a refusal
+    #: with a null category adds none. One call has at most one fallback, so at most two.
+    refusal_categories: list[RefusalCategory] = field(default_factory=list)
 
 
 async def _sleep(seconds: float) -> None:
@@ -187,6 +192,12 @@ class ModelClient:
             if outcome.request_id is not None:
                 state.last_request_id = outcome.request_id
             if outcome.kind == "response":
+                if (
+                    outcome.stop_reason is StopReason.REFUSAL
+                    and outcome.refusal_category is not None
+                    and len(state.refusal_categories) < 2
+                ):
+                    state.refusal_categories.append(outcome.refusal_category)
                 if (
                     outcome.stop_reason is StopReason.REFUSAL
                     and not state.fallback_used
@@ -518,6 +529,7 @@ class ModelClient:
             content=content,
             usage=usage,
             request_id=request_id,
+            output_blob=blob.sha256,
         )
 
     # --- Helpers -----------------------------------------------------------------------------
@@ -777,6 +789,8 @@ class ModelClient:
             attempts=state.attempts,
             fallback_used=state.fallback_used,
             provenance=self._provenance,
+            refusal_categories=tuple(state.refusal_categories),
+            output_blob=outcome.output_blob,
         )
 
     def _error_result(
@@ -793,6 +807,7 @@ class ModelClient:
             fallback_used=state.fallback_used,
             provenance=self._provenance,
             error_class=error_class,
+            refusal_categories=tuple(state.refusal_categories),
         )
 
 

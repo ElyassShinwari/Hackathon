@@ -792,3 +792,33 @@ async def test_state_is_carried_on_every_event(tmp_path: Path) -> None:
     await r.client.call(request, cancel=r.token)
     assert {d.state for d in r.sink.drafts} == {RunState.REPRODUCING}
     assert {d.run_id for d in r.sink.drafts} == {r.run_id}
+
+
+# --- P3-INT: refusal categories and the output blob on the result (P3-LC items 6, 7; P3-06a M6) ---
+
+
+async def test_p3int_result_carries_refusal_categories_primary_first_and_output_blob(
+    tmp_path: Path,
+) -> None:
+    refuse = ScriptedTurn(stop_reason="refusal", refusal_category="cyber", usage=_usage(out=0))
+    r = rig(tmp_path, [refuse, ScriptedTurn(content=TEXT)])
+    result = await r.call()
+    assert result.stop_reason is StopReason.END_TURN and result.fallback_used
+    assert result.refusal_categories == (RefusalCategory.CYBER,)
+    responses = r.sink.payloads(EventType.LLM_RESPONSE)
+    assert result.output_blob == responses[-1].output_blob  # the answer the model gave
+    assert json.loads(r.sink.blobs[result.output_blob]) == list(TEXT)
+
+
+async def test_p3int_two_refusals_and_a_null_category(tmp_path: Path) -> None:
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
+    bio = ScriptedTurn(stop_reason="refusal", refusal_category="bio")
+    both = await rig(tmp_path / "a", [bio, bio]).call()
+    assert both.stop_reason is StopReason.REFUSAL
+    assert both.refusal_categories == (RefusalCategory.BIO, RefusalCategory.BIO)
+    null = ScriptedTurn(stop_reason="refusal", refusal_category=None, usage=_usage(out=0))
+    plain = await rig(tmp_path / "b", [null, ScriptedTurn(content=TEXT)]).call()
+    assert plain.fallback_used and plain.refusal_categories == ()  # a null category adds none
+    clean = await rig(tmp_path / "c", [ScriptedTurn(content=TEXT)]).call()
+    assert clean.refusal_categories == () and clean.output_blob is not None
