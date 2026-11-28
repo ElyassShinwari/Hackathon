@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import sqlite3
 import threading
@@ -20,6 +21,7 @@ import pytest
 from test_verify import Env, settings_for
 
 from sentinel.audit.chain import Chain
+from sentinel.audit.keyproof import SAMPLE_MARKERS
 from sentinel.audit.replay import replay_trace
 from sentinel.audit.verify import (
     EXIT_OTHER_KEY,
@@ -29,7 +31,7 @@ from sentinel.audit.verify import (
 )
 from sentinel.domain.common import new_ulid
 from sentinel.storage.layout import StorageLayout
-from sink_support import make_writer, new_key, run_created
+from sink_support import make_writer, new_key, run_created, system_event
 
 T = TypeVar("T")
 
@@ -130,17 +132,17 @@ def test_case1_a_row_ahead_because_a_live_run_appended_is_not_a_cut(
 # --- case 2: the row exists but its seal fails under the current key -------------------------
 
 
-def test_case2_key_rotation_is_not_checked_never_edited(
+def test_case2_a_whole_directory_key_rotation_is_not_checked_never_edited(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """L244 (2): the key changed and nothing in this directory is sealed under the new key."""
     data = tmp_path / "rot"
     k1, k2 = new_key(), new_key()
     w1 = make_writer(data, k1)
     r1 = new_ulid()
     assert w1.write(run_created(r1)).persisted
+    assert w1.write(system_event()).persisted  # the system trace's row is under k1 too
     w1.close()
-    w2 = make_writer(data, k2)  # the key was rotated; a new run is sealed under the new key
-    assert w2.write(run_created(new_ulid())).persisted
     settings = settings_for(data, k2)
     path = StorageLayout(data).run_trace_path(r1)
     assert replay_trace(path, settings) == 0
@@ -152,6 +154,67 @@ def test_case2_key_rotation_is_not_checked_never_edited(
     out = capsys.readouterr().out
     assert "written under another key: HMAC not checkable here" in out
     assert "recorded under another key" in out and "edit" not in out.lower()
+
+
+def test_case2_a_mixed_key_directory_is_failed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """L244 (2) as tightened: once a row of this directory is sealed under the new key, an
+    old-key trace is FAILED (mixed-key directories already fail kill writes); never "[edit]"."""
+    data = tmp_path / "mixed"
+    k1, k2 = new_key(), new_key()
+    w1 = make_writer(data, k1)
+    r1 = new_ulid()
+    assert w1.write(run_created(r1)).persisted
+    w1.close()
+    w2 = make_writer(data, k2)
+    assert w2.write(run_created(new_ulid())).persisted  # a new run, sealed under k2
+    settings = settings_for(data, k2)
+    path = StorageLayout(data).run_trace_path(r1)
+    assert replay_trace(path, settings) == 1
+    line = chain_line(capsys.readouterr().out)
+    assert "FAILED" in line and "other anchor rows of this index verify under it" in line
+    assert verify_trace(settings, r1, system=False) == 1
+    out = capsys.readouterr().out
+    assert OTHER_KEY_TEXT not in out and "[edit]" not in out
+
+
+def test_case2_the_sql_update_attack_is_failed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P4-04r R3-HIGH-1: a key-less rewrite of a local trace (another fingerprint) plus one
+    UPDATE that gives its row a random seal, in a directory whose other rows are sealed under
+    the current key, is FAILED, not a rotation."""
+    env = Env(tmp_path / "att")
+    assert env.writer.write(system_event()).persisted  # a sealed row of the current key
+    rewrite_everything(env)
+    run_sql(
+        env.data, "UPDATE traces SET mac = ? WHERE trace_id = ?", secrets.token_hex(32), env.run_id
+    )
+    settings = settings_for(env.data, env.key)
+    assert replay_trace(env.path, settings) == 1
+    line = chain_line(capsys.readouterr().out)
+    assert "FAILED" in line and "NOT CHECKED" not in line
+    assert verify_trace(settings, env.run_id, system=False) == 1
+    out = capsys.readouterr().out
+    assert OTHER_KEY_TEXT not in out and "FAILED" in out
+
+
+def test_case2_one_forged_row_among_sealed_rows_is_failed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = Env(tmp_path / "h")
+    other = new_ulid()
+    assert env.writer.write(run_created(other)).persisted
+    rewrite_everything(env)
+    run_sql(env.data, "UPDATE traces SET mac = ? WHERE trace_id = ?", "e" * 64, env.run_id)
+    settings = settings_for(env.data, env.key)
+    assert replay_trace(env.path, settings) == 1
+    assert verify_trace(settings, env.run_id, system=False) == 1
+    capsys.readouterr()
+    # the untouched trace of the same directory still verifies
+    assert verify_trace(settings, other, system=False) == 0
+    assert "chain: intact" in capsys.readouterr().out
 
 
 def test_case2_a_forged_row_claiming_the_current_key_is_failed(
@@ -239,6 +302,45 @@ def test_case3_a_foreign_trace_with_other_sealed_rows_is_not_checked(
     empty.mkdir()
     assert replay_trace(shipped, settings_for(empty, judge.key)) == 0
     assert "CHAIN NOT CHECKED" in capsys.readouterr().out
+
+
+def test_case3_a_curated_sample_with_a_key_is_not_a_false_failed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P4-04r R3-MED-1: a judge with a key checks a curated sample as its data directory
+    (`--data-dir`): its trace was not recorded there, so it is NOT CHECKED, never FAILED."""
+    from sentinel.audit.sample import LABEL_NAME, MANIFEST_NAME, write_manifest
+
+    assert (LABEL_NAME, MANIFEST_NAME) == SAMPLE_MARKERS
+    ours = Env(tmp_path / "ours")
+    sample = tmp_path / "sample"
+    target = StorageLayout(sample).run_trace_path(ours.run_id)
+    target.parent.mkdir(parents=True)
+    shutil.copy(ours.path, target)
+    (sample / LABEL_NAME).write_text("SCRIPTED sample\n", encoding="utf-8")
+    write_manifest(sample)
+    judge = settings_for(sample, new_key())
+    assert verify_trace(judge, ours.run_id, system=False) == EXIT_OTHER_KEY
+    out = capsys.readouterr().out
+    assert "FAILED" not in out and "no anchor for this trace in this data directory" in out
+    assert replay_trace(target, judge) == 0
+    line = chain_line(capsys.readouterr().out)
+    assert "CHAIN NOT CHECKED" in line and "not tamper evidence" in line
+    # the documented command still works: --no-key checks the structure only
+    assert verify_trace(judge, ours.run_id, system=False, no_key=True) == 0
+
+
+def test_case3_sample_markers_never_hide_a_local_trace_while_the_index_exists(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = Env(tmp_path / "h")
+    for name in SAMPLE_MARKERS:
+        (env.data / name).write_text("planted\n", encoding="utf-8")
+    run_sql(env.data, "DELETE FROM traces WHERE trace_id = ?", env.run_id)
+    settings = settings_for(env.data, env.key)
+    assert replay_trace(env.path, settings) == 1
+    assert "a local trace without its anchor" in chain_line(capsys.readouterr().out)
+    assert verify_trace(settings, env.run_id, system=False) == 1
 
 
 def test_case3_the_judge_path_stays_not_checkable_for_a_rewritten_foreign_trace(

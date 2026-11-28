@@ -177,3 +177,4 @@ def test_system_trace_lock_held_gives_up_inside_the_kill_budget(tmp_path: Path) 
     assert elapsed < 2.0  # the 200 ms bound plus slack on a loaded host; never the 10 s wait
     assert w.wait_for_retries(5)  # the queued record lands once the lock is free
     assert w.write(system_event("after")).persisted  # and the kill path continues
+    w.close()

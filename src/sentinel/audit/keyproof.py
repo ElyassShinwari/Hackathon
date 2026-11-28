@@ -8,9 +8,13 @@ so a judge who has run SENTINEL once still sees a shipped trace as not checked, 
 
 1. The row exists and its keyed seal verifies under the configured key: the trace is this key's.
    Its chain must verify, otherwise FAILED, and every anchor check runs.
-2. The row exists but its seal does not verify under the configured key:
-   - the trace records another key's fingerprint and no keyed value of it verifies under this
-     key: NOT CHECKED, "recorded under another key (fingerprint <fp>)". This is key rotation;
+2. The row exists but its seal does not verify under the configured key (L244 (2) as
+   tightened after P4-04r re-check 3):
+   - NOT CHECKED, "recorded under another key (fingerprint <fp>)", only for a whole-directory
+     key rotation: the trace records another key's fingerprint, no keyed value of it verifies
+     under this key, AND no anchor row of this index verifies under this key. A directory
+     with rows of the current key and a row that does not verify is FAILED: a key-less rewrite
+     plus one forged seal must not pass as a rotation;
    - the trace claims this key's fingerprint, or one of its keyed values (an event HMAC, the
      first `prev_hash`) verifies under this key: FAILED, a forged or edited row;
    - the trace records no fingerprint (the system trace) and nothing verifies: FAILED, "changed,
@@ -20,7 +24,9 @@ so a judge who has run SENTINEL once still sees a shipped trace as not checked, 
      writer rebuilds at its next start).
 3. No row for this trace:
    - the trace file lies inside this data directory's own traces folder (it was recorded here):
-     FAILED, "a local trace without its anchor";
+     FAILED, "a local trace without its anchor". A curated sample (`sample.py`: its label and
+     its manifest, and no index database) records nothing, so its traces are not local there
+     (P4-04r R3-MED-1);
    - otherwise NOT CHECKED, "no anchor for this trace in this data directory", whatever other
      sealed rows exist: the judge path. Two readings make it safer without touching the judge
      path (a genuine foreign trace has no keyed value that verifies under this key): a trace
@@ -29,6 +35,11 @@ so a judge who has run SENTINEL once still sees a shipped trace as not checked, 
 
 The system trace's ID is the same on every host, so a row named `system` vouches only for this
 data directory's own system trace file.
+
+Limit: without the old key, a rotation of a whole directory and a key-less forgery of every
+anchor seal in it look the same, so the forgery gets NOT CHECKED (never VERIFIED or PASS; verify
+exits 8). Removing the index database and adding a sample's label and manifest also makes the
+directory read as a sample until the writer's next start rebuilds the index.
 
 NOT CHECKED is never described as tamper evidence (L-J6). Read-only: the database is opened only
 after `lstat` shows a regular file (no FIFO, device, symlink or directory, here or in its `-wal`,
@@ -50,10 +61,13 @@ from sentinel.audit.chain import SYSTEM_TRACE_ID, Chain
 from sentinel.storage.layout import StorageLayout
 
 __all__ = [
+    "SAMPLE_MARKERS",
     "AnchorRow",
     "KeyStatus",
     "UnsafeIndex",
+    "any_row_sealed",
     "connect_index_readonly",
+    "is_curated_sample",
     "is_local_trace",
     "key_status",
     "read_anchor_row",
@@ -64,6 +78,8 @@ _SIDE_FILES: Final = ("-wal", "-shm", "-journal")
 _FINGERPRINT_RE: Final = re.compile(r"[0-9a-f]{8,64}")
 
 LOCAL_NO_ANCHOR: Final = "a local trace without its anchor"
+#: The files `sample.py` writes into a curated sample (its LABEL_NAME and MANIFEST_NAME).
+SAMPLE_MARKERS: Final = ("SAMPLE_LABEL.txt", "MANIFEST.sha256")
 NO_ANCHOR_HERE: Final = "no anchor for this trace in this data directory"
 
 
@@ -141,8 +157,46 @@ def read_anchor_row(data_dir: Path | str, trace_id: str) -> tuple[AnchorRow | No
     return row, ""
 
 
+def is_curated_sample(data_dir: Path | str) -> bool:
+    """A curated sample: the label and the manifest as regular files, and no index database
+    (nor a side file of one). Nothing was recorded there (P4-04r R3-MED-1)."""
+    base = Path(data_dir)
+    try:
+        for name in SAMPLE_MARKERS:
+            if not stat.S_ISREG(os.lstat(base / name).st_mode):
+                return False
+        db = StorageLayout(base).db_path
+        return not any(os.path.lexists(f"{db}{suffix}") for suffix in ("", *_SIDE_FILES))
+    except OSError:
+        return False
+
+
+def any_row_sealed(data_dir: Path | str, chain: Chain) -> bool | None:
+    """Whether any anchor row of this index verifies under `chain` (stops at the first one);
+    None when the index cannot be read."""
+    try:
+        conn = connect_index_readonly(StorageLayout(Path(data_dir)).db_path)
+    except (UnsafeIndex, sqlite3.Error):
+        return None
+    if conn is None:
+        return False
+    try:
+        rows = conn.execute("SELECT trace_id, seq, hash, final, rebuilt, mac FROM traces")
+        for trace_id, seq, head, final, rebuilt, mac in rows:
+            if chain.anchor_ok(str(trace_id), int(seq), head, bool(final), bool(rebuilt), mac):
+                return True
+        return False
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
+    finally:
+        conn.close()
+
+
 def is_local_trace(path: Path | str, data_dir: Path | str) -> bool:
-    """True when `path` lies inside this data directory's own traces folder."""
+    """True when `path` lies inside this data directory's own traces folder, and the data
+    directory is not a curated sample."""
+    if is_curated_sample(data_dir):
+        return False
     try:
         traces = Path(os.path.realpath(StorageLayout(Path(data_dir)).traces_dir))
         return Path(os.path.realpath(path)).is_relative_to(traces)
@@ -217,9 +271,24 @@ def key_status(
                 basis=basis,
             )
         if claimed is not None and row.mac is not None:
-            # a rotated key leaves its rows sealed under the old key, never unsealed
+            # a rotated key leaves its rows sealed under the old key, never unsealed; and only a
+            # whole-directory rotation leaves no row sealed under the current key (L244 (2))
+            others = any_row_sealed(data_dir, chain)
+            if others is False:
+                return KeyStatus(
+                    False,
+                    not_checked=f"recorded under another key ({_fingerprint_text(claimed)})",
+                )
+            why_not = (
+                "while other anchor rows of this index verify under it"
+                if others
+                else "and the index cannot be read to show a whole-directory key rotation"
+            )
             return KeyStatus(
-                False, not_checked=f"recorded under another key ({_fingerprint_text(claimed)})"
+                False,
+                defect=f"{seal}, {why_not}: a forged or changed row, or a trace from an earlier "
+                "key of this data directory (a directory with mixed keys cannot tell them apart)",
+                row=row,
             )
         if claimed is not None:
             return KeyStatus(

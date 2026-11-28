@@ -79,6 +79,7 @@ def test_production_sink_bounds_the_system_lock_and_defers_never_fails(tmp_path:
     events = read_lines(Path(sink.layout.trace_path("system")))
     assert [e["seq"] for e in events] == [1, 2, 3]
     assert "kill record" in str(events[1]) and "kill acknowledged" in str(events[2])
+    sink.close()  # the exit hook runs now, not at the end of the test session (R3-LOW-1)
 
 
 def test_a_deferred_write_that_never_gets_the_lock_is_reported_after_the_window(
@@ -96,6 +97,7 @@ def test_a_deferred_write_that_never_gets_the_lock_is_reported_after_the_window(
         assert kind == "kill.requested" and final is not None and not final.persisted
     finally:
         held.release()
+    w.close()  # reports the unpersisted write now, inside the test (R3-LOW-1)
 
 
 def test_the_queue_is_bounded_and_a_full_queue_fails_closed(tmp_path: Path) -> None:
@@ -110,6 +112,7 @@ def test_the_queue_is_bounded_and_a_full_queue_fails_closed(tmp_path: Path) -> N
         held.release()
     assert w.wait_for_retries(10)
     assert [e["seq"] for e in read_lines(Path(w.layout.trace_path("system")))] == [1, 2, 3]
+    w.close()
 
 
 def test_other_system_writers_keep_the_configured_wait_and_a_final_answer(tmp_path: Path) -> None:
