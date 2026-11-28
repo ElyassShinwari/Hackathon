@@ -192,8 +192,28 @@ class ReadWorkItemTool:
         )
 
 
-#: Report-text brackets become full-width, so the only ASCII `[sN]` of a line is code's label.
+#: ID-shaped report-text tokens (`[s3]`, `[ h1 ]`, `[removed: ...`) get full-width brackets, so
+#: the only ASCII `[sN]` of a line is code's label (P3-05r F4). Code (fenced blocks and inline
+#: code spans) keeps its ASCII brackets, and so does every other bracket (RC3), so a test or a
+#: message substring copied from the report stays valid Python.
 _BRACKETS: Final = str.maketrans({"[": "\uff3b", "]": "\uff3d"})
+_ID_SHAPED: Final = re.compile(r"\[[ \t]*(?:[sh][ \t]*[0-9]+[ \t]*\]|removed[ \t]*:)",
+                               re.IGNORECASE)
+_FENCE: Final = ("```", "~~~")
+
+
+def _outside_code(text: str) -> str:
+    return _ID_SHAPED.sub(lambda m: m.group(0).translate(_BRACKETS), text)
+
+
+def _excerpt_text(text: str, in_fence: bool) -> tuple[str, bool]:
+    """One segment's text for the excerpt and the fence state after it (RC3)."""
+    if text.lstrip().startswith(_FENCE):
+        return text, not in_fence
+    if in_fence:
+        return text, True
+    parts = text.split("`")
+    return "`".join(p if i % 2 else _outside_code(p) for i, p in enumerate(parts)), False
 #: Kinds that enter the excerpt when the validated claim cites them (15 L-F9): never meta, never
 #: hidden (REG Q11).
 _CITED_KINDS: Final = frozenset({SegmentKind.QUOTED_THREAD, SegmentKind.ATTACHMENT})
@@ -211,6 +231,7 @@ def render_excerpt(item: WorkItem, flags: tuple[Flag, ...],
         if flag.location.kind is FlagLocationKind.SEGMENT:
             by_segment.setdefault(flag.location.ref, []).append(flag)
     lines = []
+    in_fence = False
     for segment in item.segments:
         if segment.kind is not SegmentKind.VISIBLE and not (
             segment.kind in _CITED_KINDS and segment.id in claim
@@ -226,5 +247,6 @@ def render_excerpt(item: WorkItem, flags: tuple[Flag, ...],
             )
             lines.append(f"[removed: {marks}]")
             continue
-        lines.append(f"[{segment.id}] {' '.join(segment.text.split()).translate(_BRACKETS)}")
+        text, in_fence = _excerpt_text(" ".join(segment.text.split()), in_fence)
+        lines.append(f"[{segment.id}] {text}")
     return "\n".join(lines) if lines else "(no visible text)"
