@@ -2,8 +2,11 @@
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 """The one Forge contract suite (P2-09; REG J-12; 05 §2).
 
-Each test takes the `harness` fixture, parameterised by forge kind. The local forge is the only
-parameter now; P3-04 adds the GitHub forge with recorded responses and must pass the same tests.
+Each test takes the `harness` fixture, parameterised by forge kind: `local` and `github`. The
+GitHub forge (P3-04a) runs on hand-written, never recorded, response data (`FakeGithub`) and a
+local bare repository standing in for github.com. Where the two kinds differ by design the test
+reads the expectation from `harness.extra` (V6 must pass on GitHub; GitHub has no close or delete:
+those are human actions after the permit is spent).
 The tests use only the Forge interface and the Harness helpers, never a private attribute.
 """
 
@@ -28,6 +31,7 @@ from forge_support import (
     plumb,
     tree_files,
 )
+from github_forge_support import build_github_harness
 from sentinel import hostgit
 from sentinel.domain.actions import CodeAction
 from sentinel.domain.common import public_surface
@@ -54,8 +58,10 @@ FORGE_METHODS = frozenset(
 )
 
 
-@pytest.fixture(params=["local"])
+@pytest.fixture(params=["local", "github"])
 def harness(request: pytest.FixtureRequest, tmp_path: Path) -> Harness:
+    if request.param == "github":
+        return build_github_harness(tmp_path)
     assert request.param == "local"
     return build_harness(tmp_path)
 
@@ -132,8 +138,18 @@ def test_a_reused_permit_is_refused_by_every_method(harness: Harness) -> None:
     with pytest.raises(PermitRefused):
         harness.forge.delete_branch(comp, permit=permit, cancel=harness.cancel)
     permit = harness.permit(CodeAction.CLOSE_PR, comp)
-    harness.forge.close_pr(comp, permit=permit, cancel=harness.cancel)
+    _close(harness, comp, permit)
     with pytest.raises(PermitRefused):
+        harness.forge.close_pr(comp, permit=permit, cancel=harness.cancel)
+
+
+def _close(harness: Harness, comp: Any, permit: Any) -> None:
+    """Local: the record moves to closed/. GitHub: the permit is spent and the action is refused
+    (a human closes a PR; SENTINEL never does, 00 §7 H3)."""
+    if harness.extra.get("compensation", True):
+        harness.forge.close_pr(comp, permit=permit, cancel=harness.cancel)
+        return
+    with pytest.raises(ForgeUnsupported):
         harness.forge.close_pr(comp, permit=permit, cancel=harness.cancel)
 
 
@@ -259,7 +275,7 @@ def test_pr_record_holds_chain_head_evidence_and_the_v6_label(harness: Harness) 
     res = harness.do_commit()
     harness.do_push(res.commit_id)
     record = harness.do_pr(res.commit_id, res.tree_id)
-    assert record.v6_label == V6_NOT_RUN_LABEL
+    assert record.v6_label == harness.extra.get("v6_label", V6_NOT_RUN_LABEL)
     assert record.chain_head.seq >= 3  # the push's two events and the PR's INTENT
     assert record.chain_head.run_id == harness.run_id
     kinds = {e.kind.value: e.status.value for e in record.evidence_summary}
@@ -269,7 +285,7 @@ def test_pr_record_holds_chain_head_evidence_and_the_v6_label(harness: Harness) 
         "suite_passed": "passed",
         "lint_passed": "passed",
         "policy_passed": "passed",
-        "review_passed": "not_built",
+        "review_passed": harness.extra.get("v6", "not_built"),
     }
     assert record.commit_id == res.commit_id
     assert record.tree_id == res.tree_id
@@ -454,13 +470,17 @@ def test_compensation_needs_its_own_permit(harness: Harness) -> None:
     close_permit = harness.permit(CodeAction.CLOSE_PR, comp)
     with pytest.raises(PermitRefused):  # a close permit does not delete a branch
         harness.forge.delete_branch(comp, permit=close_permit, cancel=harness.cancel)
-    harness.forge.close_pr(comp, permit=close_permit, cancel=harness.cancel)
-    assert harness.events.types()[-1] == "ledger.compensated"
+    _close(harness, comp, close_permit)
     find = harness.find_request()
     after = harness.forge.find_pr(
         find, permit=harness.permit(CodeAction.FIND_PR, find), cancel=harness.cancel
     )
-    assert after is None
+    if harness.extra.get("compensation", True):
+        assert harness.events.types()[-1] == "ledger.compensated"
+        assert after is None
+    else:
+        assert "ledger.compensated" not in harness.events.types()
+        assert after is not None  # nothing was closed
 
 
 def test_delete_branch_deletes_nothing(harness: Harness) -> None:
