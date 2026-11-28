@@ -796,6 +796,7 @@ def arm(*, settings: Any = None) -> None:
             worktree_root=settings.worktree_root,
             host_stop_file=host_stop_file(host_cache) if host_cache is not None else None,
             instance_id=read_instance_id(instance_file) if instance_file is not None else None,
+            watchdog=watchdog_from_settings(settings),
         )
         switch.start()
         try:
@@ -804,6 +805,20 @@ def arm(*, settings: Any = None) -> None:
             switch.shutdown()
             raise
         _ARMED = switch
+
+
+def watchdog_from_settings(settings: Any) -> Watchdog:
+    """The `[watchdog]` keys as the kill thread uses them (P4-INTr M3; P4-10a item 5): the
+    stale threshold and the wall-clock grace, so a configured value is never silently ignored
+    (14 L80). The loader has checked them (L-J2: the page warns first); `Watchdog` refuses a
+    threshold at or below the page warning again. A settings object without the section (a
+    test double) gets the planning defaults (L-I22)."""
+    section = getattr(settings, "watchdog", None)
+    if section is None:
+        return Watchdog()
+    return Watchdog(
+        stale_after_s=float(section.stale_after_s), wall_grace_s=float(section.wall_grace_s)
+    )
 
 
 def current() -> KillSwitch:
