@@ -348,7 +348,7 @@ def test_r1_12_v3_exit_0_with_a_failed_test_in_pytests_summary_fails_v3(tmp_path
     suites = [e for e in h.evidence(run_id) if e["kind"] == "suite_passed"]
     assert [e["status"] for e in suites] == ["failed", "passed"]
     assert suites[0]["exit_code"] == 0  # the exit code alone said "passed"
-    result = h.requests()[-1]["messages"][-1]["content"][-1]
+    result = h.tool_loop_requests()[-1]["messages"][-1]["content"][-1]
     assert result["type"] == "tool_result"
     assert ("Verification failed at V3 (the full test suite): pytest's report shows the session "
             "was interrupted or ended early") in result["content"]
@@ -363,7 +363,7 @@ def test_r1_12_v2_needs_exactly_the_targeted_test_passed(tmp_path):
     assert outcome is Outcome.FIXED
     v2 = [e["status"] for e in h.evidence(run_id) if e["kind"] == "repro_passed"]
     assert v2 == ["failed", "passed"]
-    result = h.requests()[-1]["messages"][-1]["content"][-1]
+    result = h.tool_loop_requests()[-1]["messages"][-1]["content"][-1]
     assert "Verification failed at V2 (the regression test): pytest's final summary is not " \
            "exactly 1 passed test(s)" in result["content"]
 

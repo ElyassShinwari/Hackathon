@@ -262,9 +262,17 @@ def triage_answer(**changes: Any) -> dict[str, Any]:
     return answer
 
 
+def is_v6_request(request: Mapping[str, Any]) -> bool:
+    """A V6a or V6b call (P3-06a): tool-less, with the enum-only schema that has a `verdict`."""
+    schema = ((request.get("output_config") or {}).get("format") or {}).get("schema") or {}
+    return not request.get("tools") and "verdict" in (schema.get("properties") or {})
+
+
 def is_triage_request(request: Mapping[str, Any]) -> bool:
-    """The tool-less triage call sends `output_config.format` and no tools (09 §3)."""
-    return "format" in (request.get("output_config") or {}) and not request.get("tools")
+    """The tool-less triage call sends `output_config.format` and no tools (09 §3); V6 calls
+    are tool-less too, so they are told apart by their schema."""
+    return ("format" in (request.get("output_config") or {}) and not request.get("tools")
+            and not is_v6_request(request))
 
 
 def triage_turn(answer: dict[str, Any] | None = None, *, stop: str = "end_turn") -> ScriptedTurn:
@@ -312,6 +320,20 @@ def finish_fix(outcome: str = "fix_ready", escalate_reason: str | None = None) -
         "escalate_reason": escalate_reason,
         "approaches_tried": [],
     }
+
+
+def v6_answer(verdict: str = "pass", findings: Iterable[Mapping[str, str]] = (),
+              *, stop: str = "end_turn") -> ScriptedTurn:
+    """One scripted V6 answer (P3-06a): the JSON text block structured outputs return (12 §3)."""
+    text = json.dumps({"verdict": verdict, "findings": [dict(f) for f in findings]})
+    return ScriptedTurn(content=({"type": "text", "text": text},), stop_reason=stop)
+
+
+def v6_pass_turns(script: Script) -> Script:
+    """V6a, then V6b: both pass with no finding (P3-06a; L-E28: V6b is always called)."""
+    script.raw(v6_answer())
+    script.raw(v6_answer())
+    return script
 
 
 def reproduce_turns(script: Script) -> Script:
@@ -535,7 +557,10 @@ class FakeForge:
             evidence_summary=tuple(EvidenceSummary(kind=e.kind, status=e.status,
                                                    exit_code=e.exit_code, diff_hash=e.diff_hash)
                                    for e in request.evidence),
-            v6_label=V6_NOT_RUN_LABEL, external_ref=str(path), created_at=utc_now())
+            v6_label=V6_NOT_RUN_LABEL if any(
+                e.kind.value == "review_passed" and e.status.value == "not_built"
+                for e in request.evidence) else None,
+            external_ref=str(path), created_at=utc_now())
 
     def find_pr(self, request: Any, *, permit: Permit, cancel: CancellationToken) -> None:
         raise NotImplementedError
@@ -671,12 +696,18 @@ class Harness:
             raw_path=str(self.tmp / "raw"))
 
     def run(self, script: Script | list[ScriptedStep], *, work_item: WorkItem | None = None,
-            profile: str = "judge", triage: list[ScriptedStep] | None = None
-            ) -> tuple[str, Any]:
+            profile: str = "judge", triage: list[ScriptedStep] | None = None,
+            v6_pass: bool = True) -> tuple[str, Any]:
         """Run `script` after the scripted triage call (P3-05): `triage` replaces the default
-        valid answer; pass `[]` when the script plays the triage call itself."""
-        steps = script.steps if isinstance(script, Script) else script
+        valid answer; pass `[]` when the script plays the triage call itself. Since P3-06a a
+        verified fix ends with the two V6 calls, the last model calls of any FIXED run;
+        `v6_pass` appends a passing V6a and V6b answer for the tests written before V6 existed
+        (a run that never reaches V6 leaves them unplayed). The V6 tests script their answers
+        themselves (`v6_pass=False`)."""
+        steps = list(script.steps if isinstance(script, Script) else script)
         steps = [*(triage if triage is not None else [triage_turn()]), *steps]
+        if v6_pass:
+            steps += [v6_answer(), v6_answer()]
         model = ScriptedModel(steps)
         self.models.append(model)
         handle = self.orch.create_run(work_item or self.work_item(), profile,
@@ -713,6 +744,14 @@ class Harness:
     def triage_requests(self, index: int = -1) -> list[dict[str, Any]]:
         """The triage call's requests (the first call and its re-prompts)."""
         return [r for r in self.models[index].requests if is_triage_request(r)]
+
+    def v6_requests(self, index: int = -1) -> list[dict[str, Any]]:
+        """The V6a and V6b requests (P3-06a)."""
+        return [r for r in self.models[index].requests if is_v6_request(r)]
+
+    def tool_loop_requests(self, index: int = -1) -> list[dict[str, Any]]:
+        """The reproducer's and fixer's requests (they carry tools; V6 calls do not)."""
+        return [r for r in self.models[index].requests if r.get("tools")]
 
 
 def make_settings(tmp: Path) -> Any:
