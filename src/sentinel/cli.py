@@ -2373,7 +2373,19 @@ def trap_run(
     fd = _trap_open_output(output)
     out = os.fdopen(fd, "w", encoding="utf-8")
 
-    _resolve("arm")(settings=iso)  # main thread: signal handlers; every item then reuses it
+    # F-20: `create_run`, `start_run` and the report hooks read the PROCESS-wide settings
+    # (`config.load_settings()`), not the `iso` this command passes down; without this the run
+    # records, traces, blobs and reports of every item landed in the main data directory.
+    from sentinel.demo import _process_settings
+
+    process_scope = contextlib.ExitStack()
+    process_scope.enter_context(_process_settings(iso))
+    try:
+        _resolve("arm")(settings=iso)  # main thread: signal handlers; every item then reuses it
+    except BaseException:
+        process_scope.close()
+        out.close()
+        raise
     done_flag = threading.Event()
     stopped: list[str] = []
 
@@ -2434,6 +2446,7 @@ def trap_run(
     finally:
         done_flag.set()
         out.close()
+        process_scope.close()
     counts: dict[str, int] = {}
     for record in records:
         key = record.outcome if record.run_id or record.outcome != "NOT_ATTEMPTED" else "NOT_ATTEMPTED"
