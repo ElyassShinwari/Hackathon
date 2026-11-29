@@ -19,6 +19,10 @@ and the caller (the gate) does not run the action (fail closed; K14). Error clas
     too_large          the event line (or blob) is over the configured maximum, or one string
                        or blob is longer than the redactor's input cap: the redactor would cut
                        it, so it is refused, never stored cut short (16 L-J7; RT-REC-41)
+    too_deep           the event line would nest deeper than `trace verify`, `replay` and the
+                       export gate read (`audit.depth`, F-25): what the writer accepts, the
+                       readers can read. Nothing is appended. The gate never sends such an
+                       event for a model's arguments: it logs a marker in their place
     trace_closed       the run's trace is closed (14 L184)
     no_such_trace      `close_run` for a run with no trace
     trace_corrupt      the last complete line of the trace is not a valid event, or the index
@@ -70,6 +74,7 @@ from sentinel.audit.catchup import (
     reconcile_trace,
 )
 from sentinel.audit.chain import SYSTEM_TRACE_ID, Chain
+from sentinel.audit.depth import MAX_EVENT_LINE_DEPTH, nests_within
 from sentinel.audit.tracefile import LockTimeout, TailInfo, count_newlines, scan_tail, trace_lock
 from sentinel.domain.common import Actor, canonical_json_bytes, is_ulid, utc_now
 from sentinel.domain.events import (
@@ -674,6 +679,10 @@ class EventWriter:
         except ValueError:
             raise _Refused("invalid_event") from None
         dumped = event.model_dump(mode="json")
+        if not nests_within(dumped, MAX_EVENT_LINE_DEPTH):
+            # F-25: the readers could not read this line, and from about 200 levels neither
+            # could `_parse_head`: refused before anything is appended.
+            raise _Refused("too_deep")
         digest = self._chain.hash_fields(dumped)
         dumped["hash"] = digest
         line = canonical_json_bytes(dumped) + b"\n"
