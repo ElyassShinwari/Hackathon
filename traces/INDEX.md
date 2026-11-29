@@ -33,7 +33,10 @@ The output is labelled as a REPLAY. It checks the structure: the schema, gap-fre
 
 ## Kill drills (`traces/drill/`)
 
-Two live kill-drill reports, one per channel (`cli`, `stop_file`). Each kills an in-flight triage model call, and KS-I1 to KS-I6 all PASS. The full drill (n = 10 per channel, 20 of 20 PASS) and its p50 and p95 are in `docs/verification/P4-drill-kill-live.md`.
+Four live kill-drill reports, each with KS-I1 to KS-I6 all PASS:
+
+- **`drill-kill-model-…` (two files, one per channel `cli` and `stop_file`, 2026-11-28):** each kills an in-flight triage model call. The full drill (n = 10 per channel, 20 of 20 PASS) and its p50 and p95 are in `docs/verification/P4-drill-kill-live.md`.
+- **`drill-kill-push-…` (two files, one per channel, 2026-11-29, frozen configuration):** each kills the run when it enters PROPOSING, before its push. Of 20 attempts, 9 reached that point and 9 of 9 passed; in the other 11 the run stopped at triage on its own and no kill was fired. The table of all 20 attempts, and why the 11 stopped, is in `docs/verification/P5-04_drill_push_point.md`.
 
 ## Not here, and why
 
