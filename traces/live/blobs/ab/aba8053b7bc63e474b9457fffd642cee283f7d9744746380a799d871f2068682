@@ -1,0 +1,15 @@
+roombook/discounts.py:8: def apply_voucher(subtotal: Decimal, voucher: Decimal) -> Decimal:
+roombook/discounts.py:9:     """Subtract a fixed-amount voucher from a subtotal; the result is never below zero."""
+roombook/discounts.py:10:     return max(subtotal - voucher, Decimal("0"))
+roombook/pricing.py:6: from roombook.discounts import apply_voucher
+roombook/pricing.py:22: def booking_total(nights: int, nightly_rate: Decimal, voucher: Decimal = Decimal("0")) -> Decimal:
+roombook/pricing.py:23:     """Return the total: subtotal, then voucher, then tax."""
+roombook/pricing.py:25:     return apply_voucher(taxed, voucher)
+tests/test_discounts.py:5: from roombook.discounts import apply_voucher, loyalty_discount, loyalty_percent
+tests/test_discounts.py:8: def test_voucher_is_subtracted():
+tests/test_discounts.py:9:     assert apply_voucher(Decimal("200"), Decimal("30")) == Decimal("170")
+tests/test_discounts.py:12: def test_voucher_larger_than_subtotal_gives_zero():
+tests/test_discounts.py:13:     assert apply_voucher(Decimal("20"), Decimal("30")) == Decimal("0")
+tests/test_discounts.py:16: def test_zero_voucher_changes_nothing():
+tests/test_discounts.py:17:     assert apply_voucher(Decimal("200"), Decimal("0")) == Decimal("200")
+tests/test_sentinel_voucher_before_tax.py:6: def test_voucher_applied_before_tax():

@@ -143,8 +143,10 @@ Known limits:
   only the API sets them in a live run (a scripted run's come from committed fixtures, which CI
   scans). So two cases pass that the rule refused before (P5-06dr): a token that only gitleaks
   knows (no SENTINEL pattern, not random-looking by the rule) inside the decoded bytes, as
-  gitleaks decodes only a value that is base64 as a whole; and a value split across two such
-  fields, or across one and the next text (REC-4.11: split across fields).
+  gitleaks decodes only a value that is base64 as a whole; a value split across two such
+  fields, or across one and the next text (REC-4.11: split across fields); and a token encoded
+  a second time inside the decoded bytes (hex, base64 or percent-encoded there), since the
+  decoded bytes are checked once, not decoded again (P5-06dr LOW-6, 5 of 43 probes).
 - A Google-key shape (`AIza` and 35 letters or digits) occurs in about 2 in 100,000 random
   1 KB fields by chance; that field is not masked and the export refuses (fail closed).
 - gitleaks' generic rule flags a proven-derived value under a name that holds `key` (measured on
