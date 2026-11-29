@@ -186,7 +186,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P5-02a | GitHub issue trigger: a polling command over `make_github_issue_intake()` (Person 2's Q3) | Person 1 | merged d0f7757: `sentinel serve --github` (POL-26 unchanged; nothing while killed; after rearm only issues labelled after `kill.rearmed`, L267); review P5-02ar round 3 MERGE |
 | P5-03 | Adversarial workflow S08, S09, S10 and the monitoring check | Person 1's session runs it | planned: waits for H3; D-1 approved (L265); runbook draft on `p2/P5-03` |
 | P5-04 | Kill switch on a real run; drill × 10 | Person 1 | in progress: the G4 drill (n = 10 per channel) and the live kills are done; the push point waits for P3-08 |
-| P5-05 | Judge simulation | Person 1's session runs it (option (a)) | planned: after the README (P6-01) |
-| P5-06a | Phase 4 deferred Lows (RT-AUD-02, RT-AUD-03, K2 call sites, RT-ACT-03, RT-ACT-20, F2 `memfd_create`, the doctor's short-token warning) | Person 1 | merged: RT-AUD-02 cancelled fate 3157ea6, RT-ACT-20/RT-ACT-03 ledger and staging 169eb6e (schema 3, L266), RT-AUD-03 one count per container 73b6132; each after a fresh review; P5-06b (CLI: K2 call sites, stop output, doctor checks) claimed, branch p1/P5-06b |
+| P5-05 | Judge simulation | Person 1's session runs it (option (a)) | in progress: a preliminary simulation, no live runs (`docs/reviews/P5-05pre_judge_scorecard.md`: provisional 2.95 of 5, bonus 4 of 4); its 18 README bugs fixed in the DRAFT README (L-L9, Person 1); the formal run, with live runs, waits for P2-20 and P3-08 |
+| P5-06a | Phase 4 deferred Lows (RT-AUD-02, RT-AUD-03, K2 call sites, RT-ACT-03, RT-ACT-20, F2 `memfd_create`, the doctor's short-token warning) | Person 1 | merged, with P5-06b (CLI), P5-06c (traces CI's scan accepts, L268) and P5-06d (the gate allows only the API's opaque thinking fields); P5-06e (clearer CLI messages) claimed, branch p1/P5-06e |
 
 
