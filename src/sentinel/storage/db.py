@@ -16,7 +16,14 @@ Tables (`PRAGMA user_version` is the schema version):
 - `events`: the index of every event: where its line sits in the JSONL file (offset, length).
 - `runs`: the Run record as saved by the orchestrator (the contract's `Run`).
 - `evidence`: projection of `evidence.recorded` events (14 L78).
-- `ledger`: projection of `ledger.*` events, one row per idempotency key (14 L78).
+- `ledger`: projection of `ledger.*` events, one row per idempotency key: its latest entry
+  (14 L78). The IN_DOUBT reporting and the kill report read it.
+- `ledger_facts`: projection of the same events, one row per (idempotency key, status): the
+  newest entry that carried that status. A later status never replaces it, so a COMMITTED
+  `open_pr` stays visible to POL-12 check 7 after a later INTENT of its key (RT-ACT-20).
+  Additive within schema 2: a schema-2 file without the table gets it on open, filled from
+  the `ledger` rows (an entry that a later one had already replaced is only in the JSONL;
+  a rebuild of the index restores it, J-12).
 - `kill_switch`: the one global KillSwitchRecord (13 §2 L29, L61).
 - `budget_stop`: the one persisted global budget stop (13 §2 L46).
 - `day_spend`: settled spend per UTC day (13 §2 L35).
@@ -88,6 +95,18 @@ CREATE TABLE IF NOT EXISTS ledger (
 );
 CREATE INDEX IF NOT EXISTS ledger_by_run ON ledger (run_id);
 CREATE INDEX IF NOT EXISTS ledger_by_status ON ledger (status);
+CREATE TABLE IF NOT EXISTS ledger_facts (
+    idempotency_key TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    run_id          TEXT NOT NULL,
+    action          TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    trace_id        TEXT NOT NULL REFERENCES traces (trace_id),
+    seq             INTEGER NOT NULL,
+    doc             TEXT NOT NULL,
+    PRIMARY KEY (idempotency_key, status)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kill_switch (
     id  INTEGER PRIMARY KEY CHECK (id = 1),
     doc TEXT NOT NULL
@@ -101,6 +120,22 @@ CREATE TABLE IF NOT EXISTS day_spend (
     usd     TEXT NOT NULL
 );
 """
+
+_LEDGER_FACTS: Final = "ledger_facts"
+#: Runs once, when the table is created in a file that has a `ledger` table already: the
+#: `ledger` key is unique, so each (key, status) pair is too.
+_FILL_LEDGER_FACTS: Final = (
+    "INSERT INTO ledger_facts (idempotency_key, status, run_id, action, created_at, updated_at, "
+    "trace_id, seq, doc) SELECT idempotency_key, status, run_id, action, created_at, updated_at, "
+    "trace_id, seq, doc FROM ledger"
+)
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    ).fetchone()
+    return row is not None
 
 
 class SchemaVersionError(RuntimeError):
@@ -164,30 +199,45 @@ class Database:
         return conn
 
     @staticmethod
+    def _schema_current(conn: sqlite3.Connection) -> bool:
+        """The file has this schema in full, the additive `ledger_facts` table included. A
+        newer schema is never changed here (the version check refuses it on open)."""
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version != SCHEMA_VERSION:
+            return version > SCHEMA_VERSION
+        return _has_table(conn, _LEDGER_FACTS)
+
+    @staticmethod
     def _ensure_schema(conn: sqlite3.Connection) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
             raise SchemaVersionError(f"database schema {version} is newer than {SCHEMA_VERSION}")
-        if version < SCHEMA_VERSION:
-            conn.execute("BEGIN IMMEDIATE")
-            # Re-read under the write lock: another opener may have created the schema meanwhile.
-            if conn.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
-                conn.execute("COMMIT")
-                return
-            try:
-                for statement in _SCHEMA.split(";"):
-                    if statement.strip():
-                        conn.execute(statement)
-                # Schema 1 -> 2: the anchor seal. Old rows keep a NULL seal; the writer rebuilds
-                # such a trace's rows (flagged REBUILT) before it next writes to it.
-                columns = {row[1] for row in conn.execute("PRAGMA table_info(traces)")}
-                if "mac" not in columns:
-                    conn.execute("ALTER TABLE traces ADD COLUMN mac TEXT")
-                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
+        if Database._schema_current(conn):
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        # Re-read under the write lock: another opener may have created the schema meanwhile.
+        if Database._schema_current(conn):
             conn.execute("COMMIT")
+            return
+        try:
+            fill_facts = not _has_table(conn, _LEDGER_FACTS)
+            for statement in _SCHEMA.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            # Schema 1 -> 2: the anchor seal. Old rows keep a NULL seal; the writer rebuilds
+            # such a trace's rows (flagged REBUILT) before it next writes to it.
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(traces)")}
+            if "mac" not in columns:
+                conn.execute("ALTER TABLE traces ADD COLUMN mac TEXT")
+            # Additive in schema 2 (RT-ACT-20): the per-status ledger facts start from the
+            # ledger's rows, the latest entry of every key (empty in a new file).
+            if fill_facts:
+                conn.execute(_FILL_LEDGER_FACTS)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
 
     def connection(self) -> sqlite3.Connection:
         identity = self._identity()
