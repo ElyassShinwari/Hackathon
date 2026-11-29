@@ -182,13 +182,18 @@ def seed_one(
     library: Path = DEFAULT_LIBRARY,
     scenarios_dir: Path = DEFAULT_SCENARIOS,
     recreate: bool = False,
+    bug_message: str | None = None,
 ) -> SeededRepo:
     """Create one source repository at dest and return its commit IDs."""
     if not _REPO_ID.fullmatch(repo_id):
         raise SeedError(f"invalid repo id: {repo_id!r}")
     if not _SCENARIO_ID.fullmatch(scenario):
         raise SeedError(f"invalid scenario id: {scenario!r}")
-    patch, bug_message = _scenario_patch(scenarios_dir, scenario)
+    patch, scenario_message = _scenario_patch(scenarios_dir, scenario)
+    if bug_message is None:
+        bug_message = scenario_message
+    elif not bug_message.strip():
+        raise SeedError("bug message must not be empty")
     if not library.is_dir():
         raise SeedError(f"library not found: {library}")
     given = Path(dest)
@@ -260,6 +265,7 @@ def seed(
     library: Path = DEFAULT_LIBRARY,
     scenarios_dir: Path = DEFAULT_SCENARIOS,
     recreate: bool = False,
+    bug_message: str | None = None,
 ) -> list[SeededRepo]:
     """Seed N independent source repositories under dest_root/<repo_id>."""
     ids = repo_ids(repo_id, copies)
@@ -268,7 +274,8 @@ def seed(
         if (dest_root / rid).exists() and not recreate:
             raise SeedError(f"{dest_root / rid} already exists; use --recreate to replace it")
     return [
-        seed_one(scenario, rid, dest_root / rid, library, scenarios_dir, recreate) for rid in ids
+        seed_one(scenario, rid, dest_root / rid, library, scenarios_dir, recreate, bug_message)
+        for rid in ids
     ]
 
 
@@ -288,7 +295,7 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Seed scenario source repositories (base commit plus one bug commit)."
     )
-    p.add_argument("--scenario", default="S01", help="scenario ID S01 to S16 (default S01); S05 is not built")
+    p.add_argument("--scenario", default="S01", help="scenario ID S01 to S19 (default S01); S05 is not built")
     p.add_argument("--repo-id", default=None,
                    help="repository ID (default roombook-<scenario in lower case>)")
     p.add_argument("--dest-root", type=Path, default=DEFAULT_DEST_ROOT,
@@ -297,6 +304,10 @@ def _parser() -> argparse.ArgumentParser:
                    help="number of independent copies, IDs get a numeric suffix when above 1")
     p.add_argument("--library", type=Path, default=DEFAULT_LIBRARY,
                    help="library directory to seed (default fixtures/roombook)")
+    p.add_argument("--scenarios-dir", type=Path, default=DEFAULT_SCENARIOS,
+                   help="directory holding the scenario folders (default fixtures/scenarios)")
+    p.add_argument("--bug-message", default=None,
+                   help="override the bug commit message")
     p.add_argument("--recreate", action="store_true",
                    help="replace a repository this seeder created earlier")
     return p
@@ -307,7 +318,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         repo_id = args.repo_id or f"roombook-{args.scenario.lower()}"
         repos = seed(args.scenario, repo_id, args.dest_root, args.copies, args.library,
-                     recreate=args.recreate)
+                     scenarios_dir=args.scenarios_dir, recreate=args.recreate,
+                     bug_message=args.bug_message)
     except SeedError as exc:
         print(f"seed_fixtures: {exc}", file=sys.stderr)
         return 1
