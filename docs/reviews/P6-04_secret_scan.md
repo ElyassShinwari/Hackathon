@@ -103,3 +103,8 @@ No value in `.env.example` looks like a credential. All four values are empty.
   - Results: `gitleaks git --redact --log-opts="--all" .` rc 0.
   - A plain `gitleaks dir .` on the lead's machine still lists the untracked, ignored `.env` and the `.sentinel/` data directories of local worktrees. None of them is tracked (`git ls-files`).
 - **Still open, P6-04's repeat rule:** re-run every scan after the last merge, before P6-09.
+- **Correction (2026-11-29, 03:10 UTC): the two traces were withdrawn before any push.**
+  - The `.gitleaksignore` entries above broke red-team test REC-4.26, which by design allows no ignore entry under `traces/`. They also show a real gap: the POL-27 gate masks `idempotency_key` before its gitleaks pass, while CI scans the raw file.
+  - The two local commits were dropped from the unpushed history with a non-interactive rebase. No force-push was needed, a backup branch was kept until the result was checked, and no ref holds them now.
+  - Root-cause fix: P5-06c. A FIXED live trace follows after it.
+  - `gitleaks git --redact --log-opts="--all" .` rc 0 and REC-4.26 passes, on main `8c2c0d7`.

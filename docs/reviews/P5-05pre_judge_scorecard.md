@@ -1,5 +1,7 @@
 # P5-05pre — Judge scorecard (stranger's cold start)
 
+> **Lead's note (2026-11-29, 03:10 UTC).** This scorecard was written on `97c7db0`. After it, the two `traces/live/` files it replays were withdrawn before any push: a scanner mismatch, now being fixed in P5-06c (see `docs/reviews/P6-04_secret_scan.md` §4). README bug 3 (REC-4.26 red) is fixed on `8c2c0d7`. The other README bugs go to P5-05b. The findings are kept as written.
+
 > **Simulation by an AI agent, preliminary (no live runs); not the real judging.**
 > No API key was available, so no model was called; no GitHub call and no push was made. Scores are provisional and rest only on what the repository ships and on the commands below.
 
