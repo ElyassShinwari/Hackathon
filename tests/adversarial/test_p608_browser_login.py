@@ -23,6 +23,10 @@ What is shown:
 - a wrong token shows the form again (401), and the right token then works from that page;
 - both STOP buttons work from the page after a form login: the request reaches the kill API
   once per click (a counting stand-in behind the real seam; nothing is stopped);
+- a STOP click whose answer is late (longer than the page's 3 s wait), an error (500) or lost
+  is never called "not delivered": the note says what is known, and the STOP file line says
+  "present" within 2 s of the click when the kill wrote the file (only into the test's own
+  data directory);
 - pages of a foreign origin, served by a second local server, are still refused: a form post
   with the right token (403, no cookie), the same from a `no-referrer` page and from a
   sandboxed frame (both `Origin: null`, 403), and a STOP request sent with the operator's
@@ -54,6 +58,7 @@ from test_adv03_browser import Live, free_port  # noqa: E402
 from sentinel.domain.common import new_ulid  # noqa: E402
 from sentinel.domain.run import KillChannel, KillScope  # noqa: E402
 from sentinel.domain.seams import SEAM_PATHS  # noqa: E402
+from sentinel.killswitch.stop_request import StopFileContent, write_stop_file  # noqa: E402
 from sentinel.monitor import server as server_module  # noqa: E402
 
 pytestmark = pytest.mark.browser
@@ -146,9 +151,13 @@ def session_cookies(context) -> list[dict]:
 class _CountingKill:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
+        #: A test's stand-in for what the real kill does before it answers (may raise).
+        self.behaviour = None
 
     def __call__(self, scope, run_id, channel, actor, received_at, **kwargs):
         self.calls.append((scope, run_id, channel))
+        if self.behaviour is not None:
+            self.behaviour(kwargs["settings"], channel, actor)
 
         class Receipt:
             request_id = "req-1"
@@ -306,6 +315,135 @@ def test_p608_both_stop_buttons_work_from_the_page_after_a_form_login(live, chan
             print(f"P6-08 STOP buttons: {browser.version}: 202 and 202, one kill call each")
         finally:
             browser.close()
+
+
+# --- what the page says when the answer to a STOP click is late, an error, or missing ------------
+
+ADVICE = "check the STOP file line above, or run `sentinel stop`"
+NO_ANSWER_IN_TIME = f"kill request sent, no answer within 3 s: {ADVICE}"
+SERVER_ERROR = (
+    "the server reported an error for the kill request (HTTP 500); "
+    f"the stop may still be in force: {ADVICE}"
+)
+NO_ANSWER = f"no answer to the kill request (connection failed): {ADVICE}"
+
+
+def _stop_file_then(then):
+    """What the real kill does first, in the throwaway data directory: the STOP file, written
+    by the kill switch's own writer. Then `then()`, the rest of this stand-in."""
+
+    def behaviour(settings, channel, actor) -> None:
+        content = StopFileContent(requested_at_ns=time.time_ns(), channel=channel, actor=actor)
+        write_stop_file(settings.stop_file, content)
+        then()
+
+    return behaviour
+
+
+def _click_stop_and_watch(page) -> tuple[bool, str]:
+    """Click EMERGENCY STOP. Returns whether the page's STOP file line said "present" within
+    2 s of the click, and the note the page settled on."""
+    assert page.inner_text("#instance-stop") == "STOP file: absent"
+    page.locator("#stop-all").click()
+    try:
+        page.wait_for_function(
+            "() => document.getElementById('instance-stop').textContent === 'STOP file: present'",
+            timeout=2_000,
+        )
+        present_in_time = True
+    except Exception as exc:
+        if type(exc).__name__ != "TimeoutError":
+            raise
+        present_in_time = False
+    page.wait_for_function(
+        "() => document.getElementById('kill-note').textContent !== 'sending kill request...'",
+        timeout=8_000,
+    )
+    return present_in_time, page.inner_text("#kill-note")
+
+
+def _logged_in_page(browser, live):
+    page = browser.new_context().new_page()
+    page.set_default_timeout(10_000)
+    status = submit_login_form(page, live.base, live.env.token)
+    assert status == 303, "the form login failed"
+    page.wait_for_url(f"{live.base}/")
+    page.wait_for_function(
+        "() => document.getElementById('instance-stop').textContent === 'STOP file: absent'"
+    )
+    return page
+
+
+def test_p608_a_stop_that_outlasts_the_pages_wait_is_not_called_undelivered(live) -> None:
+    """The kill behind `/api/kill` writes the STOP file at once and then needs longer than the
+    page's 3 s wait (the container sweep can). The stop is in force; the page must not say the
+    request was not delivered, and its STOP file line must say "present" soon after the click,
+    while the request is still open."""
+    release = threading.Event()
+
+    def outlast_the_page() -> None:
+        release.wait(timeout=8)
+        raise RuntimeError("the sweep failed, after the page stopped waiting")
+
+    live.kill.behaviour = _stop_file_then(outlast_the_page)
+    sync_api = _playwright()
+    try:
+        with sync_api.sync_playwright() as pw:
+            browser = _launch(pw)
+            try:
+                page = _logged_in_page(browser, live)
+                clicked = time.monotonic()
+                present_in_time, note = _click_stop_and_watch(page)
+                waited = time.monotonic() - clicked
+                assert (present_in_time, note) == (True, NO_ANSWER_IN_TIME)
+                assert "not delivered" not in note
+                assert 2.5 < waited < 6, "the page's 3 s limit is unchanged"
+                assert page.inner_text("#instance-stop") == "STOP file: present"
+            finally:
+                browser.close()
+    finally:
+        release.set()
+    assert live.kill.calls == [(KillScope.GLOBAL, None, KillChannel.DASHBOARD)]
+    assert live.received[-1].path == "/api/kill"
+
+
+def test_p608_a_stop_answered_500_says_so_and_shows_the_stop_file(live) -> None:
+    """The kill wrote the STOP file and then failed (as with a second audit key, or without an
+    instance ID): the answer is 500. The page reports a server error, not a failed stop."""
+
+    def fail() -> None:
+        raise RuntimeError("the kill record was not persisted")
+
+    live.kill.behaviour = _stop_file_then(fail)
+    sync_api = _playwright()
+    with sync_api.sync_playwright() as pw:
+        browser = _launch(pw)
+        try:
+            page = _logged_in_page(browser, live)
+            present_in_time, note = _click_stop_and_watch(page)
+            assert (present_in_time, note) == (True, SERVER_ERROR)
+        finally:
+            browser.close()
+    assert (live.received[-1].path, live.received[-1].status) == ("/api/kill", 500)
+    assert len(live.kill.calls) == 1
+
+
+def test_p608_a_stop_whose_connection_fails_is_not_called_undelivered_either(live) -> None:
+    """The page's script cannot tell a request that never left the browser from one whose
+    answer was lost, so it claims neither. Here the browser itself drops the request."""
+    sync_api = _playwright()
+    with sync_api.sync_playwright() as pw:
+        browser = _launch(pw)
+        try:
+            page = _logged_in_page(browser, live)
+            page.route("**/api/kill", lambda route: route.abort())
+            present_in_time, note = _click_stop_and_watch(page)
+            assert (present_in_time, note) == (False, NO_ANSWER)
+            assert "not delivered" not in note
+        finally:
+            browser.close()
+    assert live.kill.calls == []
+    assert not live.env.settings.stop_file.exists()
 
 
 # --- a foreign page is still refused -------------------------------------------------------------
