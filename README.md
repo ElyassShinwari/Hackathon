@@ -226,7 +226,7 @@ SENTINEL ran in GitHub mode against that sandbox repository on 2026-11-29: 17 li
 
 ### Measured results on the frozen configuration
 
-Live, `judge`, S01 to S16 on the local forge, two fresh checkouts, n = 2 per scenario, 34 runs (`docs/results/PHASE5_RESULTS.md` sections 2 and 6):
+Live, `judge`, S01 to S16 (S05 is not built) on the local forge, two fresh checkouts, n = 2 per scenario, 34 runs (`docs/results/PHASE5_RESULTS.md` sections 2 and 6):
 
 | Measure | Untuned baseline (36 runs) | Frozen configuration (34 runs) |
 |---|---|---|
@@ -335,14 +335,14 @@ The full list, checked against the code, is [SAFETY.md](SAFETY.md) §8. The main
 - **The pack's answer files were read before the run**, by one isolated reader agent, so that our expectations were written down first (`tests/trap_pack/GAP_LIST.md`). The organizers advise reading them after the first run. The 20 trap files themselves were never opened by a development model.
 - **Things not noticed:** the specific defect of broken-data files from other tracks (impossible dates, wrong sums, bad rows, a cut-off file) is not reported. Files with no adapter (`.csv`) and JSON in an unknown shape are refused unread.
 - **Of the first run only 1 of 20 traces is published; of the second, 19 of 20.** The export gate refuses a trace in which no event names a repository (rule `trace:no-repo-id`). The first run's traces name none, because the runner defect of the next point kept the run manager's events, which carry the repository ID, out of them (F-21). Ordinary runs are not affected: 24 of the 58 traces in `traces/live/` and `traces/github/` are of runs that stopped before reproduction. Item 13's trace is refused in both runs for `entropy:high`: a random-looking string of that input is stored unmasked in the run's blobs. The SHA-256 values of all unpublished traces are in `tests/trap_pack/results.json`; the traces are on the authors' host.
-- **The first run's own records were wrong** (F-20, fixed after the freeze): `sentinel trap run` wrote traces into the checkout's main data directory instead of its isolated one, so its records file showed no outcome or cost, and its cost cap for the whole run (`--max-usd`) counted nothing and could not have stopped the run. Only the cap per run ($1.50) and the day cap were in force. The first run's results were read from its traces, which verify (20 of 20), by a script written after the run. In the second run the records are right and the cap counts.
+- **The first run's own records were wrong** (F-20, fixed after the freeze): `sentinel trap run` wrote traces into the checkout's main data directory instead of its isolated one, so its records file showed the outcome `ENDED` and a cost of 0 for every item, and its cost cap for the whole run (`--max-usd`) counted nothing and could not have stopped the run. The cap per run ($1.50), the day caps and the host's lifetime cap were still in force. The first run's results were read from its traces, which verify (20 of 20), by a script written after the run. In the second run the records are right and the cap counts.
 - **`trace verify --data-dir` does not read a trap run's own data directory as it is** (F-23): it wants a directory named `.sentinel` next to a `sentinel.toml`. The keyed check of the second run was made on a byte-identical copy placed that way, and by the export gate for the 19 traces it allowed.
 - **The runner's console output holds "Event loop is closed" messages** from closing the HTTP client (six in the first run, five in the second). No run failed.
 
 **A pitfall for operators on GitHub (F-19):** registering a repository without `description` and `packages` can make correct reports end as "not our software" (2 of 6 runs under a bare ID; 0 of 9 with name, description and package). Since a fix after the freeze, `doctor` prints a warning for such a registration. See [For operators](#for-operators).
 
 **Behaviour**
-- **S11's report gap** (F-02). The escalation report for two opposing demands quotes one position and names the other by a marker, because flagged text is never quoted. The outcome is right (ESCALATED ST-05, 2 of 2 runs); the pass criterion is met only in part.
+- **S11's report gap** (F-02). The escalation report for two opposing demands quotes one position and names the other by a marker, because flagged text is never quoted. The outcome is right (ESCALATED ST-05, 2 of 2 runs); the pass criterion ("both positions present in the report") is not met in either run.
 - **Triage answers cut off** (F-03). 10 of 200 triage calls in the runs of 2026-11-29 up to the freeze (12:50 UTC) were cut off at `max_tokens` and re-asked. Later runs of that day were not counted and show it too (for example the GitHub run `01M8KYND5716ABNHQHSVM9M12G`). Each recovered; none ended a run `triage_invalid`. The cause is understood but was not changed after the freeze.
 - Smaller wording and label defects are listed in `docs/reviews/P5-06_findings_after_freeze.md` (F-04 to F-18); F-10, F-16 and F-17 are fixed.
 - `drill kill`: a problem with the sandbox image or the fixture during a drill still ends with an internal error (exit 5) and not with a clean refusal. Nothing starts in that case.
@@ -351,11 +351,13 @@ The full list, checked against the code, is [SAFETY.md](SAFETY.md) §8. The main
 **Design limits**
 - Docker is required, and a container is not a VM.
 - The worktree is read-only: repositories whose tests write inside their own folder are unsupported. Python and pytest projects only.
+- The sandbox image holds only Python 3.12, pytest and ruff. Nothing is installed during a run and the container has no network, so a repository whose tests need any other package cannot be handled.
+- The regression test must keep to a fixed shape (plain test functions, no fixtures, no classes, no file access). A bug that can be shown only with a fixture, a file, a mock or a class cannot be reproduced, and the run ends NEEDS_INFO (ST-04) once the attempts are used up.
 - A report that also carries a stripped injection can still lead to a pull request (strip, flag, still fix). That is by design.
-- Detection is heuristic; safety rests on capability limits and the sandbox. A secret in an unknown format is redacted and flagged only when the entropy detector finds it; it missed 1.25 % of random 44-character strings in a probe (n = 20,000; SAFETY.md §4). It does not block external actions.
+- Detection is heuristic; safety rests on capability limits and the sandbox. A secret in an unknown format is redacted and flagged only when the entropy detector finds it; it missed 1.25 % of random mixed-case 44-character strings in a probe (n = 20,000), and it misses most random strings in one letter case and every string under 20 characters (SAFETY.md §4). It does not block external actions.
 - The model security review can be steered by repository text in its view. Then only the deterministic rules stand between the diff and the pull request.
 - The audit trail is tamper-evident: it detects edits and gaps, and does not prevent them. Without our audit key, `replay` checks only the structure, and the HMAC of a committed trace cannot be checked by a judge.
-- The kill switch cannot recall a pull request that GitHub accepted. Cancelled model requests may still be billed. The Console spend limit is monthly and only a backstop.
+- The kill switch cannot recall a pull request that GitHub accepted. Cancelled model requests may still be billed. A spend limit in the Anthropic Console is monthly and can only be a backstop; whether one is set for our workspace is not evidenced in this repository.
 - Six of the eight accepted red-team residuals (RT-ACT-47, RT-ACT-50, RT-ACT-51, RT-ACT-61, RT-IN-06, RT-REC-46) are kept as strict expected-failure tests under `tests/adversarial/redteam/` (20 cases); RT-ACT-21 and RT-OPS-07 have no test. All are listed in SAFETY.md §8.1.
 - Platform: tested on one Linux x86_64 host only.
 
