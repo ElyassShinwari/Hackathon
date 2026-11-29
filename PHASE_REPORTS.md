@@ -897,3 +897,52 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 4. Reconcile the checklist, the requirements tracker and the board with this state.
 5. The held-out set (decision L279) as soon as the archive arrives.
 6. Phase 7 (the video) and P6-09 (public, submit) only on the user's go.
+
+## Phase 5 — Gate G5: held-out set, outside library, final evaluation · 2026-11-29, 20:51 UTC (Person 1's session)
+
+**STATUS:**
+- **G5 is PASSED, with stated limits.** Its definition (`docs/plan/06_PHASE_PLANS.md`): real autonomy, meaningful results, robust failure behaviour and effective safety controls demonstrated, with sample sizes (n = 2 per scenario; held-out results separate); the demo-ready workflow identified. Tag `phase-5-pass`.
+- Phase 6 is running. Phase 7 (the video) and P6-09 (public, submit) wait for the user's word: asked at 19:50 UTC, the answers were "not yet" and "wait for my word".
+
+**Done since the entry of 18:51 UTC, each with its evidence:**
+- **The held-out set (decision L281): 6 of 6 runs FIXED** on the frozen configuration `a4aeba6`, n = 2 per scenario, each fix passing a hidden reference test (`docs/results/PHASE5_RESULTS.md` §4). It is a second set: the user asked for it at about 19:55 UTC, because the archive sealed on 2026-11-28 never reached this host. A fresh agent wrote it from 20:01 to 20:09 UTC; its hash list was pushed at 20:09:45 UTC, before the first run at 20:10:12 UTC; the lead read no scenario before the runs. $0.355.
+- **An outside library: 8 of 8 runs FIXED** on four planted bugs in `inflection` 0.5.1 (MIT), a library the team did not write, on the frozen code with one registration added (§10 of the same file). $0.510. The eight traces are not published: the export gate takes only our own fixture repositories.
+- **P6-07, the final independent evaluation** (`docs/reviews/P6-07_final_evaluation.md`; an agent's simulation, not the judging): 3.45 of 5 as its copy stood, 3.75 with the video and the login fixed; 2 of 4 safety items as it stood. 20 of 23 README claims held. Its findings and what was done about each are in the table at the end of that file.
+- **Six fixes merged after the freeze, each after an independent review:** F-01, F-14, F-20, the CLI messages (two review rounds each), F-21 with F-22 (the export gate's repository rule), and F-25 (a deeply nested model request). The independent review of F-22 found F-25; it was fixed and reviewed the same evening.
+- **Claims audits** of `README.md`, `AGENT.md` and `SAFETY.md` by independent agents, corrections merged (193 of 213, 171 of 191 and 784 of 854 statements held as written).
+- **A duplicate delivery on the merged code** is closed with no model call, and its trace is published (`traces/live/01M8MCQ55AQK9AZ7X4J497DTGS.jsonl`).
+- **P6-03:** the cold start timed again on the merged code: 109 s for the whole README path.
+
+**Gate G5, point by point:**
+- **Real autonomy:** 17 GitHub runs with 0 operator events after the trigger; an inbox-started run; 34 runs of the tuned set (§2, §9). MET.
+- **Meaningful results:** fixes 10 of 10 on the tuned set, 6 of 6 on the held-out set, 8 of 8 on the outside library, 10 real pull requests with green CI. MET, on two small libraries.
+- **Robust failure behaviour:** correct stops 14 of 14 by outcome; two Trap Pack runs with 19 of 20 held; the kill drill 40 of 40. MET, with the limits of the G4 entry.
+- **Effective safety controls:** as recorded at gate G4 (KILL-4 PARTLY MET, decision L280).
+- **Sample sizes; held-out separate:** n is given with every number; §4 is separate. MET.
+- **The demo-ready workflow:** a GitHub issue with the label to a pull request with green CI and no operator event (5 of 6; 3 of 3 with the repository registered under its name), watched on the event page. Identified; the page's login in a browser is being fixed (below).
+
+**Limits that belong to this gate:**
+1. The held-out set is the second one, written after tuning ended; its writer was kept from the repository by instructions only (its tool log names no repository path). Three scenarios, harmless reports, same fixture library.
+2. The held-out and outside-library runs used a sandbox image rebuilt from the same recipe as the frozen one, not the identical saved image: `doctor` moves the tag to the newest build.
+3. The outside-library bugs were planted and are short; the library has no dependency; its traces are not published.
+4. The evaluation's findings that are not fixed are stated in the README: a report that contradicts documented behaviour is "fixed"; an escalation can carry the wrong reason code; a stopped report cannot be sent again.
+5. Two fixes from the evaluation are in review and not on `main` at this entry: the event page's login in a browser, and the cut pull request text.
+
+**Tests:**
+- **Full suite, each in a fresh clone:** on `53295ed` (F-21, F-22): 10732 passed, 0 failed (19:39 to 20:05 UTC). On `8b7a145` (F-25 and the held-out set): 10774 passed, 0 failed, 5 skipped, 13 deselected, 20 expected failures in 1582 s (20:23 to 20:50 UTC).
+- This entry's commit differs from `8b7a145` in documents, fixtures and `NOTICE` only; the fixture and licence-header tests passed on it.
+- The evaluator's own full run had 1 failure of 10686 on a disk-backed temporary folder: a test with a 1 s wall budget (`test_a_retry_wait_that_would_outlive_the_run_is_not_slept`). It passed in the lead's three full runs on the default `/tmp`. A load-sensitive test, not fixed.
+- Secret scan over the pushed range: `gitleaks` rc 0; exact-value scan 0 for each of the four secrets.
+
+**Spend:** held-out $0.355, outside library $0.510, the evaluator $0.70 (its own ledger), from the traces and its report.
+
+**The user's question list:**
+1. Phase 7, the video: mandatory. It starts only on the user's word.
+2. P6-09: make the repository public and submit (the form link is in the kickoff email).
+3. The Anthropic API tier, for the README (the brief asks for it; the README says it is not recorded).
+4. The token: ask its owner to revoke it after the event (INC-009). The `.agentware.toml` pitch; the Console limit; D14b; the two early commits with a Co-Authored-By line.
+
+**NEXT ACTION:**
+1. Merge the login fix and the pull-request-text fix when their independent reviews say so; run the full suite; push.
+2. Update `SAFETY.md` section 5 and the README for the login fix; reconcile the checklist.
+3. Phase 7 and P6-09 only on the user's word.
