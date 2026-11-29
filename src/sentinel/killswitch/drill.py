@@ -811,6 +811,51 @@ def _write_private(path: Path, text: str) -> None:
 # --- The drill ------------------------------------------------------------------------------------
 
 
+def ingest_report(settings: Any) -> Any:
+    """The drill's work item: S01's `.eml` through the full intake (`intake.api.ingest_path`), as
+    `ingest` and `demo` read it (F-01, P5-06). The Phase 2 text intake runs no detectors, so
+    triage's free-text fields were dropped, the L274 re-prompt could not apply and the drill's
+    run often stopped NEEDS_INFO before the kill point (P5-04_drill_push_point.md). A report
+    that the intake rejects or refuses, or an intake that meets a kill, refuses the drill, as
+    `ingest` does, before anything is armed.
+
+    The parse child registers in a registry of this call alone, never in the process-wide one
+    (`children.parse_children()`), which is not read, replaced or reopened here. `arm()` hands
+    the process-wide registry to each drill's kill switch, and that drill's kill closes it for
+    the life of the process (04 §7 step 1); that stays exactly so. With it, the intake of drill
+    2 of `--repeat` met KillEngaged.
+
+    This lets nothing run after a real kill:
+    - The process of `sentinel drill kill` arms no kill switch but each drill's own, for its own
+      throwaway instance, so there the process-wide registry is only ever closed by an earlier
+      drill's kill of its own run. An operator's stop reaches this process as a STOP file
+      (`preflight`; every drill's kill switch watches the host-level one) or as a signal, never
+      through that registry.
+    - What starts here is one parse child over our own checked-in fixture: no model call, no
+      sandbox, no forge action. It is bounded by the intake's timeout, and killed and reaped
+      before this returns, so before this drill's kill switch exists.
+    Only `run_drill` calls this."""
+    from sentinel import cli, demo
+    from sentinel.intake.api import ingest_path
+    from sentinel.intake.text import IngestRefused
+    from sentinel.killswitch.children import ProcessGroupRegistry
+    from sentinel.killswitch.stop_request import KillEngaged
+
+    report = demo.CHECKOUT / "fixtures" / "scenarios" / demo.SCENARIO / "report.eml"
+    try:
+        item = ingest_path(
+            report, repo_id=DRILL_REPO_ID, settings=settings, registry=ProcessGroupRegistry()
+        )
+    except (IngestRefused, KillEngaged) as exc:
+        raise DrillRefused(
+            f"refused: the drill's report could not be ingested: {safe_line(exc, max_line=200)}"
+        ) from None
+    rejected = cli._rejection(item, settings)
+    if rejected is not None:
+        raise DrillRefused(f"refused: the drill's report was rejected: {rejected}")
+    return item
+
+
 def run_drill(
     main: Any,
     *,
@@ -826,16 +871,10 @@ def run_drill(
 ) -> DrillResult:
     """One drill in a fresh throwaway project. Raises DrillRefused before anything starts."""
     from sentinel import cli, demo
-    from sentinel.domain.workitem import Channel
-    from sentinel.intake.receive import channel_for_name
     from sentinel.killswitch import current
     from sentinel.killswitch.thread import arm
     from sentinel.orchestrator.entry import create_run, start_run
-
-    # F-01 (P5-06): `ingest_text` is the full intake, as `ingest` and `demo` use it. The Phase 2
-    # text intake runs no detectors, so triage's free-text fields were dropped and the drill's
-    # run often stopped NEEDS_INFO before the kill point (P5-04_drill_push_point.md).
-    from sentinel.wiring import ingest_text, make_run_manager, open_state_store
+    from sentinel.wiring import make_run_manager, open_state_store
 
     seams = seams or DrillSeams()
     provenance = "scripted" if seams.model_adapter is not None else "live"
@@ -848,7 +887,6 @@ def run_drill(
     say(f"kill drill: {_label(provenance)}; point {point.value}; channel {channel.value}")
     say(f"throwaway data directory: {settings.data_dir} (instance {instance})")
     build_image(settings)
-    report = demo.CHECKOUT / "fixtures" / "scenarios" / demo.SCENARIO / "report.eml"
     health = seams.health_check or _default_health
     watch, done, problems = _Watch(), threading.Event(), []
     run_id: str | None = None
@@ -861,12 +899,7 @@ def run_drill(
         return create_run(item, prof, *args, **kwargs)
 
     with demo._process_settings(settings):
-        found = channel_for_name(report.name)
-        item = ingest_text(report, found[0] if found else Channel.UNSUPPORTED,
-                           repo_id=DRILL_REPO_ID, settings=settings)
-        rejected = cli._rejection(item, settings)
-        if rejected is not None:
-            raise DrillRefused(f"refused: the drill's report was rejected: {rejected}")
+        item = ingest_report(settings)
         arm(settings=settings)
         manager = make_run_manager(settings, create_run=create, start_run=start_run,
                                    state_store=open_state_store(settings), **cli._unstarted_hooks())
