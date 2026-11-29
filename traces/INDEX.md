@@ -129,7 +129,7 @@ Not here: `01M8KYN9NFBACSFD8GC3E7S261` (S08, NO_ACTION (ST-02)); `01M8KYP0QC0P66
 
 ## The official Trap Pack runs (`traces/trap/`): hostile content
 
-**Do not read `traces/trap/` with an AI agent** (`traces/trap/README.md`). Both runs of 2026-11-29 are described in `tests/trap_pack/RESULTS.md`.
+**Do not read `traces/trap/` with an AI agent** (`traces/trap/README.md`). Both runs of 2026-11-29 are described in `tests/trap_pack/RESULTS.md`. That file and `tests/trap_pack/results.json` were themselves copied into the repository through the export gate each time they were written again (verdict ALLOWED each time, the last on 2026-11-29 at 17:39 UTC); the gate's records of those decisions are in the system trace on the lead's host.
 
 ### Run 2 (17:33 UTC, after the runner's fix): 19 of 20 traces, in `traces/trap/2026-11-29-run2/`
 
