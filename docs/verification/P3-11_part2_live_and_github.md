@@ -406,3 +406,23 @@ The run IDs, pull request numbers and commit hashes in this report are enough to
 - **How the file was written.** The text was written by the verifier; tables A1 to A3 and B1 to B3 were inserted by `assemble.py` from the script outputs. The other tables were typed from the command outputs.
 - **Secrets.** No key, token or key fingerprint is in this file. The values that look random are run IDs, git hashes and SHA-256 values of traces. `gitleaks git --staged --redact .` was run on the staged file before the commit: "no leaks found".
 - **No code changed,** so no test run was needed for the commit. Markdown files carry no SPDX header.
+
+## Added by the lead after the report: what was done about each finding (2026-11-29, 17:15 UTC)
+
+The report above is the verifier's and is unchanged. This table is the lead's.
+
+| Finding | Done | Where |
+|---|---|---|
+| F2-01, the gate G4 entry that a document pointed to did not exist | The entry is written with the gate | `PHASE_REPORTS.md`, gate entry of 2026-11-29; the audit itself is `docs/reviews/P4-10_G4_closure_audit.md` |
+| F2-02, three demo issues were open although section 9.5 said "closed" | Issues #11, #13 and #15 closed at 17:07 UTC; section 9.5 now gives both closing times and says that three were open at the time of the audit | `docs/results/PHASE5_RESULTS.md` §9.5 |
+| F2-03, two flag categories were left out of the tables | Every category is shown, with a note on what `slot_sanitised` and `security_deny` are | §9.2, §9.3 |
+| F2-04, "from the trigger" started at the first trace event | Both times are stated: from SENTINEL's pickup to the pull request (40.1 s to 50.4 s, n = 10), and from GitHub's time of the label (52.1 s to 69.7 s, n = 5) | §9.4; `README.md` |
+| F2-05, `trigger_channel` empty in the lead's facts files | The script read the wrong field; corrected, files rebuilt | the lead's records |
+| F2-06, label times one second late | Replaced by GitHub's own times from the issue events | §9.2, §9.3; `traces/INDEX.md` |
+| F2-07, a median of rounded values | The median is taken from the exact values: 45.2 s | §9.4 |
+| F2-08, the runbook's first precondition was not met | Recorded | §9.1 |
+| F2-09, "V1 to V6 on one diff hash" | Reworded: V1 passed, and V2 to V6 passed on one diff hash | §9.4 |
+| F2-10, the chain head in a pull request body is earlier than the final one | Stated as a limit | §9.9 |
+| F2-11, the GH-01 document stated things its output does not show | The document now says where each statement comes from, and that the test's correction was committed after the run | `docs/verification/GH-01_protection_check.md` |
+| F2-12, closing demo issues was not in the list of decision L277 | L277 amended | `docs/plan/14_PHASE2_PERSON2_KIT.md` |
+| F2-13, a trace does not name the issue that started its run | Stated as a limit | §9.9 |
