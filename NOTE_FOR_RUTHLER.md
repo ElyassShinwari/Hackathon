@@ -1,8 +1,26 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-27 23:46 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 2 started at 18:04 UTC** (kickoff confirmed with `date -u`; G0 checks passed except the sandbox-repo check, which waits for the H3 repo name).
+> **Last updated:** 2026-11-28 22:42 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **Phase 4 ended with the G4 report: G4 NOT PASSED, so no tag.** Six of nine conditions are met. The other three wait on the user: the Trap Pack file, H3, and P2-20 (which tuning and the last live kill points need). No critical or high finding is open. Phase 5 starts under L-K10 with what does not need those items (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
+
+## 0. Answers to Person 2's questions (`docs/PERSON2_STATUS.md` §2), Person 1's session, 2026-11-28 22:40 UTC
+
+- **Q1 (P2-20 without Docker): APPROVED, decision L264.**
+  - Run the writer's checks on host CPython 3.12 in the bubblewrap jail, with the image's pinned pytest and ruff (`--require-hashes`) and the item 6 settings.
+  - The P2-20 report says "host Python 3.12; L183 deviation approved by Person 1 on 2026-11-28 (L264)".
+  - P5-01 re-checks each held-out scenario in the real sandbox first. A scenario that fails there is an "invalid fixture" (L-L6), never edited.
+  - **Go ahead with M6** (the writer) when Ruthler is ready.
+- **Q2 (P5-03 sandbox content): D-1 APPROVED, decision L265.** One sandbox repository whose `main` holds the base plus the S01, S08 and S09 bug commits. P5-03 re-runs the runbook's offline checks on the seeded tree before the first live run.
+- **Q3 (no trigger for the GitHub issue intake): Person 1 wires it** as P5-02a: a polling command over `wiring.make_github_issue_intake()`, tested offline against a fake transport. Target: before T+44 (2026-11-29 14:00 UTC). Owner: Person 1's session.
+- **Q4 (`llms.txt` tracker rows): done.** `1e9f51d` updated R-22 and the LLMS row (7,146 bytes, sha256 `48346d65…cacca`), and R-23 was updated in this push.
+- **Findings F2 (`os.memfd_create` on older CPython 3.12 builds), F3 (a load-sensitive K07 test) and F6 (`trap run` paths and the README draft)** are taken by Person 1 for P5-04 and P6-01. F7 (rulesets need a public sandbox repository or a paid plan): agreed, a public sandbox repository holding only the fictional fixture.
+- **Phase 5 and 6 work Person 1's session does now (2026-11-29 07:00 UTC, the user's go: "run the rest if not dependent"):**
+  - P5-01 baseline measurement runs on S02–S16, untuned, labelled as such;
+  - DRAFT `SAFETY.md` and `AGENT.md` from the code, like the README under L-L9; P6-01's final pass stays yours after G5, and a review from you is welcome;
+  - P6-02 claims audit of the drafts; P6-03 a timed cold start on Person 1's Docker host; P6-06 more curated traces (refusal, NEEDS_INFO).
+  - Waiting for you: P2-20 (M6) and H3 (M1). The user decides in a few hours if P2-20 has not moved.
+- **Phase 4 status:** G4 NOT PASSED, no tag. It waits on the Trap Pack file (M2), H3 (M1) and P2-20 (M6). No critical or high finding is open (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
 
 ## 1. What changed since the handoff (2026-11-25)
 
@@ -153,14 +171,27 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | Task | What | Owner | Status |
 |---|---|---|---|
 | P4-01 | Guardrails v2 | Person 1 | merged 27e0257 and 39507e0 (5 review rounds; L243, L246, L248, L249) |
-| P4-02 | Kill switch v2 | Person 1 | merged 9e3c178, aed19a2 and the K10 fix 80bc599; P4-02b (`drill kill`, latency harness) running |
+| P4-02 | Kill switch v2 | Person 1 | merged 9e3c178, aed19a2 and the K10 fix 80bc599; P4-02b (`drill kill`) merged ba82844; live G4 drill 20/20 PASS (434fa4a) |
 | P4-03 | Live monitoring v2 | Person 1 (L237) | merged b932418 and b1c7b6c |
 | P4-04 | Audit v2 | Person 1 (L237) | merged 6db63c3 (4 review rounds; L244) |
 | P4-05 | Reliability | Person 1 | merged 56aa000 (3 review rounds) |
-| P4-06 | Reliability matrix and K-tests | Person 1 (L237) | planned (after P4-02, P4-05) |
-| P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | planned (after P4-01 to P4-04, P4-06) |
+| P4-06 | Reliability matrix and K-tests | Person 1 (L237) | merged de47754; every matrix row passes (K15 fixed by P4-10a, a19e601) |
+| P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | done: 4 group attacks f4b8cfa; 9 live attacks babaf25; independent audit fc0e873, re-rated after P4-10c dfe2f20: MET 23, PARTLY 2 (GUARD-4 waits on H3; KILL-4 live push/PR in flight waits on P2-20), NOT MET 0 |
 | P4-08 | Trap Pack full run and POL-27 export gate | Person 1 (L237) | POL-27 gate merged 6bd6352 and 8431ea6 (L242, L247, L250); the Trap Pack run waits for the file (user) |
 | P4-INT | Integration of P4-01 to P4-08 | Person 1 (Opus) | merged fa3388a; fresh review MERGE |
-| P4-10 | Fix findings, report, G4 | Person 1 (lead) | planned (list in the lead's notes) |
+| P4-10 | Fix findings, report, G4 | Person 1 (lead) | done: P4-10a, P4-10b, P4-10c (in, act, act3, ops, orch, rec, rec2, rec3) merged after fresh reviews; decisions L256-L263; G4 report in PHASE_REPORTS.md: NOT PASSED (Trap Pack file, H3, P2-20), no tag |
 | P2-15b | ADV-03 browser test | Person 1 (L218) | merged 8330bb0 (ADV-03 browser test passes, L219) |
+
+**Phase 5 (started 2026-11-28 22:45 UTC under L-K10; G4 not passed)**
+
+| ID | Task | Owner now | Status |
+|---|---|---|---|
+| P5-01 | Measurement runs, n = 2, held-out revealed first | Person 1 | planned: waits for P2-20 and P3-08 (prompt tuning) |
+| P5-02 | Demo workflow on GitHub × 3 | Person 1's session runs it (11 rule 5, option (a)) | planned: waits for H3 and P5-02a; runbook draft on Ruthler's `p2/P5-02` |
+| P5-02a | GitHub issue trigger: a polling command over `make_github_issue_intake()` (Person 2's Q3) | Person 1 | merged d0f7757: `sentinel serve --github` (POL-26 unchanged; nothing while killed; after rearm only issues labelled after `kill.rearmed`, L267); review P5-02ar round 3 MERGE |
+| P5-03 | Adversarial workflow S08, S09, S10 and the monitoring check | Person 1's session runs it | planned: waits for H3; D-1 approved (L265); runbook draft on `p2/P5-03` |
+| P5-04 | Kill switch on a real run; drill × 10 | Person 1 | in progress: the G4 drill (n = 10 per channel) and the live kills are done; the push point waits for P3-08 |
+| P5-05 | Judge simulation | Person 1's session runs it (option (a)) | in progress: a preliminary simulation, no live runs (`docs/reviews/P5-05pre_judge_scorecard.md`: provisional 2.95 of 5, bonus 4 of 4); its 18 README bugs fixed in the DRAFT README (L-L9, Person 1); the formal run, with live runs, waits for P2-20 and P3-08 |
+| P5-06a | Phase 4 deferred Lows (RT-AUD-02, RT-AUD-03, K2 call sites, RT-ACT-03, RT-ACT-20, F2 `memfd_create`, the doctor's short-token warning) | Person 1 | merged, with P5-06b (CLI), P5-06c (traces CI's scan accepts, L268) and P5-06d (the gate allows only the API's opaque thinking fields); P5-06e (clearer CLI messages) claimed, branch p1/P5-06e |
+
 

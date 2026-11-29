@@ -6,7 +6,7 @@ P2-12 reviewer 2, fresh Opus agent launched by Person 1's session under the L71/
 - **`date -u` at start:** Fri Nov 27 21:27:19 UTC 2026. The end time is on the last line.
 - **Commit reviewed:** `0a4ff92` (`origin/main`). It contains the merges P2-04 `9d040e2`, P2-06c `10b3d90`, P2-16 `7ebcc5d`, P2-19 `49ea575` and P2-14 `f021baf`. Every `file:line` below is at `0a4ff92`.
 - **Isolation:** every experiment ran with `XDG_STATE_HOME` and `XDG_CACHE_HOME` pointed at `scratchpad/r2/{state,cache}`, or at the tests' own temporary directories. The real lifetime record was never touched. No Docker object was created (see "Tests run").
-- **Paths:** `<scratch>` and `scratchpad/r2` below mean `/tmp/claude-1000/-home-es-Downloads-Hackathon-Agentwarehack/f4e44189-925e-4541-b30a-54e7d2076228/scratchpad/r2`. Its `exp/` folder holds my scripts and `sub/` holds the helper's.
+- **Paths:** `<scratch>` and `scratchpad/r2` below mean `<session scratchpad>/r2`. Its `exp/` folder holds my scripts and `sub/` holds the helper's.
 - **Helper:** a fresh Opus helper reviewed the P2-06c pack (R2-C17 to C21, and C31) in parallel. It had the same constraints and no access to the authors' conclusions. Its findings are merged below and marked "(sub-review)", each with its evidence.
 
 ## Findings by severity

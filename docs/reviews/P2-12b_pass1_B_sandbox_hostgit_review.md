@@ -117,7 +117,7 @@ $ uv run pytest -q -rs -p no:cacheprovider tests/unit/sandbox tests/unit/test_ho
 281 passed in 23.19s
 
 $ uv run pytest -q -m docker -rs -p no:cacheprovider tests/integration/sandbox
-waiting for the host-wide docker test lock /home/es/.cache/sentinel/docker-tests.lock
+waiting for the host-wide docker test lock ~/.cache/sentinel/docker-tests.lock
 docker test session instance ID: 6110ee53a3518c4e38c2e80bb69a5915
 sandbox image ID: sha256:d56df5b668a9f1687067c1da4c37df9aa98f8588180bfb587cc594943660ed29
 ....................docker test session sweep: removed 0, remaining 0

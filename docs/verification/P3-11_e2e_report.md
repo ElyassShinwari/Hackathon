@@ -473,7 +473,7 @@ No finding is rated HIGH.
 
 ## Evidence files (session scratch directory; raw logs, not committed)
 
-All logs are under `/tmp/claude-1000/-home-es-Downloads-Hackathon-Agentwarehack/f4e44189-925e-4541-b30a-54e7d2076228/scratchpad/p3-11/`:
+All logs are under `<session scratchpad>/p3-11/`:
 - E2E-01 and E2E-13 steps 1–3: `dryrun.log`;
 - E2E-13 steps 4–6: `dryrun_replay.log`;
 - E2E-02: `e2e02.log`;

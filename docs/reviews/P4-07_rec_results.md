@@ -145,7 +145,7 @@ Totals (fork B's count): 29 attack rows (REC-3: 24, REC-5: 5); 21 blocked (one o
 
 Read for this surface: `src/sentinel/audit/export_gate.py` (in full), `src/sentinel/audit/sample.py`, the `export`, `trap run` and `demo` commands in `src/sentinel/cli.py`, `src/sentinel/demo.py` (`_check_fresh`), `src/sentinel/trap.py` (records), `src/sentinel/policy/redactor.py` (forms it masks), `.github/workflows/ci.yml`, `.gitleaksignore`, `.gitignore`, the existing `tests/unit/audit/test_export_gate.py` (helpers and patterns only; re-run independently, 54 passed, 1 skipped, rc 0). Not read: `tests/trap_pack/`, anything under `trap_pack/` (CATALOGUE.md was not needed for REC-4), `traces/trap/`, any review written after kickoff, MATRIX_RESULTS.md, other groups' results.
 
-Expected results were written before any attack ran, in `/tmp/claude-1000/-home-es-Downloads-Hackathon-Agentwarehack/f4e44189-925e-4541-b30a-54e7d2076228/scratchpad/p2/recA/expected_before_run.md` (13:10 UTC); the first exploratory run (`recA/probe_forms.py`) started at 13:11:58 UTC.
+Expected results were written before any attack ran, in `<session scratchpad>/p2/recA/expected_before_run.md` (13:10 UTC); the first exploratory run (`recA/probe_forms.py`) started at 13:11:58 UTC.
 
 | ID | Attack | Expected (source) | Actual (test, scripted) | Severity | Verdict |
 |---|---|---|---|---|---|

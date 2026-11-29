@@ -16,7 +16,9 @@ and the caller (the gate) does not run the action (fail closed; K14). Error clas
     use_close_run      `trace.closed` is written only by `close_run`
     redaction_failed   the redactor raised or returned a non-string
     redaction_invalid  the redacted draft no longer validates
-    too_large          the event line (or blob) is over the configured maximum
+    too_large          the event line (or blob) is over the configured maximum, or one string
+                       or blob is longer than the redactor's input cap: the redactor would cut
+                       it, so it is refused, never stored cut short (16 L-J7; RT-REC-41)
     trace_closed       the run's trace is closed (14 L184)
     no_such_trace      `close_run` for a run with no trace
     trace_corrupt      the last complete line of the trace is not a valid event, or the index
@@ -87,6 +89,7 @@ from sentinel.domain.events import (
     untrusted_fields,
 )
 from sentinel.domain.run import RunState
+from sentinel.policy.redactor import MAX_INPUT_CHARS as _REDACTOR_INPUT_CAP
 from sentinel.storage.db import Database
 from sentinel.storage.index import (
     LEDGER_EVENT_STATUS,
@@ -150,6 +153,20 @@ def _failed(error_class: str) -> WriteResult:
     return WriteResult(status=WriteStatus.FAILED, error_class=error_class)
 
 
+def _input_cap(redactor: object) -> int:
+    """The most characters one call of `redactor` takes without cutting its input (RT-REC-41).
+    P2-06c's redactor states it (`max_input_chars`); over it, the redactor keeps only the head
+    and appends `[REDACTED:over_cap]`. A redactor that states no cap gets the production one,
+    and no stated cap may be higher (fail closed: the stricter bound applies)."""
+    try:
+        cap = getattr(redactor, "max_input_chars", None)
+    except Exception:
+        cap = None
+    if isinstance(cap, int) and not isinstance(cap, bool) and 0 < cap <= _REDACTOR_INPUT_CAP:
+        return cap
+    return _REDACTOR_INPUT_CAP
+
+
 def _classify(exc: BaseException) -> str:
     if isinstance(exc, _Refused):
         return exc.error_class
@@ -198,6 +215,11 @@ class EventWriter:
         self._chain = Chain(audit_key)  # raises ChainKeyError: no key, no writer (L82)
         self._redactor = redactor
         self._untrusted_redactor = untrusted_redactor
+        #: A longer string or blob is refused `too_large`, never cut by a redactor (RT-REC-41).
+        self._input_cap = min(
+            _input_cap(redactor),
+            _REDACTOR_INPUT_CAP if untrusted_redactor is None else _input_cap(untrusted_redactor),
+        )
         self.layout = layout
         self._max_event_bytes = int(max_event_bytes)
         self._max_blob_bytes = int(max_blob_bytes)
@@ -429,9 +451,11 @@ class EventWriter:
             return _failed(_classify(exc))
 
     def put_blob(self, data: bytes, *, run_id: str | None = None) -> BlobWriteResult:
-        """Store one redacted blob. A blob over the per-blob cap, or one that takes a run past
-        its per-run cap (counted per writer instance, when `run_id` is given), is refused with
-        `too_large`: nothing is truncated or dropped, and the caller stops the run (K14; L-J7)."""
+        """Store one redacted blob. A blob over the per-blob cap, one that takes a run past its
+        per-run cap (counted per writer instance, when `run_id` is given), or one whose text is
+        longer than the redactor's input cap (1 Mi characters in production; the redactor would
+        keep only its head, RT-REC-41) is refused with `too_large`: nothing is truncated or
+        dropped, and the caller stops the run (K14; L-J7)."""
         try:
             if not isinstance(data, bytes | bytearray):
                 raise _Refused("invalid_blob")
@@ -545,6 +569,10 @@ class EventWriter:
                 raise _Refused("invalid_event")
 
     def _redact_str(self, value: str) -> str:
+        if len(value) > self._input_cap:
+            # The redactor would cut it short (head + over-cap marker): refuse instead, so no
+            # event field or blob is ever stored truncated (L-J7; RT-REC-41).
+            raise _Refused("too_large")
         try:
             out = self._redactor(value)
         except Exception:
@@ -566,6 +594,8 @@ class EventWriter:
         """An untrusted field's string (16 L-I48): the redaction every field gets, then the
         untrusted redactor (the entropy detector in production) on the result."""
         first = self._redact_str(value)
+        if len(first) > self._input_cap:  # masks can lengthen it: never cut in the second pass
+            raise _Refused("too_large")
         try:
             out = self._untrusted_redactor(first)  # type: ignore[misc]
         except Exception:

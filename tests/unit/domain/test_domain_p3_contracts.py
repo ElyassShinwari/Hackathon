@@ -291,7 +291,7 @@ def test_manager_payload_rules() -> None:
         events.ManagerBackpressureData.model_validate({"queue_depth": -1, "max_queue": 50})
     with pytest.raises(ValidationError):
         events.ManagerQueuedData.model_validate(
-            {**example(events.ManagerQueuedData), "idempotency_key": "message-id@host"})
+            {**example(events.ManagerQueuedData), "dedupe_sha256": "message-id@host"})
 
 
 @pytest.mark.parametrize("rule_id", ["POL-26", "POL-26:label", "POL-26:edited_after_label",

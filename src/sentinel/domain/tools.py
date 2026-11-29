@@ -391,6 +391,10 @@ class ResultClass(StrEnum):
     RECOVERABLE_ERROR = "recoverable_error"
     PERMANENT_ERROR = "permanent_error"
     UNSAFE = "unsafe"
+    #: The L-I35 fate `cancelled` (RT-AUD-02): the gate closed for the run while the call ran
+    #: and the call was stopped in flight. Only the gate records it, by the kill report's rule;
+    #: never a tool's own answer, never retried, never counted as a DENY or a tool error.
+    CANCELLED = "cancelled"
 
 
 class FactKind(StrEnum):

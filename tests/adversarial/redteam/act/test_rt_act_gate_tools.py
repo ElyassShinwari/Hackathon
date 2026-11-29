@@ -204,14 +204,6 @@ def test_act1_census_of_process_and_network_call_sites_is_complete() -> None:
     assert spawning - annotation_only == CENSUS
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RT-ACT-02 (LOW): `sentinel demo` seeds the fixture with subprocess.run and no env= "
-        "(demo.py:100), so the child inherits the operator's whole environment, against 04 §6 "
-        "'Every subprocess starts with a cleared environment'"
-    ),
-)
 def test_rt_act_02_demo_seed_subprocess_gets_a_cleared_environment(tmp_path, monkeypatch) -> None:
     """ACT-1 census row demo.py:100 (operator command, our own script, run with `-I`).
 

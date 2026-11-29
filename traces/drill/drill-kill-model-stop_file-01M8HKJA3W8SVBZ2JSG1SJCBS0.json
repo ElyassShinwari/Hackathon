@@ -1,0 +1,93 @@
+{
+  "backend": "docker",
+  "channel": "stop_file",
+  "date": "2026-11-28T17:34:38+00:00",
+  "drill": "kill",
+  "host": {
+    "cpus": 4,
+    "load_avg_1_5_15": [
+      1.23,
+      1.18,
+      1.25
+    ],
+    "machine": "x86_64",
+    "os": "Linux",
+    "release": "7.0.0-44-generic"
+  },
+  "instance_id": "0ff0b3146b07ca1b95baa2047203dc6d",
+  "invariants": [
+    {
+      "evidence": "no tool start, model answer or ledger intent after the gate closed (2026-11-28T17:34:38.486633+00:00, 5 ms rounding allowed)",
+      "invariant": "KS-I1",
+      "result": "PASS"
+    },
+    {
+      "evidence": "no container of this run in this instance (L119 health check); 0 killed, 0 remaining; host process scan: 0 orphans",
+      "invariant": "KS-I2",
+      "result": "PASS"
+    },
+    {
+      "evidence": "the model call in flight at the kill got no answer: its stream was closed with the run's task (tokens already generated may still be billed)",
+      "invariant": "KS-I3",
+      "result": "PASS"
+    },
+    {
+      "evidence": "ledger: 0 COMMITTED reported DONE with compensation, 0 INTENT without COMMITTED reported IN_DOUBT; nothing claimed undone",
+      "invariant": "KS-I4",
+      "result": "PASS"
+    },
+    {
+      "evidence": "the global kill is persisted (fresh state read) and a restart is refused: the STOP file exists: run `sentinel rearm` after removing it; the run is CANCELLED and its trace closed",
+      "invariant": "KS-I5",
+      "result": "PASS"
+    },
+    {
+      "evidence": "kill.requested, kill.acknowledged (record persisted) and kill.completed (every step ok, with its latency) in the system trace; state.transition, run.outcome CANCELLED, report.written (hash matches) and trace.closed in the run's trace, all timestamped",
+      "invariant": "KS-I6",
+      "result": "PASS"
+    }
+  ],
+  "kill_point_detail": "in-flight model call (triage)",
+  "kill_point_reached": true,
+  "label": "LIVE run; latencies MEASURED (per backend: docker)",
+  "latency": {
+    "backend": "docker",
+    "channel": "stop_file",
+    "measured_how": "request time from the STOP file's content (the stop call); seen on the wall clock; later steps on the monotonic clock; ms after the request; runs: live",
+    "provenance": "live",
+    "requested_at": "2026-11-28T17:34:38.435633+00:00",
+    "scope": "global",
+    "source": "kill report kill-20261128T173438565251Z-a70e9d6f.txt + kill.completed",
+    "steps_ms": {
+      "containers_killed": 121,
+      "gate_closed": 51,
+      "in_doubt_reported": 123,
+      "record_persisted": 53,
+      "report_written": 130,
+      "request_seen": 51,
+      "runs_cancelled": 128,
+      "tasks_cancelled": 53
+    },
+    "steps_ok": {
+      "containers_killed": true,
+      "gate_closed": true,
+      "in_doubt_reported": true,
+      "record_persisted": true,
+      "report_written": true,
+      "request_seen": true,
+      "runs_cancelled": true,
+      "tasks_cancelled": true
+    },
+    "time_source": "the STOP file's content (the stop call)"
+  },
+  "latency_label": "measured",
+  "outcome": "CANCELLED",
+  "point": "model",
+  "problems": [],
+  "profile": "judge",
+  "provenance": "live",
+  "rearm": "The drill never rearms (13 \u00a72 L29; 14 L87). Its throwaway instance stays stopped (KS-I5). A human must run `sentinel rearm` (CLI only, with its typed confirmation) to clear a kill; this throwaway directory is discarded instead.",
+  "result": "PASS",
+  "run_id": "01M8HKJA3W8SVBZ2JSG1SJCBS0",
+  "scope": "global"
+}

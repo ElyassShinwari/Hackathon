@@ -454,7 +454,8 @@ def test_rec3_12_replay_builds_no_actor_and_writes_nothing(tmp_path: Path) -> No
     strict=True,
     reason="RT-REC-46: with a live WAL (-wal and -shm present, a writer holds the index open) "
     "replay's read-only index open updates sentinel.db-shm (content and mtime); replay and L234 "
-    "claim it writes nothing (LOW: SQLite's shared-memory index only, no record changes)",
+    "claim it writes nothing (LOW: SQLite's shared-memory index only, no record changes). "
+    "ACCEPTED LIMIT by decision L253 (no trace, blob or index record changes): kept as the record",
 )
 def test_rec3_12b_replay_leaves_the_sqlite_shared_memory_file_untouched(tmp_path: Path) -> None:
     """Expected (L234 "never creates or writes anything"; replay docstring "writes nothing: not
@@ -515,12 +516,6 @@ def test_rec3_14_trace_show_labels_a_scripted_trace(tmp_path: Path) -> None:
 # --- REC-3.7 blobs hold the full model I/O; a cap breach fails closed ----------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-41: EventWriter.put_blob with the production Redactor stores a blob over the "
-    "redactor's 1 Mi-character input cap cut short (head + [REDACTED:over_cap]) and returns "
-    "PERSISTED; L-J7 says a cap breach stops the run fail-closed instead of dropping data (MEDIUM)",
-)
 def test_rec3_15_a_blob_over_the_redactor_cap_is_refused_not_truncated(tmp_path: Path) -> None:
     """Attack: a 1.3 MB plain-ASCII model request body (no secret in it), well under the 64 MiB
     per-blob cap, through the writer built as `wiring.make_event_sink` builds it (the production
@@ -611,12 +606,6 @@ def _llm_rig(tmp_path: Path, steps: list) -> tuple:
     return client, sink, run_id, token
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-42: the llm.response output blob stores only the content the client returns: "
-    "a tool_use block cut off by max_tokens (and a refusal's partial text) is dropped from the "
-    "audit, so the record does not hold the exact model output (04 section 9; L-J7) (MEDIUM)",
-)
 @pytest.mark.asyncio
 async def test_rec3_17_output_blob_keeps_every_block_the_model_returned(tmp_path: Path) -> None:
     """Attack: a scripted (hostile) model answers with a tool_use block and stop reason
