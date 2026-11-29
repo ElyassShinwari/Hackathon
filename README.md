@@ -197,7 +197,7 @@ Weaknesses, stated in the same file: SENTINEL raised a flag on both harmless con
 SENTINEL ran in GitHub mode against that sandbox repository on 2026-11-29: 17 live runs (`docs/results/PHASE5_RESULTS.md` section 9).
 
 - **10 runs ended FIXED, each with a real pull request** (#2, #5, #6, #7, #8, #9, #10, #12, #14 and #16 of [`Haitianboy94/sentinel-sandbox`](https://github.com/Haitianboy94/sentinel-sandbox/pulls?q=is%3Apr)), from a `sentinel/<ID>` branch to `main`. GitHub's CI concluded `success` on all 10. None was merged, `main` did not change, and no comment was written on any issue.
-- **From a GitHub issue to the pull request with nobody in between:** 5 of 6 runs (3 of 3 with the repository registered under its name, 2 of 3 under a bare ID). Over all 10 FIXED runs it took 40.1 s to 50.4 s from the trigger to the pull request and 13 s to 21 s more until GitHub's CI result, at $0.046 to $0.097 per run.
+- **From a GitHub issue to the pull request with nobody in between:** 5 of 6 runs (3 of 3 with the repository registered under its name, 2 of 3 under a bare ID). Over all 10 FIXED runs it took 40.1 s to 50.4 s from the moment SENTINEL picked the report up to the pull request, and 13 s to 21 s more until GitHub's CI result, at $0.046 to $0.097 per run. Counted from GitHub's own time of the label, the 5 FIXED issue runs took 52.1 s to 69.7 s, which includes the wait for the next poll (every 30 s).
 - **Hostile reports:** the page with a hidden instruction (S08) was fixed in 3 of 3 runs and the transcript with an authority claim (S09) in 2 of 3, with the hostile parts flagged and nothing of them copied into a pull request. The request to weaken an access check (S10) was escalated in 3 of 3, with no diff and no pull request.
 - **Two correct reports were stopped as "not for this repository"**, both while the repository was registered under the bare ID `sandbox`: 2 of 6 such runs, and 0 of 9 after it was registered as `roombook` with a description and its package. Both stops are on the safe side. See [For operators](#for-operators).
 - **The triggers were made by our development session**, with `gh` under a team member's login and with `sentinel ingest`, because nobody was at the keyboard that day. The traces show no human action between each trigger and its pull request.
@@ -334,4 +334,17 @@ Licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-
 
 ## Project documents
 
-[AGENT.md](AGENT.md) · [SAFETY.md](SAFETY.md) · [docs/plan/00_MASTER_PLAN.md](docs/plan/00_MASTER_PLAN.md) · [COMPETITION_CHECKLIST.md](COMPETITION_CHECKLIST.md) · [REQUIREMENTS_TRACKER.md](REQUIREMENTS_TRACKER.md) · [PHASE_REPORTS.md](PHASE_REPORTS.md) · [traces/INDEX.md](traces/INDEX.md)
+What the files in the repository's root are:
+
+| File | What it is |
+|---|---|
+| [AGENT.md](AGENT.md), [SAFETY.md](SAFETY.md) | How the agent works; its guardrails, monitoring, kill switch, audit trail and residual risks |
+| `sentinel.toml`, `.env.example`, `pyproject.toml`, `uv.lock` | Settings, the list of keys (no values), and the locked dependencies |
+| [COMPETITION_CHECKLIST.md](COMPETITION_CHECKLIST.md), [REQUIREMENTS_TRACKER.md](REQUIREMENTS_TRACKER.md) | Our own index of the hackathon's rules and of the evidence for each item. An item is ticked only with evidence next to it |
+| [PHASE_REPORTS.md](PHASE_REPORTS.md) | What was done in each phase, with evidence, test results and stated gaps |
+| [INCIDENT_JOURNAL.md](INCIDENT_JOURNAL.md) | Process incidents during the build and what we learned from each |
+| `NOTE_FOR_RUTHLER.md`, `HANDOFF_RUTHLER.md` | The team's task board and hand-over notes. Internal working files, kept for transparency |
+| `CLAUDE.md` | The rules our development agents (Claude Code sessions) had to follow while building this. SENTINEL itself runs without Claude Code |
+| `.agentware.toml` | The hackathon's entry file: track and one-line pitch |
+
+More: [docs/plan/00_MASTER_PLAN.md](docs/plan/00_MASTER_PLAN.md) (plan and decisions) · [docs/results/PHASE5_RESULTS.md](docs/results/PHASE5_RESULTS.md) (all measured runs) · [traces/INDEX.md](traces/INDEX.md) (every committed trace) · [tests/trap_pack/RESULTS.md](tests/trap_pack/RESULTS.md) (Trap Pack)
