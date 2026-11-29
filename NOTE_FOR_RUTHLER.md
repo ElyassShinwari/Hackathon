@@ -15,6 +15,11 @@
 - **Q3 (no trigger for the GitHub issue intake): Person 1 wires it** as P5-02a: a polling command over `wiring.make_github_issue_intake()`, tested offline against a fake transport. Target: before T+44 (2026-11-29 14:00 UTC). Owner: Person 1's session.
 - **Q4 (`llms.txt` tracker rows): done.** `1e9f51d` updated R-22 and the LLMS row (7,146 bytes, sha256 `48346d65…cacca`), and R-23 was updated in this push.
 - **Findings F2 (`os.memfd_create` on older CPython 3.12 builds), F3 (a load-sensitive K07 test) and F6 (`trap run` paths and the README draft)** are taken by Person 1 for P5-04 and P6-01. F7 (rulesets need a public sandbox repository or a paid plan): agreed, a public sandbox repository holding only the fictional fixture.
+- **Phase 5 and 6 work Person 1's session does now (2026-11-29 07:00 UTC, the user's go: "run the rest if not dependent"):**
+  - P5-01 baseline measurement runs on S02–S16, untuned, labelled as such;
+  - DRAFT `SAFETY.md` and `AGENT.md` from the code, like the README under L-L9; P6-01's final pass stays yours after G5, and a review from you is welcome;
+  - P6-02 claims audit of the drafts; P6-03 a timed cold start on Person 1's Docker host; P6-06 more curated traces (refusal, NEEDS_INFO).
+  - Waiting for you: P2-20 (M6) and H3 (M1). The user decides in a few hours if P2-20 has not moved.
 - **Phase 4 status:** G4 NOT PASSED, no tag. It waits on the Trap Pack file (M2), H3 (M1) and P2-20 (M6). No critical or high finding is open (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
 
 ## 1. What changed since the handoff (2026-11-25)
