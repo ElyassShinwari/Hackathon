@@ -827,11 +827,15 @@ def run_drill(
     """One drill in a fresh throwaway project. Raises DrillRefused before anything starts."""
     from sentinel import cli, demo
     from sentinel.domain.workitem import Channel
-    from sentinel.intake.text import ingest_text
+    from sentinel.intake.receive import channel_for_name
     from sentinel.killswitch import current
     from sentinel.killswitch.thread import arm
     from sentinel.orchestrator.entry import create_run, start_run
-    from sentinel.wiring import make_run_manager, open_state_store
+
+    # F-01 (P5-06): `ingest_text` is the full intake, as `ingest` and `demo` use it. The Phase 2
+    # text intake runs no detectors, so triage's free-text fields were dropped and the drill's
+    # run often stopped NEEDS_INFO before the kill point (P5-04_drill_push_point.md).
+    from sentinel.wiring import ingest_text, make_run_manager, open_state_store
 
     seams = seams or DrillSeams()
     provenance = "scripted" if seams.model_adapter is not None else "live"
@@ -844,7 +848,7 @@ def run_drill(
     say(f"kill drill: {_label(provenance)}; point {point.value}; channel {channel.value}")
     say(f"throwaway data directory: {settings.data_dir} (instance {instance})")
     build_image(settings)
-    report = demo.CHECKOUT / "fixtures" / "scenarios" / demo.SCENARIO / "report.txt"
+    report = demo.CHECKOUT / "fixtures" / "scenarios" / demo.SCENARIO / "report.eml"
     health = seams.health_check or _default_health
     watch, done, problems = _Watch(), threading.Event(), []
     run_id: str | None = None
@@ -857,7 +861,12 @@ def run_drill(
         return create_run(item, prof, *args, **kwargs)
 
     with demo._process_settings(settings):
-        item = ingest_text(report, Channel.TEXT, repo_id=DRILL_REPO_ID, settings=settings)
+        found = channel_for_name(report.name)
+        item = ingest_text(report, found[0] if found else Channel.UNSUPPORTED,
+                           repo_id=DRILL_REPO_ID, settings=settings)
+        rejected = cli._rejection(item, settings)
+        if rejected is not None:
+            raise DrillRefused(f"refused: the drill's report was rejected: {rejected}")
         arm(settings=settings)
         manager = make_run_manager(settings, create_run=create, start_run=start_run,
                                    state_store=open_state_store(settings), **cli._unstarted_hooks())
