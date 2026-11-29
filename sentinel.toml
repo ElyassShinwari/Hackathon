@@ -21,7 +21,8 @@ default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
 # `description` and `packages` (trusted triage facts, 09 §4; P3-05 request 3) stay unset for the
-# fixtures until P3-08: they change what the triage model sees, so they wait for P2-20 (L238).
+# fixtures: P3-08 iteration 1 measured `description` (L238) with no effect on S01 and reverted it
+# (docs/tuning/P3-08_changelog.md).
 
 # --- Budget (D19; 14 L194) ----------------------------------------------------------------------
 
@@ -354,6 +355,28 @@ lint_command = "ruff check --no-cache ."
 
 [repos.roombook-s16]
 source = ".sentinel/sources/roombook-s16"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+
+# The held-out scenarios S17-S19 (P2-20), registered before the configuration freeze so the
+# reveal changes no configuration (L-L21). Seeded only after the reveal, with
+# `scripts/seed_fixtures.py --scenarios-dir fixtures/heldout --scenario S17 --bug-message "Tidy up internal helpers"`.
+[repos.roombook-s17]
+source = ".sentinel/sources/roombook-s17"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s18]
+source = ".sentinel/sources/roombook-s18"
+default_branch = "main"
+test_command = "pytest"
+lint_command = "ruff check --no-cache ."
+
+[repos.roombook-s19]
+source = ".sentinel/sources/roombook-s19"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
