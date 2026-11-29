@@ -141,8 +141,8 @@ def _usage(inp: int = 1000, out: int = 100, write: int = 0, read: int = 0) -> di
 EXPECTED_ROUTES = {
     # profile, role: model, effort, max_tokens (sentinel.toml; 09 §3)
     ("default", Role.TRIAGE): ("claude-haiku-5-5", "low", 4096),
-    ("default", Role.REPRODUCER): ("claude-opus-5-5", "medium", 8192),
-    ("default", Role.FIXER): ("claude-opus-5-5", "medium", 8192),
+    ("default", Role.REPRODUCER): ("claude-sonnet-5-5", "medium", 8192),
+    ("default", Role.FIXER): ("claude-sonnet-5-5", "medium", 8192),
     ("default", Role.V6A): ("claude-opus-5-5", "medium", 6144),
     ("default", Role.V6B): ("claude-opus-5-5", "low", 2048),
     ("judge", Role.TRIAGE): ("claude-haiku-5-5", "low", 4096),

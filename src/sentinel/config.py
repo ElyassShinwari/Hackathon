@@ -889,8 +889,10 @@ def _builtin_profiles() -> dict[str, ProfileSettings]:
             }
         )
 
+    # L275: P5-01's routing comparison (13 section 2 L42) kept Sonnet 5.5 for the reproducer and
+    # the fixer, so `default` and `judge` differ only in their caps.
     return {
-        "default": profile(2, 40, "claude-opus-5-5"),
+        "default": profile(2, 40, "claude-sonnet-5-5"),
         "judge": profile(1.5, 15, "claude-sonnet-5-5"),
     }
 

@@ -153,15 +153,15 @@ Model IDs and routing are in `sentinel.toml`, per profile and role. Each role ha
 | Role | `judge` profile (model, fallback) | `default` profile (model, fallback) |
 |---|---|---|
 | triage | `claude-haiku-5-5`, `claude-sonnet-5-5` | `claude-haiku-5-5`, `claude-sonnet-5-5` |
-| reproducer | `claude-sonnet-5-5`, `claude-opus-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
-| fixer | `claude-sonnet-5-5`, `claude-opus-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
+| reproducer | `claude-sonnet-5-5`, `claude-opus-5-5` | `claude-sonnet-5-5`, `claude-opus-5-5` |
+| fixer | `claude-sonnet-5-5`, `claude-opus-5-5` | `claude-sonnet-5-5`, `claude-opus-5-5` |
 | V6a reviewer | `claude-opus-5-5`, `claude-sonnet-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
 | V6b reviewer | `claude-opus-5-5`, `claude-sonnet-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
 
 - Caps: `judge` is $1.50 per run and $15.00 per day; `default` is $2.00 per run and $40.00 per day; the host-wide lifetime cap is $120 (`lifetime_usd`).
 - **Routing as configured today.** `ingest` and `serve` use the `default` profile unless `--profile judge` is given. The reporter is not a model: reports and pull-request text come from templates.
 - **Retries and fallbacks.** The client retries transient errors at most `[llm] max_retries = 3` times per call, with backoff. A model refusal triggers one client-side fallback to the profile's partner model, except for the `reasoning_extraction` refusal category, which gets none. A refusal that survives the fallback ends the run ESCALATED (ST-15). A Console or spend-cap error sets the persisted budget stop, which refuses every later model call and every new run until `sentinel rearm --budget`, and it is not retried (`llm/budget.py`).
-- **Routing comparison pending.** Which model fixes best per dollar (Opus, Sonnet, or Sonnet with Opus on retry) is the question of the P5-01 measurement runs. The table above is a configuration, not a measured result, and may change after those runs.
+- **Routing comparison (measured 2026-11-29, live, `judge` caps, five fixable scenarios, n = 2 each).** With a Sonnet 5.5 fixer 10 of 10 runs ended FIXED, at a median cost of $0.054 per run; with an Opus 5.5 fixer 9 of 10, at a median of $0.086 over the ten runs ($0.088 over its nine FIXED runs). The one Opus-arm miss stopped at triage, before any fixer call. The rule was fixed before the runs: the higher fix rate wins, and on a tie or a one-run difference the lower median cost wins. So the fixer stays Sonnet 5.5, and since then the `default` profile uses the same models as `judge` and differs only in its caps (decision L275). An Opus reproducer and "Sonnet with Opus on retry" were not measured. n = 2 cannot separate small differences.
 
 ## 5. What a judge needs to run it
 
