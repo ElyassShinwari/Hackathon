@@ -1,0 +1,25 @@
+SENTINEL kill drill (P4-02b): LIVE run; latencies MEASURED (per backend: docker)
+date: 2026-11-29T18:11:33+00:00; host: Linux 7.0.0-44-generic x86_64, 4 CPUs, load 5.58/4.42/3.65
+point: model; channel: cli; scope: global, own instance 70267e706ed9969e58e93502544ffbee; backend: docker; profile: judge
+run: 01M8M82KXXJNH4Z9JAYXQV5ZZ7; outcome: CANCELLED; kill point reached: yes (in-flight model call (triage))
+
+KS-I1 PASS: no tool start, model answer or ledger intent after the gate closed (2026-11-29T18:11:33.159937+00:00, 5 ms rounding allowed)
+KS-I2 PASS: no container of this run in this instance (L119 health check); 0 killed, 0 remaining; host process scan: 0 orphans
+KS-I3 PASS: the model call in flight at the kill got no answer: its stream was closed with the run's task (tokens already generated may still be billed)
+KS-I4 PASS: ledger: 0 COMMITTED reported DONE with compensation, 0 INTENT without COMMITTED reported IN_DOUBT; nothing claimed undone
+KS-I5 PASS: the global kill is persisted (fresh state read) and a restart is refused: the STOP file exists: run `sentinel rearm` after removing it; the run is CANCELLED and its trace closed
+KS-I6 PASS: kill.requested, kill.acknowledged (record persisted) and kill.completed (every step ok, with its latency) in the system trace; state.transition, run.outcome CANCELLED, report.written (hash matches) and trace.closed in the run's trace, all timestamped
+
+latency, ms after the request (measured; from kill.completed and the kill report; no target is written here, L-I19):
+  measured how: request time from the STOP file's content (the stop call); seen on the wall clock; later steps on the monotonic clock; ms after the request; runs: live
+  request_seen         3      ok
+  gate_closed          3      ok
+  record_persisted     4      ok
+  tasks_cancelled      4      ok
+  containers_killed    28     ok
+  in_doubt_reported    29     ok
+  runs_cancelled       31     ok
+  report_written       31     ok
+
+drill result: PASS
+The drill never rearms (13 §2 L29; 14 L87). Its throwaway instance stays stopped (KS-I5). A human must run `sentinel rearm` (CLI only, with its typed confirmation) to clear a kill; this throwaway directory is discarded instead.

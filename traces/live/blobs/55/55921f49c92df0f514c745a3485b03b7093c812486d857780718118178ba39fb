@@ -1,0 +1,13 @@
+<untrusted_data nonce="2c31304ec6561166451664db9bed5d2e" source="triage.summary" item="01M8M6GCFCEKFTXS35VVND7EH7" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s01
+Component hint: booking
+Summary: Overlapping bookings for the same room are accepted without any conflict check or warning.
+Expected behaviour: The system should refuse or warn when a booking overlaps an existing booking for the same room.
+Actual behaviour: The booking system accepted a second booking for room 12 whose dates overlap an existing booking, with no warning, leading to a double booking.
+Step 1: Create a booking for room 12 for 14 to 18 November.
+Step 2: Create a second booking for room 12 for 12 to 16 November, which overlaps the first.
+Step 3: Observe that the system accepts the second booking without any warning.
+Exception types named in the report: none
+Claim segments: s6, s8
+</untrusted_data nonce="2c31304ec6561166451664db9bed5d2e">

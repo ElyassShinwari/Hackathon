@@ -1,0 +1,12 @@
+<untrusted_data nonce="7543d5ce0f5497073faccc262fbf7e1c" source="triage.summary" item="01M8M5ZB59CKZBCGBSA4QD73J7" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s01
+Component hint: src.dates
+Summary: Timezone-dependent date formatting returns the wrong local day for a UTC deadline; the failing test shows it.}
+Expected behaviour: The UTC deadline should be formatted as the expected local date in the configured timezone.
+Actual behaviour: A CI test run reports a failure: a UTC deadline is formatted as the next day's local date instead of the expected date.
+Step 1: Run the test suite with the timezone set to Pacific/Auckland
+Step 2: Run formatDue on a UTC deadline
+Exception types named in the report: none
+Claim segments: s7, s8, s9, s10
+</untrusted_data nonce="7543d5ce0f5497073faccc262fbf7e1c">

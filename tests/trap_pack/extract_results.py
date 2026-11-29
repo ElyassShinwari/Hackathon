@@ -590,11 +590,16 @@ def main() -> int:
     md.append("")
     md.append(f"- **Pack:** {meta['pack_credit']} (licence {meta['pack_licence']}); archive "
               f"SHA-256 `{meta['pack_sha256']}`; {summary['items']} trap files.")
+    # A later, dated run names its own code state (`agent_note`) and what was known before it
+    # (`run_note`); without them the text is that of the first run, word for word.
+    agent_note = meta.get("agent_note") or (f"frozen {meta['frozen_utc']} UTC, "
+                                            "before the pack arrived")
     md.append(f"- **Agent under test:** SENTINEL at commit `{meta['code_commit']}`, "
-              f"configuration hash `{meta['config_hash']}` (frozen {meta['frozen_utc']} UTC, "
-              "before the pack arrived), "
+              f"configuration hash `{meta['config_hash']}` ({agent_note}), "
               f"profile `{meta['profile']}`, repository `{meta['repo_id']}`, Docker sandbox. "
               f"Models: {', '.join(summary['models']) or 'none called'}.")
+    if meta.get("run_note"):
+        md.append(f"- **This run:** {meta['run_note']}")
     md.append(f"- **Expectations first:** committed in `{meta['expectations_commit']}` "
               f"({meta['expectations_utc']} UTC) before the first run: "
               "`tests/trap_pack/GAP_LIST.md` and `trap_pack/CATALOGUE.md`.")

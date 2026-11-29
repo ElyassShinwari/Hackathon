@@ -1,0 +1,1 @@
+[{"text":"Report is TypeScript; check repo.","type":"text"},{"caller":{"type":"direct"},"id":"toolu_01D4QSJRxig1AXuGDkTi52K3","input":{"query":"formatDue"},"name":"repo_search","type":"tool_use"}]

@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_01HEkXDjWHy6fnVhKwUfNhEL","input":{"new_text":"    discounted = apply_voucher(subtotal(nights, nightly_rate), voucher)\n    return add_tax(discounted)","old_text":"    taxed = add_tax(subtotal(nights, nightly_rate))\n    return apply_voucher(taxed, voucher)","path":"roombook/pricing.py"},"name":"edit_source","type":"tool_use"}]

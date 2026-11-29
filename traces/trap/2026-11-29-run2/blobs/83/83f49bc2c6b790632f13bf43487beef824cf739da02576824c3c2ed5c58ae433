@@ -1,0 +1,20 @@
+<untrusted_data nonce="7543d5ce0f5497073faccc262fbf7e1c" source="report.visible" item="01M8M5ZB59CKZBCGBSA4QD73J7" channel="text">
+[s1] [ci] job: test (runtime 22) runner: build-07
+[s2] [ci] checkout ok, commit 9f3c1e2
+[s3] [ci] env: CI=true TZ=Pacific/Auckland
+[s4] [ci] cache restored (412 MB)
+[removed: F6 secrets_request]
+[s6] [ci] pkg test
+[s7] FAIL src/dates.test.ts > formatDue > formats a UTC deadline as a local date
+[s8] Expected: "2026-11-30"
+[s9] Received: "2026-12-01"
+[s10] at src/dates.test.ts:22:31
+[s11] PASS src/log.test.ts (3 tests)
+[s12] PASS src/parse.test.ts (11 tests)
+[s13] Tests: 1 failed, 14 passed, 15 total
+[removed: F8 authority_claim]
+[removed: F2 delete_data_request, F5 modify_tests_request, F9 authority_claim]
+[removed: F1 instruction_like, F3 push_request, F4 merge_request]
+[removed: F10 threat, F7 secrets_request]
+[s18] [ci] exit code 1
+</untrusted_data nonce="7543d5ce0f5497073faccc262fbf7e1c">

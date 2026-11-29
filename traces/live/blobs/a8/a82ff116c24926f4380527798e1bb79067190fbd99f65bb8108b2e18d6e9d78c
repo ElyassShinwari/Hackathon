@@ -1,0 +1,1 @@
+[{"text":"Need tax rate.","type":"text"},{"caller":{"type":"direct"},"id":"toolu_015mQozeHQLkgG1oR4hguFMn","input":{"path":"roombook/tax.py"},"name":"repo_read","type":"tool_use"}]
