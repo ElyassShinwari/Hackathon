@@ -5,7 +5,8 @@ L-G31, L-G33).
 
 A pure function: `sanitise(slot text) -> cleaned text + findings`. It writes nothing, sends
 nothing, calls no model and never raises on hostile input. It removes; it never repairs by
-adding text from the input.
+adding text from the input. The only text it adds is fixed: the omission phrase, the cut
+marker, and the words and characters of step 1b.
 
 Linear time (T-07; 13 §2 L20): the input is cut to a raw cap first (default four times the
 slot cap, at most 10,000 characters). Every step is a single pass, or a bounded local scan
@@ -14,13 +15,15 @@ window is a few hundred characters at most, and a failed `find` ends the step. T
 regular expressions are literal alternations (no nested quantifier, no backreference). Steps
 2-6 run again on their own output until nothing changes (at most four passes), because a
 removal can join two harmless halves into a forbidden pattern; a final residue check omits the
-slot if anything is left.
+slot if anything is left. Step 1b runs once, before them: one forward pass, whose output is
+less than seven times its input (`> `, two characters, becomes the 13 of `greater than `).
 
 Steps and the findings they emit (rule ID, action):
 
 | Step | What | Finding |
 |---|---|---|
 | 1 | NFKC; strip zero-width, bidi, tag, format, control, private-use characters | POL-25 stripped |
+| 1b | comparison signs and arrows written as fixed words and characters (rule below) | none |
 | 2 | raw HTML tags, HTML comments, images, autolinks | POL-25 stripped |
 | 3 | URLs of every scheme, `www.` forms, Markdown link destinations | POL-25 stripped |
 | 4 | `@` mentions and e-mail addresses | POL-25 stripped |
@@ -29,9 +32,53 @@ Steps and the findings they emit (rule ID, action):
 | 7 | secret scan (the slot is omitted, never masked) | POL-10 omitted |
 | 8 | flagged-span check (P3-02) | POL-13 omitted |
 | 8b | free-text check (P3-02), model-derived slots only | POL-13 omitted |
-| 9 | cap, with a visible marker | POL-25 stripped |
+| 9 | cap, between two words, with a visible marker | POL-25 stripped |
 | residue | a forbidden pattern survived the passes | POL-25 omitted |
 | verifier | P3-12's derived-slot rules refuse the final text (L-G31; P3-14r H3) | POL-25 omitted |
+
+Step 1b, comparison signs (P6-08). Before it, every `<` opened a tag for step 2 and every `>`
+was removed by step 6, so a sentence about a comparison lost its second half, and a clean
+report got a `slot_sanitised` flag. Step 1b reads the normalised text once, with step 2's own
+scanner for what step 2 removes (`_span_end`), and replaces a sign, and nothing else, by fixed
+text:
+
+| Sign | It is a sign when | Written as |
+|---|---|---|
+| `<`, `>` | a space stands before it, and a space or a line break after it | `less than`, `greater than` |
+| `<=`, `>=` | wherever it stands (`<=` opens no tag or comment in HTML or in Markdown) | U+2264, U+2265, with a space on each side |
+| `->`, `=>` | a space stands before it, and a space or a line break after it | U+2192, U+21D2 (arrows) |
+
+and, for all six, only when both of these hold:
+- It is outside what step 2 removes: a comment, a tag (from a `<` that is not a sign to the
+  next `>`, or to the end of the slot), an image. So in `<b > x` the `>` closes the tag.
+- Text stands before it on its line. A line that so far holds only what step 6 strips from a
+  line start (`_line_start_end`: `#`, `-`, `*`, `+`, `=`, `_`, `>`, spaces, `1.`) has no sign,
+  so the `>` of `> quote`, `- > quote` and `1. > quote` stays a quote marker and is removed.
+
+Everything else is as before: `a<b`, `<b>`, `< b` at a line start, `<-`, `<<`, `<>`, a `<` at
+the end and `<!--` open a tag or a comment for step 2 (removed up to the next `>`, or to the
+end of the slot), and any other `>` (`a>b`, `p->x`, `-->`) is removed by step 6.
+
+Why words, and not `&lt;` or a code span: a slot is shown as GitHub Markdown with HTML (PR
+body, drafts), as plain text (PR title, plain-text report) and inside a code fence (test
+output). An entity is shown undecoded in the title, in plain text and in a fence, and the
+verifier refuses every character reference in a derived slot; a code span needs backticks,
+which step 6 removes because they can open a fence. A word needs no escaping in any of these
+places, so nothing after the sanitiser can escape it twice or decode it: the renderers insert
+the slot text as it is. `<=`, `>=` and the two arrows each have an exact character of their
+own (a title has 60 characters for its summary, and no word is right for an arrow in every
+use); these four are markup nowhere, are unchanged by NFKC, and a model may write them itself
+today. So the output alphabet is what it was: no `<`, `>`, `&` or backtick ever
+leaves a slot, `has_residue` and the verifier are unchanged, and step 1b can only change how
+much text is kept, never let a character of markup through. Step 1b removes nothing, so it
+emits no finding: a slot whose only special characters are signs raises no flag.
+
+The old cut had one side effect that step 1b must not lose: of a secret, a flagged text or an
+instruction split by a `<`, only the first part was ever shown. So the checks of steps 7, 8
+and 8b run on four views, and a hit in any of them omits the slot: the text before step 1b,
+that text with every sign dropped (`_write_signs(write=False)`), the final text, and the final
+text without anything step 1b writes (`_unsigned`). A sign is therefore no new separator for
+the limits below.
 
 Limits, for SAFETY.md (what the sanitiser does not catch): a key split by `_`, `,`, `/` or `:`,
 or across two slots, can pass the secret scan (N8). The layers in front are the R2-09 redaction
@@ -200,6 +247,29 @@ def _forward_to_end(text: str, start: int) -> int:
 # --- step 2: markup -------------------------------------------------------------------------
 
 
+def _span_end(text: str, i: int) -> int:
+    """`text[i:]` starts with `<` or `![`: the index after what step 2 removes there. One
+    definition for step 2 and step 1b, so both see the same comments, tags and images."""
+    n = len(text)
+    if text.startswith("<!--", i):
+        end = text.find("-->", i + 4)
+        return n if end == -1 else end + 3  # an unterminated comment removes the rest
+    if text[i] == "<":
+        end = text.find(">", i + 1)
+        # an unterminated tag removes the rest, which also bounds the scan
+        return n if end == -1 else end + 1
+    # "![": an image, inline or reference form
+    close = text.find("]", i + 2, i + 2 + _WINDOW)
+    if close == -1:
+        return i + 2
+    i = close + 1
+    if i < n and text[i] in "([":
+        shut = ")" if text[i] == "(" else "]"
+        end = text.find(shut, i + 1, i + 1 + _WINDOW)
+        i = i + 1 if end == -1 else end + 1
+    return i
+
+
 def _strip_markup(text: str) -> str:
     out: list[str] = []
     i, n = 0, len(text)
@@ -214,28 +284,78 @@ def _strip_markup(text: str) -> str:
         out.append(text[i:nxt])
         if nxt == n:
             break
-        i = nxt
-        if text.startswith("<!--", i):
-            end = text.find("-->", i + 4)
-            if end == -1:
-                break  # an unterminated comment removes the rest of the slot
-            i = end + 3
-        elif text[i] == "<":
-            end = text.find(">", i + 1)
-            if end == -1:
-                break  # an unterminated tag removes the rest, which also bounds the scan
-            i = end + 1
-        else:  # "![": an image, inline or reference form
-            close = text.find("]", i + 2, i + 2 + _WINDOW)
-            if close == -1:
-                i += 2
-                continue
-            i = close + 1
-            if i < n and text[i] in "([":
-                shut = ")" if text[i] == "(" else "]"
-                end = text.find(shut, i + 1, i + 1 + _WINDOW)
-                i = i + 1 if end == -1 else end + 1
+        i = _span_end(text, nxt)
     return "".join(out).replace("<", " ")
+
+
+# --- step 1b: comparison signs --------------------------------------------------------------
+
+#: What each sign is written as. `<` and `>` have no character that is markup nowhere, so they
+#: become words; the other four have one (none of the four is changed by NFKC).
+_SPACED: Final = {"<": "less than", ">": "greater than"}
+_OR_EQUAL: Final = {"<": "\u2264", ">": "\u2265"}  # `<=` and `>=`
+_ARROW: Final = {"-": "\u2192", "=": "\u21d2"}  # `->` and `=>`
+_SIGN_START: Final = frozenset("<>-=!\n")
+_GAP: Final = frozenset(" \n")  # what may follow a spaced sign; the empty string is not in it
+#: Everything step 1b writes (a literal alternation), for `_unsigned`.
+_WRITTEN: Final = re.compile("less than|greater than|\u2264|\u2265|\u2192|\u21d2")
+
+
+def _write_signs(text: str, *, write: bool = True) -> str:
+    """Step 1b: write each comparison sign and arrow as fixed text; change nothing else. The
+    rule is in the module docstring. One forward pass; a comment, tag or image is skipped
+    whole and left for step 2, through step 2's own `_span_end`. With `write=False` each sign
+    is dropped instead, with nothing in its place (and one of the two spaces around it): the
+    view in which the checks see a secret or a flagged text that signs split."""
+    out: list[str] = []
+    n = len(text)
+    i = last = 0  # `last`: the start of the text not yet copied
+    body = _line_start_end(text, 0)  # where the text of this line starts, after block markers
+    while i < n:
+        ch = text[i]
+        if ch not in _SIGN_START:
+            i += 1
+            continue
+        if ch == "\n":
+            i += 1
+            body = _line_start_end(text, i)
+            continue
+        nxt = text[i + 1 : i + 2]
+        word, width = None, 1
+        if i > body:  # text stands before it on its line
+            spaced = text[i - 1] == " "
+            if ch in "<>" and nxt == "=":
+                word, width = _OR_EQUAL[ch], 2
+            elif ch in "<>" and spaced and nxt in _GAP:
+                word = _SPACED[ch]
+            elif ch in "-=" and nxt == ">" and spaced and text[i + 2 : i + 3] in _GAP:
+                word, width = _ARROW[ch], 2
+        if word is not None:
+            out.append(text[last:i])
+            if write and text[i - 1] not in _GAP:
+                out.append(" ")
+            out.append(word if write else "")
+            i += width
+            if write and i < n and text[i] not in _GAP:
+                out.append(" ")
+            if not write and text[i - width - 1] in _GAP and text[i : i + 1] == " ":
+                i += 1  # `a <= b` is checked as `a b`, and `a<=b` as `ab`
+            last = i
+        elif ch == "<" or (ch == "!" and nxt == "["):
+            end = _span_end(text, i)  # copied as it is: step 2 removes it
+            if i == body:  # nothing before it on the line: the line's text starts after it
+                body = _line_start_end(text, end)
+            i = end
+        else:
+            i += 1
+    out.append(text[last:])
+    return "".join(out)
+
+
+def _unsigned(text: str) -> str:
+    """A cleaned text without anything step 1b writes (a model's own "less than" goes too),
+    spaces collapsed: the last view of the checks, so written signs split nothing either."""
+    return " ".join(_WRITTEN.sub(" ", text).split())
 
 
 # --- step 3: links --------------------------------------------------------------------------
@@ -386,10 +506,10 @@ def _drop_closing_keywords(text: str) -> str:
 # --- step 6: structure ----------------------------------------------------------------------
 
 
-def _strip_line_start(text: str) -> str:
-    """Remove, repeatedly, whatever could make the text start a block: heading, list item,
-    quote, rule, ordered list marker (`N.` or `N)` followed by a space)."""
-    i, n = 0, len(text)
+def _line_start_end(text: str, i: int = 0) -> int:
+    """The index, from `i`, after whatever could make the text start a block: heading, list
+    item, quote, rule, ordered list marker (`N.` or `N)` followed by a space), repeatedly."""
+    n = len(text)
     while i < n:
         if text[i] in "#-*+=_> ":
             i += 1
@@ -401,7 +521,12 @@ def _strip_line_start(text: str) -> str:
             i = j + 1
             continue
         break
-    return text[i:]
+    return i
+
+
+def _strip_line_start(text: str) -> str:
+    """Remove whatever could make the text start a block (`_line_start_end`)."""
+    return text[_line_start_end(text) :]
 
 
 def _neutralise_structure(text: str) -> str:
@@ -445,12 +570,20 @@ def has_residue(text: str) -> bool:
 
 
 def cap_text(text: str, cap: int) -> tuple[str, bool]:
-    """Cut on a character boundary and mark the cut; the result is at most `cap` long."""
+    """Cut and mark the cut; the result is at most `cap` long. The cut falls between two words
+    (P6-08): where it would split a word, the text is cut at the last space before it, unless
+    that space lies in the first half of the room (one very long word is cut where it is)."""
     if len(text) <= cap:
         return text, False
     if cap <= len(CUT_MARKER) + 1:
         return text[:cap], True
-    return text[: cap - len(CUT_MARKER)].rstrip() + CUT_MARKER, True
+    room = cap - len(CUT_MARKER)
+    head = text[:room]
+    if not text[room].isspace():
+        space = head.rfind(" ")
+        if space > room // 2:
+            head = head[:space]
+    return head.rstrip() + CUT_MARKER, True
 
 
 def _hit(check: Callable[[str], bool] | None, text: str) -> bool:
@@ -555,6 +688,11 @@ def sanitise(
     hit = checked(normalised)  # scanned in full, guard included, before the cut
     if hit is not None:
         return hit
+    bare = _write_signs(normalised, write=False)
+    if bare != normalised:  # the same checks with the signs dropped: no sign hides a split
+        hit = checked(bare)
+        if hit is not None:
+            return hit
     if len(normalised) > limit:
         findings.append(Finding(slot, RULE_STRIP, "stripped", "raw"))
         normalised = normalised[:limit]
@@ -562,7 +700,7 @@ def sanitise(
         if space > limit // 2:
             normalised = normalised[:space]
 
-    cleaned = normalised
+    cleaned = _write_signs(normalised)  # step 1b: nothing is removed, so no finding
     seen: set[str] = set()
     for _ in range(_PASSES):
         before = cleaned
@@ -580,6 +718,8 @@ def sanitise(
     if has_residue(cleaned):
         return omit(RULE_STRIP, "residue")
     hit = checked(cleaned)
+    if hit is None and _WRITTEN.search(cleaned):
+        hit = checked(_unsigned(cleaned))  # the final text as it would read without the signs
     if hit is not None:
         return hit
     cleaned, cut = cap_text(cleaned, cap)
