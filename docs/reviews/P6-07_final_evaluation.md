@@ -471,7 +471,7 @@ Under `/var/tmp/sentinel-p607/work/`:
 
 ---
 
-## Added by the lead: what was done about each finding (2026-11-29, 20:40 UTC)
+## Added by the lead: what was done about each finding (2026-11-29, 20:24 UTC)
 
 The report above is the evaluator's, unchanged except that local folder names of the lead's host are shortened. The evaluator's copy was commit `e8cab02`. This table is the lead's.
 
