@@ -407,7 +407,7 @@ The run IDs, pull request numbers and commit hashes in this report are enough to
 - **Secrets.** No key, token or key fingerprint is in this file. The values that look random are run IDs, git hashes and SHA-256 values of traces. `gitleaks git --staged --redact .` was run on the staged file before the commit: "no leaks found".
 - **No code changed,** so no test run was needed for the commit. Markdown files carry no SPDX header.
 
-## Added by the lead after the report: what was done about each finding (2026-11-29, 17:15 UTC)
+## Added by the lead after the report: what was done about each finding (2026-11-29, 17:09 UTC)
 
 The report above is the verifier's and is unchanged. This table is the lead's.
 
