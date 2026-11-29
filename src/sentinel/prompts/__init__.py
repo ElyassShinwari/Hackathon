@@ -4,9 +4,16 @@
 L55, L65; 09 §1, §5, §6).
 
 The texts live in `.md` files beside this module, without licence headers, so nothing extra enters
-a prompt or its hash (L65). Each prompt has an ID and a version (`reproducer@1`, `fixer@1`;
+a prompt or its hash (L65). Each prompt has an ID and a version (`reproducer@2`, `fixer@2`;
 09 §1 rule 7); every `llm.request` records the SHA-256 of the rendered system prompt and tool list
-(P2-04 computes it from the request).
+(P2-04 computes it from the request). A tool-loop role's version covers its role text and the tool
+descriptions sent with it, so a change to either bumps the role. Earlier versions' files stay here
+unchanged for the audit trail (P3-08 changelog, `docs/tuning/P3-08_changelog.md`).
+
+Versions (P3-08):
+- `reproducer@1`, `fixer@1`: role text v1, `tools_v1.md` (the P5-01 untuned baseline).
+- `reproducer@2`, `fixer@2`: role text v1, `tools_v2.md` (argument formats of `run_tests` and
+  `finish_state` in REPRODUCING, L215).
 
 Placeholders are `{{name}}`. Only trusted values are substituted (configuration facts and limits,
 09 §2): untrusted bytes never enter a system prompt (REG T-14). Rendering fails on an unknown or
@@ -31,8 +38,8 @@ __all__ = [
     "tool_description",
 ]
 
-REPRODUCER_PROMPT_ID: Final = "reproducer@1"
-FIXER_PROMPT_ID: Final = "fixer@1"
+REPRODUCER_PROMPT_ID: Final = "reproducer@2"
+FIXER_PROMPT_ID: Final = "fixer@2"
 #: The tool-less triage call (P3-05; 09 §4). P3-05 writes `triage_v1.md`; P3-08 then holds it.
 TRIAGE_PROMPT_ID: Final = "triage@1"
 
@@ -43,7 +50,7 @@ _FILES: Final = {
     TRIAGE_PROMPT_ID: "triage_v1.md",
 }
 _SHARED_FILE: Final = "shared_data_v1.md"
-_TOOLS_FILE: Final = "tools_v1.md"
+_TOOLS_FILE: Final = "tools_v2.md"
 _PLACEHOLDER: Final = re.compile(r"\{\{([a-z_]+)\}\}")
 
 
