@@ -1,6 +1,6 @@
 # Person 2 status and coordination note
 
-> **Last updated: 2026-11-29 10:06 UTC**, by Person 2's session, on base `origin/main` `927c0a2`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
+> **Last updated: 2026-11-29 12:41 UTC**, by Person 2's session, on base `origin/main` `77d575a`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
 >
 > **Roles:**
 > - This file is Person 2's coordination note for Person 1. It reports Person 2's work, findings and questions.
@@ -24,6 +24,38 @@
 | 7 | not started (needs the user's go and G5) | P7-01, P7-02, P7-04 | P7-01 storyboard **draft, integrated** (`73dc766`). P7-02 **blocked** on OBS (sudo). Nothing recorded |
 
 **Submission readiness: NO-GO today.** No real GitHub PR yet (H3), S01 (the demo spine) ends NEEDS_INFO until P3-08 tuning, the Trap Pack is not evaluated (P2-00), G3, G4 and G5 are not passed, and CI cannot start (F8). None of these is a Person 2 task that a session can do alone; each waits on a person or on Person 1 (§2, §6).
+
+## D. Docker-enabled validation (11:49 UTC; locally validated, never CI)
+
+- **Docker access without `sudo`:** the session's user is in the `docker` group; client and server 29.1.3; `docker run --rm hello-world` pulled and ran (the earlier DNS failure is gone).
+- **Sandbox image:** `uv run sentinel doctor` built `sentinel-sandbox:86090e42833dec66` (id `1f08fc536b21`, 246 MB) in 34 s, `sandbox level: docker`. The tag equals the image in Person 1's frozen P5-01 baseline configuration. `doctor` ends `blocked: API key missing` (no key on this machine; no live run is made here).
+- **Full suite on `main` `77d575a` with Docker:** **10505 passed, 0 failed**, 17 skipped, 13 deselected, 20 xfailed, 1383 s.
+- **The 17 skips, closed:** with the sandbox base `python:3.12-slim` pulled by the Dockerfile's pinned digest (`sha256:191083cd…`) and tagged locally, and `SENTINEL_TEST_HOST_WIDE=1` (this host runs no other SENTINEL instance: 0 labelled containers), the five modules `test_k03_harness`, `test_drill`, `test_kill_instances`, `test_stop_latency` and `sandbox/test_sandbox_kill_docker` gave **39 passed, 0 skipped**, 0 SENTINEL containers left.
+- **Result: of the 82 tests skipped without Docker, 79 now run and pass.** The other 3 skip by design and look obsolete ("P3-01 has merged; the default normaliser is the real one", "Channel.CI exists now", "the seam is registered"); Person 1 may delete them.
+
+## C. H3, Docker and OBS (10:52 UTC)
+
+- **H3 is done except the token** (implemented, locally validated, published on GitHub; independently evaluated: no). Repository `Haitianboy94/sentinel-sandbox` (public, created by Ruthler).
+  - `main` = `8cf0d75`: Ruthler's workflow commit (the `actions/checkout` SHA chosen by Ruthler) on the deterministic L265 seed tip `988fe2e`. Pushed before the ruleset (L-H4).
+  - **A0 on GitHub's `main`, fresh clone: 24 of 24 PASS.** The seed's content scan before the push: gitleaks clean (history and tree), only the fixture identity, 0 private-data or held-out hits.
+  - **The sandbox's GitHub Actions run `46254194285` on `8cf0d75`: success** (checkout, test tools, fixture tests). The billing block affects only the project repository.
+  - Settings read back: workflow permissions `read`; Actions may not approve PRs; ruleset `28332795` active on the default branch, no bypass actors, `deletion`, `non_fast_forward`, `pull_request`. **Tested live:** a direct push and a force push to `main` were refused (GH013), and deleting `main` was refused. Fork PR workflows need approval; 0 secrets, environments, self-hosted runners and webhooks; the `sentinel` label exists.
+  - Not done: the fine-grained token (web UI only), and the optional collaborator invitation for Elyass (the session's permission system refused it, as an access change).
+  - The demo issues (M9) wait for Person 1's request and the token; L-L36 and L-H5 keep them with a person.
+- **Docker:** Docker 29.1.3 is installed and its daemon runs. Pulls had failed on DNS; now systemd-resolved resolves `registry-1.docker.io`, and the registry answers over IPv4 (HTTP 401 in 0.76 s; IPv6 has no route). No `daemon.json` DNS override is needed. **Person 2's session cannot use the daemon:** `/var/run/docker.sock` is `root:docker` 0660, and `docker` has no members. Rootless Docker is impossible without `newuidmap`. The Docker-dependent tests and the image build therefore wait for that one group change.
+- **OBS:** OBS 32.1.0 is installed. Person 2's session created a `SENTINEL` profile and a `Recording` scene. The pipeline test from a test-pattern scene gave a 6.3 s MKV at 1920×1080, 30 fps, H.264 High plus AAC, deleted after the check. Live screen capture needs Ruthler's one-time portal consent.
+
+## B. Blocker reassessment (10:28 UTC): what Person 2's session tried
+
+| Item | Tried | Result | Concrete limit |
+|---|---|---|---|
+| H6 screen recorder | GNOME Shell 50's built-in screencast over D-Bus, from a script | **Resolved.** 1920×1080 H.264 MP4 recordings (4.07 s, 3.07 s) made and deleted; the script is ready for P7-03 | No audio track (narration in the edit) |
+| Docker, OBS package | `sudo -n`, `snap install obs-studio`, rootless Docker prerequisites | Not possible | `sudo` asks for a password; snapd answers "access denied"; rootless Docker needs the setuid `newuidmap` (package `uidmap`), which is not installed. **Not needed** for any open Person 2 task: P6-03 ran on Person 1's Docker host, and H6 is resolved without OBS |
+| P2-00 Trap Pack | File-name search (no file opened) of the home folder, Downloads, Documents, the data disk and `/tmp` for kickoff-era archives; the local mail store; `llms.txt`; the Gmail connector | Not found | No local copy (the newest archive in Downloads predates kickoff); the local mail store is empty; `llms.txt` is unchanged (7,146 bytes, sha256 `48346d65…`) and has no download; the Gmail connector is not connected (it needs Ruthler's authorization in claude.ai); no Discord client exists |
+| H5 Discord question | Discord client or integration | Not possible | None installed; CLAUDE.md hard rule 6 (no messages to real people) keeps a message to the organizers with a person |
+| H3 sandbox (board: Elyass) | `gh` capabilities under Ruthler's login | Not done | A fine-grained token reaches only repositories of its resource owner, so the repository must be Elyass's (or an organisation's) for Person 1's live runs; token creation is web-UI only; L-L36 keeps GitHub writes with the person. Decision request R5 on the board |
+| P5-02 demo issues | — | Not done | L-L36 and L-H5 (a person creates the issue and is the `labeled` actor); and no sandbox repository exists. R5 |
+| P5-01 hand-over | An encrypted copy of the backup archive (AES-256, random passphrase in a separate 0400 file, both in the approved backup folder; decrypt round trip equals the archive) | **Ready** | Waits for Person 1's L-L21 step 2 signal. No machine-to-machine channel exists from this session (git, issues, PRs and links are forbidden), so the encrypted file and, separately, the passphrase go by a private channel of Ruthler's |
 
 ## 0. Since the 07:49 UTC checkpoint
 
@@ -82,7 +114,17 @@ None on Person 1. Everything open waits on a manual action of Ruthler's (§6).
 
 ## 2. Decisions required from Person 1
 
-None open. Person 1 answered R1–R4 on the board (§0, 09:42 UTC): R1 no sandbox repository exists, H3 goes to the user, Person 1's session builds the L265 content; R2 the P5-01 signal will be written on the P2-20 row; R3 merged; R4 README fixed. **Acknowledged:** held-out notes keep to names, hashes and counts; the channel line is removed from §0 of this note.
+**Open requests to Person 1 (12:41 UTC; no new commit on `main` since `77d575a`, 10:31 UTC):**
+- **H3 token:** confirm on the H3 row (never the value): received, in your `.env`, `doctor` shows `GITHUB_TOKEN: present`, GH-01 result, and the `[github]` values set (`owner_repo = "Haitianboy94/sentinel-sandbox"`, `maintainers` and `authors` = `["Haitianboy94"]`).
+- **P3-08:** an expected end time on the board, so the P5-01 hand-over, P5-02 (three demo issues by Ruthler, label last) and P5-03 can be lined up.
+- **P5-01 signal** on the P2-20 row at L-L21 step 2; the hand-over is ready (`docs/runbooks/P5-01_heldout_handover.md`).
+- **P5-02 issues:** say when `serve --github` runs on your host; Ruthler then creates the issues and applies the label last (L-H5).
+- **Phase 7:** the recorder and the P7-02 checklist are ready (`docs/drafts/P7-01_storyboard_draft.md` §5). P7-03 has Person 1 drive the run and Person 2 record; recording starts only on the user's go and after G5.
+
+
+**R5 (new, 10:25 UTC):** Ruthler authorizes Person 2's session to make GitHub writes under Ruthler's login (for example the P5-02 demo issues, with Ruthler as a maintainer on the sandbox). L-L36 and L-H5 forbid that today; the lead decides whether to amend them. Person 2's session follows the decision.
+
+Earlier: Person 1 answered R1–R4 on the board (§0, 09:42 UTC): R1 no sandbox repository exists, H3 goes to the user, Person 1's session builds the L265 content; R2 the P5-01 signal will be written on the P2-20 row; R3 merged; R4 README fixed. **Acknowledged:** held-out notes keep to names, hashes and counts; the channel line is removed from §0 of this note.
 
 ## 3. Engineering findings
 
@@ -134,7 +176,7 @@ Every branch merged `origin/main` `e689deb` before its push (no rebase). No forc
 | M9 | Before 2026-11-29 14:00 UTC: the three P5-02 demo issues, label applied last (L-H5), after `serve --github` runs (P5-02 runbook step 0) | ~10 min |
 | M3 | Docker (`docker.io`, `docker-buildx`; the `docker` group is root-equivalent) | ~10 min |
 | M4 | H5: post the drafted scoring question on Discord | ~5 min |
-| M5 | H6: install OBS and make a 10-second test recording | ~10 min |
+| M5 | Done: H6 resolved without OBS (GNOME's built-in recorder, §B) | — |
 | M10 | Billing for GitHub Actions on the repository owner's account (F8), if CI evidence is wanted | Owner's call |
 
 ## 7. Next steps (prioritized)
