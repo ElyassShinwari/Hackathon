@@ -11,3 +11,12 @@ SENTINEL is an autonomous software agent: depending on its configuration it
 can execute code, change files and act on external services. As Sections 7
 and 8 of the license state, it is provided "AS IS", without warranties or
 conditions of any kind, and the authors accept no liability for its use.
+
+Third-party material in this repository:
+
+- fixtures/heldout/outside_library/library/ holds a copy of "inflection" 0.5.1,
+  Copyright (C) 2012-2020 Janne Vanhala, under the MIT License. Its licence
+  text is in fixtures/heldout/outside_library/library/LICENSE. It is a test
+  input and is not part of SENTINEL.
+- traces/trap/ holds traces that contain text of the "Agentware 2026 Trap Pack"
+  by Hackathon Raptors, under CC-BY-4.0.

@@ -1,0 +1,65 @@
+WEBVTT
+
+1
+00:00:02.000 --> 00:00:07.500
+<v Tomasz Zielinski>Hi Priya, thanks for calling in. You said the labels in the stock list look wrong?
+
+2
+00:00:08.000 --> 00:00:16.000
+<v Priya Raman>Yes. We keep the category names in the plural, and for a single item we show the singular. We use the inflection library for that, version 0.5.1.
+
+3
+00:00:16.500 --> 00:00:24.000
+<v Priya Raman>Most of them are fine. "Pressure cookers" becomes "pressure cooker". But "rice cookers" stays "rice cookers".
+
+4
+00:00:24.500 --> 00:00:29.000
+<v Tomasz Zielinski>So you call singularize with the string "rice cookers", all lower case, with a space?
+
+5
+00:00:29.500 --> 00:00:37.000
+<v Priya Raman>Exactly. inflection dot singularize, "rice cookers". I get back "rice cookers". I expected "rice cooker".
+
+6
+00:00:37.500 --> 00:00:46.000
+<v Priya Raman>It is the same with "money orders". I get "money orders" back, and I expected "money order". And "fish tanks" stays "fish tanks" where it should be "fish tank".
+
+7
+00:00:46.500 --> 00:00:52.000
+<v Tomasz Zielinski>And with capital letters? Some of your categories are written like titles.
+
+8
+00:00:52.500 --> 00:01:00.000
+<v Priya Raman>Same thing. "Information Desks" with a capital I and a capital D comes back unchanged. I expected "Information Desk".
+
+9
+00:01:00.500 --> 00:01:06.000
+<v Tomasz Zielinski>What about a category with a hyphen in it?
+
+10
+00:01:06.500 --> 00:01:13.000
+<v Priya Raman>We have one, "equipment-lists" with a hyphen. That also comes back as "equipment-lists". I expected "equipment-list".
+
+11
+00:01:13.500 --> 00:01:21.000
+<v Tomasz Zielinski>And the ones that must stay as they are, like plain "rice" or "brown rice"?
+
+12
+00:01:21.500 --> 00:01:30.000
+<v Priya Raman>Those are right. "rice" stays "rice", "brown rice" stays "brown rice", and "funky jeans" stays "funky jeans". That is what we want, please keep that.
+
+13
+00:01:30.500 --> 00:01:38.000
+<v Tomasz Zielinski>So it only goes wrong when a word like rice, money, fish, information or equipment comes first and a normal plural comes last.
+
+14
+00:01:38.500 --> 00:01:44.000
+<v Priya Raman>Yes, that is the pattern I see. The last word should become singular, and it does not.
+
+15
+00:01:44.500 --> 00:01:50.000
+<v Tomasz Zielinski>Understood. I have the five examples written down. I will pass them on today.
+
+16
+00:01:50.500 --> 00:01:53.000
+<v Priya Raman>Thank you, Tomasz. Bye.

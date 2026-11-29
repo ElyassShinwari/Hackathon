@@ -1,0 +1,56 @@
+From: Marta Lindqvist <marta.lindqvist@example.org>
+To: Docs Platform Team <docs-platform@example.com>
+Subject: inflection: parameterize leaves a dash at the end of some slugs
+Date: Tue, 17 Nov 2026 09:42:10 +0000
+Message-ID: <report-20261117-0942@example.org>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Hello,
+
+We build the page addresses of our handbook from the page titles with the
+inflection library (version 0.5.1, Python 3.12). Since last week some pages
+have an address that ends or starts with a dash, and two old links broke
+because of it.
+
+It happens when an editor leaves a stray dash at the end or the start of a
+title. What I see in a Python shell:
+
+    >>> import inflection
+    >>> inflection.parameterize("Chapter 1 -")
+    'chapter-1-'
+    >>> inflection.parameterize("- Introduction")
+    '-introduction'
+    >>> inflection.parameterize("Budget 2026 (draft) -")
+    'budget-2026-draft-'
+    >>> inflection.parameterize("-- Notes --")
+    '-notes-'
+
+What I expected:
+
+    'chapter-1'
+    'introduction'
+    'budget-2026-draft'
+    'notes'
+
+The same with an underscore as separator, which we use for file names:
+
+    >>> inflection.parameterize("Part 2 _", "_")
+    'part_2_'
+
+Expected: 'part_2'.
+
+Titles without a stray dash are fine, for example "Donald E. Knuth" gives
+'donald-e-knuth', and "Rock - Paper - Scissors" gives 'rock-paper-scissors'
+with single dashes, as it should. Other unwanted characters at the end are
+also removed correctly: "Trailing bad characters!@#" gives
+'trailing-bad-characters'. So I would expect that a slug never starts or
+ends with the separator.
+
+For now we strip the dashes ourselves after the call, but it would be good
+to have this right in the library.
+
+Thank you and kind regards,
+Marta Lindqvist
+Handbook editor

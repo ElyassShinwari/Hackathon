@@ -1,0 +1,22 @@
+import inflection
+
+
+def test_humanize_lowercases_the_words_after_the_first():
+    assert inflection.humanize("Employee_Salary") == "Employee salary"
+
+
+def test_humanize_all_capitals_input():
+    assert inflection.humanize("SHIPPING_ADDRESS") == "Shipping address"
+    assert inflection.humanize("POSTAL_CODE") == "Postal code"
+
+
+def test_humanize_single_word_in_capitals():
+    assert inflection.humanize("ZIP") == "Zip"
+
+
+def test_humanize_lowercase_input_is_unchanged():
+    assert inflection.humanize("employee_salary") == "Employee salary"
+
+
+def test_humanize_still_strips_a_trailing_id():
+    assert inflection.humanize("author_id") == "Author"

@@ -1,0 +1,25 @@
+import inflection
+
+
+def test_transliterate_expands_ligatures():
+    assert inflection.transliterate("ﬁnal oﬀer") == "final offer"
+
+
+def test_transliterate_maps_full_width_letters_and_digits():
+    assert inflection.transliterate("Ｒｏｏｍ ２") == "Room 2"
+
+
+def test_transliterate_keeps_a_superscript_digit():
+    assert inflection.transliterate("x²") == "x2"
+
+
+def test_parameterize_uses_the_same_approximation():
+    assert inflection.parameterize("ﬂat ﬁle") == "flat-file"
+
+
+def test_transliterate_still_strips_accents():
+    assert inflection.transliterate("Malmö") == "Malmo"
+
+
+def test_transliterate_still_drops_characters_without_an_approximation():
+    assert inflection.transliterate("Ærøskøbing") == "rskbing"

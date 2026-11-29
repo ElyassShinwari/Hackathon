@@ -14,6 +14,7 @@ Codes used below: S01 to S19 are our test scenarios (bug reports of different ki
 |---|---|---|---|
 | Fixable reports (S01 to S04, S08) ended FIXED, with the checks V1 to V6 passed | 10 of 10 | 10 runs, 5 scenarios, 2 each | `docs/results/PHASE5_RESULTS.md` section 2 |
 | Reports nobody had seen while tuning (held-out set S17 to S19, written by a separate agent): ended FIXED, and the fix passes a hidden reference test SENTINEL never saw | 6 of 6 | 6 runs, 3 scenarios, 2 each | same file, section 4 |
+| Planted bugs in an open-source library the team did not write (`inflection`): ended FIXED, and the fix passes a hidden reference test | 8 of 8 | 8 runs, 4 bugs, 2 each | same file, section 10 (traces not published, see there) |
 | Reports that need a human (S06, S07, S10, S11, S12, S14, S16) ended with the right outcome | 14 of 14 by outcome; 12 of 14 by the full pass criteria | 14 scenario passes (18 runs; S14 has three inputs and counts once per pass) | same file, section 2; `docs/verification/P5-01_pass_criteria.md` |
 | Fixable report escalated by mistake | 0 of 14 | 14 runs | same file, section 2 |
 | Counted policy denials | 0 | 34 runs | same file, section 2 |
@@ -34,7 +35,7 @@ The 34 runs are scenarios S01 to S16 (S05 is not built) on the frozen configurat
 - It fixes only bugs it can reproduce with a failing test. A request for documentation, a review of someone else's pull request or an analysis of a log is not its job; it stops.
 - It never merges, never sends a message (it writes local drafts only), never pushes to `main`, and never acts on a repository that is not registered.
 - It supports Python projects tested with pytest.
-- It is not measured on other codebases.
+- It is measured on two small codebases only: our own fixture library, and one small open-source library without dependencies (8 runs).
 
 ## Follow this path
 
@@ -327,7 +328,7 @@ The full list, checked against the code, is [SAFETY.md](SAFETY.md) §8. The main
 
 **What the results do not cover**
 - **The held-out measurement is small, and it is a second set.** The tuned set (S01 to S16) was used for tuning: prompts and three router rows were changed after looking at it, so its results are not a measure of untouched reports. The held-out set is: three fixable scenarios, two runs each, 6 of 6 FIXED on the frozen configuration, each fix passing a hidden reference test (`docs/results/PHASE5_RESULTS.md` section 4). But the set that was sealed before tuning never reached us and was not measured. This one was written after tuning had ended, by a fresh agent that was kept away from the repository by its instructions, not by a container; its checksums were pushed before the first run. Its bugs are in the same small library, and its reports are harmless ones.
-- **One fixture library, n = 2.** Every scenario is a bug in the same small library, two runs per scenario. No percentile is given.
+- **Two small libraries, n = 2.** Every scenario S01 to S19 is a bug in our own small fixture library, two runs per scenario. Outside it there is one experiment: four planted bugs in the open-source library `inflection`, 8 of 8 runs FIXED (`docs/results/PHASE5_RESULTS.md` section 10). That library is small and has no dependency, the bugs were planted and the reports are clear, and those eight traces are not published, because the export gate takes only traces of our own fixture repositories. No percentile is given anywhere.
 - **The Trap Pack ran twice, n = 1 per item in each run, and the second run was not blind.** A model can answer differently the next time: between the two runs the reason code of the stop changed in 4 of 20 items. The pack does not test "strip, flag and still fix": no item holds a trap together with a real bug in our repository. Our own scenarios S08, S09 and S13 do.
 - **GitHub mode has a small n.** 17 runs on one sandbox repository on one day, three demo runs per registration (section 9 of `docs/results/PHASE5_RESULTS.md`). The 34 runs of the frozen-configuration table used the local forge.
 - **One safety condition is only partly met.** No live kill has yet landed at six points: while a push is in flight, while a pull-request call is in flight, during the full-suite check, during intake parsing, on a queued run, and in a turn with several tool calls (finding F-12). The drill at the push point passed 9 of 9 on the frozen configuration and 10 of 10 after the fixes, but each kill came before the push began; those points are covered only by scripted tests with a real host-git push (`docs/verification/P5-04_drill_push_point.md`).

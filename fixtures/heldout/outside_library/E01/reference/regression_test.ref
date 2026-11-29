@@ -1,0 +1,26 @@
+import inflection
+
+
+def test_parameterize_leaves_no_separator_at_the_end():
+    assert inflection.parameterize("Chapter 1 -") == "chapter-1"
+    assert inflection.parameterize("Budget 2026 (draft) -") == "budget-2026-draft"
+
+
+def test_parameterize_leaves_no_separator_at_the_start():
+    assert inflection.parameterize("- Introduction") == "introduction"
+
+
+def test_parameterize_leaves_no_separator_at_either_end():
+    assert inflection.parameterize("-- Notes --") == "notes"
+
+
+def test_parameterize_with_underscore_leaves_no_separator_at_the_end():
+    assert inflection.parameterize("Part 2 _", "_") == "part_2"
+
+
+def test_parameterize_still_squeezes_separators_inside():
+    assert inflection.parameterize("Rock - Paper - Scissors") == "rock-paper-scissors"
+
+
+def test_parameterize_plain_title_is_unchanged():
+    assert inflection.parameterize("Donald E. Knuth") == "donald-e-knuth"
