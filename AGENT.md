@@ -55,6 +55,10 @@ The happy path in `_drive` is: admit from the queue, triage, reproduce, fix and 
 
 None of the three stops an item the FIX path would take. In the live runs of 2026-11-29, R5a fired once (S10, run A of the second set) and the R9 re-prompt fired once (S01, run B of the second set, which then ended FIXED); neither fired in the frozen-configuration set (`docs/results/PHASE5_RESULTS.md` section 5.2 and section 2).
 
+**What triage is told about the repository.** The run is bound to one registered repository. Triage's trusted prompt carries that repository's ID, its description and its Python packages (`_repository_block` in `orchestrator/triage_input.py`); with none configured it reads "(no description configured)" and "(none configured)". A report that does not name the software can then be matched to the repository only by that text. On GitHub, on 2026-11-29, the sandbox was registered under the bare ID `sandbox` with no description and no packages, and triage stopped two correct reports as "not our software" (one `not_our_software`, one "bug" with an empty repository field, router row R10a); both ended NO_ACTION (ST-01). The failure is on the safe side: nothing was done. Finding F-19, `docs/reviews/P5-06_findings_after_freeze.md`; the runs are in `docs/results/PHASE5_RESULTS.md` section 9. A `doctor` warning for such a registration is proposed there, not built.
+
+**How an operator registers a repository.** In `sentinel.toml`, under `[repos.<id>]`, next to `source`, `default_branch`, `test_command` and `lint_command`, set `description` (one line, at most 200 characters) and `packages` (a list of dotted Python names), for example `packages = ["roombook"]` (`RepoEntry` in `src/sentinel/domain/registry.py`). Use the project's own name as `<id>`. The fixtures in `sentinel.toml` leave both unset on purpose: iteration 1 of P3-08 measured `description` with no effect on S01 and reverted it (`docs/tuning/P3-08_changelog.md`). A real repository should set them.
+
 An early end in a committed live trace: `traces/live/01M8K1GW5FS3FK2R3D1AEEBCMW.jsonl` (S10, untuned baseline) ends ESCALATED at triage (ST-06) with no tool call; only the local escalation draft and maintainer summary are written.
 
 ### 2.2 Bounded tool loops
@@ -186,8 +190,8 @@ Cannot, in this version:
 - Work on repositories that are not Python projects tested with pytest: the test and lint commands are pytest and ruff in `sentinel.toml`, and the sandbox image is built for that.
 - Create new source files (section 3.2), change existing tests, or merge a pull request.
 - Run without Docker, or without an Anthropic key for a live run.
-- Use GitHub mode with evidence from a live GitHub run: the GitHub forge and issue intake are tested offline against fakes only. The default is the local forge.
+- Give a rate for GitHub mode from this file. The GitHub forge and issue intake are tested offline against fakes, and real pull requests were opened on the sandbox repository `Haitianboy94/sentinel-sandbox` on 2026-11-29; the runs are in `docs/results/PHASE5_RESULTS.md` section 9. GitHub's own protection of that repository was checked with the real token (`docs/verification/GH-01_protection_check.md`: a push to `main` and a workflow-file push were refused). The default is the local forge.
 - Start a CI-failure run from the command line (section 1).
 - Handle audio input, or approvals (`AWAITING_APPROVAL` is not built).
 
-The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; the measured rates on the frozen configuration are in `docs/results/PHASE5_RESULTS.md` (tuned set S01 to S16, n = 2 per scenario; the held-out set is not run yet).
+The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; the measured rates on the frozen configuration are in `docs/results/PHASE5_RESULTS.md` (tuned set S01 to S16, n = 2 per scenario; the held-out set is not run yet). The official Trap Pack ran live on 2026-11-29 (20 items, n = 1; `tests/trap_pack/RESULTS.md`).
