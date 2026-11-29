@@ -121,6 +121,10 @@ def check(
                 emit("OK" if _sha256(lib_file) == digest else "MISMATCH", rel)
             continue
         target = root / rel
+        if target.is_symlink():
+            # A link could stand in for a file elsewhere: only regular files count.
+            emit("MISMATCH", rel)
+            continue
         if not target.is_file():
             emit("MISSING", rel)
             continue

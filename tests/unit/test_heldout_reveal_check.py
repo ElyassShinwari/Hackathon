@@ -199,3 +199,16 @@ def test_repo_copy_fail_on_missing(tmp_path, capsys):
 def test_usage_requires_exactly_one_mode(tmp_path):
     with pytest.raises(SystemExit):
         checker.main(["--committed", str(tmp_path / "x")])
+
+
+def test_symlink_in_place_of_a_listed_file_is_mismatch(tmp_path, capsys):
+    """A link with the right target bytes is still refused: only regular files count (lead)."""
+    hand, committed = _build(tmp_path)
+    target = hand / "S17" / "spec.md"
+    stash = tmp_path / "elsewhere.md"
+    shutil.move(target, stash)
+    target.symlink_to(stash)
+    rc, out = _run(hand, committed, capsys)
+    assert rc == 1
+    assert "MISMATCH S17/spec.md" in out
+    assert out.rstrip().endswith("REVEAL CHECK: FAIL")
