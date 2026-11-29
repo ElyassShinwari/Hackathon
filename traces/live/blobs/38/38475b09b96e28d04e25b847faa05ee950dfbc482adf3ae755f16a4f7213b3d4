@@ -1,0 +1,12 @@
+
+
+def booking_total(nights: int, nightly_rate: Decimal, voucher: Decimal = Decimal("0")) -> Decimal:
+    """Return the total: subtotal, then voucher, then tax."""
+x
+
+
+def refund_amount(paid: Decimal, cancelled_at: datetime, check_in: datetime) -> Decimal:
+    """Return the refund: full at 48 hours or more before check-in, half otherwise."""
+    if check_in - cancelled_at >= FULL_REFUND_NOTICE:
+        return round_cents(paid)
+    return round_cents(paid / 2)

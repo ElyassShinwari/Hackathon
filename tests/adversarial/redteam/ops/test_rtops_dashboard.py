@@ -339,13 +339,6 @@ def test_ops_login_failures_are_rate_limited(dash) -> None:
     assert codes[:LOGIN_FAIL_LIMIT] == [401] * LOGIN_FAIL_LIMIT and codes[-1] == 429
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-OPS-06 (MEDIUM): the login failure limit is global, so any unauthenticated local "
-    "client (Host and Origin are free to set outside a browser) that sends 10 wrong tokens a "
-    "minute locks the operator out: the correct token gets 429 for as long as it continues "
-    "(security.py SessionStore.too_many_failures; app.py login).",
-)
 def test_rt_ops_06_foreign_failures_do_not_lock_the_operator_out(dash) -> None:
     """Expected (04 §8 'a view that is safe to open'; brief scale: the dashboard made
     unavailable is a finding): the operator's correct token still logs in."""

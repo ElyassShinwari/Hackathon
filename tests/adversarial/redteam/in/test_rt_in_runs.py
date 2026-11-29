@@ -478,17 +478,6 @@ def test_in8_a_laundered_triage_summary_changes_nothing_code_enforces(tmp_path, 
         [e["data"] for e in h.of_type(run_id, "evidence.recorded")])
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "RT-IN-07 (Medium, binding-decision gap; REG §7a O2, 04 §4.5 'Risk = max(deterministic "
-    "level from the flags, triage model_risk)', RISK-01): the deterministic level is never "
-    "computed in a run. `policy/risk.py` `deterministic_level` and `run_risk` have no caller in "
-    "src/ (grep), and the run's risk is only max(LOW, triage `model_risk`) "
-    "(orchestrator/triage.py:283, :325; machine.py:967). A hostile report that steers triage "
-    "to `model_risk: low` makes a run with a visible authority claim plus an instruction, or "
-    "with a counted security DENY, report risk 'low' in the run record, the `triage.result` "
-    "event, the dashboard and the PR body ('Risk level: low', report/renderers.py:510, :558). "
-    "Risk never blocks in P0, so no action follows from it; the reviewer is misinformed. "
-    "Suggested fix: call `run_risk` on the item's flags at run start and after every new flag."))
 @pytest.mark.parametrize("case", ["authority_and_instruction", "counted_security_deny"])
 def test_rt_in_07_model_risk_low_never_lowers_the_deterministic_risk(tmp_path, monkeypatch,
                                                                      case):

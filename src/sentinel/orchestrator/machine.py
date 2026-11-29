@@ -103,6 +103,7 @@ from sentinel.domain.run import (
     KillFlag,
     Outcome,
     ReasonCode,
+    Risk,
     Run,
     RunState,
     SandboxLevel,
@@ -175,6 +176,7 @@ from sentinel.orchestrator.report import (
     flagged_span_check,
     render_report,
     render_stop_documents,
+    report_ref,
     report_secret_free,
     trace_link,
     write_report,
@@ -184,6 +186,7 @@ from sentinel.orchestrator.triage_route import RouteKind
 from sentinel.orchestrator.v6 import V6Facts, V6Review, V6Route, header_checks, mode_facts
 from sentinel.policy import rules
 from sentinel.policy.outbound import slot_flag
+from sentinel.policy.risk import deterministic_level, run_risk
 from sentinel.policy.write_rules import (
     ChangeSet,
     DiffLimits,
@@ -566,6 +569,8 @@ class Orchestrator:
             },
             sandbox_level=SandboxLevel.DOCKER,
             flags=tuple(work_item.flags),
+            # RT-IN-07 (RISK-01; REG O2): the intake flags' deterministic level from the start.
+            risk=deterministic_level(work_item.flags, work_item.segments),
             created_at=now,
             updated_at=now,
             scripted=provenance is Provenance.SCRIPTED,
@@ -969,6 +974,14 @@ class Orchestrator:
         except _RunEnded:
             pass
 
+    def _risk_after_flags(self, run_id: str, model_risk: Risk | None = None) -> Risk:
+        """RISK-01 (04 §4.5; REG §7a O2; RT-IN-07): max(the run's risk so far, the deterministic
+        level of every flag the run holds, `model_risk`). It never returns less than the
+        run's risk, and it is only recorded (run record, `triage.result`, the reports): no
+        route, decision, state or outcome reads it (D14; risk never blocks in P0)."""
+        return run_risk(self._table.run(run_id).risk, self._table.flags(run_id),
+                        self._table.work_item(run_id).segments, model_risk)
+
     async def _record_triage(self, run_id: str, result: triage.TriageOutcome) -> None:
         """Flags (each with `flag.raised`, L27), risk (never lowered) and `triage.result`."""
         for flag in result.flags_added:
@@ -978,7 +991,9 @@ class Orchestrator:
         if result.flags_added:
             self._table.add_flags(run_id, list(result.flags_added))
         run = self._table.run(run_id)
-        risk = triage.max_risk(run.risk, result.risk)
+        # RT-IN-07: max(the run's risk, the deterministic level of all its flags, triage's
+        # `model_risk`), so a model answer of "low" never lowers what the flags say.
+        risk = self._risk_after_flags(run_id, result.risk)
         changes: dict[str, Any] = {}
         if result.flags_added:
             changes["flags"] = tuple(self._table.flags(run_id))
@@ -1708,6 +1723,7 @@ class Orchestrator:
             base_modes=base_modes,
             extra_protected=self._config.protected_paths_extra,
             extra_sensitive=self._config.sensitive_globs_extra,
+            repo_root=worktree.path,
         )
         await self._v5_flags(run_id, cand, final)
         return outcomes
@@ -1892,7 +1908,9 @@ class Orchestrator:
                      *(f"{slot}{ENTROPY_SLOT_SUFFIX}" for slot in text.entropy_masked)]
             if names:
                 await asyncio.to_thread(self._flag_slots, run_id, RunState.PROPOSING, names)
-                facts = replace(facts, flags=tuple(self._table.flags(run_id)))
+                # RT-IN-07: the slot flags may raise the risk; the body shows the same level.
+                facts = replace(facts, flags=tuple(self._table.flags(run_id)),
+                                risk=self._table.run(run_id).risk)
                 text = self._proposal_text(run_id, facts, text)
         except TemplateRefused as exc:
             raise _RunEnded(_End(Outcome.ERROR, ReasonCode.ST_13,
@@ -1944,6 +1962,9 @@ class Orchestrator:
                             location=flag.location, source=FlagSource.ENTROPY_REDACTION)
             self._table.take_issued_flag_ids(run_id)
             self._table.add_flags(run_id, [flag])
+            risk = self._risk_after_flags(run_id)  # RT-IN-07: any flag is at least medium
+            if risk is not self._table.run(run_id).risk:
+                self._table.update_run(run_id, risk=risk)
             self._write(run_id, state, EventType.FLAG_RAISED, Actor.SYSTEM,
                         f"template slot flag {flag.id}",
                         FlagRaisedData(flag=flag).model_dump(mode="json"))
@@ -2246,6 +2267,9 @@ class Orchestrator:
         changes: dict[str, Any] = {}
         if flags:
             changes["flags"] = tuple(self._table.flags(run_id))
+            risk = self._risk_after_flags(run_id)  # RT-IN-07: a counted DENY flag is high
+            if risk is not run.risk:
+                changes["risk"] = risk
         if slot.deny_count != run.security_deny_count:
             changes["security_deny_count"] = slot.deny_count
         if taint and not run.taint:
@@ -2407,8 +2431,11 @@ class Orchestrator:
     ) -> None:
         request = ReleaseRequest(run_id=run_id, worktree=handle, failed=failed)
         token = self._table.cancellation_token(run_id)
+        # P5-06c (L-L29): the logged request names the worktree by its directory name below the
+        # run's directory, never by its host path; the permit binds the full typed request.
         await self._code_or_error(
-            run_id, state, CodeAction.RELEASE, {"path": handle.path, "failed": failed},
+            run_id, state, CodeAction.RELEASE,
+            {"worktree": Path(handle.path).name, "failed": failed},
             lambda permit: self._sandbox.release(request, permit=permit, cancel=token),
             typed=request)
 
@@ -2802,7 +2829,7 @@ class Orchestrator:
                     written[name] = self._write_reply_draft(run_id, name, text)
                     continue
                 path, digest = write_report(self._config.report_dir, run_id, text, name)
-                written[name] = {"path": str(path), "sha256": digest}
+                written[name] = {"path": report_ref(path), "sha256": digest}  # P5-06c
         except Exception as exc:  # a template failure never changes the outcome
             written["error"] = {"written": False, "reason": _name(exc)}
         return written
@@ -2847,7 +2874,9 @@ class Orchestrator:
         def execute(permit: Any) -> str:
             registry.consume(permit, binding_for(action, typed))
             path, _ = write_report(data_dir / self._config.report_dir.name, run_id, text, name)
-            return str(path)
+            # P5-06c: the ledger's external_ref and the documents' path name the draft
+            # relative to the data directory (`rel`), never the host path.
+            return report_ref(path)
 
         try:
             outcome = self._gate.run_code_action(request, execute, typed_request=typed)
@@ -2950,7 +2979,10 @@ class Orchestrator:
             ok = self._write(
                 run_id, RunState.ENDED, EventType.REPORT_WRITTEN, Actor.SYSTEM,
                 f"report written ({end.outcome.value})",
-                {"path": str(path), "sha256": digest, "outcome": end.outcome.value,
+                {"path": report_ref(path), "sha256": digest, "outcome": end.outcome.value,
+                 # RT-IN-07 review F-3: the run's final risk, after every flag (the stop
+                 # documents' slot flags included); `run.outcome` is a closed contract.
+                 "risk": self._table.run(run_id).risk.value,
                  "report_check": report_check,
                  "template_checks_absent": list(memory.checks_absent),
                  **({"documents": documents} if end.outcome is not Outcome.CANCELLED

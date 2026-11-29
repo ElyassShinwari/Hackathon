@@ -60,7 +60,7 @@ def test_start_run_without_an_armed_kill_switch_ends_error_and_closes_the_run(pr
     outcome = entry.start_run(handle)
     assert outcome is Outcome.ERROR
     assert h.of_type(handle.run_id, "llm.request") == []
-    report = open(h.of_type(handle.run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(handle.run_id).read_text()
     assert "no kill switch" in report
     assert h.types(handle.run_id)[-1] == "trace.closed"
 

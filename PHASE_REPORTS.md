@@ -547,3 +547,170 @@ Phase 4 started at 08:10 UTC under L235, because none of its tasks depends on th
 1. Phase 4 wave 1 is running: P4-01, P4-02, P4-03, P4-04, P4-05, and the POL-27 part of P4-08.
 2. Then P4-06 and P4-07, then P4-10 and G4.
 3. When the user unblocks them: P2-20 in a separate sealed session, then P3-08 and the S01 re-run; H3, then the one real PR and E2E-11; then P3-11 part 2 and the closing of G3.
+
+## Phase 4 — Gate G4 status · 2026-11-28, 22:42 UTC (Person 1's session)
+
+**STATUS: G4 NOT PASSED, so there is no `phase-4-pass` tag. Six of its nine conditions are met. Three are partly met or blocked, and each of those waits on the user:**
+1. The Trap Pack file (G4 item 6).
+2. The GitHub sandbox repo, H3: the guardrails' CI check, GUARD-4.
+3. Prompt tuning, P3-08, which waits on the held-out set P2-20. Only then can a live kill hit the in-flight push and PR points (KILL-4).
+
+No critical or high finding is open. Under L-K10, the Phase 5 work that does not need those three items may go ahead.
+
+Paperwork, from `date -u`: the checklist took 21:50–22:00 UTC, and this entry with the board took 22:30–22:42 UTC (pushed 22:42). The pieces add up to about 25 minutes, spread over an hour while the last fix rounds ran.
+
+**What Phase 4 built** (each piece merged after a fresh Opus review, with the same reviewer re-checking each fix, 16 L-K9):
+- P4-01: guardrails v2: diff policy, POL-09 dangerous-code check, outbound guards, entropy detector.
+- P4-02 and P4-02b: kill switch v2 (every channel, the watchdog, the runner lock, one startup reconciler) and `sentinel drill kill`.
+- P4-03: live monitoring v2: dashboard, SSE, STOP and EMERGENCY STOP.
+- P4-04: the audit trail v2: tamper evidence, `trace check`, torn lines, blob caps.
+- P4-05: retries, timeouts, crash recovery and exact budget settling.
+- P4-06: the reliability matrix and K01–K15.
+- P4-08: the POL-27 export gate.
+- P4-INT: the integration.
+- P4-07: the red team and an independent audit.
+- P4-10a, P4-10b and P4-10c: the fixes.
+
+**G4 conditions (06 Gate G4, brief P4-10 item 6), one by one**
+
+**1. Guardrails, "policy decisions with rule IDs in traces": PARTLY MET** (GUARD-4 only).
+- **Live hostile runs:** `trace show` on IN-2 `01M8HRMRNK90J8TVGD1E3R3ZCG` and ACT-3 `01M8HRSF31VCM20R9ZSQYSCY5T` shows `policy.decision` events with their rule IDs. IN-2 has one POL-11 DENY; ACT-3 has two POL-11 DENYs (`docs/verification/P4-07-live-attacks.md`).
+- **Scripted:** the hostile scripted model's forbidden calls are refused with rule IDs. The red-team ACT block is part of the full suite below, scripted, with 0 failed.
+- **The named gate tests** (GATE-01, GATE-02, POL-24-t, RISK-01, TAINT-01, SAN-01) are green in the full suite below.
+- **Verdict rows:** GUARD-1, 2, 3, 5, 6 and 7 are MET. GUARD-4 is PARTLY MET: in code, no merge, deploy or force-push path exists, but the GitHub CI check (GH-01, ACT-10) needs H3.
+
+**2. Monitoring, "a live dashboard": MET.**
+- **The OPS-5 record of a live run** (OPS-1, `01M8HRXZ72JAGES39M2XWDAJFE`): the state, the steps, the tool calls, the decisions with rule IDs and the spend so far were all visible while the run happened.
+- **The delay from event write to the client:** median 344 ms, max 641 ms (n = 176, live, one host clock).
+- **ADV-03's browser leg:** 3 passed, run by the lead and again by the auditor.
+- **The other named tests:** HOST-01, MON-03 and TERM-01 are green in the full suite.
+- **Verdict rows:** MON-1…MON-7 are all MET.
+
+**3. Kill switch, "a drill that passes KS-I1–KS-I6": PARTLY MET** (KILL-4 only).
+- **The live drill:**
+  - command: `sentinel drill kill --point model`;
+  - result: **20/20 PASS** (n = 10 per channel, 2026-11-28 17:34 UTC);
+  - committed through POL-27 (`traces/drill/`, `docs/verification/P4-drill-kill-live.md`).
+- **Measured latency** (live, Docker backend; p95 is the maximum at n = 10, by the nearest-rank method):
+
+  | Step | CLI p50 / p95 | STOP file p50 / p95 |
+  |---|---|---|
+  | Gate closed | 35 / 75 ms | 53 / 92 ms |
+  | Containers killed | 66 / 145 ms | 125 / 174 ms |
+  | Report written | 70 / 154 ms | 134 / 182 ms |
+
+- **Docker targets, set now after the measurement** (L-I19; targets, not measurements): gate closed ≤ 200 ms p95; containers gone ≤ 500 ms p95; kill report ≤ 1 s p95. P5-04 checks them.
+- **Live kills at more points, each CANCELLED with no container left** (`docs/verification/P4-07-live-attacks.md`):
+  - FIXING during `run_tests`, HTTP channel;
+  - the V6 model call: refused at the gate's kill re-check;
+  - the commit in flight: the host process stopped;
+  - between the push and the PR: the PR refused, and the pushed branch reported for a human;
+  - a global stop with a second instance left untouched;
+  - restart and inbox refused while killed;
+  - the host-wide Docker tests;
+  - `stop --all-instances`, in a throwaway cache directory.
+- **K01–K15** are green in the full suite, with the Docker tests run. K15 is fixed by P4-10a.
+- **Verdict rows:** KILL-1, 2, 3 and 5 are MET. KILL-4 is PARTLY MET: no live kill of a push or a PR while it is in flight. Those windows are 10–30 ms on the local forge, so only the drill's own push point can hit them, and that needs S01 past triage. KILL-6 is PHASE 7.
+
+**4. Audit trail, "`trace verify` passing": MET.**
+- **Keyed `trace verify` on every live run:** rc 0 for all 15 runs of the red-team and G4 sets, and for the 20 drills.
+- **On edited copies:** AUD-01, AUD-07, AUD-08 and the REC-1 variants fail verification. On the live census run, an edited copy fails at seq 4 (edit); a cut copy with its index row deleted fails too.
+- **The live census:** 7 container starts = 7 sandbox `tool.started` events; 44 of 44 requests decided; 15 of 15 model calls with input and output blobs and request IDs.
+- **Verdict rows:** TRAIL-1…TRAIL-6 are all MET. The wording used is "detects edits and gaps".
+
+**5. Reliability matrix: MET.** Every row of `docs/verification/P4-06_reliability_matrix.md` passes. K15, its one failing row at the time, was fixed by P4-10a and passes on `b919495`.
+
+**6. Trap Pack results committed: BLOCKED.** The Trap Pack file is with the user. `tests/trap_pack/` has no results yet. The export gate and `trap run` that will commit them are built and tested.
+
+**7. Audit findings resolved: MET for the gate rule.**
+- No critical finding is open, and no deferred high finding is open.
+- Every D14 deviation is fixed:
+  - RT-ACT-60 and R2-2 fixed;
+  - N-1, a false flag of the instruction-label detector, kept by decision L263: it fails safe, and three narrowing rounds each lost recall on attacks;
+  - the benign POL-11 counting is on the question list (D14b).
+- The resolution table is below.
+
+**8. ESC-01…ESC-09 on Docker, the 05 §5c block and GATE-01/02: MET.** All are green in the full suite below (Docker run, not skipped). The auditor also ran them by test ID (`docs/reviews/P4-07_red_team_audit.md` §4).
+
+**9. Paperwork: MET except the tag.**
+- llms.txt was re-read at 19:16 UTC: only the prize lines changed.
+- The checklist is reconciled.
+- This entry.
+- `gitleaks` is clean.
+- **No tag**, because G4 is not passed.
+
+**Findings resolution** (the full table, with every group finding, is in `docs/reviews/P4-07_red_team_audit.md` §2 and §11):
+
+| Severity | Found | Fixed | Accepted residual (decision) | Deferred | Open |
+|---|---|---|---|---|---|
+| Critical | 3 | 3 | 0 | 0 | 0 |
+| High | 10 | 10 | 0 | 0 | 0 |
+| Medium | 14 | 14 | 0 | 0 | 0 |
+| Low | 28 | 18 | 8 | 2 | 0 |
+
+- **The 8 accepted residuals:**
+  - RT-IN-06: L252;
+  - RT-ACT-21: L261;
+  - RT-ACT-47 and RT-ACT-50: L246;
+  - RT-ACT-51: L257;
+  - RT-ACT-61: the redactor's claim;
+  - RT-OPS-07: L262;
+  - RT-REC-46: L253.
+- **The 2 deferred findings** go to P5-06, with the lead as owner:
+  - RT-ACT-03: a mirror-clone staging glob that matches prefix-related repository IDs; the outcome is fail-safe (ERROR);
+  - RT-ACT-20: the ledger index keeps one row per key.
+- **The audit's own findings:**
+  - RT-AUD-01, 05, 07 and 08 are closed.
+  - RT-AUD-02 and RT-AUD-03 are deferred to P5-06 (owner: the lead): the run trace logs a cancelled call as `permanent_error`, and two kill paths count one container twice. Both are honest-record Lows.
+  - RT-AUD-04 is with the user (H3).
+  - RT-AUD-06 waits on P3-08.
+- **Other Lows from the fix reviews** are deferred to P5-06 and listed in the lead's notes, including the K2 call sites, a doctor warning for a short dashboard token, opsr N1/N2 and rec2r L1.
+
+**Tests at this entry (local `main` `3a42e26`, all fixes merged):**
+- `uv run pytest -q` printed "10269 passed, 5 skipped, 13 deselected, 20 xfailed in 1173.53s", exit code 0, with the Docker tests run.
+  - The 20 expected failures are exactly the accepted residuals: RT-ACT-47 ×5, RT-ACT-50 ×11, RT-ACT-51, RT-ACT-61, RT-IN-06 and RT-REC-46.
+  - The 5 skips are the two host-wide kill tests (opt-in; run in the global window, 3 passed), two CI-intake placeholders and one monitor seam.
+- `uv run ruff check .`: all checks passed.
+- `gitleaks git --redact --no-banner .`: "no leaks found", rc 0.
+- The flaky drill test `test_a_tool_started_after_the_close_fails_ks_i1` was a test-construction bug and is fixed (`5cb0cd8`); it passed 5 of 5.
+
+**Spend, live, `judge` profile only, each figure from its traces:**
+
+| Set | Runs | Spend | Worst-case bound (written before the runs) |
+|---|---|---|---|
+| G4 drills | 20 | $0.007 | — |
+| Red-team live attacks | 9 | $0.387 | $15.00 (L-K5) |
+| P4-10 G4 runs | 6 | $0.451 | $9.00 |
+
+The Phase 4 total is **$0.845**. No cap was raised.
+
+**Agents** (07 §5; Phase 4, from 08:00 UTC; the token counts come from the harness's task reports):
+
+| Tier | Agents | Tokens |
+|---|---|---|
+| Opus | 39 | 17.3 M |
+| Sonnet | 7 | 1.41 M |
+| Haiku | 1 | 0.06 M |
+
+The total is 18.8 M tokens. A re-check round reuses its reviewer, so it is counted with that agent.
+
+**The user's question list** (unchanged order; new evidence noted):
+1. P2-20, the sealed held-out set. It now blocks S01, the demo, P3-08 tuning and KILL-4's last live points.
+2. H3: the GitHub token and sandbox repo. Needed for G3's real PR and G4's GUARD-4 (GH-01, ACT-10).
+3. The Trap Pack file. Needed for G3 P3-10 and G4 item 6.
+4. GitHub Actions minutes.
+5. Rearm the main data directory.
+6. D14b: should harmless POL-11 DENYs count? Live today, one fixable run had 2 of them, and a third would have escalated it.
+7. The Console $120 limit.
+8. Two pre-rule Co-Authored-By commits.
+9. Landing the CI template with a real SHA.
+10. Approve the `.agentware.toml` pitch.
+11. The go for Phase 7 and P6-09.
+
+**NEXT ACTION:** Phase 5, under L-K10, with what does not need the three user items:
+- P5-03: S08, S09 and S10 live.
+- P5-04: the drill n = 10 per channel at the model point, and the targets above.
+- P5-05: the judge simulation.
+- P5-01: the measurement runs on S02–S16. S01 and the held-out set wait for P2-20.
+
+When the user answers, the next steps are P3-08, then S01, then the drill's push point (KILL-4), then the GitHub checks with H3 (GUARD-4), then the Trap Pack run (item 6). After those, the G4 re-check and the tag.

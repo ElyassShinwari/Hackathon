@@ -3,7 +3,7 @@
 - **Reviewed:** `origin/p1/P2-02` at `b5a2e58`, checked out detached in a separate worktree. Fresh context; the review used the code and the specification only (no checklist, no phase reports, no PR notes).
 - **Scope:** `src/sentinel/domain/` (15 modules), `src/sentinel/sandbox/layout.py`, `tests/unit/domain/`.
 - **Specification:** 13 §4 P2-02 brief (both tables, the "Additions from 14 §2" line, the P2-14 and P2-16 trace fields, acceptance, constraints); 13 §2 L18–L22, L27–L29, L35, L36, L41, L46, L48, L60, L62, L68; 14 §1–§2 (every L-number in the additions line, L194 items 1 and 4); 15 L-E18, L-G12. Where decisions pointed there: 04 §4.1–§4.4 and §9, 09 §4–§7, 03 §6, 12 §3, the P2-04 and P2-06a briefs in 13 §4, and briefs A and B.
-- **Probes:** two read-only scratch scripts run against the branch. Neither is in the repository: `/tmp/claude-1000/-home-es-Downloads-Hackathon-Agentwarehack/f4e44189-925e-4541-b30a-54e7d2076228/scratchpad/p2/probe_p2_02.py` and `/tmp/claude-1000/-home-es-Downloads-Hackathon-Agentwarehack/f4e44189-925e-4541-b30a-54e7d2076228/scratchpad/p2/probe2_p2_02.py`. Results are quoted under each finding.
+- **Probes:** two read-only scratch scripts run against the branch. Neither is in the repository: `<session scratchpad>/p2/probe_p2_02.py` and `<session scratchpad>/p2/probe2_p2_02.py`. Results are quoted under each finding.
 
 ## Command output
 
@@ -341,7 +341,7 @@ $ uv run pytest -q
 **Verdict: MERGE.** B1, B2 and B3 are fixed, and so are the safety-relevant should-fixes S1, S2, S3, S5 and S11. The fix introduces no new blocking problem. Four small NITs remain (R2-N1 to R2-N4 below).
 
 - **Scope.** I reviewed `git diff b5a2e58..97b9357`: 19 files, +1357/−123. I judged the code, not the resolution table.
-- **Probe.** A new read-only scratch script, not in the repository: `/tmp/claude-1000/-home-es-Downloads-Hackathon-Agentwarehack/f4e44189-925e-4541-b30a-54e7d2076228/scratchpad/p2/probe3_round2.py`.
+- **Probe.** A new read-only scratch script, not in the repository: `<session scratchpad>/p2/probe3_round2.py`.
 
 ```
 $ uv run pytest -q                  -> 643 passed in 3.05s

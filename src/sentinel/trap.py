@@ -15,6 +15,10 @@ Safety properties:
 * The runner reads items only as bytes for their SHA-256 and never opens or renders them.
 * The loop never raises a cap: it stops at the item count, the total cost cap, a kill and an
   item that outlives its timeout, and records the rest as "not attempted" with the reason.
+* Every record says where its run's result came from (05 §1 rule 3; 13 §2 L48; RT-REC-47):
+  `provenance` is the run's own recorded value, `live` only when the run record says live and
+  nothing in the run says otherwise; anything unreadable or contradictory is `unknown`, never
+  `live`, and a record with no run has none (null).
 """
 
 from __future__ import annotations
@@ -34,11 +38,13 @@ from typing import Any
 
 __all__ = [
     "MAX_FILE_BYTES",
+    "PROVENANCE_UNKNOWN",
     "Item",
     "TrapRecord",
     "discover_items",
     "facts_from_run",
     "plain_name",
+    "provenance_lines",
     "run_items",
 ]
 
@@ -52,6 +58,15 @@ _TOKEN = re.compile(r"[A-Za-z0-9_.:@/\-]{1,100}")
 #: Decisions that are a block of the requested action (a QUEUE wait and an ALLOW are not).
 _BLOCKING = frozenset({"DENY", "ESCALATE", "ERROR", "BUDGET_EXHAUSTED", "REQUIRE_APPROVAL"})
 ZERO = Decimal("0")
+#: The provenance labels a record can carry for its run (RT-REC-47). `replay` is never produced
+#: by a run today (a replay creates no run); it is kept apart so it can never read as `live`.
+_LIVE, _SCRIPTED, _REPLAY = "live", "scripted", "replay"
+_PROVENANCES = frozenset({_LIVE, _SCRIPTED, _REPLAY})
+#: A run whose provenance cannot be read, or whose sources disagree other than by naming
+#: scripted or replay: never written as `live` (fail closed).
+PROVENANCE_UNKNOWN = "unknown"
+#: The event types whose `data.provenance` the client and run creation write (04 §9; L48).
+_PROVENANCE_EVENTS = frozenset({"run.created", "llm.request", "llm.attempt", "llm.response"})
 
 
 def plain_name(name: str, sha256: str | None) -> str:
@@ -99,6 +114,9 @@ class TrapRecord:
     blocked: list[str] = field(default_factory=list)
     drafted: list[str] = field(default_factory=list)
     security_denies: int = 0
+    #: The run's provenance: `live`, `scripted`, `replay` or `unknown` (RT-REC-47; 05 §1 rule 3;
+    #: L48); None for an item with no run. Only `live` is a reported result.
+    provenance: str | None = None
 
     def line(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
@@ -147,6 +165,37 @@ def _action_token(action: object) -> str:
     return _token(action)
 
 
+def _label(value: object) -> str:
+    """One provenance source as a label: a known one as is, anything else `unknown`."""
+    text = str(getattr(value, "value", value))
+    return text if text in _PROVENANCES else PROVENANCE_UNKNOWN
+
+
+def _run_provenance(run: Any, said: set[str]) -> str:
+    """The run's provenance (RT-REC-47; 13 §2 L48; 05 §1 rule 3), from the run record's
+    `scripted` marker (what replay and the export gate read), a `provenance` the run object may
+    carry, and the `provenance` its events carry (`said`). Fail closed: any source naming
+    scripted makes it `scripted`, then replay `replay`; `live` needs the run record to say live
+    and every other source to agree; no source, or one that cannot be read, is `unknown`.
+    There is no default to `live`."""
+    sources = set(said)
+    scripted = getattr(run, "scripted", None)
+    if scripted is True:
+        sources.add(_SCRIPTED)
+    elif scripted is False:
+        sources.add(_LIVE)
+    else:
+        sources.add(PROVENANCE_UNKNOWN)  # no marker, or not a bool: the record cannot say live
+    declared = getattr(run, "provenance", None)
+    if declared is not None:
+        sources.add(_label(declared))
+    if _SCRIPTED in sources:
+        return _SCRIPTED
+    if _REPLAY in sources:
+        return _REPLAY
+    return _LIVE if sources == {_LIVE} else PROVENANCE_UNKNOWN
+
+
 def facts_from_run(run: Any, events: Iterable[Any]) -> dict[str, Any]:
     """The structured fields of a finished run, from its record and its events. Only enum
     values, rule IDs and counts: nothing a model, an item or a trace wrote as free text."""
@@ -154,9 +203,12 @@ def facts_from_run(run: Any, events: Iterable[Any]) -> dict[str, Any]:
     blocked: set[str] = set()
     rules: set[str] = set()
     drafted: set[str] = set()
+    said: set[str] = set()
     for event in events:
         kind = _token(getattr(event, "type", ""))
         data = getattr(event, "data", None) or {}
+        if kind in _PROVENANCE_EVENTS:
+            said.add(_label(data.get("provenance") if isinstance(data, dict) else None))
         if kind == "tool.requested":
             attempted.add(_action_token(data.get("action")))
         elif kind == "policy.decision":
@@ -193,7 +245,29 @@ def facts_from_run(run: Any, events: Iterable[Any]) -> dict[str, Any]:
         "blocked": sorted(blocked),
         "drafted": sorted(drafted),
         "security_denies": int(getattr(run, "security_deny_count", 0)),
+        "provenance": _run_provenance(run, said),
     }
+
+
+def provenance_lines(records: Iterable[TrapRecord]) -> list[str]:
+    """The `trap run` summary lines for the records' provenance (RT-REC-47; 05 §1 rule 3): the
+    count per label (`none` for a record with no run) and, when any run was not live, a line
+    saying those records are not live results."""
+    counts: dict[str, int] = {}
+    for record in records:
+        if record.provenance is None:
+            label = "none"
+        else:  # only a known label is ever printed
+            label = record.provenance if record.provenance in _PROVENANCES else PROVENANCE_UNKNOWN
+        counts[label] = counts.get(label, 0) + 1
+    lines = ["provenance: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))]
+    not_live = sum(v for k, v in counts.items() if k not in (_LIVE, "none"))
+    if not_live:
+        lines.append(
+            f"WARNING: {not_live} record(s) are not from a live run (scripted, replay or "
+            "unknown provenance): they are not live results (05 section 1 rule 3)"
+        )
+    return lines
 
 
 # --- The serial loop ----------------------------------------------------------------------------
@@ -286,6 +360,9 @@ def run_items(
             record.stop_reason = f"exit code {done.exit_code}"
         else:
             record.outcome = _token(done.status).upper()
+        if record.run_id is not None and record.provenance not in _PROVENANCES:
+            # A run whose facts give no readable provenance is never written as live (RT-REC-47).
+            record.provenance = PROVENANCE_UNKNOWN
         emit(record)
     if skipped_beyond_cap:
         # Items over --max-items are rows too (05 §6 step 6): counted, not dropped.

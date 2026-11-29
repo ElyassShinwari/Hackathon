@@ -591,7 +591,10 @@ async def test_refusal_then_successful_fallback(tmp_path: Path) -> None:
     assert refusal.stop_reason is StopReason.REFUSAL
     assert refusal.refusal_category is RefusalCategory.CYBER
     assert refusal.usd == 0  # cyber before any output is not billed (12 §4)
-    assert json.loads(r.sink.blobs[refusal.output_blob]) == []  # partial output dropped
+    # The refusal's partial output is in its blob, the exact model output (04 §9; L-J7;
+    # RT-REC-42; it was `[]` before), and never returned: the caller gets the fallback's answer.
+    assert json.loads(r.sink.blobs[refusal.output_blob]) == [{"type": "text", "text": "partial"}]
+    assert result.content == TEXT
     assert [a.fallback for a in r.sink.payloads(EventType.LLM_ATTEMPT)] == [False, True]
     assert r.gate.attempts[1].fallback
 

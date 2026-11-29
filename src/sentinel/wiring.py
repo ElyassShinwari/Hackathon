@@ -244,7 +244,12 @@ class CancelledRunCloser:
             StateTransitionData,
         )
         from sentinel.domain.run import Outcome, ReasonCode, Run, RunState
-        from sentinel.orchestrator.report import ReportFacts, render_report, write_report
+        from sentinel.orchestrator.report import (
+            ReportFacts,
+            render_report,
+            report_ref,
+            write_report,
+        )
 
         def write(etype: EventType, state: RunState, summary: str, data: dict[str, Any]) -> None:
             self._events.write(EventDraft(
@@ -268,7 +273,8 @@ class CancelledRunCloser:
         with contextlib.suppress(FileExistsError):
             path, digest = write_report(self._report_dir, run.id, text)
             write(EventType.REPORT_WRITTEN, RunState.ENDED, "report written (CANCELLED)",
-                  {"path": str(path), "sha256": digest, "outcome": Outcome.CANCELLED.value})
+                  {"path": report_ref(path), "sha256": digest,
+                   "outcome": Outcome.CANCELLED.value})
         self._events.close_run(run.id, Outcome.CANCELLED)
         self._index.save_run(ended)
 

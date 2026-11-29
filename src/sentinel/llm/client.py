@@ -20,13 +20,17 @@ One call (L36, L37, L41):
    retry announced by `retry.scheduled`; the token interrupts the wait. A Console or spend-cap
    error sets the persisted global budget stop and is never retried. Permanent errors end the
    call.
-6. `stop_reason` is read before content (12 §4). A refusal drops the partial output, logs the
-   category, costs the call by category and makes one client-side fallback to the profile's
-   partner model, never for `reasoning_extraction` (L41). A refusal followed by a successful
-   fallback returns the fallback's answer; a refused fallback, or a `reasoning_extraction`
-   refusal, returns REFUSAL with `fallback_used` telling P2-08 which (ST-15). `max_tokens`,
-   `model_context_window_exceeded` and `pause_turn` never return a `tool_use` block. An unknown
-   stop reason is an error (PERMANENT).
+6. `stop_reason` is read before content (12 §4). A refusal drops the partial output from what
+   is returned, logs the category, costs the call by category and makes one client-side
+   fallback to the profile's partner model, never for `reasoning_extraction` (L41). A refusal
+   followed by a successful fallback returns the fallback's answer; a refused fallback, or a
+   `reasoning_extraction` refusal, returns REFUSAL with `fallback_used` telling P2-08 which
+   (ST-15). `max_tokens`, `model_context_window_exceeded` and `pause_turn` never return a
+   `tool_use` block. An unknown stop reason is an error (PERMANENT).
+7. The `llm.response` output blob holds the exact model output: every content block the API
+   returned, in order, with no stop-reason filter (04 §9; 16 L-J7; RT-REC-42), redacted by the
+   writer like every blob. The filter of item 6 applies only to what the caller receives, so a
+   refusal's partial output or a cut `tool_use` block is recorded and never returned or run.
 
 If an event or blob for an answered attempt cannot be persisted, the answer is not returned
 (fail closed): the result is PERMANENT with no content.
@@ -583,10 +587,13 @@ class ModelClient:
                 ColdCacheMark(request.run_id, request.role.value, shown, key[3])
             )
         try:
-            # Counted against the run's blob cap (L-J7; P4-04 M6); not stored -> fail closed below.
+            # The exact model output, every block unfiltered (04 §9; L-J7; RT-REC-42); only
+            # `content` is returned. Built inside this `try`: a block that cannot be recorded is
+            # an unstored blob. Counted against the run's blob cap (L-J7; P4-04 M6); not stored
+            # -> fail closed below.
             blob = await asyncio.to_thread(
                 lambda: self._sink.put_blob(
-                    canonical_json_bytes(list(content)), run_id=request.run_id)
+                    canonical_json_bytes(self._output(message)), run_id=request.run_id)
             )
         except Exception:
             blob = None
@@ -748,20 +755,34 @@ class ModelClient:
             return None
 
     @staticmethod
+    def _block(block: Any) -> dict[str, Any]:
+        """One content block in its JSON form (the SDK model's own dump)."""
+        return (
+            block.to_dict(mode="json", exclude_none=True)
+            if hasattr(block, "to_dict")
+            else dict(block)
+        )
+
+    @staticmethod
     def _content(message: Any, stop: StopReason) -> tuple[dict[str, Any], ...]:
+        """What the caller receives: the stop-reason filter (12 §4; 03 §5) applies here only."""
         if stop is StopReason.REFUSAL:
             return ()  # partial output is dropped (12 §4)
         blocks = []
         for block in getattr(message, "content", None) or ():
-            data = (
-                block.to_dict(mode="json", exclude_none=True)
-                if hasattr(block, "to_dict")
-                else dict(block)
-            )
+            data = ModelClient._block(block)
             if stop not in _COMPLETE_STOPS and data.get("type") in _EXECUTABLE_BLOCKS:
                 continue  # an incomplete or unexpected tool call is never returned (03 §5)
             blocks.append(data)
         return tuple(blocks)
+
+    @staticmethod
+    def _output(message: Any) -> list[dict[str, Any]]:
+        """The output blob's content: every block the API returned, in order, with no
+        stop-reason filter (04 §9 "the exact (redacted) model input and output"; 16 L-J7;
+        RT-REC-42). A refusal's partial output and a `tool_use` block cut by `max_tokens` are
+        recorded here and never returned (`_content`). The writer redacts it like every blob."""
+        return [ModelClient._block(block) for block in getattr(message, "content", None) or ()]
 
     def _settle(self, request: LlmCallRequest, reservation: Any, actual: Decimal | None) -> Decimal:
         settled = self._budget.settle(reservation, actual)

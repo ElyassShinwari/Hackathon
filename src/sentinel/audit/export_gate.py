@@ -29,7 +29,11 @@ Scans, both over the FULL content, both always (L242 C1):
   stdin (so no path allowlist applies), an explicit default-only config, an empty ignore path
   and an empty working directory (a `.gitleaks.toml` there would be read). A neutral first line
   keeps gitleaks' file-type sniffing from skipping the content (it skips a "%PDF" start or
-  "ustar" at byte 257). The report goes to a temporary directory outside the repository.
+  "ustar" at byte 257). The report goes to a temporary directory outside the repository. The
+  default-only config is the repository's own: it has no `.gitleaks.toml`, and its CI runs
+  plain `gitleaks git` and `gitleaks dir` (a test pins both). gitleaks reads every file raw as
+  well, unmasked, so the gate never allows a file whose committed bytes CI's scan flags
+  (P5-06c); the placeholders below spare only SENTINEL's own checks and the derived views.
 - SENTINEL's own checks: every registered value (settings: `.env` values, the audit key and the
   dashboard token) in plain, URL- and JSON-escaped, base64 (standard and URL-safe at the three
   offsets) and hex form; the redactor's provider patterns and private-key armour; and an entropy
@@ -44,15 +48,18 @@ Scans, both over the FULL content, both always (L242 C1):
   Python backslash escapes and percent-encoding decoded until nothing changes, NFKC, and every
   format (Cf) character (zero-width characters, the soft hyphen, bidi controls) and the other
   invisible fillers removed. SENTINEL's own checks also read a hex view (every hex digit in
-  order, `0x` prefixes dropped), which catches hex with any separator and `\\xNN` escapes. Any
-  hit in any view refuses; the raw text is always scanned too.
+  order, `0x` prefixes dropped), which catches hex with any separator and `\\xNN` escapes. The
+  joined views also remove terminal escapes and controls, and the lead view removes only each
+  escape's introducer, so an unterminated control string inside a value does not split it
+  (P4-10b-recr L10). Any hit in any view refuses; the raw text is always scanned too.
 
 Proven-derived values only (L242 H2). Before scanning, a trace's values that the gate has proven
 are derived get a same-shape placeholder: the top-level `hash` and `prev_hash` of each event
 after the keyed verify PASSED; `data.key_fingerprint` of `run.created` when it equals this key's
 fingerprint; a blob reference at its schema position when it is the sha256 of an exported blob;
-and, after the keyed verify PASSED, `data.idempotency_key` of a `manager.*` event (a sha256 by
-construction, L247). Before any value is masked it is checked against every registered value: a
+and, after the keyed verify PASSED, `data.dedupe_sha256` of a `manager.*` event
+(`data.idempotency_key` in a trace written before P5-06c; a sha256 by construction, L247).
+Before any value is masked it is checked against every registered value: a
 value that equals or contains one is never masked, and the export refuses
 (`value:registered-at-masked-position`, RT-REC-22). For that key the gate also reads the run's own work-item record from the
 source's `manager.db` (by `run.created`'s `work_item_id`): when the record is there, only the
@@ -60,6 +67,26 @@ recorded key is masked; when there is no store or no record, the L247 shape rule
 lowercase 64-hex value); a store that cannot be read safely masks nothing (P4-08r N5). Only on a
 line that is exactly the writer's canonical JSON; nothing nested or unknown is touched. Anything
 a scanner still flags refuses the export.
+
+The API's opaque block fields (P5-06d). Two more values get a same-shape placeholder in
+SENTINEL's own checks: the top-level `signature` of a `thinking` block and the top-level `data`
+of a `redacted_thinking` block. The API sets them (an integrity token, encrypted data), the model
+never writes them, and they are not credentials, but they are random base64 that the entropy
+rule flags. Only in a blob that a trace whose keyed verify PASSED references as an
+`llm.response` event's `output_blob` (the blob is the API's content-block list) or as an
+`llm.request` event's `input_blob` (a Messages API request body, `llm/request.py::build_params`:
+only the blocks of an assistant message's `content` list, which pass earlier thinking back).
+Only when the blob is exactly the canonical JSON of that shape, the block has exactly the API's
+keys and the value is strict, canonical, padded standard base64 (no `_` or `-`). The value is
+decoded, and the value and its bytes are checked before anything is masked (P5-06dr): the
+RT-REC-22 rule holds (one that holds a registered value, plain or in its hex view, is never
+masked, and the export refuses with `value:registered-at-masked-position`); a provider pattern
+(also without its boundary lookaround, as inside base64 a key next to a letter has none) or
+private-key armour in either, or a random-looking token in the bytes, is not masked and refuses
+by its rule. The registered-value checks also read such a blob raw, every view and decode round
+of it with its hex view, and gitleaks reads it raw as every file (L268). The thinking text,
+every other block (user messages, tool inputs and results, the system prompt, the tools) and
+every other blob are scanned as before.
 
 Traces (L48; L-J14; L-J20; L242 H5; P4-08r N2). Every `.jsonl` is a trace, and every line of a
 trace must be exactly the writer's canonical JSON (`trace:not-canonical`). Trace-event-shaped
@@ -81,10 +108,12 @@ because a trace condition refused first.
 Scripted traces (L48, L250): only into `traces/scripted/`, and only when every provenance
 marker of the trace is `scripted` (`run.created`'s, each `llm.*` event's, and any other
 `provenance` field at any depth). Never anywhere else, and a live or system trace never goes
-into `traces/scripted/`. Every `repo_id` must be a fixture ID or the configured H3 repository.
-A Trap trace (one bound for `traces/trap/`, or one whose source data directory lies under a
-`trap_runs/` folder, the `trap run` layout) is withheld unless the pack may be committed (L-J20;
-RT-REC-27).
+into `traces/scripted/`. Every `repo_id` must be a registered fixture repository (the
+`roombook-sNN` pattern AND a key of `settings.repos`; P4-08r N7) or the configured H3 repository.
+A Trap trace (one bound for `traces/trap/`, or one whose source data directory carries the Trap
+marker that `cli._trap_isolated_dir` writes, lies under a `trap_runs/` folder or is otherwise not
+shown to be another data directory; `_is_trap_source`) is withheld unless the pack may be
+committed (L-J20; RT-REC-27; P4-10b-rec M3).
 
 Blob references (P4-08r M3, N3) are found where the event schema (`domain/events.py`) types
 them: every `Sha256Hex` field named `*_blob` or `*_ref` of a payload model in `EVENT_PAYLOADS`,
@@ -109,20 +138,43 @@ Known limits:
 
 - A hex-only or letters-only secret that is not registered and has no provider shape is caught
   only by gitleaks' generic rule, which misses about 2 % of random generic values (stopwords,
-  letters-only values). gitleaks flags a 64-hex value named `idempotency_key` 299 of 300 times;
-  outside the masked `manager.*` position such a value refuses the export.
-- gitleaks reads stdin in chunks, and a generic key that straddles a chunk boundary can be
-  missed: about 1 to 3 per 3,000 such keys in P4-08r's probe, varying with the position
-  (P4-08r N4). SENTINEL's own checks do not depend on the position.
-- The copy hard-links from the quarantine, so a data directory on another filesystem than the
-  repository refuses every export (`copy:cross-device`; P4-08r N6).
-- The fixture check is the `roombook-sNN` pattern, not the registered repositories (P4-08r N7).
+  letters-only values).
+- The entropy rule does not read the API's opaque block fields themselves (P5-06d, above), and
+  only the API sets them in a live run (a scripted run's come from committed fixtures, which CI
+  scans). So two cases pass that the rule refused before (P5-06dr): a token that only gitleaks
+  knows (no SENTINEL pattern, not random-looking by the rule) inside the decoded bytes, as
+  gitleaks decodes only a value that is base64 as a whole; a value split across two such
+  fields, or across one and the next text (REC-4.11: split across fields); and a token encoded
+  a second time inside the decoded bytes (hex, base64 or percent-encoded there), since the
+  decoded bytes are checked once, not decoded again (P5-06dr LOW-6, 5 of 43 probes).
+- A Google-key shape (`AIza` and 35 letters or digits) occurs in about 2 in 100,000 random
+  1 KB fields by chance; that field is not masked and the export refuses (fail closed).
+- gitleaks' generic rule flags a proven-derived value under a name that holds `key` (measured on
+  8.30.1 with random values: a 64-hex `idempotency_key` 299 of 300 times, a 16-hex
+  `key_fingerprint` 10 of 300), and the raw pass refuses it like any other finding, masked or
+  not: that is what CI would flag in the committed file. So the run manager names its digest
+  `dedupe_sha256` (0 of 300, P5-06c), a trace written before that is refused, and an audit key
+  whose fingerprint gitleaks flags cannot export a trace until the key or the field changes.
+- gitleaks reads stdin in chunks and can miss a generic key that a chunk boundary cuts (P4-08r
+  N4: about 1 to 3 per 3,000 such keys, varying with the position). gitleaks therefore reads the
+  payload twice, the second time with a blank line after every line, which gives its reader a
+  safe boundary after each line: in P4-10c-rec2's probe (3 x 3,000 generic keys) every
+  position-dependent miss was caught by that pass, and the only keys missed by both passes were
+  missed when scanned alone too (the rule's own misses, above). SENTINEL's own checks do not
+  depend on the position.
+- The copy hard-links from the quarantine. When the data directory is on another filesystem
+  than the repository (EXDEV), each file's verified bytes are written to a temporary file in its
+  destination directory, synced and linked to the name there, never overwriting (P4-08r N6); a
+  crash in between can leave that temporary dotfile (`.export-*.tmp`, scanned content) behind.
+- A settings object without a repository registry (`repos`), which only tests build, keeps the
+  fixture pattern alone for the `repo_id` check (P4-08r N7).
 - The system trace is snapshotted when read: an event written to it before the keyed verify
   reads its anchor makes the anchor run ahead of the copy, and the export refuses (fail closed).
 - The normalised view does not map look-alike letters of other scripts (confusables), and a
   value split by whitespace, across lines or across fields is not one string (REC-4.11).
-- gitleaks reads up to three views of a file (raw, decoded JSON, normalised), so a very large
-  export can reach the scan timeout; that refuses (`scanner:timeout`), never skips.
+- gitleaks reads every view of a file (raw, decoded JSON, normalised, joined, bare, lead), in
+  two passes (N4), so a very large export can reach the scan timeout; that refuses
+  (`scanner:timeout`), never skips.
 """
 
 from __future__ import annotations
@@ -150,7 +202,7 @@ import types
 import typing
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Final, get_args, get_origin
@@ -171,7 +223,9 @@ from sentinel.domain.common import (
     utc_now,
 )
 from sentinel.domain.events import (
+    DEDUPE_FIELD,
     EVENT_PAYLOADS,
+    LEGACY_DEDUPE_FIELD,
     EventDraft,
     EventScope,
     EventType,
@@ -218,6 +272,11 @@ FIXTURE_REPO_RE: Final = re.compile(r"^roombook-s[0-9]{2}\Z")
 TRAP_RUNS_DIR: Final = "trap_runs"
 #: The instance ID file of a data directory (`domain.common.INSTANCE_ID_FILE`).
 INSTANCE_ID_NAME: Final = INSTANCE_ID_FILE
+#: The Trap marker: `cli._trap_isolated_dir` writes it into every `trap run` isolated data
+#: directory, so the gate identifies a Trap source positively, wherever it lies (P4-10b-rec M3).
+#: Anything at that name (file, link or directory) marks the directory as a Trap source.
+TRAP_MARKER_NAME: Final = "trap_run.marker"
+TRAP_MARKER_TEXT: Final = "sentinel trap run: an isolated data directory of Trap items (L-J20)\n"
 LOG_NAME: Final = "export.log"
 #: The run manager's store (`orchestrator/manager/store.py` DB_NAME), read for N5 only.
 MANAGER_DB_NAME: Final = "manager.db"
@@ -265,6 +324,30 @@ _FREE_FORM_BLOB_SUFFIX: Final = "_blob"
 #: A key that names a blob reference; one off a schema position refuses the trace.
 _REFLIKE_KEY_RE: Final = re.compile(r"(?i)blob|(?:^|_)ref$|(?:^|_)refs$")
 _PROVENANCE_TYPES: Final = frozenset({"run.created", "llm.request", "llm.attempt", "llm.response"})
+#: The top-level `data` names of a `manager.*` event's idempotency key (L247; P5-06c).
+_DEDUPE_FIELDS: Final = (DEDUPE_FIELD, LEGACY_DEDUPE_FIELD)
+#: P5-06d: the API's opaque field of each content-block type that carries one, with the block's
+#: exact keys (`anthropic.types.ThinkingBlock`, `RedactedThinkingBlock`). The API sets the value
+#: (an integrity token, encrypted data); the model never writes it, and it is not a credential.
+_OPAQUE_BLOCKS: Final[dict[str, tuple[str, frozenset[str]]]] = {
+    "thinking": ("signature", frozenset({"type", "thinking", "signature"})),
+    "redacted_thinking": ("data", frozenset({"type", "data"})),
+}
+#: Strict standard base64, padded, the API's form of these fields (P5-06dr LOW-2): no `_` or `-`,
+#: so no provider shape that holds one fits, and none of the gate's decoders (entities, escapes,
+#: percent-encoding, NFKC, invisibles) changes such a value: every view holds it as the raw text
+#: does. `_strict_base64` also requires the canonical encoding (zero padding bits).
+_OPAQUE_VALUE_RE: Final = re.compile(
+    r"(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?"
+)
+#: A provider pattern's one-character boundary lookaround, `(?<![...])` or `(?![...])`.
+_LOOKAROUND_RE: Final = re.compile(r"\(\?<?!\[[^\]]*\]\)")
+#: A Messages API request body: the keys `llm/request.py::build_params` writes (a test pins it).
+_REQUEST_KEYS: Final = frozenset({
+    "cache_control", "max_tokens", "messages", "model", "output_config", "system", "thinking",
+    "tool_choice", "tools",
+})
+_REQUEST_REQUIRED_KEYS: Final = frozenset({"max_tokens", "messages", "model"})
 #: The keyed verify's verdicts other than PASS, each with its rule (L244; the verdict is the rule).
 _VERDICT_RULES: Final = {
     "DEFECT": "trace:keyed-verify-failed",
@@ -787,22 +870,186 @@ def _placeholder_text(item: _Item, proofs: _Proofs, flagged: list[int] | None = 
                         _set_at(data, where, "0" * 64)
                 # L247: our code computes a `manager.*` event's idempotency key as a sha256, so
                 # after the keyed verify passed it is proven derived. Top-level `data` only; when
-                # the run's work-item record is available, only its own key (N5).
-                key = data.get("idempotency_key")
-                if (
-                    proofs.chain_ok
-                    and kind.startswith("manager.")
-                    and isinstance(key, str)
-                    and _HEX64.fullmatch(key)
-                    and proofs.idempotency_proven(key)
-                    and mask(key, number)
-                ):
-                    data["idempotency_key"] = "0" * 64
+                # the run's work-item record is available, only its own key (N5). Its name is
+                # `dedupe_sha256` since P5-06c, `idempotency_key` in an older trace; the raw
+                # pass (`_scan`) still reads it unmasked, as CI does.
+                for name in _DEDUPE_FIELDS:
+                    key = data.get(name)
+                    if (
+                        proofs.chain_ok
+                        and kind.startswith("manager.")
+                        and isinstance(key, str)
+                        and _HEX64.fullmatch(key)
+                        and proofs.idempotency_proven(key)
+                        and mask(key, number)
+                    ):
+                        data[name] = "0" * 64
                 new["data"] = data
             out.append(canonical_json_bytes(new).decode("utf-8"))
         except (ValueError, TypeError, KeyError, IndexError):
             out.append(line)
     return "\n".join(out)
+
+
+# --- The API's opaque block fields (P5-06d) ---------------------------------------------------------
+
+
+def _api_blob_refs(item: _Item) -> tuple[set[str], set[str]]:
+    """(input blobs, output blobs) of a trace: the top-level `data.input_blob` of each
+    `llm.request` event and `data.output_blob` of each `llm.response` event, on a line that is
+    exactly the writer's canonical JSON. The caller takes them only from a trace whose keyed
+    verify PASSED, so the events are the writer's own."""
+    lines = item.text.split("\n")
+    found: dict[str, set[str]] = {"llm.request": set(), "llm.response": set()}
+    names = {"llm.request": "input_blob", "llm.response": "output_blob"}
+    for number, event in enumerate(item.events, start=1):
+        kind = event.get("type") if isinstance(event, dict) else None
+        if kind not in names or number > len(lines):
+            continue
+        data = event.get("data") if isinstance(event, dict) else None
+        value = data.get(names[kind]) if isinstance(data, dict) else None
+        if not isinstance(value, str) or not _HEX64.fullmatch(value):
+            continue
+        try:
+            if canonical_json_bytes(event).decode("utf-8") != lines[number - 1]:
+                continue
+        except (ValueError, TypeError):
+            continue
+        found[kind].add(value)
+    return found["llm.request"], found["llm.response"]
+
+
+def _is_block(value: Any) -> bool:
+    return isinstance(value, dict) and isinstance(value.get("type"), str)
+
+
+def _api_blocks(doc: Any, *, request: bool, response: bool) -> list[dict[str, Any]] | None:
+    """The content blocks whose opaque field may be masked, or None when `doc` does not have
+    the API's shape. An `llm.response` output blob: the content-block list itself. An
+    `llm.request` input blob, a Messages API request body: the blocks of each assistant
+    message's `content` list only, never a user message (tool results included), the system
+    prompt or the tools."""
+    if response and isinstance(doc, list):
+        return doc if all(_is_block(block) for block in doc) else None
+    if not request or not isinstance(doc, dict):
+        return None
+    if not _REQUEST_REQUIRED_KEYS <= set(doc) <= _REQUEST_KEYS:
+        return None
+    messages, model, max_tokens = doc["messages"], doc["model"], doc["max_tokens"]
+    if not isinstance(messages, list) or not isinstance(model, str):
+        return None
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool):
+        return None
+    blocks: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict) or set(message) != {"role", "content"}:
+            return None
+        role, content = message["role"], message["content"]
+        if role not in ("user", "assistant"):
+            return None
+        if isinstance(content, str):
+            continue
+        if not isinstance(content, list) or not all(_is_block(block) for block in content):
+            return None
+        if role == "assistant":
+            blocks.extend(content)
+    return blocks
+
+
+def _strict_base64(value: str) -> bytes | None:
+    """The bytes of a strict, canonical, padded standard base64 value, else None."""
+    if not value or not _OPAQUE_VALUE_RE.fullmatch(value):
+        return None
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except ValueError:
+        return None
+    return raw if base64.b64encode(raw).decode("ascii") == value else None
+
+
+@functools.cache
+def _unbounded_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    """SENTINEL's provider patterns that have a boundary lookaround, without it (P5-06dr LOW-2):
+    inside base64 an AWS or Google key next to a letter has no boundary, for SENTINEL's pattern
+    or for gitleaks' rule."""
+    out: list[tuple[str, re.Pattern[str]]] = []
+    for kind, pattern in _PROVIDER_PATTERNS:
+        bare = _LOOKAROUND_RE.sub("", pattern.pattern)
+        if bare != pattern.pattern:
+            out.append((kind, re.compile(bare, re.ASCII)))
+    return tuple(out)
+
+
+def _opaque_hits(value: str, decoded: str) -> list[str]:
+    """The rules SENTINEL's provider and entropy checks find in an opaque value or in its
+    decoded bytes (P5-06dr LOW-2, LOW-3): every provider pattern, also without its boundary
+    lookaround, and private-key armour, in either; the entropy rule in the decoded bytes (the
+    value itself is random base64 by design: that is the rule it is spared)."""
+    found: list[str] = []
+    for kind, pattern in (*_PROVIDER_PATTERNS, *_unbounded_patterns()):
+        rule = f"provider:{kind}"
+        if rule not in found and (pattern.search(value) or pattern.search(decoded)):
+            found.append(rule)
+    if any(next(iter(private_key_spans(text)), None) is not None for text in (value, decoded)):
+        found.append("provider:private_key")
+    if any(_random_token(match.group()) for match in _TOKEN_RE.finditer(decoded)):
+        found.append("entropy:high")
+    return found
+
+
+def _opaque_placeholder_text(
+    text: str,
+    *,
+    request: bool,
+    response: bool,
+    registered: tuple[str, ...],
+    flagged: list[int],
+    hits: list[str] | None = None,
+) -> str:
+    """P5-06d: an `llm.request` input blob or `llm.response` output blob with only the API's
+    opaque block fields (a `thinking` block's top-level `signature`, a `redacted_thinking`
+    block's top-level `data`) replaced by same-shape zeros, at the positions `_api_blocks`
+    names. Only when the blob is exactly the canonical JSON of that shape (as the model client
+    writes it), the block has exactly the API's keys and the value is strict standard base64.
+    The value and its decoded bytes (as Latin-1, and as UTF-8 for a non-ASCII registered value)
+    are checked first. One that holds a registered value, plain or in its hex view, is never
+    masked; its line goes to `flagged` (RT-REC-22). One in which `_opaque_hits` finds a
+    provider shape or (decoded) a random-looking token is not masked either; its rules go to
+    `hits`, and they refuse the export. Everything else is the text as it is."""
+    try:
+        doc = strict_loads(text, max_depth=_MAX_JSON_DEPTH)
+        if canonical_json_bytes(doc).decode("utf-8") != text:
+            return text
+    except (ValueError, TypeError):
+        return text
+    blocks = _api_blocks(doc, request=request, response=response)
+    if not blocks:
+        return text
+    proofs = _Proofs(False, None, frozenset(), registered=registered)
+    changed = False
+    for block in blocks:
+        spec = _OPAQUE_BLOCKS.get(block["type"])
+        if spec is None or set(block) != spec[1]:
+            continue
+        name = spec[0]
+        value = block[name]
+        raw = _strict_base64(value) if isinstance(value, str) else None
+        if raw is None:
+            continue
+        decoded = raw.decode("latin-1")
+        forms = (value, decoded, raw.decode("utf-8", errors="replace"))
+        if not all(proofs.may_mask(form) and proofs.may_mask(_hex_view(form)) for form in forms):
+            if 1 not in flagged:
+                flagged.append(1)  # canonical JSON is one line
+            continue
+        found = _opaque_hits(value, decoded)
+        if found:
+            if hits is not None:
+                hits.extend(rule for rule in found if rule not in hits)
+            continue
+        block[name] = "0" * len(value)
+        changed = True
+    return canonical_json_bytes(doc).decode("utf-8") if changed else text
 
 
 # --- SENTINEL's own checks (C1 (b), H3) -----------------------------------------------------------
@@ -909,6 +1156,13 @@ _ANSI_RE: Final = re.compile(
 #: Every C0 and C1 control except the line break, removed from the joined view (a tab becomes
 #: a space first: a value split by whitespace is the documented REC-4.11 limit).
 _JOIN_CONTROL_RE: Final = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+#: L10 (P4-10b-recr): the introducer of every escape form, without a final byte or a string body:
+#: CSI with its parameter and intermediate bytes (7- and 8-bit), the string introducers OSC, DCS,
+#: SOS, PM and APC, and ESC with its intermediates. Removed (then every other control) for the
+#: lead view: an unterminated `ESC P` or `ESC ]` inside a value makes the joined view take the
+#: rest of the value as the string's body, and a CSI whose final byte is the value's next letter
+#: takes that letter; removing only the introducer makes the value one string again.
+_ESC_LEAD_RE: Final = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*|\x1b[\]PX^_]|\x1b[ -/]*")
 _HEX_RUN_RE: Final = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 _U_RUN_RE: Final = re.compile(r"(?:\\u[0-9a-fA-F]{4})+")
 _ESCAPE_RE: Final = re.compile(r"\\(?:U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}|([0-7]{1,3})|(.))", re.DOTALL)
@@ -1023,9 +1277,12 @@ class _Views:
     joined: str
     bare: str
     rounds: tuple[str, ...]
-    #: The joined and bare views of every earlier decode round (RT-REC-21 r2): a later round
-    #: can decode part of a value away, so each round's text is joined too.
+    #: The joined, bare and lead views of every earlier decode round (RT-REC-21 r2): a later
+    #: round can decode part of a value away, so each round's text is joined too.
     earlier: tuple[str, ...] = ()
+    #: Only each escape's introducer removed, then the controls (L10: an unterminated control
+    #: string, or a CSI that takes the value's next letter as its final byte).
+    lead: str = ""
 
 
 def _views(text: str) -> _Views:
@@ -1043,26 +1300,31 @@ def _views(text: str) -> _Views:
         rounds.append(step)
         current = step
     if current == text:
-        return _Views(text, text, text, tuple(rounds))
-    joined, bare = _join(current)
+        return _Views(text, text, text, tuple(rounds), (), text)
+    joined, bare, lead = _join(current)
     earlier: list[str] = []
     for step in rounds[1:-1]:
         for view in _join(step):
-            if view not in (joined, bare, *earlier):
+            if view not in (joined, bare, lead, *earlier):
                 earlier.append(view)
     # Control characters (decoded tab, ESC, NUL ...) become line breaks, as in the
     # decoded JSON view, so that no token boundary of the scanner is hidden by one.
     return _Views(
-        _VIEW_CONTROL_RE.sub("\n", current), joined, bare, tuple(rounds), tuple(earlier)
+        _VIEW_CONTROL_RE.sub("\n", current), joined, bare, tuple(rounds), tuple(earlier), lead
     )
 
 
-def _join(text: str) -> tuple[str, str]:
-    """(joined, bare) of one decoded text: every escape sequence and then every other control
-    removed; and only the controls removed (a lone ESC before a letter of a value). A tab is a
-    space in both (a value split by whitespace is the REC-4.11 limit)."""
+def _join(text: str) -> tuple[str, str, str]:
+    """(joined, bare, lead) of one decoded text: every escape sequence and then every other
+    control removed; only the controls removed (a lone ESC before a letter of a value); and only
+    each escape's introducer removed, then the controls (L10). A tab is a space in all three (a
+    value split by whitespace is the REC-4.11 limit)."""
     spaced = text.replace("\t", " ")
-    return _JOIN_CONTROL_RE.sub("", _ANSI_RE.sub("", spaced)), _JOIN_CONTROL_RE.sub("", spaced)
+    return (
+        _JOIN_CONTROL_RE.sub("", _ANSI_RE.sub("", spaced)),
+        _JOIN_CONTROL_RE.sub("", spaced),
+        _JOIN_CONTROL_RE.sub("", _ESC_LEAD_RE.sub("", spaced)),
+    )
 
 
 def _normalised(text: str) -> str:
@@ -1089,6 +1351,14 @@ def _hex_hits(texts: str | Iterable[str], needles: list[tuple[str, str]]) -> lis
     for text in [texts] if isinstance(texts, str) else texts:
         view = _hex_view(text)
         found += [rule for rule, needle in needles if needle in view and rule not in found]
+    return found
+
+
+def _needle_hits(texts: str | Iterable[str], needles: list[tuple[str, str]]) -> list[str]:
+    """The rules whose registered-value needle any of `texts` holds (no line)."""
+    found: list[str] = []
+    for text in [texts] if isinstance(texts, str) else texts:
+        found += [rule for rule, needle in needles if rule not in found and needle in text]
     return found
 
 
@@ -1314,12 +1584,17 @@ def _scan(
     line_no = 2  # line 1 of the payload is the pad line
 
     def add_part(
-        text: str, line_map: list[int | None] | None, make: Callable[..., ExportFinding]
+        text: str,
+        line_map: list[int | None] | None,
+        make: Callable[..., ExportFinding],
+        *,
+        own: bool = True,
     ) -> None:
         nonlocal line_no
         build = _part_maker(make, line_map)
-        for rule, line in _own_scan(text, _Lines(text), needles):
-            findings.append(build(rule, line))
+        if own:
+            for rule, line in _own_scan(text, _Lines(text), needles):
+                findings.append(build(rule, line))
         owners.append((line_no, text.count("\n") + 1, build))
         payload_parts.append(text)
         payload_parts.append(_SEPARATOR)
@@ -1328,6 +1603,23 @@ def _scan(
     for item in items:
         text = item.scan_text if item.scan_text else item.text
         add_part(text, None, item.finding)
+        if text != item.text:
+            # P5-06c: gitleaks also reads the file raw, unmasked, as the repository's CI scans
+            # (`gitleaks git`, `gitleaks dir`) read the committed bytes, so a masked value that
+            # gitleaks flags refuses the export (fail closed). SENTINEL's own checks read the
+            # masked text only (L242 H2); the raw part is in both gitleaks passes (N4).
+            add_part(item.text, None, item.finding, own=False)
+            if item.kind == "blob":
+                # P5-06d: an API block's opaque field is spared the entropy rule only. The
+                # registered-value checks read the raw blob's views too, at every decode round
+                # (P5-06dr LOW-1), the hex views included: there the field's last hex digits and
+                # the next text's first ones are adjacent.
+                raw = _views(item.text)
+                raw_texts = (
+                    *raw.rounds, raw.normal, raw.joined, raw.bare, raw.lead, *raw.earlier
+                )
+                findings.extend(item.finding(rule) for rule in _needle_hits(raw_texts, needles))
+                findings.extend(item.finding(rule) for rule in _hex_hits(raw_texts, hex_needles))
         view, view_map = _decoded_view(item)
         if view:
             add_part(view, view_map, item.finding)
@@ -1340,9 +1632,13 @@ def _scan(
             add_part(views.joined, None, _without_line(item.finding))  # H1
         if views.bare not in (text, views.normal, views.joined):
             add_part(views.bare, None, _without_line(item.finding))  # H1
+        if views.lead not in (text, views.normal, views.joined, views.bare):
+            add_part(views.lead, None, _without_line(item.finding))  # L10
         for earlier in views.earlier:  # RT-REC-21 r2: every decode round joined
             add_part(earlier, None, _without_line(item.finding))
-        hex_texts = (*views.rounds, views.normal, views.joined, views.bare, *views.earlier)
+        hex_texts = (
+            *views.rounds, views.normal, views.joined, views.bare, views.lead, *views.earlier
+        )
         findings.extend(item.finding(rule) for rule in _hex_hits(hex_texts, hex_needles))
     if names is not None:
         by_line = {n: it for n, it in enumerate(items, start=1)}
@@ -1358,7 +1654,43 @@ def _scan(
     payload = _PAD_LINE + "".join(payload_parts).encode("utf-8")
     for rule, line in _gitleaks(scanner, payload, timeout):
         findings.append(_owner_finding(owners, rule, line))
+    # P4-08r N4: gitleaks reads stdin in chunks and, with no blank line near, can cut a key at a
+    # chunk boundary and miss it. A second pass over the same payload with a blank line after
+    # every line gives its reader a safe boundary after each line (additive: either pass refuses;
+    # the doubled line n is the payload's line (n + 1) // 2).
+    for rule, line in _gitleaks(scanner, payload.replace(b"\n", b"\n\n"), timeout):
+        findings.append(_owner_finding(owners, rule, None if line is None else (line + 1) // 2))
     return _dedup(findings)
+
+
+#: P5-06e (P5-06cr L3): the one added line when gitleaks flags only the audit key's fingerprint.
+_L269_RULE: Final = "note:L269-this-key-fingerprint-is-flagged-by-gitleaks-no-trace-can-export"
+
+
+def _only_fingerprint_hits(
+    findings: Sequence[ExportFinding], items: Sequence[_Item], fingerprint: str | None
+) -> bool:
+    """Whether every finding is a gitleaks hit on the `key_fingerprint` of a `run.created`
+    event that equals this installation's fingerprint (decision L269). Names no value."""
+    if not fingerprint or not findings:
+        return False
+    by_index = {item.index: item for item in items}
+    for finding in findings:
+        item = by_index.get(finding.index) if finding.index is not None else None
+        if not finding.rule.startswith("gitleaks:") or item is None or item.kind != "trace":
+            return False
+        number = finding.line
+        if number is None or not 0 < number <= len(item.events):
+            return False
+        event = item.events[number - 1]
+        data = event.get("data") if isinstance(event, dict) else None
+        if not (
+            isinstance(data, dict)
+            and event.get("type") == "run.created"
+            and data.get("key_fingerprint") == fingerprint
+        ):
+            return False
+    return True
 
 
 def _without_line(make: Callable[..., ExportFinding]) -> Callable[..., ExportFinding]:
@@ -1603,9 +1935,16 @@ def _trace_conditions(
 def _is_trap_source(source_data_dir: Path | None, settings: Any = None) -> bool:
     """L-J20, RT-REC-27: the source data directory is a `trap run` isolated data directory. Such
     a trace holds a Trap item's content, so the pack licence decides, whatever the destination.
-    The main data directory is never one. Otherwise any one of these signs is enough:
+    Any one of these two signs is enough, whatever the directory:
 
-    - it lies under a `trap_runs` folder (the default layout), as given or once resolved;
+    - it carries the Trap marker (`TRAP_MARKER_NAME`), which `cli._trap_isolated_dir` writes into
+      every isolated data directory, the default one and one chosen with `--data-dir`: the
+      positive sign (P4-10b-rec M3). A marker in the main data directory, which only a hand can
+      put there, counts too (fail closed);
+    - it lies under a `trap_runs` folder (the default layout), as given or once resolved.
+
+    Otherwise the main data directory is never one, and another directory is one when:
+
     - it carries the main data directory's instance ID: `trap run` copies that ID into its
       isolated directory, also one chosen with `--data-dir`, so that `stop` reaches its
       containers (review M3). `demo` and `drill` make their own IDs. A copy of the main data
@@ -1614,15 +1953,20 @@ def _is_trap_source(source_data_dir: Path | None, settings: Any = None) -> bool:
       `<dir>/.sentinel`): nothing shows that it is not a `trap run --data-dir` directory, and
       the gate refuses what it cannot prove (L242), so the pack licence decides.
 
-    Limit: a `trap run --data-dir <x>/.sentinel` made while the main data directory has no
-    instance ID is not recognised; a marker written by `cli._trap_isolated_dir` would identify
-    every Trap directory positively (requested from the lead)."""
+    Limit: a `trap run --data-dir <x>/.sentinel` made before the marker existed, while the main
+    data directory had no instance ID, is not recognised."""
     if source_data_dir is None:
         return False
     given = Path(source_data_dir)
     candidates = [given.absolute()]
     with contextlib.suppress(OSError, ValueError):
         candidates.append(Path(os.path.realpath(given)))
+    for path in candidates:
+        try:
+            if os.path.lexists(path / TRAP_MARKER_NAME):
+                return True
+        except (OSError, ValueError):
+            return True
     if any(TRAP_RUNS_DIR in path.parts for path in candidates):
         return True
     main = getattr(settings, "data_dir", None)
@@ -1688,6 +2032,18 @@ def _provenance(
                 return
 
 
+def _registered_repos(settings: Any) -> frozenset[str] | None:
+    """The repository IDs of `settings.repos` (P4-08r N7), or None when the settings object has
+    no registry (only tests build one without it). A registry that cannot be read is empty
+    (fail closed: no fixture ID is then allowlisted)."""
+    if not hasattr(settings, "repos"):
+        return None
+    try:
+        return frozenset(key for key in settings.repos if isinstance(key, str))
+    except Exception:
+        return frozenset()
+
+
 def _repo_ids(
     item: _Item,
     events: list[dict[str, Any] | None],
@@ -1695,17 +2051,22 @@ def _repo_ids(
     settings: Any,
     findings: list[ExportFinding],
 ) -> None:
-    """L-J14, L-J20: every `repo_id` is a fixture ID or the configured H3 repository (M5)."""
+    """L-J14, L-J20: every `repo_id` is a registered fixture ID (the `roombook-sNN` pattern and
+    a key of `settings.repos`, P4-08r N7) or the configured H3 repository (M5)."""
     h3 = _h3_repo(settings)
+    registered = _registered_repos(settings)
     seen = False
     for number, event in enumerate(events, start=1):
         for _where, key, value in _nodes(event):
             if key != "repo_id" or value is None:
                 continue
             seen = True
-            if not isinstance(value, str) or not (
-                FIXTURE_REPO_RE.fullmatch(value) or (h3 is not None and value == h3)
-            ):
+            fixture = (
+                isinstance(value, str)
+                and FIXTURE_REPO_RE.fullmatch(value) is not None
+                and (registered is None or value in registered)
+            )
+            if not isinstance(value, str) or not (fixture or (h3 is not None and value == h3)):
                 findings.append(item.finding("trace:repo-not-allowlisted", number))
                 return
     if not system and not seen:
@@ -1926,7 +2287,12 @@ def _copy(
                     ):
                         continue  # a blob shared with an earlier export, identical (M2)
                     raise item.deny("dest:exists-no-overwrite")
-                os.link(target, name, dst_dir_fd=dir_fd, follow_symlinks=False)
+                try:
+                    os.link(target, name, dst_dir_fd=dir_fd, follow_symlinks=False)
+                except OSError as exc:
+                    if exc.errno != errno.EXDEV:
+                        raise
+                    _place_copy(dir_fd, name, target, item)  # N6: another filesystem
                 written.append(root / out_rel)
             finally:
                 os.close(dir_fd)
@@ -1935,7 +2301,7 @@ def _copy(
         if isinstance(exc, _Deny):
             raise _CopyFailed(exc.finding, leftover) from None
         if isinstance(exc, OSError) and exc.errno == errno.EXDEV:
-            # The data directory is on another filesystem than the repository.
+            # The fallback copy itself crossed a filesystem (it never should): refused.
             raise _CopyFailed(ExportFinding("copy:cross-device"), leftover) from None
         if isinstance(exc, Exception):
             raise _CopyFailed(ExportFinding("copy:failed"), leftover) from None
@@ -1943,6 +2309,32 @@ def _copy(
     finally:
         os.close(root_fd)
     return written, []
+
+
+def _place_copy(dir_fd: int, name: str, staged: Path, item: _Item) -> None:
+    """P4-08r N6: the quarantine is on another filesystem than the repository, so the staged
+    file cannot be linked into place. Its bytes, hash-checked again, go to a new temporary file
+    in the destination directory (O_EXCL, no symlink), synced, then linked to `name` there:
+    `link` never overwrites (EEXIST refuses), and the temporary name is removed on every
+    path."""
+    data = _read_regular(staged, len(item.data))
+    if hashlib.sha256(data).hexdigest() != item.sha256:
+        raise item.deny("copy:changed-since-scan")
+    temporary = f".export-{new_ulid().lower()}.tmp"
+    fd = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
+        dir_fd=dir_fd,
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=dir_fd)
+    os.fsync(dir_fd)
 
 
 class _CopyFailed(Exception):
@@ -2077,10 +2469,17 @@ def _export(
         fingerprint = _fingerprint(settings)
         findings: list[ExportFinding] = []
         infos: dict[int, _TraceInfo] = {}
+        #: P5-06d: the LLM input and output blobs of the traces whose keyed verify PASSED.
+        api_inputs: set[str] = set()
+        api_outputs: set[str] = set()
         for item in [it for it in items if it.kind == "trace"]:
             info = _trace_conditions(item, settings, source_data_dir, pack_committable)
             infos[item.index] = info
             findings += info.findings
+            if info.verified:
+                inputs, outputs = _api_blob_refs(item)
+                api_inputs |= inputs
+                api_outputs |= outputs
             if source_data_dir is None:
                 continue
             for sha in sorted(info.refs):
@@ -2135,6 +2534,27 @@ def _export(
                     item.finding("value:registered-at-masked-position", number)
                     for number in flagged
                 ]
+            elif (
+                item.kind == "blob"
+                and item.text
+                and item.sha256 in proofs_blobs
+                and item.sha256 in api_inputs | api_outputs
+            ):
+                flagged = []
+                hits: list[str] = []
+                item.scan_text = _opaque_placeholder_text(
+                    item.text,
+                    request=item.sha256 in api_inputs,
+                    response=item.sha256 in api_outputs,
+                    registered=registered,
+                    flagged=flagged,
+                    hits=hits,
+                )
+                findings += [
+                    item.finding("value:registered-at-masked-position", number)
+                    for number in flagged
+                ]
+                findings += [item.finding(rule, 1) for rule in hits]
             elif not item.scan_text:
                 item.scan_text = item.text
             if time.monotonic() - started > GATE_BUDGET_S:
@@ -2146,6 +2566,8 @@ def _export(
                 raise item.deny(rule)
         # The scans always run, also for a trace that a condition refused (no check is skipped).
         findings = _dedup(findings + _scan(items, names, settings, scanner, timeout))
+        if findings and _only_fingerprint_hits(findings, items, fingerprint):
+            findings = _dedup([*findings, ExportFinding(_L269_RULE)])
         if findings:
             raise _Findings(findings)
         if after_scan is not None:

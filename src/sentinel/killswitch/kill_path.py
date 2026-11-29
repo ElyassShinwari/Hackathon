@@ -43,7 +43,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -132,6 +132,15 @@ STEP_NAMES: Final = (
 _REASON_MAX = 500
 _DETAIL_MAX = 300
 _MEASURED_HOW_MAX = 300
+_SUMMARY_MAX = 300
+
+#: How a kill names a container it listed that someone else removed (RT-AUD-03; KS-I6). The
+#: cause is not known here (another kill path, the daemon's auto-remove, a person), so the
+#: wording claims none (review H1, the lead's round 2).
+ALREADY_GONE: Final = "already gone when this path swept"
+#: Step 4 waits at most this long for an `rm` of the runs' own sandbox that is still returning:
+#: its container is already gone, so the call ends at once (RT-AUD-03 round 2).
+SANDBOX_STOP_WAIT_S: Final = 0.5
 
 T = TypeVar("T")
 
@@ -156,6 +165,68 @@ def datetime_to_ns(value: datetime) -> int:
     value = value.astimezone(UTC)
     whole = int(value.replace(microsecond=0).timestamp())
     return whole * 1_000_000_000 + value.microsecond * 1000
+
+
+def container_counts(containers: LabelKillReport | None, *, short: bool = False) -> str:
+    """The KS-I6 count: "N container(s) killed", plus "; M already gone when this path swept"
+    when someone else removed M of the containers this path listed (RT-AUD-03). Each container
+    is counted once, by the kill whose `rm`, or whose cancel of the run's token, removed it.
+    `short` keeps only "M already gone", for a line that must keep room for its failed steps."""
+    killed = len(containers.killed) if containers is not None else 0
+    gone = len(containers.already_gone) if containers is not None else 0
+    text = f"{killed} container(s) killed"
+    if gone:
+        text += f"; {gone} " + ("already gone" if short else ALREADY_GONE)
+    return text
+
+
+def merge_sweeps(earlier: LabelKillReport | None, later: LabelKillReport) -> LabelKillReport:
+    """One kill's retried label sweeps as one report (RT-AUD-03): what any of its sweeps
+    killed, what someone else removed first, and what the last sweep still lists (the
+    remaining-containers check reads the last sweep, as before). A container that one sweep of
+    this kill removed is never `already_gone`. A non-report answer still crashes the caller."""
+    if earlier is None:
+        return later
+    killed = set(earlier.killed) | set(later.killed)
+    return LabelKillReport(
+        scope=later.scope,
+        killed=tuple(sorted(killed)),
+        remaining=later.remaining,
+        duration_seconds=earlier.duration_seconds + later.duration_seconds,
+        already_gone=tuple(sorted((set(earlier.already_gone) | set(later.already_gone)) - killed)),
+    )
+
+
+def with_sandbox_stops(
+    report: LabelKillReport,
+    run_ids: Collection[str],
+    since_mono_ns: int,
+    *,
+    wait_s: float = SANDBOX_STOP_WAIT_S,
+) -> LabelKillReport:
+    """This kill's step 1 cancelled these runs' tokens; each run's own sandbox then stops its
+    command and removes the container (the supervisor's stop-on-cancel), often before step 4
+    gets to it (review H1). Those removals, logged by `sandbox.labels.REMOVALS` for these runs
+    with an `rm` begun at or after the gate closed, are this kill's kills: added to `killed` and
+    taken out of `already_gone`. A container still listed stays `remaining` (KS-I2). Only an
+    in-process kill that cancelled the tokens calls this; a stop from another process cannot see
+    the log and keeps its own `rm` output."""
+    if not run_ids:
+        return report
+    from sentinel.sandbox.labels import REMOVALS  # the sandbox's process-wide log, no I/O
+
+    names = set(REMOVALS.removed_since(run_ids, since_mono_ns, wait_s=wait_s))
+    names -= set(report.remaining)
+    if names <= set(report.killed):
+        return report
+    killed = set(report.killed) | names
+    return LabelKillReport(
+        scope=report.scope,
+        killed=tuple(sorted(killed)),
+        remaining=report.remaining,
+        duration_seconds=report.duration_seconds,
+        already_gone=tuple(sorted(set(report.already_gone) - killed)),
+    )
 
 
 # --- Interfaces the kill path uses ----------------------------------------------------------------
@@ -268,6 +339,10 @@ class KillOutcome:
     detected_wall_ns: int
     detected_mono_ns: int
     gate_closed_mono_ns: int
+    #: Monotonic time just before step 1 cancelled the first token or engaged the flag; None
+    #: when not known. A removal by the runs' own sandbox begun after it is this kill's
+    #: (RT-AUD-03 round 2). `gate_closed_mono_ns` is taken after step 1 and keeps its meaning.
+    gate_closing_mono_ns: int | None = None
     step2_started_mono_ns: int = 0
     step3_started_mono_ns: int = 0
     steps: dict[str, StepResult] = field(default_factory=dict)
@@ -293,7 +368,8 @@ class KillOutcome:
     #: This data directory's instance ID, for the report (KS-I6); None when unknown.
     instance_id: str | None = None
     #: This kill's in-progress marker (L-I15): step 2's durable small-file record, removed
-    #: once the SQLite record (global kill) and kill.completed are persisted.
+    #: once the SQLite record (global kill) and kill.completed are persisted. The planned path,
+    #: set also when the file missed the 200 ms bound: it is removed when it lands (K3).
     marker: Path | None = None
     #: The SQLite copy of the record and kill.requested/kill.acknowledged, written after the
     #: file in order; None until step 7 has checked them.
@@ -614,23 +690,30 @@ def kill_completed_draft(
         instance_id=instance_id if instance_id else None,
     )
     failed = [s.step for s in steps if not s.ok]
+
     # KS-I6: channel, scope, instance and the number killed, in the one line the contract has
     # room for until `KillCompletedData` carries them as fields (requested from the lead).
-    facts = ""
-    if request is not None:
-        killed = len(containers.killed) if containers else 0
-        facts = (
-            f"; via {request.channel.value}; scope {scope_label(request)}; "
-            f"instance {instance_id or 'unknown'}; {killed} container(s) killed"
+    # RT-AUD-03: only this path's kills are counted (and named in `containers_killed`); the
+    # containers someone else removed first are counted as already gone.
+    def line(short: bool) -> str:
+        facts = ""
+        if request is not None:
+            facts = (
+                f"; via {request.channel.value}; scope {scope_label(request)}; "
+                f"instance {instance_id or 'unknown'}; {container_counts(containers, short=short)}"
+            )
+        return f"kill completed ({origin}){facts}" + (
+            f"; failed steps: {', '.join(failed)}" if failed else ""
         )
-    summary = f"kill completed ({origin}){facts}" + (
-        f"; failed steps: {', '.join(failed)}" if failed else ""
-    )
+
+    summary = line(short=False)
+    if len(summary) > _SUMMARY_MAX:
+        summary = line(short=True)  # every failed step stays in the line
     return EventDraft(
         scope=EventScope.SYSTEM,
         type=EventType.KILL_COMPLETED,
         actor=Actor.SYSTEM,
-        summary=clean_text(summary, 300),
+        summary=clean_text(summary, _SUMMARY_MAX),
         data=payload.model_dump(mode="json"),
     )
 
@@ -660,6 +743,36 @@ def write_status(result: WriteResult | None) -> str:
 
 
 # --- The kill path ------------------------------------------------------------------------------------
+
+
+class _MarkerClear:
+    """This kill's in-progress marker is removed once the kill is finished, whenever its file
+    lands (P4-02r K3): a file job that missed the 200 ms bound still lands later, and the one
+    of the two (the file job, the finished kill) that comes last removes it. Never blocks."""
+
+    __slots__ = ("_files_done", "_finished", "_lock", "_unlink")
+
+    def __init__(self, unlink: Callable[[], None]) -> None:
+        self._lock = threading.Lock()
+        self._unlink = unlink
+        self._files_done = False
+        self._finished = False
+
+    def files_done(self) -> None:
+        """The file job ended (written or failed): nothing more can land."""
+        with self._lock:
+            self._files_done = True
+            go = self._finished
+        if go:
+            self._unlink()
+
+    def finish(self) -> None:
+        """The kill is finished: kill.completed and the durable record are persisted."""
+        with self._lock:
+            self._finished = True
+            go = self._files_done
+        if go:
+            self._unlink()
 
 
 @dataclass
@@ -741,19 +854,24 @@ class KillPath:
         detected_wall_ns: int,
         detected_mono_ns: int,
         gate_closed_mono_ns: int | None = None,
+        gate_closing_mono_ns: int | None = None,
     ) -> KillOutcome:
         if request.is_run_kill:
             # A run kill acts on its own run only, whatever else is registered (L-I28).
             runs = tuple(r for r in runs if r.run_id == request.run_id)
         if gate_closed_mono_ns is None:
+            closing = time.monotonic_ns()
             gate_closed_mono_ns = self.close_gate(
                 runs, f"kill switch: {request.channel.value}", scope=request.scope
             )
+            if gate_closing_mono_ns is None or closing < gate_closing_mono_ns:
+                gate_closing_mono_ns = closing
         outcome = KillOutcome(
             request=request,
             detected_wall_ns=detected_wall_ns,
             detected_mono_ns=detected_mono_ns,
             gate_closed_mono_ns=gate_closed_mono_ns,
+            gate_closing_mono_ns=gate_closing_mono_ns,
             instance_id=self._instance_id,
         )
         if self._inflight is not None:  # no I/O: a copy under the registry's lock
@@ -771,15 +889,17 @@ class KillPath:
             f"request seen at {outcome.seen_ms} ms via {request.channel.value}",
         )
         with fast_gil_handoff():
-            record_job = self._guarded(outcome, "record_persisted", self._step2, outcome, runs)
+            step2 = self._guarded(outcome, "record_persisted", self._step2, outcome, runs)
+            record_job, marker = step2 if step2 is not None else (None, None)
             self._guarded(outcome, "tasks_cancelled", self._step3, outcome, runs)
-            self._guarded(outcome, "containers_killed", self._step4, outcome)
+            self._guarded(outcome, "containers_killed", self._step4, outcome, runs)
             budget_end = time.monotonic_ns() + int(LATER_WRITES_BUDGET_S * 1e9)
             self._guarded(outcome, "in_doubt_reported", self._step5, outcome, runs, budget_end)
             self._guarded(outcome, "runs_cancelled", self._step6, outcome, runs, budget_end)
             self._guarded(
-                outcome, "report_written", self._step7, outcome, runs, record_job, budget_end
-            )
+                outcome, "report_written", self._step7, outcome, runs, record_job, budget_end,
+                marker,
+            )  # fmt: skip
         return outcome
 
     @staticmethod
@@ -836,7 +956,9 @@ class KillPath:
         files.append((path, marker.model_dump_json().encode()))
         return files
 
-    def _step2(self, outcome: KillOutcome, runs: Sequence[RunRegistration]) -> Job[_RecordStep]:
+    def _step2(
+        self, outcome: KillOutcome, runs: Sequence[RunRegistration]
+    ) -> tuple[Job[_RecordStep], _MarkerClear]:
         """Persist the kill record, then acknowledge (04 §7 step 2). The record is first made
         durable as a small file, with the fewest syscalls and no model work on a thread of its
         own (K10: under GIL contention a SQLite write and the HMAC-chained events took over
@@ -849,16 +971,27 @@ class KillPath:
         requested = kill_requested_draft(request, origin=self._origin)
         outcome.step2_started_mono_ns = time.monotonic_ns()
         files = self._record_files(request)
+        # P4-02r K3: the marker's planned path in every case, so a file that lands after the
+        # bound is still removed once the kill is finished (`_MarkerClear`).
+        outcome.marker = files[-1][0]
+        marker = _MarkerClear(lambda: self._clear_in_progress(outcome))
+        # P4-02r K4: a run kill's record is its per-run request file (L-I12). It is durable when
+        # it was on disk before this kill (then only the marker is written) or once written here.
+        run_record = files[0][0] if request.is_run_kill and len(files) > 1 else None
+        landed: list[Path] = []
 
         def write_files() -> None:
-            for path, data in files:
-                atomic_small_write(path, data)
+            try:
+                for path, data in files:
+                    atomic_small_write(path, data)
+                    landed.append(path)
+            finally:
+                marker.files_done()
 
         file_job = call_bounded(write_files, "sentinel-kill-record")
         file_ok = file_job.wait(KILL_RECORD_WAIT_S) and file_job.error is None
         if file_ok:
             outcome.record_persisted = True
-            outcome.marker = files[-1][0]
             outcome.steps["record_persisted"] = StepResult(
                 "record_persisted",
                 file_job.finished_mono_ns,
@@ -881,12 +1014,16 @@ class KillPath:
 
         def persist() -> _RecordStep:
             result = _RecordStep()
-            try:
-                if not request.is_run_kill:  # a run kill's record is its per-run request file
+            if request.is_run_kill:
+                # No SQLite row: the record is the per-run request file. Persisted only when it
+                # is on disk (K4); a failure or a late file is named by step 2 already.
+                result.persisted = run_record is None or run_record in landed
+            else:
+                try:
                     self._state_store.engage_kill(record)
-                result.persisted = True
-            except Exception as exc:
-                result.error = f"SQLite kill record not persisted: {type(exc).__name__}"
+                    result.persisted = True
+                except Exception as exc:
+                    result.error = f"SQLite kill record not persisted: {type(exc).__name__}"
             result.persisted_mono_ns = time.monotonic_ns()
             result.requested_status = write_status(write_event(self._event_sink, requested))
             result.requested_written = result.requested_status == "persisted"
@@ -897,7 +1034,7 @@ class KillPath:
             result.acknowledged_written = result.acknowledged_status == "persisted"
             return result
 
-        return self._writer.submit(persist)
+        return self._writer.submit(persist), marker
 
     def _step3(self, outcome: KillOutcome, runs: Sequence[RunRegistration]) -> None:
         outcome.step3_started_mono_ns = time.monotonic_ns()
@@ -929,7 +1066,7 @@ class KillPath:
             "tasks_cancelled", time.monotonic_ns(), not errors, detail
         )
 
-    def _step4(self, outcome: KillOutcome) -> None:
+    def _step4(self, outcome: KillOutcome, runs: Sequence[RunRegistration] = ()) -> None:
         # Sweep at least LABEL_KILL_ATTEMPTS times, then keep sweeping with a short backoff until
         # no labelled container remains or LABEL_KILL_DEADLINE_S passes (L210). Under host load
         # a container that is already being removed can still be listed for a moment, so two
@@ -937,15 +1074,16 @@ class KillPath:
         request = outcome.request
         host_error = ""
         try:
-            # Host git processes (the local push, fetches, reads) in flight: every one for a
-            # global kill, the run's own for a run kill (P4-10a; K15; 16 L-K14 KILL-5).
+            # Host git processes (the local push, fetches, reads) and GitHub requests in flight:
+            # every one for a global kill, the run's own for a run kill (P4-10a; K15; 16 L-K14
+            # KILL-5), with what the runs' tokens already stopped at step 1 (R2-M1).
             from sentinel.killswitch.children import host_processes
 
             if request.is_run_kill:
                 assert request.run_id is not None
                 outcome.host_killed = host_processes().kill_run(request.run_id)
             else:
-                outcome.host_killed = host_processes().kill_all()
+                outcome.host_killed = host_processes().kill_all(r.run_id for r in runs)
         except Exception as exc:
             host_error = f"host processes not killed: {type(exc).__name__}"
         if self._children is not None and not request.is_run_kill:
@@ -962,25 +1100,36 @@ class KillPath:
             sweeps += 1
             try:
                 if request.is_run_kill:  # `sentinel.run=<id>` only (L-I28)
-                    report = self._label_killer.kill_by_label(ContainerScope.RUN, request.run_id)
+                    swept = self._label_killer.kill_by_label(ContainerScope.RUN, request.run_id)
                 else:
-                    report = self._label_killer.kill_by_label(request.containers)
+                    swept = self._label_killer.kill_by_label(request.containers)
                 error = ""
             except Exception as exc:
                 error = f"label kill failed: {type(exc).__name__}"
             else:
                 # A non-report answer crashes the step on purpose (reported as "step crashed").
+                # Every sweep's kills are kept (RT-AUD-03); `remaining` is the last sweep's.
+                report = merge_sweeps(report, swept)
                 if not report.remaining:
                     break
             if sweeps >= LABEL_KILL_ATTEMPTS and time.monotonic() >= deadline:
                 break
             time.sleep(delay)
             delay = min(delay * 2, 0.5)
+        if report is not None:
+            # Review H1: what the runs' own sandbox removed because step 1 cancelled their
+            # tokens is this kill's kill, never "already gone".
+            since = outcome.gate_closing_mono_ns
+            report = with_sandbox_stops(
+                report,
+                [r.run_id for r in runs],
+                outcome.gate_closed_mono_ns if since is None else since,
+            )
         outcome.containers = report
         ok = report is not None and not report.remaining and not error and not host_error
         if ok and report is not None:
             detail = (
-                f"killed {len(report.killed)}, remaining 0 ({report.scope.value}); "
+                f"{container_counts(report)}; remaining 0 ({report.scope.value}); "
                 f"parse process groups killed {len(outcome.children_killed)}; "
                 f"host processes and requests stopped {len(outcome.host_killed)}"
             )
@@ -1199,6 +1348,7 @@ class KillPath:
         runs: Sequence[RunRegistration],
         record_job: Job[_RecordStep] | None,
         budget_end: int,
+        marker: _MarkerClear | None = None,
     ) -> None:
         self._check_record_job(outcome, record_job, budget_end)
         outcome.kept_worktrees = self._kept_worktrees(runs)
@@ -1236,10 +1386,14 @@ class KillPath:
             # Only a kill whose kill.completed is persisted is finished (L-I15). Queued after it
             # on the ordered writer, so a write that missed the bound still clears the marker
             # once it lands; otherwise the marker stays and the next startup finishes the kill.
+            # A global kill also needs its SQLite record: until then the marker is its durable
+            # record (startup re-engages it, KS-I5). A run kill's record is its per-run request,
+            # written before the marker in the same job. A marker file that lands after this
+            # is removed when it lands (P4-02r K3).
             record = record_job.result if record_job is not None and record_job.done else None
-            recorded = record is not None and record.persisted
-            if job.done and _persisted(job.result) and recorded:
-                self._clear_in_progress(outcome)
+            recorded = record is not None and (record.persisted or outcome.request.is_run_kill)
+            if marker is not None and job.done and _persisted(job.result) and recorded:
+                marker.finish()
 
         clear_job = self._writer.submit(clear_marker)
         landed = self._wait(job, budget_end)
@@ -1347,8 +1501,15 @@ def render_report(outcome: KillOutcome, *, system_head: object = None) -> str:
     containers = outcome.containers
     lines += [
         "",
+        f"containers: {container_counts(containers)}"
+        if containers is not None
+        else "containers: unknown (label kill failed)",
         "containers killed: "
         + (", ".join(containers.killed) if containers and containers.killed else "none"),
+        f"containers {ALREADY_GONE}: "
+        + (
+            ", ".join(containers.already_gone) if containers and containers.already_gone else "none"
+        ),
         "containers remaining: "
         + (
             ", ".join(containers.remaining)

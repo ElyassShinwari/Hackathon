@@ -308,7 +308,9 @@ class FakeDocker:
         for victim in victims:
             if victim.process is not None:
                 victim.process.container_killed()
-        return DockerCallResult(0 if len(victims) == len(ids) else 1, b"", b"")
+        # As Docker does, each container this call removed is printed, as named (RT-AUD-03).
+        printed = "".join(f"{victim.container_id}\n" for victim in victims).encode()
+        return DockerCallResult(0 if len(victims) == len(ids) else 1, printed, b"")
 
     def _create(self, args: list[str]) -> DockerCallResult:
         if self.create_fails:
