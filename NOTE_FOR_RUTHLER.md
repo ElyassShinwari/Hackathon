@@ -33,6 +33,7 @@
       - It found 32 problems (3 High, 7 Medium, 22 Low), all fixed in the three documents.
       - The High ones: "Linux or macOS" became Linux only; the Docker messages were stale; not every accepted residual has an expected-failure test.
       - The lead applied the L-L17 planning-record banner to `docs/plan/`, `docs/drafts/` and `HANDOFF_RUTHLER.md`.
+    - **Ruthler's five pushed branches are merged** (09:35 UTC): `p2/board-updates`, `p2/HANDOFF-signoff`, `p2/P5-02` and `p2/P5-03` (the runbooks, now in `docs/runbooks/`) and `p2/PERSON2-STATUS`. Each was docs only, with no conflict; gitleaks and the private-data grep found 0 hits on every added line.
     - **P6-05: done.** `docs/reviews/P6-05_dependency_licences.md`: no copyleft licence except certifi (MPL-2.0, accepted under L271). The SPDX test passes.
 - **Phase 4 status:** G4 NOT PASSED, no tag. It waits on the Trap Pack file (M2), H3 (M1) and P2-20 (M6). No critical or high finding is open (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
 
@@ -116,7 +117,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | H3 | GitHub sandbox repo + token | **Ruthler** | planned (repo name: —); runbook prepared by Ruthler's session (seeding steps checked offline), waits for Ruthler's manual GitHub steps |
 | H5 | Discord question (J-06) | **Ruthler** | planned; message drafted, waits for Ruthler to post it |
 | H6 | Screen recorder | **Ruthler** | planned; OBS not installed yet (needs sudo; obs-studio 32.1.0 available) |
-| — | HANDOFF §10 sign-off line | **Ruthler** | in review: branch `p2/HANDOFF-signoff` (pushed 2026-11-29; wording confirmed by Ruthler personally on 2026-11-29); Person 1 merges |
+| — | HANDOFF §10 sign-off line | **Ruthler** | done: signed 2026-11-28, wording confirmed by Ruthler on 2026-11-29; merged by Person 1 on 2026-11-29 (`f5853ec`) |
 
 **Phase 2 (T+0 → T+12)**
 
