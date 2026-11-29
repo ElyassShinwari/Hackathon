@@ -36,6 +36,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import importlib
+import json
 import math
 import os
 import re
@@ -949,7 +950,8 @@ def ingest(
     settings = _settings()
     result = _ingest_with(settings, file, repo, revision, profile)
     if result.status == "ended" and result.run_id is not None:
-        _say_results(settings, result)
+        with contextlib.suppress(Exception):  # the result lines never change the exit code
+            _say_results(settings, result)
     raise typer.Exit(result.exit_code)
 
 
@@ -969,11 +971,39 @@ def _shown_path(settings: Settings, path: Path) -> str:
         return str(path)
 
 
+_PR_REF_RE: Final = re.compile(r"prs/[A-Za-z0-9._-]{1,64}/[A-Za-z0-9._-]{1,64}\.json")
+_PR_URL_RE: Final = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})/pull/[1-9][0-9]{0,9}"
+)
+
+
+def _say_pr_lines(settings: Settings, ref: str) -> None:
+    """`PR record: <path>` for both forges (the ledger's reference is the record's relative
+    path). On GitHub also `PR: <url>`, only when the record's `external_ref` fully matches the
+    pull-request URL pattern of the configured `github.owner_repo` (as `GithubForge` checks)."""
+    if _PR_REF_RE.fullmatch(ref) is None or ".." in ref.split("/"):
+        return
+    record = settings.data_dir / ref
+    _say(f"PR record: {_shown_path(settings, record)}")
+    if settings.forge.kind != "github" or settings.github.owner_repo is None:
+        return
+    try:
+        url = json.loads(record.read_text(encoding="utf-8")).get("external_ref")
+    except (OSError, ValueError, AttributeError):
+        return
+    if not isinstance(url, str):
+        return
+    match = _PR_URL_RE.fullmatch(url)
+    if match is not None and match.group(1).lower() == settings.github.owner_repo.lower():
+        _say(f"PR: {url}")
+
+
 def _say_results(settings: Settings, result: IngestResult) -> None:
     """After `outcome:`, where the results are (README, JS-13; the wording of `demo`). Only
     code-written values: enum values, paths, IDs, numbers. Never report, draft or model text.
     A line whose source cannot be read is left out; this never changes the exit code."""
     run_id = str(result.run_id)
+    _say("results (paths are relative to the project root):")
     try:
         reader = _resolve("open_trace_reader")(settings)
         run = reader.read_run(run_id)
@@ -996,11 +1026,7 @@ def _say_results(settings: Settings, result: IngestResult) -> None:
     opened = [e for e in entries
               if e.action.value == "open_pr" and e.status.value == "COMMITTED" and e.external_ref]
     if opened:
-        ref = str(opened[-1].external_ref)
-        if settings.forge.kind == "github":
-            _say(f"PR: {safe_line(ref, max_line=300)}")
-        else:
-            _say(f"PR record: {_shown_path(settings, settings.data_dir / safe_line(ref, max_line=300))}")
+        _say_pr_lines(settings, str(opened[-1].external_ref))
     if run is not None:
         _say(f"cost: ${run.usage.usd_settled:.4f}, {run.usage.input_tokens} in / "
              f"{run.usage.output_tokens} out tokens")
@@ -1760,7 +1786,7 @@ def status(run: str | None = typer.Argument(None, help="A run ID.")) -> None:
         spent = state.read_day_spend(today).usd
         cap = settings.host_day_usd
         _say(f"today (UTC {today}) spend: {_money(spent)} of {_money(cap)} "
-             "(host-wide day cap: the highest profile cap)")
+             "(spend in this data directory; host-wide day cap: the highest profile cap)")
     except Exception as exc:
         _say(f"today's spend: UNREADABLE ({type(exc).__name__})")
 
@@ -1777,7 +1803,7 @@ def status(run: str | None = typer.Argument(None, help="A run ID.")) -> None:
         usage = found.usage
         _say(
             f"  spend: {_money(usage.usd_settled)} settled, {_money(usage.usd_reserved)} reserved"
-            f"; steps {usage.steps}, tool calls {usage.tool_calls}"
+            f"; steps {usage.steps}, tool calls asked by the model {usage.tool_calls}"
         )
         return
     runs = sorted(reader.list_runs(), key=lambda r: r.created_at, reverse=True)
