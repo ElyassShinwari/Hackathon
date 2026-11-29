@@ -44,7 +44,7 @@ That run had a fresh home directory, an empty `uv` cache and the sandbox image r
 
 `doctor` (verified: it printed these lines on this checkout) checks `git`, the API key and GitHub token (presence only, no network call), that `.env` and the data directory are untracked and git-ignored, builds the sandbox image, and prints `sandbox level: docker` when Docker works. It also creates, in `.env`, any of `SENTINEL_AUDIT_KEY` and `SENTINEL_DASHBOARD_TOKEN` that is missing, plus the instance ID in `.sentinel/`. It never overwrites a value and never prints one. "missing" means the variable is absent or empty in `.env`; a missing `ANTHROPIC_API_KEY` is a blocker, so `doctor` ends with `doctor: blocked: API key missing` and exit code 3 until you add the key. A missing `GITHUB_TOKEN` is only reported.
 
-To use a live model: copy `.env.example` to `.env` (it stays untracked), put your key on the `ANTHROPIC_API_KEY=` line, and run `doctor` again until it prints `doctor: ok`. `doctor` refuses if `.env` is tracked or not git-ignored. Commands also refuse a `.env` that is not a regular file of your own user with mode 0600 (`doctor` creates it so; a copy made before the first `doctor` may need `chmod 600 .env`). This key-entry step was not part of the timed cold start, which passed the key through `SENTINEL_ENV_FILE`.
+To use a live model: open the `.env` that `doctor` created (mode 0600, untracked), add the line `ANTHROPIC_API_KEY=<your key>`, and run `doctor` again until it prints `doctor: ok`. Do not copy `.env.example` over that file once `doctor` has run: the copy replaces the generated `SENTINEL_AUDIT_KEY` and dashboard token, the next `doctor` silently makes new ones, and a trace recorded under the old key no longer passes `trace verify`. (Copying the template is fine before the first `doctor`.) `doctor` refuses if `.env` is tracked or not git-ignored. Commands also refuse a `.env` that is not a regular file of your own user with mode 0600 (`doctor` creates it so; a copy made before the first `doctor` may need `chmod 600 .env`). This key-entry step was not part of the timed cold start, which passed the key through `SENTINEL_ENV_FILE`.
 
 ### With no key
 
@@ -59,7 +59,8 @@ To use a live model: copy `.env.example` to `.env` (it stays untracked), put you
   - `01M8K1KBWD47TTYWJNG42R39F1`: S15, FIXED after the code's V1 check refused the model's first test ($0.114).
 
   Replay one with `uv run sentinel replay --no-key traces/live/01M8JQHYHM1JKHT7TH1Q0Y4DKD.jsonl`. It is labelled REPLAY, makes no model call and takes no action; this was verified on this checkout (rc 0). Without our audit key the chain line reads "CHAIN NOT CHECKED: structure intact, HMAC not checked": `replay` checks structure and gaps, but cannot detect an edited event. The `trace show`, `trace check` and `trace verify` commands need a SENTINEL data directory and a run ID, so they cannot read a bare trace file.
-- `sentinel demo` itself has no scripted mode: without a key it refuses ("no model key for a live run"). The scripted model exists only inside the tests and is labelled SCRIPTED there.
+- `sentinel demo` itself has no scripted mode: without a key it refuses ("no model key for a live run: run `uv run sentinel doctor`, or use `sentinel demo --replay <trace>` (no key needed)"), exit code 3. The scripted model exists only inside the tests and is labelled SCRIPTED there.
+- `uv run sentinel demo --replay traces/live/01M8JQHYHM1JKHT7TH1Q0Y4DKD.jsonl` re-renders a committed live run without a key. It labels itself "REPLAY (demo): a recorded trace is re-rendered; no model was called and no new run happened" (verified on a fresh clone without a key, rc 0).
 
 ### Live run (needs the key and Docker)
 
@@ -82,7 +83,7 @@ The caps are bounds, not expected costs.
 
 ## Keys (`.env`)
 
-Copy `.env.example`; every variable is read from `.env` at the project root. Set `SENTINEL_ENV_FILE` to the absolute path of another file to keep the keys elsewhere.
+`.env.example` lists every variable: add the ones you need to the `.env` that `doctor` created (copy the template itself only before the first `doctor`, as above). Every variable is read from `.env` at the project root. Set `SENTINEL_ENV_FILE` to the absolute path of another file to keep the keys elsewhere.
 
 | Variable | For | Created by `doctor` |
 |---|---|---|

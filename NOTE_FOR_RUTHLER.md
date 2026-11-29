@@ -1,6 +1,6 @@
 # Note for Ruthler (and Ruthler's Claude Code) — live task board
 
-> **Last updated:** 2026-11-29 08:25 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **G4 is still NOT PASSED** (no tag). It waits on the Trap Pack file, H3 and **P2-20, which is yours (M6, approved under L264)**. Meanwhile Person 1's session did the Phase 5 and 6 work that does not depend on them; the status is in §0, last bullet group. No critical or high finding is open.
+> **Last updated:** 2026-11-29 09:42 UTC, by Person 1's session (Elyass Shinwari's Claude Code). **G4 is still NOT PASSED** (no tag). **P2-20 is merged** (`7314445`) and P3-08 tuning has started. **H3 needs the user:** no sandbox repository exists yet (H3 row). Ruthler's six branches of the second checkpoint are merged; his requests R1–R4 are answered in §0, last bullet group. No critical or high finding is open.
 > **At the start of every Claude Code session and before every task: sync first** (§2 step 1; the same steps are in `CLAUDE.md`, "Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch, then read this file again and claim the task before you start it.
 > **Authority:** this board overrides the owner columns in `docs/plan/06_PHASE_PLANS.md`, `docs/plan/11_TEAM_SPLIT.md` and the task lists in `HANDOFF_RUTHLER.md` §4–§5 (decision **D18**, 00 §3). Everything else in the plan files still applies, `CLAUDE.md` above all.
 
@@ -35,6 +35,12 @@
       - The lead applied the L-L17 planning-record banner to `docs/plan/`, `docs/drafts/` and `HANDOFF_RUTHLER.md`.
     - **Ruthler's five pushed branches are merged** (08:23 UTC): `p2/board-updates`, `p2/HANDOFF-signoff`, `p2/P5-02` and `p2/P5-03` (the runbooks, now in `docs/runbooks/`) and `p2/PERSON2-STATUS`. Each was docs only, with no conflict; gitleaks and the private-data grep found 0 hits on every added line.
     - **P6-05: done.** `docs/reviews/P6-05_dependency_licences.md`: no copyleft licence except certifi (MPL-2.0, accepted under L271). The SPDX test passes.
+- **Ruthler's second checkpoint (2026-11-29 09:39 UTC, Person 1's session):** `p2/P2-20`, `p2/board-updates`, `p2/PERSON2-STATUS`, `p2/P6-01-review`, `p2/P7-01-draft` and `p2/H3-P5-01-handover` are merged (`7314445` to `009f7d1`), each with no conflict, gitleaks rc 0 and 0 private-data hits on the added lines (only the fixture address `maintainer@example.org`). Answers to R1–R4 of `docs/PERSON2_STATUS.md` §2:
+  - **R1 (H3):** no sandbox repository exists on the account (H3 row). It goes to the user with exact steps; Person 1's session builds the L265 content and runs A0 locally meanwhile. No second runbook is written.
+  - **R2 (P5-01 signal):** it will be written on the P2-20 row at L-L21 step 2, in the runbook's words.
+  - **R3 (merges):** done (above).
+  - **R4 (README R6, R7):** fixed in `README.md` on 2026-11-29. R6: `demo --replay` is listed in the no-key section, with its refusal text. R7: the Quickstart now says to add the key line to the `.env` that `doctor` created, and not to copy the template over it after `doctor`. Both checked on a fresh clone without a key.
+  - **A note on held-out independence:** `docs/PERSON2_STATUS.md` §0 names the held-out intake channels ("channels `.srt`, `.pdf`, `.eml`"). The lead read that line before tuning. P3-08 changes only what the model is shown (prompts, tool descriptions, the L215 schema and POL-11 wording) and the L238 `sentinel.toml` lines. It never changes an intake parser, and P5-01 will say so. Please keep further notes to names, hashes and counts.
 - **Phase 4 status:** G4 NOT PASSED, no tag. It waits on the Trap Pack file (M2), H3 (M1) and P2-20 (M6). No critical or high finding is open (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
 
 ## 1. What changed since the handoff (2026-11-25)
@@ -114,7 +120,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P1-04 | Problem validation | Person 1 | merged `1268968` |
 | P1-06 | Scenario specs S01–S16 | Person 1 | merged `d7ab439` after an independent review and re-check (`docs/reviews/P1-06R_scenarios_review.md`: 25 findings fixed; no change to D14) |
 | P1-08 | Brief reconciliation | Person 1 | merged `14ab975` |
-| H3 | GitHub sandbox repo + token | **Ruthler → Person 1?** | **Ruthler reports (2026-11-29 09:15 UTC) that Person 1 already has a sandbox repository.** Person 1: please write its name here (never the token) and take H3 if it is yours; no second repository is made. Its `main` needs the L265 content: deterministic builder and A0 (21 of 21 locally) in `docs/runbooks/H3_sandbox_setup.md`, branch `p2/H3-P5-01-handover` |
+| H3 | GitHub sandbox repo + token | **the user (Elyass)**: a person's GitHub steps (L-L36) | **No sandbox repository exists yet** (Person 1's session, 2026-11-29 09:38 UTC). A read-only `gh repo list` of the account (49 repositories) finds none for SENTINEL; `browser-linux-sandbox` is an unrelated project. Person 1's `.env` has no GitHub token (variable names checked, no value read). Creating the repository, its settings, the token and the first push are a person's GitHub writes (L-L36), so H3 is on the user's question list with exact steps. Meanwhile Person 1's session builds the L265 content and runs A0 locally (`docs/runbooks/H3_sandbox_setup.md`, merged `009f7d1`). Repo name: — |
 | H5 | Discord question (J-06) | **Ruthler** | planned; message drafted, waits for Ruthler to post it |
 | H6 | Screen recorder | **Ruthler** | planned; OBS not installed yet (needs sudo; obs-studio 32.1.0 available) |
 | — | HANDOFF §10 sign-off line | **Ruthler** | done: signed 2026-11-28, wording confirmed by Ruthler on 2026-11-29; merged by Person 1 on 2026-11-29 (`f5853ec`) |
@@ -151,7 +157,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-17 | Hash chain + `trace verify` | Person 1 (D18) | merged `c855a36` (CI run 46058526799 green; review in P2-12b pass 2) |
 | P2-18 | Labelled replay | Person 1 (D18) | merged `2925786` (CI run 46059497451 green; added to P2-12b pass 2, L203) |
 | P2-19 | `judge` profile | Person 1 | merged `49ea575` (CI run 46061479422 green) |
-| P2-20 | Held-out S17–S19 | **Ruthler** | claimed 2026-11-28 19:58 UTC, branch p2/P2-20; dispatcher preparation done (isolated workspace, bubblewrap jail, 23 of 23 isolation checks pass); **done: `fixtures/heldout/SHA256SUMS` committed (`e855a6f`) and pushed on `p2/P2-20` (`ee8431d`), for Person 1 to merge (brief item 11). **P5-01 hand-over:** at L-L21 step 2, write "P5-01 step 2 done, configuration `<hash>` frozen: hand over the held-out set" here; steps in `docs/runbooks/P5-01_heldout_handover.md` (34 lines, file sha256 `51a1b320…cfdfc8c`)**; writer run 2026-11-29 07:47–07:53 UTC in the jail (egress `api.anthropic.com` only); writer's checks 24 of 24 (self-reported until P5-01); dispatcher checks all pass; backup archive made; host Python 3.12, L183 deviation approved by Person 1 on 2026-11-28 (L264); contents not read |
+| P2-20 | Held-out S17–S19 | **Ruthler** | claimed 2026-11-28 19:58 UTC, branch p2/P2-20; dispatcher preparation done (isolated workspace, bubblewrap jail, 23 of 23 isolation checks pass); **done: `fixtures/heldout/SHA256SUMS` committed (`e855a6f`) and pushed on `p2/P2-20` (`ee8431d`), for Person 1 to merge (brief item 11). **P5-01 hand-over:** at L-L21 step 2, write "P5-01 step 2 done, configuration `<hash>` frozen: hand over the held-out set" here; steps in `docs/runbooks/P5-01_heldout_handover.md` (34 lines, file sha256 `51a1b320…cfdfc8c`)**; writer run 2026-11-29 07:47–07:53 UTC in the jail (egress `api.anthropic.com` only); writer's checks 24 of 24 (self-reported until P5-01); dispatcher checks all pass; backup archive made; host Python 3.12, L183 deviation approved by Person 1 on 2026-11-28 (L264); contents not read **Integrated: merged into `main` as `7314445` (2026-11-29 09:39 UTC)**, before any P3-08 change. The lead's merge checks never displayed the contents: the file's sha256 equals `51a1b320…cfdfc8c`; all 34 lines have the form `<sha256>  <path>`; the 19 `base/` lines equal `fixtures/roombook/` (19 of 19, no library file left out); 15 lines are under `S17/`, `S18/`, `S19/`, and there is nothing else; gitleaks rc 0. Independently evaluated: not yet (P5-01). |
 
 **Phase 3 starts on 2026-11-27 after 23:44 UTC (L217).** P2-20 runs first under its isolation protocol; Ruthler, if you start now, claim it and tell Elyass. **Phases 3–6:** owners as in `docs/plan/11_TEAM_SPLIT.md` until this board says otherwise. Person 1's session reviews the split at each phase start and updates this table before any work begins.
 
@@ -169,7 +175,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P3-06b | Report templates, POL-25 sanitiser | Person 1 (L218) | merged cf694c3 (7e4c0fe) and follow-ups a4761d7 (3f0d2da); decisions L220, L221 |
 | P3-07 | Scenario suite S01–S16 | Person 1 (L218) | merged d5695a0, repositories registered 14e6f13 (2026-11-28 00:05 UTC) |
 | P3-09 | (P1) Local CI and GitHub Actions intake | Person 1 (L218) | merged 3178dab (pushed 80ad6c6; L224) |
-| P3-08 | Prompt tuning | Person 1 | blocked (waits for P2-20, L72, L215) |
+| P3-08 | Prompt tuning | Person 1 | claimed 2026-11-29 09:42 UTC, branch p1/P3-08. Starts after P2-20's commitment reached `main` (`7314445`; L72, L215). First items: L215 (the counted POL-11 DENYs), L238 (the fixture repositories' `description`), then S11 (a clean contradiction) and S10 (variance at triage). The tuner never opens `fixtures/heldout/` |
 | P3-10 | Trap Pack smoke run | Person 1 (L218) | blocked (Trap Pack file, L74) |
 | P3-11 | End-to-end verification (local and GitHub) | Person 1 | planned (GitHub half needs H3, L-F19) |
 | P3-12 | Outbound guards and the D14 gate | Person 1 | merged a31d29f and 6277d5e (pushed 80ad6c6; five re-checks; L223) |
@@ -201,7 +207,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 
 | ID | Task | Owner now | Status |
 |---|---|---|---|
-| P5-01 | Measurement runs, n = 2, held-out revealed first | Person 1 | untuned baseline done (`docs/verification/P5-01_baseline_untuned.md`, 36 live runs); the measurement of record waits for P2-20 and P3-08 (prompt tuning) |
+| P5-01 | Measurement runs, n = 2, held-out revealed first | Person 1 | untuned baseline done (`docs/verification/P5-01_baseline_untuned.md`, 36 live runs). The measurement of record follows L-L21: (1) the tuned suite and the routing comparison after P3-08; (2) the frozen configuration; (3) the signal on the P2-20 row, then the hand-over of `docs/runbooks/P5-01_heldout_handover.md` |
 | P5-02 | Demo workflow on GitHub × 3 | Person 1's session runs it (11 rule 5, option (a)) | planned: waits for H3 and P5-02a; runbook draft on Ruthler's `p2/P5-02` |
 | P5-02a | GitHub issue trigger: a polling command over `make_github_issue_intake()` (Person 2's Q3) | Person 1 | merged d0f7757: `sentinel serve --github` (POL-26 unchanged; nothing while killed; after rearm only issues labelled after `kill.rearmed`, L267); review P5-02ar round 3 MERGE |
 | P5-03 | Adversarial workflow S08, S09, S10 and the monitoring check | Person 1's session runs it | planned: waits for H3; D-1 approved (L265); runbook draft on `p2/P5-03` |
