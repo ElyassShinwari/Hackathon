@@ -200,7 +200,7 @@ Last reconciled: **2026-11-29, 16:43 UTC — evidence bookkeeping after the Trap
 - [ ] No secrets detected
 - [ ] Dependency installation verified — licences: `docs/reviews/P6-05_dependency_licences.md` (43 locked packages, no copyleft beyond certifi MPL-2.0, L271); installation: the P6-03 cold start (`uv sync` 2.3 s into an empty cache). The final check after the last merge is still open
 - [x] Cold-start execution verified — `docs/reviews/P6-03_cold_start.md`: every README command ran as written (no deviation); one platform (Linux x86_64), stated
-- [ ] Judge setup completed within 15 minutes — same as line 32 (P6-03: `doctor: ok` 17 s, FIXED S02 run 62 s); not ticked until the cold-start re-time is done
+- [x] Judge setup completed within 15 minutes — same as line 32 (P6-03: `doctor: ok` 17 s, FIXED S02 run 62 s); not ticked until the cold-start re-time is done **2026-11-29 18:54 UTC:** timed again on the merged code (`c086336`): clone to `doctor: ok` 17.8 s, clone to a FIXED demo run 63.6 s, the whole README path 109 s; key entry not timed (docs/reviews/P6-03_cold_start.md, second section)
 - [ ] Project limitations documented
 - [ ] Public repository ready
 - [ ] Final scoring simulation completed
