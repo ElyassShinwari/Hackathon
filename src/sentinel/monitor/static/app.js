@@ -427,6 +427,10 @@ function drawRuns(runs, more) {
   show("runs-more", more > 0 ? "and " + more + " older runs not shown" : "");
 }
 
+// How long a STOP click waits for the answer of POST /api/kill before it says what it knows.
+const KILL_WAIT_MS = 3000;
+const KILL_ADVICE = "check the STOP file line above, or run `sentinel stop`";
+
 async function post(body) {
   const note = byId("kill-note");
   note.hidden = false;
@@ -435,7 +439,11 @@ async function post(body) {
   const reopen = source !== null && source.readyState !== EventSource.CLOSED;
   if (reopen) source.close();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), KILL_WAIT_MS);
+  // The kill writes the STOP file first and may then need as long as this wait (the container
+  // sweep). So the system state is read while waiting and again after the answer, not only at
+  // the next poll: the STOP file line and the last kill event are what the notes point at.
+  const early = [setTimeout(pollSystem, 300), setTimeout(pollSystem, 1200)];
   let ok = false;
   try {
     const response = await fetch("/api/kill", {
@@ -451,16 +459,28 @@ async function post(body) {
       note.textContent = "kill requested; waiting for kill.completed";
     } else if (response.status === 501) {
       note.textContent = "dashboard kill unavailable: use `sentinel stop`";
-    } else if (response.status === 500) {
-      note.textContent = "kill request failed: use `sentinel stop`";
+    } else if (response.status >= 500) {
+      // The kill may have failed after its first steps (the STOP file, the kill record).
+      note.textContent =
+        "the server reported an error for the kill request (HTTP " + response.status + "); " +
+        "the stop may still be in force: " + KILL_ADVICE;
     } else {
       note.textContent = "kill request refused (HTTP " + response.status + "): use `sentinel stop`";
     }
   } catch (err) {
-    note.textContent = "kill request not delivered: use `sentinel stop`";
+    // No answer is not "nothing happened": this script cannot tell a request that never left
+    // the browser from one whose answer is late or lost, so it claims neither.
+    if (controller.signal.aborted) {
+      note.textContent =
+        "kill request sent, no answer within " + KILL_WAIT_MS / 1000 + " s: " + KILL_ADVICE;
+    } else {
+      note.textContent = "no answer to the kill request (connection failed): " + KILL_ADVICE;
+    }
   } finally {
     clearTimeout(timer);
+    for (const pending of early) clearTimeout(pending);
   }
+  pollSystem();
   if (reopen && currentRun) openStream();
   return ok;
 }
