@@ -58,6 +58,20 @@ Planning note, not for the real file: estimates exist in 03 §7 and 12 §8. Only
 - Run time of the demo: `[measured in P5-01: ...]`. Any speed-up is labelled on screen.
 - Replay is labelled as a replay everywhere. Reports and PR bodies are filled with real run data, not fixed text [R-34].
 
+### The GitHub issue trigger (our demo only; judges do not need it) [P5-02a; 04 POL-26; 00 §7 H3]
+Built and tested offline only (`tests/unit/test_cli_serve_github.py`, `tests/unit/test_cli_issue_poller.py`); no live GitHub run yet.
+
+```
+uv run sentinel serve --github --profile judge
+```
+
+- Needs `forge.kind = "github"`, `[github] repo_id` and `owner_repo`, non-empty `[github.intake] maintainers` and `authors`, and `GITHUB_TOKEN` in `.env`. Otherwise it refuses with exit 3 and names the missing setting.
+- Polls the open issues with the intake label at most once per `[github.intake] poll_s` (60 s; never below 30 s). It runs only issues whose label a listed maintainer applied and whose author is allowlisted (POL-26). Refusals are `intake.refused` events in the system trace.
+- After a failed poll it waits longer each time, up to 15 minutes, and never less than a retry-after that GitHub sends. If GitHub asks for more than an hour, the poller stops and says so.
+- While the kill switch is engaged it sends no GitHub request and admits nothing.
+- After a kill, run `sentinel rearm`, then start `serve --github` again. An issue labelled before the rearm does not start by itself: it is refused once as `labelled_before_rearm` (decision L267). A maintainer re-applies the label to run it.
+- Not together with `--inbox`: one intake per process, one runner per data directory.
+
 ## 4. Results [02 §9, 05]
 Every rate is shown with n next to it. One row each, `[measured in P5-01: value, n]`:
 - Fix rate on tuned fixable scenarios.

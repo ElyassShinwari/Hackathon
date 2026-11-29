@@ -512,8 +512,9 @@ def test_a_failing_normaliser_leaves_no_key_or_seen_row(tmp_path: Path) -> None:
         raise RuntimeError("parse child failed")
 
     r.intake._normalise = boom  # type: ignore[assignment]
-    with pytest.raises(RuntimeError):
-        r.poll()
+    result = r.poll()  # P5-02a: returned with a refusal for the failed part, never raised
+    assert result.items == () and isinstance(result.error, RuntimeError)
+    assert [x.rule_id for x in result.refusals] == ["INTAKE:ingest_failed"]
     nothing_created_except_snapshot(r)
     r.intake._normalise = fake_normalise
     assert len(r.poll().items) == 1
