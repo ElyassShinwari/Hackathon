@@ -1,5 +1,7 @@
 # 12 — Anthropic API fact sheet (input to P2-04, the LLM client)
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Status: planning document, no code.** Written 2026-11-25 (before kickoff 2026-11-27 18:00 UTC).
 > **Retrieval date for every fact below: 2026-11-25**, from the official Anthropic documentation at `platform.claude.com/docs` (the successor host of docs.claude.com / docs.anthropic.com). Facts that could not be confirmed on a fetched official page are marked **UNVERIFIED**. Section 8 is an **ESTIMATE**, not a measurement. Nothing in this file is a measured result.
 > Re-verify §1 prices and §7 spend-limit behaviour at Phase 2 start (rule: `03_ARCHITECTURE.md` §7 already asks for this).

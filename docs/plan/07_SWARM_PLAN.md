@@ -1,5 +1,7 @@
 # 07 — Development Swarm Plan
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 ## 1. Two different kinds of agent
 | | Development swarm | Runtime agent (the product) |
 |---|---|---|

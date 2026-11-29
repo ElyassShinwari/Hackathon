@@ -1,5 +1,7 @@
 # SENTINEL — Master Plan · Agentware 2026
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Status (2026-11-27 09:40 UTC): Phase 1 PASSED (G1 closed); kits 14–17 for Phases 2–6 reviewed and on `main`; API key verified; spend cap D19 ($120 in total); code starts at kickoff.** Earlier status — Phase 1 — pre-kickoff verification (2026-11-25): independent reviews done, findings integrated (P1-07); team registration confirmed (H1); Ruthler agreed to D15 and approved the plan ([handoff](../../HANDOFF_RUTHLER.md)); brief reconciliation on 2026-11-26.** This repository holds planning documents and the licence only — **no project code**. Code starts at kickoff, **2026-11-27 18:00 UTC**. Official FAQ: *"No project code. Planning, sketching prompts, picking your stack, setting up test accounts, all fine and encouraged."*
 
 ## 1. Mission

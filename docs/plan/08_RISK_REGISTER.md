@@ -1,5 +1,7 @@
 # 08 — Risk Register
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 Scale: likelihood (L) and impact (I) 1 = low · 2 = medium · 3 = high; Score = L × I. Reviewed at every phase gate.
 
 - **Top technical risks:** RK-03 repair reliability · RK-04 kill-switch correctness · RK-05 Trap Pack mismatch (3 × 2).

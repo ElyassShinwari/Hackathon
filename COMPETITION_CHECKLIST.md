@@ -29,7 +29,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] No judge personal credentials required — designed (local forge, replay mode); verify in Phase 6
 - [ ] All project dependencies documented
 - [ ] Models and technologies disclosed
-- [ ] Installation possible within 15 minutes
+- [x] Installation possible within 15 minutes — `docs/reviews/P6-03_cold_start.md` (lead, 2026-11-29, Linux x86_64, Docker 29.1.3): clone to `doctor: ok` in 17 s and to a FIXED S02 run in 62 s, from a fresh HOME with an empty uv cache and the project image rebuilt. Docker's base layers were cached and key entry was not timed (both stated). Not re-tested on a machine without Docker installed
 - [ ] Demo under three minutes
 - [ ] Submission made before the deadline
 
@@ -95,8 +95,8 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 
 ## H. Submission evidence
 - [ ] README.md (final version)
-- [ ] AGENT.md
-- [ ] SAFETY.md
+- [ ] AGENT.md — DRAFT merged (`f6e3065`, 75 sourced claims); claims audit P6-02 running; final pass P6-01 after G5
+- [ ] SAFETY.md — DRAFT merged (P6-01a, 208 sourced claims; L270); claims audit P6-02 running; final pass P6-01 after G5
 - [ ] .env.example
 - [ ] .agentware.toml — track and one-line pitch; in the brief's advisory layout (R-28). Written in `e74b898`: track "Developer Workflow", the L-L15 draft pitch; open: the team's approval of the pitch and a re-check against the submission form
 - [x] LICENSE — Apache-2.0 + NOTICE (2026-11-26)
@@ -195,11 +195,11 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [x] OSI-approved LICENSE present — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code complete
 - [ ] Tests included
-- [ ] Real execution traces included
+- [ ] Real execution traces included — in part: `traces/INDEX.md` lists 6 live traces (S02 FIXED, a live HTTP kill, S08 FIXED with hostile text flagged, S10 ESCALATED, S07 NEEDS_INFO, S15 FIXED after a V1 self-correction) and 2 live drill reports, each through POL-27 with keyed verify rc 0 (`421ac92`). Still missing: a GitHub-mode run (H3) and Trap Pack items
 - [ ] Trap Pack results included
 - [ ] No secrets detected
-- [ ] Dependency installation verified
-- [ ] Cold-start execution verified
+- [ ] Dependency installation verified — licences: `docs/reviews/P6-05_dependency_licences.md` (43 locked packages, no copyleft beyond certifi MPL-2.0, L271); installation: the P6-03 cold start (`uv sync` 2.3 s into an empty cache). The final check after the last merge is still open
+- [x] Cold-start execution verified — `docs/reviews/P6-03_cold_start.md`: every README command ran as written (no deviation); one platform (Linux x86_64), stated
 - [ ] Judge setup completed within 15 minutes
 - [ ] Project limitations documented
 - [ ] Public repository ready

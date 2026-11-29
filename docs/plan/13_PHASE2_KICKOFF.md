@@ -1,5 +1,7 @@
 # 13 — Phase 2 kickoff kit (Person 1)
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Planning text only, no code.** Prepared on 2026-11-25 (UTC), before kickoff, as step 1 of 07 §4 ("the lead turns the phase table (06) into briefs, grouped in dependency waves"). At T+0 the lead re-checks it against the published brief (P1-08) and the Trap Pack triage (P2-00), then dispatches the briefs.
 
 ## 1. How to use this kit

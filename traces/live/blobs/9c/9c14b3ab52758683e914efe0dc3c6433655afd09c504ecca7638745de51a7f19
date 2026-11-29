@@ -1,0 +1,26 @@
+exit code 1
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_zero_gap.py F                                        [100%]
+
+=================================== FAILURES ===================================
+__________________ test_recurring_dates_zero_gap_is_rejected ___________________
+
+    def test_recurring_dates_zero_gap_is_rejected():
+        # count=1 terminates today, so the test cannot hang; a 0-day gap must be rejected.
+        try:
+            result = list(recurring_dates(date(2026, 11, 1), 0, 1))
+        except ValueError:
+            return
+>       assert False, "0-day gap was accepted, got %r" % (result,)
+E       AssertionError: 0-day gap was accepted, got [datetime.date(2026, 11, 1)]
+E       assert False
+
+tests/test_sentinel_zero_gap.py:12: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_zero_gap.py::test_recurring_dates_zero_gap_is_rejected
+============================== 1 failed in 0.02s ===============================

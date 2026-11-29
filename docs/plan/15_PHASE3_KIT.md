@@ -1,5 +1,7 @@
 # 15 — Phase 3 kit (T+12 → T+27): briefs and lead decisions
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Planning text only, no code.** Prepared on 2026-11-26/27 (UTC), before kickoff, by Person 1's session, so Phase 3 can be dispatched the moment gate G2 closes. Every brief names the planned Phase 2 contracts it relies on as "re-check against the merged P2-02 at dispatch": at dispatch the lead refreshes the briefs against the real code. Nothing here is built or tested.
 
 **Authority** as in 13 §1 and 14: D1–D19 (00 §3), the P1-07 register §1 and §7a, the lead decisions in 13 §2 (L1–L68) and 14 §1–§2 (L69–L138), then the decisions below. A brief that disagrees with any of them is corrected, not followed; where a brief and §2 differ, §2 wins.
