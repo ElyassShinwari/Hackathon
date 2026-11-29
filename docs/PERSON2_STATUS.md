@@ -1,6 +1,6 @@
 # Person 2 status and coordination note
 
-> **Last updated: 2026-11-29 10:06 UTC**, by Person 2's session, on base `origin/main` `927c0a2`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
+> **Last updated: 2026-11-29 10:28 UTC**, by Person 2's session, on base `origin/main` `927c0a2`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
 >
 > **Roles:**
 > - This file is Person 2's coordination note for Person 1. It reports Person 2's work, findings and questions.
@@ -24,6 +24,18 @@
 | 7 | not started (needs the user's go and G5) | P7-01, P7-02, P7-04 | P7-01 storyboard **draft, integrated** (`73dc766`). P7-02 **blocked** on OBS (sudo). Nothing recorded |
 
 **Submission readiness: NO-GO today.** No real GitHub PR yet (H3), S01 (the demo spine) ends NEEDS_INFO until P3-08 tuning, the Trap Pack is not evaluated (P2-00), G3, G4 and G5 are not passed, and CI cannot start (F8). None of these is a Person 2 task that a session can do alone; each waits on a person or on Person 1 (§2, §6).
+
+## B. Blocker reassessment (10:28 UTC): what Person 2's session tried
+
+| Item | Tried | Result | Concrete limit |
+|---|---|---|---|
+| H6 screen recorder | GNOME Shell 50's built-in screencast over D-Bus, from a script | **Resolved.** 1920×1080 H.264 MP4 recordings (4.07 s, 3.07 s) made and deleted; the script is ready for P7-03 | No audio track (narration in the edit) |
+| Docker, OBS package | `sudo -n`, `snap install obs-studio`, rootless Docker prerequisites | Not possible | `sudo` asks for a password; snapd answers "access denied"; rootless Docker needs the setuid `newuidmap` (package `uidmap`), which is not installed. **Not needed** for any open Person 2 task: P6-03 ran on Person 1's Docker host, and H6 is resolved without OBS |
+| P2-00 Trap Pack | File-name search (no file opened) of the home folder, Downloads, Documents, the data disk and `/tmp` for kickoff-era archives; the local mail store; `llms.txt`; the Gmail connector | Not found | No local copy (the newest archive in Downloads predates kickoff); the local mail store is empty; `llms.txt` is unchanged (7,146 bytes, sha256 `48346d65…`) and has no download; the Gmail connector is not connected (it needs Ruthler's authorization in claude.ai); no Discord client exists |
+| H5 Discord question | Discord client or integration | Not possible | None installed; CLAUDE.md hard rule 6 (no messages to real people) keeps a message to the organizers with a person |
+| H3 sandbox (board: Elyass) | `gh` capabilities under Ruthler's login | Not done | A fine-grained token reaches only repositories of its resource owner, so the repository must be Elyass's (or an organisation's) for Person 1's live runs; token creation is web-UI only; L-L36 keeps GitHub writes with the person. Decision request R5 on the board |
+| P5-02 demo issues | — | Not done | L-L36 and L-H5 (a person creates the issue and is the `labeled` actor); and no sandbox repository exists. R5 |
+| P5-01 hand-over | An encrypted copy of the backup archive (AES-256, random passphrase in a separate 0400 file, both in the approved backup folder; decrypt round trip equals the archive) | **Ready** | Waits for Person 1's L-L21 step 2 signal. No machine-to-machine channel exists from this session (git, issues, PRs and links are forbidden), so the encrypted file and, separately, the passphrase go by a private channel of Ruthler's |
 
 ## 0. Since the 07:49 UTC checkpoint
 
@@ -82,7 +94,9 @@ None on Person 1. Everything open waits on a manual action of Ruthler's (§6).
 
 ## 2. Decisions required from Person 1
 
-None open. Person 1 answered R1–R4 on the board (§0, 09:42 UTC): R1 no sandbox repository exists, H3 goes to the user, Person 1's session builds the L265 content; R2 the P5-01 signal will be written on the P2-20 row; R3 merged; R4 README fixed. **Acknowledged:** held-out notes keep to names, hashes and counts; the channel line is removed from §0 of this note.
+**R5 (new, 10:25 UTC):** Ruthler authorizes Person 2's session to make GitHub writes under Ruthler's login (for example the P5-02 demo issues, with Ruthler as a maintainer on the sandbox). L-L36 and L-H5 forbid that today; the lead decides whether to amend them. Person 2's session follows the decision.
+
+Earlier: Person 1 answered R1–R4 on the board (§0, 09:42 UTC): R1 no sandbox repository exists, H3 goes to the user, Person 1's session builds the L265 content; R2 the P5-01 signal will be written on the P2-20 row; R3 merged; R4 README fixed. **Acknowledged:** held-out notes keep to names, hashes and counts; the channel line is removed from §0 of this note.
 
 ## 3. Engineering findings
 
@@ -134,7 +148,7 @@ Every branch merged `origin/main` `e689deb` before its push (no rebase). No forc
 | M9 | Before 2026-11-29 14:00 UTC: the three P5-02 demo issues, label applied last (L-H5), after `serve --github` runs (P5-02 runbook step 0) | ~10 min |
 | M3 | Docker (`docker.io`, `docker-buildx`; the `docker` group is root-equivalent) | ~10 min |
 | M4 | H5: post the drafted scoring question on Discord | ~5 min |
-| M5 | H6: install OBS and make a 10-second test recording | ~10 min |
+| M5 | Done: H6 resolved without OBS (GNOME's built-in recorder, §B) | — |
 | M10 | Billing for GitHub Actions on the repository owner's account (F8), if CI evidence is wanted | Owner's call |
 
 ## 7. Next steps (prioritized)
