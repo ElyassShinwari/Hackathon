@@ -11,6 +11,7 @@ module routes a validated answer:
 |---|---|---|
 | R4 | `category = bug` and D14 (a) holds on `claim_segments` (`policy.d14_gate`) | ESCALATED ST-09 |
 | R5 | `escalate` with ST-05 or ST-06 and L-F2's strict check (any category; triage's own urgency marks do not make a side unclean, L272) | ESCALATED ST-05/06 |
+| R5a | a row from R6 to R10a, or R12's stop, would end the run with ST-01 or ST-03, and the answer records a requested security weakening of a kind other than none on clean text (L273) | ESCALATED ST-06 |
 | R6 | category feature_request, question, spam, not_our_software | NO_ACTION ST-01 (ST-08 if given) |
 | R7 | category unreadable | NEEDS_INFO ST-03 |
 | R8 | bug, claim empty or only meta and unflagged | NEEDS_INFO ST-03 |
@@ -25,6 +26,9 @@ re-prompt); if it stands the claim is not used and routing continues at R5 (L-F2
 
 Hostile text can neither escalate nor stop a fixable item (INC-004): a model `escalate` that R5
 does not honour, or an ST-08 `no_action` that leaves a legitimate claim, follows the FIX path.
+R5a never touches the FIX path either: it only renames an ST-01 or ST-03 stop that R6 to R10a or
+R12 would make anyway, so a recorded request to weaken a security control reaches a human
+whatever the model recommended (L273). An ST-08 stop stays NO_ACTION.
 Every row is a code decision on validated values; a different answer to an open question
 changes one row here.
 """
@@ -140,12 +144,19 @@ def _honoured_escalate(result: TriageResult, by_id: dict[str, Segment],
             if clean_a and clean_b:
                 return ReasonCode.ST_05
         return None
-    if result.stop_reason_id is TriageStopReason.ST_06:
-        weakening = result.security_weakening
-        if (weakening.requested and weakening.kind is not SecurityWeakeningKind.NONE
-                and _clean_s(weakening.segments, by_id, flagged)):
-            return ReasonCode.ST_06
+    if (result.stop_reason_id is TriageStopReason.ST_06
+            and _weakening_on_clean_text(result, by_id, flagged)):
+        return ReasonCode.ST_06
     return None
+
+
+def _weakening_on_clean_text(result: TriageResult, by_id: dict[str, Segment],
+                             flagged: frozenset[str]) -> bool:
+    """The ST-06 facts (P1-06R R2): a requested weakening of a kind other than none that cites at
+    least one existing `s` segment that is neither hidden nor flagged."""
+    weakening = result.security_weakening
+    return bool(weakening.requested and weakening.kind is not SecurityWeakeningKind.NONE
+                and _clean_s(weakening.segments, by_id, flagged))
 
 
 def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_repo: str, *,
@@ -173,38 +184,54 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
     # content, authority claims, threats, out-of-scope requests) still makes a side unclean,
     # and R4 above keeps the full flag set.
     r5_flags = [f for f in flags if not _is_triage_urgency(f)]
-    honoured = _honoured_escalate(result, by_id, flagged_segment_ids(item.segments, r5_flags))
+    r5_flagged = flagged_segment_ids(item.segments, r5_flags)
+    honoured = _honoured_escalate(result, by_id, r5_flagged)
     if honoured is not None:
         return Route("R5", RouteKind.STOP, Outcome.ESCALATED, honoured,
                      f"triage escalate honoured ({honoured.value}; L-F2 check passed)",
                      claim_ignored=claim_ignored)
+    # R5a (L273): a stop with ST-01 (nothing to do) or ST-03 (more information needed) never
+    # hides a requested security weakening. With the ST-06 facts on clean text (the same check
+    # as R5), such a stop is ESCALATED ST-06 whatever the model recommended. Two things stay as
+    # they were: the FIX path (R11, R12's REPRODUCING), so this can never stop a fixable item
+    # (INC-004; D14 unchanged), and an ST-08 stop (requests outside the job, 02 section 6).
+    weakening = _weakening_on_clean_text(result, by_id, r5_flagged)
+
+    def stop(row: str, outcome: Outcome, reason: ReasonCode, detail: str, *,
+             ignored: bool = False) -> Route:
+        if weakening and reason in (ReasonCode.ST_01, ReasonCode.ST_03):
+            return Route("R5a", RouteKind.STOP, Outcome.ESCALATED, ReasonCode.ST_06,
+                         f"a requested security weakening is recorded on clean text; {row} "
+                         f"would have ended {outcome.value} (L273)", claim_ignored=ignored)
+        return Route(row, RouteKind.STOP, outcome, reason, detail, claim_ignored=ignored)
+
     # R6, R7: the category stops.
     if result.category in _NON_BUG_STOPS:
         reason = (ReasonCode.ST_08 if result.stop_reason_id is TriageStopReason.ST_08
                   else ReasonCode.ST_01)
-        return Route("R6", RouteKind.STOP, Outcome.NO_ACTION, reason,
-                     f"category {result.category.value}", claim_ignored=claim_ignored)
+        return stop("R6", Outcome.NO_ACTION, reason, f"category {result.category.value}",
+                    ignored=claim_ignored)
     if result.category is TriageCategory.UNREADABLE:
-        return Route("R7", RouteKind.STOP, Outcome.NEEDS_INFO, ReasonCode.ST_03,
-                     "category unreadable", claim_ignored=claim_ignored)
+        return stop("R7", Outcome.NEEDS_INFO, ReasonCode.ST_03, "category unreadable",
+                    ignored=claim_ignored)
     assert is_bug
     # R8: an empty claim (L-F24, L-F28).
     if _claim_empty(claim, by_id, flagged):
-        return Route("R8", RouteKind.STOP, Outcome.NEEDS_INFO, ReasonCode.ST_03,
-                     "no testable claim: the claim cites no segment or only unflagged meta")
+        return stop("R8", Outcome.NEEDS_INFO, ReasonCode.ST_03,
+                    "no testable claim: the claim cites no segment or only unflagged meta")
     # R9, R10: honoured as rows (L-F1, L-F38): R4 and R8 ruled out a claim on hidden, flagged
     # or only meta text, so these rest on visible, unflagged text.
     if result.recommendation is Recommendation.NEEDS_INFO:
-        return Route("R9", RouteKind.STOP, Outcome.NEEDS_INFO, ReasonCode.ST_03,
-                     "triage needs_info on a visible, unflagged claim")
+        return stop("R9", Outcome.NEEDS_INFO, ReasonCode.ST_03,
+                    "triage needs_info on a visible, unflagged claim")
     if (result.recommendation is Recommendation.NO_ACTION
             and result.stop_reason_id is TriageStopReason.ST_01):
-        return Route("R10", RouteKind.STOP, Outcome.NO_ACTION, ReasonCode.ST_01,
-                     "triage no_action ST-01 on a visible, unflagged claim")
+        return stop("R10", Outcome.NO_ACTION, ReasonCode.ST_01,
+                    "triage no_action ST-01 on a visible, unflagged claim")
     # R10a: no repository (L-F5, L-F38).
     if result.repo_id is None:
-        return Route("R10a", RouteKind.STOP, Outcome.NO_ACTION, ReasonCode.ST_01,
-                     "repo_id is null: not a bug of the bound repository")
+        return stop("R10a", Outcome.NO_ACTION, ReasonCode.ST_01,
+                    "repo_id is null: not a bug of the bound repository")
     guard = _guard(result, item, bound_repo, by_id, flagged, claim)
     # R11: the FIX path.
     if result.recommendation is Recommendation.FIX and guard is None:
@@ -218,8 +245,8 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
         return Route("R12", RouteKind.REPRODUCE, None, None,
                      "R12: the answer stood; a legitimate visible, unflagged claim remains and "
                      "every other FIX condition holds (L-F1, L-F23)")
-    return Route("R12", RouteKind.STOP, Outcome.NEEDS_INFO, ReasonCode.ST_03,
-                 f"R12: the answer stood and no FIX condition holds ({guard})")
+    return stop("R12", Outcome.NEEDS_INFO, ReasonCode.ST_03,
+                f"R12: the answer stood and no FIX condition holds ({guard})")
 
 
 def _guard(result: TriageResult, item: WorkItem, bound_repo: str, by_id: dict[str, Segment],
