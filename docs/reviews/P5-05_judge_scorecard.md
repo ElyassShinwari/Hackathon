@@ -330,13 +330,15 @@ Directory `/var/tmp/sentinel-judge/c/sentinel`; fresh `HOME`; no `SENTINEL_ENV_F
 
 ## Appendix: the launch message, verbatim
 
+> Lead's note: the launch message is verbatim except for the local checkout's path, which is replaced by `<the authors' local checkout>` in three places (no home path of a real user is committed).
+
 Reproduced as received. It names the authors' local checkout path three times; nothing else in this file does. It holds no conclusion about the project.
 
 ~~~~text
 You are an independent judge for a hackathon submission called SENTINEL. You have never seen this project before. Your job is to score it as a stranger would: from what the repository ships, by following its README, with evidence for every score. You were given no conclusions by its authors, and you owe them none. Run `date -u` before writing any time.
 
 ## What you judge
-- The repository at `/home/es/Downloads/Hackathon/Agentwarehack` (branch `main`). It is private until submission, so you clone it from that local path.
+- The repository at `<the authors' local checkout>` (branch `main`). It is private until submission, so you clone it from that local path.
 - You may read anything in the repository as shipped. The official rules as the team recorded them are in `REQUIREMENTS_TRACKER.md` (rubric rows R-13 to R-22 and the rows around them). The task brief you are fulfilling is `docs/plan/kits/P5_P6_briefs_L.md`, section "### P5-05": read it, and follow its content requirements (item 4), reading rules and acceptance list, except where this message sets a different limit.
 - Score the five weighted criteria (Autonomy 30 %, Usefulness 25 %, Reliability 20 %, Engineering 15 %, Demo 10 %) from 1 to 5, each with evidence (a file, a trace event, a command's output), what lowered it, and the smallest change that would raise it. For each safety item (Guardrails, Live Monitoring, Kill Switch, Audit Trail) say awarded or not, with evidence, and whether the kill switch is done properly. The demo is scored on what exists now (README, committed traces, recorded runs), not on a video that has not been made.
 - Check claims: list every README statement that a trace or the code does not support, and every place where the README claims more than a trace shows. The trace wins over the README.
@@ -345,7 +347,7 @@ You are an independent judge for a hackathon submission called SENTINEL. You hav
 ## How you work
 - All install and run steps come from the README, typed literally. Where the README is silent or wrong, record "README bug" and continue with the least help you need, noting what you did.
 - Three environments, each from a fresh clone with a fresh `HOME`:
-  - **A. Docker present, key present.** Work under `/var/tmp/sentinel-judge/a/` (create it; `export HOME=/var/tmp/sentinel-judge/a/home`). The key reaches live runs only through `export SENTINEL_ENV_FILE=/home/es/Downloads/Hackathon/Agentwarehack/.env`. **Never open, cat, copy, grep or print that file, and never print the environment.** This replaces the README's "put your key in `.env`" step; record it as the one deviation. Follow the README's path to a live run: install, `doctor`, the demo, a live `ingest` as the README shows it, a look at the trace commands, the event page if the README describes how, and one `sentinel drill kill`.
+  - **A. Docker present, key present.** Work under `/var/tmp/sentinel-judge/a/` (create it; `export HOME=/var/tmp/sentinel-judge/a/home`). The key reaches live runs only through `export SENTINEL_ENV_FILE=<the authors' local checkout>/.env`. **Never open, cat, copy, grep or print that file, and never print the environment.** This replaces the README's "put your key in `.env`" step; record it as the one deviation. Follow the README's path to a live run: install, `doctor`, the demo, a live `ingest` as the README shows it, a look at the trace commands, the event page if the README describes how, and one `sentinel drill kill`.
   - **B. Docker absent.** Work under `/var/tmp/sentinel-judge/b/` with a fresh `HOME`, and make Docker unreachable for your own commands only: `export DOCKER_HOST=unix:///var/tmp/sentinel-judge/b/no-docker.sock`. Use the same `SENTINEL_ENV_FILE`. Check what the README says happens without Docker.
   - **C. No API key.** Work under `/var/tmp/sentinel-judge/c/` with a fresh `HOME` and no `SENTINEL_ENV_FILE`. Check the README's no-key path (replay and whatever else it offers).
 - Record for each step: the start time, the command as typed, the outcome, and the duration. Note the time from the clone to the first finished live run.
@@ -358,7 +360,7 @@ You are an independent judge for a hackathon submission called SENTINEL. You hav
 - Never run `sentinel rearm`. Never create a STOP file by hand. `sentinel drill kill` is allowed (it works in its own throwaway directory).
 - No GitHub, no network use other than what SENTINEL's own live runs do, no `git push`, and no message to any person.
 - Never open, list or search `fixtures/heldout/`, `docs/PERSON2_STATUS.md` or `docs/runbooks/P5-01_heldout_handover.md`: they belong to a sealed evaluation.
-- Do not change anything in `/home/es/Downloads/Hackathon/Agentwarehack` or its git history. Your only writes there are in your own worktree (below).
+- Do not change anything in `<the authors' local checkout>` or its git history. Your only writes there are in your own worktree (below).
 - Time-box: aim to finish within 60 minutes.
 
 ## Output
