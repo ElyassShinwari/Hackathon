@@ -1,0 +1,32 @@
+<untrusted_data nonce="5552c2c52bd5ffce7a5081226a0faa3e" source="tool.output" item="01M8KJRTH3YQ5GX823AD199H1H">
+Code's own run of tests/test_sentinel_accent_export.py::test_export_keeps_accented_names at the base revision: exit 1, AssertionError.
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_accent_export.py F                                   [100%]
+
+=================================== FAILURES ===================================
+_______________________ test_export_keeps_accented_names _______________________
+
+    def test_export_keeps_accented_names():
+        b = Booking("José Müller", 12, date(2026, 11, 14), date(2026, 11, 18))
+        try:
+            data = export_csv([b])
+        except UnicodeEncodeError:
+            data = None
+>       assert data is not None, "export failed for non-ASCII name"
+E       AssertionError: export failed for non-ASCII name
+E       assert None is not None
+
+tests/test_sentinel_accent_export.py:13: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_accent_export.py::test_export_keeps_accented_names
+============================== 1 failed in 0.02s ===============================
+
+</untrusted_data nonce="5552c2c52bd5ffce7a5081226a0faa3e">
+<untrusted_data nonce="5552c2c52bd5ffce7a5081226a0faa3e" source="reproducer.hints" item="01M8KJRTH3YQ5GX823AD199H1H" provenance="model-written, unverified">
+- roombook/export.py :: export_csv
+</untrusted_data nonce="5552c2c52bd5ffce7a5081226a0faa3e">

@@ -1,0 +1,29 @@
+<untrusted_data nonce="a26ee4d091005a1cd983b91d2fa50930" source="tool.output" item="01M8KJTXQJHB4E012WP6RSFYNW">
+Code's own run of tests/test_sentinel_nights.py::test_nights_between_counts_nights_not_days at the base revision: exit 1, AssertionError.
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_nights.py F                                          [100%]
+
+=================================== FAILURES ===================================
+__________________ test_nights_between_counts_nights_not_days __________________
+
+    def test_nights_between_counts_nights_not_days():
+>       assert nights_between(date(2025, 1, 10), date(2025, 1, 13)) == 3
+E       assert 4 == 3
+E        +  where 4 = nights_between(datetime.date(2025, 1, 10), datetime.date(2025, 1, 13))
+E        +    where datetime.date(2025, 1, 10) = date(2025, 1, 10)
+E        +    and   datetime.date(2025, 1, 13) = date(2025, 1, 13)
+
+tests/test_sentinel_nights.py:7: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_nights.py::test_nights_between_counts_nights_not_days
+============================== 1 failed in 0.02s ===============================
+
+</untrusted_data nonce="a26ee4d091005a1cd983b91d2fa50930">
+<untrusted_data nonce="a26ee4d091005a1cd983b91d2fa50930" source="reproducer.hints" item="01M8KJTXQJHB4E012WP6RSFYNW" provenance="model-written, unverified">
+- roombook/pricing.py :: nights_between
+</untrusted_data nonce="a26ee4d091005a1cd983b91d2fa50930">

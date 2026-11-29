@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_01Y6yXJCwdt7cQt52NP1Jrr2","input":{"node_ids":["tests/test_sentinel_nights.py::test_nights_between_is_date_difference"]},"name":"run_tests","type":"tool_use"}]

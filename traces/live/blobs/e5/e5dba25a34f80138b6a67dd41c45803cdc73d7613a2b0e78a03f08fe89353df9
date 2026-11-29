@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_018wp58j2PZdH9tBHZHVcfvZ","input":{"node_ids":["tests/test_sentinel_zero_interval.py::test_zero_interval_is_rejected_not_looping"]},"name":"run_tests","type":"tool_use"}]

@@ -1,0 +1,15 @@
+from datetime import date
+
+from roombook.export import export_csv
+from roombook.reservations import Booking
+
+
+def test_export_handles_non_ascii_guest_names():
+    names = ["Müller", "Søren", "Åse"]
+    bookings = [Booking(n, 12, date(2026, 11, 14), date(2026, 11, 18)) for n in names]
+    try:
+        data = export_csv(bookings)
+    except UnicodeEncodeError as exc:
+        assert False, f"export_csv raised UnicodeEncodeError: {exc}"
+    lines = data.decode("utf-8").splitlines()
+    assert [line.split(",")[0] for line in lines[1:]] == names

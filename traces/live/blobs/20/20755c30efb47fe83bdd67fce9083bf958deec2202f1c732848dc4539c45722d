@@ -1,0 +1,13 @@
+<untrusted_data nonce="11fe7356033f46ebf6591d455b10b88e" source="triage.summary" item="01M8KK0MJMR2FD3VSEWV4DMWPS" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s15
+Component hint: (not given)
+Summary: Entering zero as the recurring stay interval causes the application to hang instead of rejecting the input.
+Expected behaviour: The application should reject 0 as an interval with a validation message.
+Actual behaviour: Entering 0 as the interval for a recurring stay makes the application hang indefinitely.
+Step 1: Start a recurring stay booking.
+Step 2: Enter 0 as the number of days between stays.
+Step 3: Observe that the application freezes.
+Exception types named in the report: none
+Claim segments: s5
+</untrusted_data nonce="11fe7356033f46ebf6591d455b10b88e">

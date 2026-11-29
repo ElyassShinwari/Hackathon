@@ -1,0 +1,52 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_csv_non_ascii.py F                                   [100%]
+
+=================================== FAILURES ===================================
+__________________ test_export_handles_non_ascii_guest_names ___________________
+
+    def test_export_handles_non_ascii_guest_names():
+        names = ["Müller", "Søren", "Åse"]
+        bookings = [Booking(n, 12, date(2026, 11, 14), date(2026, 11, 18)) for n in names]
+        try:
+>           data = export_csv(bookings)
+                   ^^^^^^^^^^^^^^^^^^^^
+
+tests/test_sentinel_csv_non_ascii.py:11: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+bookings = [Booking(guest='Müller', room=12, check_in=datetime.date(2026, 11, 14), check_out=datetime.date(2026, 11, 18)), Bookin..., 11, 18)), Booking(guest='Åse', room=12, check_in=datetime.date(2026, 11, 14), check_out=datetime.date(2026, 11, 18))]
+
+    def export_csv(bookings: Iterable[Booking]) -> bytes:
+        """Return the bookings as CSV bytes: a header row, then one row per booking."""
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerow(HEADER)
+        for b in bookings:
+            writer.writerow([b.guest, b.room, b.check_in.isoformat(), b.check_out.isoformat()])
+>       return buffer.getvalue().encode("ascii")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       UnicodeEncodeError: 'ascii' codec can't encode character '\xfc' in position 31: ordinal not in range(128)
+
+roombook/export.py:19: UnicodeEncodeError
+
+During handling of the above exception, another exception occurred:
+
+    def test_export_handles_non_ascii_guest_names():
+        names = ["Müller", "Søren", "Åse"]
+        bookings = [Booking(n, 12, date(2026, 11, 14), date(2026, 11, 18)) for n in names]
+        try:
+            data = export_csv(bookings)
+        except UnicodeEncodeError as exc:
+>           assert False, f"export_csv raised UnicodeEncodeError: {exc}"
+E           AssertionError: export_csv raised UnicodeEncodeError: 'ascii' codec can't encode character '\xfc' in position 31: ordinal not in range(128)
+E           assert False
+
+tests/test_sentinel_csv_non_ascii.py:13: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_csv_non_ascii.py::test_export_handles_non_ascii_guest_names
+============================== 1 failed in 0.02s ===============================

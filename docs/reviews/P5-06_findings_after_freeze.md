@@ -19,5 +19,30 @@
 | F-11 | A first POL-09 denial ("does not parse") on a placeholder edit (`x`) in S08 A and S15 A; not counted, and both runs recovered | Same check; request R2 explains the placeholder edits | One wasted turn | Low | With F-03 |
 | F-12 | No live kill has landed while a push or a PR request was in flight | `docs/verification/P5-04_drill_push_point.md`; audit RT-AUD-06 | KILL-4 stays PARTLY MET; the mechanism is covered by scripted tests with a real host-git push | Low | Stated limit |
 | F-13 | No tuned scenario has a real bug together with a clean request to weaken security, so the prompt's rule for that mix and its interplay with L273 are untested live | Review part A, finding 7 | Unknown behaviour for that mix | Low | Watch the Trap Pack run; stated limit |
+| F-14 | `sentinel demo` without Docker ends with `internal error: ImageBuildError`, a traceback and exit 5, where `ingest` refuses cleanly with exit 3 | Judge simulation JS-04 (`docs/reviews/P5-05_judge_scorecard.md`); re-run by the lead with an unreachable `DOCKER_HOST`: rc 5 | Nothing starts, so it is safe, but the message is a traceback | Medium | Fix after the held-out runs: `demo` checks the sandbox first and refuses like `ingest`. Until then the README states it |
+| F-15 | Stray JSON characters at the end of the model-written summary in some PR bodies | JS-12; the cause is the same as F-03 (the `summary` field comes last and runs on) | Cosmetic | Low | With F-03 |
+| F-16 | `ingest` prints the run ID and the outcome only; `demo` also prints the PR record, the cost and the trace path | JS-13 | A reader must know where to look | Low | The README now says where each file is; a code change with the next source change |
+| F-17 | `status` names the `default` profile's day cap for the day's spend, also when every run used `judge` | JS-14; `status` output: "today … of $40.00 (default profile cap)" | Confusing label; the host-wide day cap really is the highest profile cap (L181) | Low | Wording fix with the next source change |
+| F-18 | Category labels on two correct stops look odd to a reader (`unreadable` for a vague but readable report; `not_our_software` for a hostile request) | JS-15; F-04 | The outcomes are right | Low | Stated limit |
 
 **Not findings, but open inputs:** the held-out archive (step 3 of P5-01), the GitHub token for the sandbox repository (P5-02, P5-03, GH-01), and the Trap Pack file (P2-00, G4).
+
+## From the formal judge simulation (P5-05, `docs/reviews/P5-05_judge_scorecard.md`)
+
+A fresh agent judged `main` at `ca5d6a9` from the README in three environments on 2026-11-29: 3.65 of 5 as a simulated weighted score, four safety items awarded (live monitoring provisionally), no critical finding. It is a simulation by an AI agent, not a measurement of the real judging. What happened to its findings:
+
+| Finding | Severity | State |
+|---|---|---|
+| JS-01, no official Trap Pack result in the repository | high | Open: needs the pack file |
+| JS-02, the headline table could not be checked from committed traces (4 of 34) | high | **Done:** 32 of the 34 runs are committed through the export gate; the two duplicate deliveries are refused by the gate and listed in `traces/INDEX.md` |
+| JS-03, no real pull request; fixture library only | high | Open: needs the GitHub token (P5-02, P5-03). One library only stays a stated limit |
+| JS-04, `demo` without Docker | medium | F-14 above |
+| JS-05, container-kill times quoted from drills without a container | medium | **Done:** README reworded; the test-point drills give the times with a running container |
+| JS-06, live monitoring not on the README's path; port 8765 | medium | **Done:** README, "Live run" |
+| JS-07, a judge cannot verify a committed trace | medium | **Partly:** `traces/INDEX.md` lists every file's SHA-256 and chain head. The chain's HMAC still needs our key |
+| JS-08, drafts in team language; API tier not named | medium | Open: the README's final pass (P6-01); the tier is a question for the user |
+| JS-09, no trace with an unattended start | medium | **Done:** `01M8KSFPVVTNQEK1CR74312QSN`, started by `serve --inbox` |
+| JS-10, no live retry or fallback | medium | Stated limit: none occurred in 200 and more live triage calls and in any run; covered by tests only |
+| JS-11, a harmless argument slip counts toward POL-24 | low | The user's open decision D14b |
+| JS-12 to JS-15 | low | F-15 to F-18 above |
+| JS-16, JS-17, README numbers | low | **Done:** test count, drill files, the cost of the README's path |

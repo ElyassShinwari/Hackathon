@@ -1,0 +1,1 @@
+Bug: only checks start inside. The second booking (12–16) starts before existing.

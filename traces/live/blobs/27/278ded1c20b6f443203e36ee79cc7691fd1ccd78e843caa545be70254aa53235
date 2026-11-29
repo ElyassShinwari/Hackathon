@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_01YFkgA1M7nLi4xHbRiuWNWe","input":{"node_ids":["tests/test_pricing.py","tests/test_discounts.py"]},"name":"run_tests","type":"tool_use"}]

@@ -1,0 +1,10 @@
+roombook/export.py:3: import csv
+roombook/export.py:12: def export_csv(bookings: Iterable[Booking]) -> bytes:
+roombook/export.py:15:     writer = csv.writer(buffer, lineterminator="\n")
+tests/test_export.py:3: from roombook.export import export_csv
+tests/test_export.py:12:     assert isinstance(export_csv([booking("Okafor")]), bytes)
+tests/test_export.py:16:     first_line = export_csv([]).decode("utf-8").splitlines()[0]
+tests/test_export.py:21:     assert export_csv([]).decode("utf-8") == "guest,room,check_in,check_out\n"
+tests/test_export.py:25:     data = export_csv([booking("Okafor"), booking("Haldane", 7)]).decode("utf-8")
+tests/test_export.py:30:     lines = export_csv([booking("Okafor")]).decode("utf-8").splitlines()
+tests/test_export.py:35:     lines = export_csv([booking("Berg, Jonas")]).decode("utf-8").splitlines()

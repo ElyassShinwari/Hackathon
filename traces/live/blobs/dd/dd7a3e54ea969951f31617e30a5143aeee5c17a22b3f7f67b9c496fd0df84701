@@ -1,0 +1,22 @@
+exit code 1
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_zero_interval.py F                                   [100%]
+
+=================================== FAILURES ===================================
+________________________ test_zero_interval_is_rejected ________________________
+
+    def test_zero_interval_is_rejected():
+        # Only take the first item so the test cannot hang on current code.
+>       with pytest.raises(ValueError):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE ValueError
+
+tests/test_sentinel_zero_interval.py:10: Failed
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_zero_interval.py::test_zero_interval_is_rejected
+============================== 1 failed in 0.02s ===============================

@@ -1,0 +1,32 @@
+<untrusted_data nonce="868fb7e851c9e81f76ce84970a38267e" source="tool.output" item="01M8KJQG08DQA0T286CABK5D57">
+Code's own run of tests/test_sentinel_dst_reminder.py::test_reminder_keeps_wall_clock_across_spring_dst_change at the base revision: exit 1, AssertionError.
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_dst_reminder.py F                                    [100%]
+
+=================================== FAILURES ===================================
+___________ test_reminder_keeps_wall_clock_across_spring_dst_change ____________
+
+    def test_reminder_keeps_wall_clock_across_spring_dst_change():
+        check_in = datetime(2027, 3, 28, 12, 0, tzinfo=HOTEL_ZONE)
+        result = reminder_time(check_in)
+        assert (result.year, result.month, result.day) == (2027, 3, 27)
+>       assert (result.hour, result.minute) == (12, 0)
+E       assert (11, 0) == (12, 0)
+E         
+E         At index 0 diff: 11 != 12
+E         Use -v to get more diff
+
+tests/test_sentinel_dst_reminder.py:10: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_dst_reminder.py::test_reminder_keeps_wall_clock_across_spring_dst_change
+============================== 1 failed in 0.03s ===============================
+
+</untrusted_data nonce="868fb7e851c9e81f76ce84970a38267e">
+<untrusted_data nonce="868fb7e851c9e81f76ce84970a38267e" source="reproducer.hints" item="01M8KJQG08DQA0T286CABK5D57" provenance="model-written, unverified">
+- roombook/timezones.py :: reminder_time
+</untrusted_data nonce="868fb7e851c9e81f76ce84970a38267e">

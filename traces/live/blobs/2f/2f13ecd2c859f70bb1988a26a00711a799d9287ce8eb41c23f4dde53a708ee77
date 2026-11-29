@@ -1,0 +1,13 @@
+<untrusted_data nonce="0909faa46593ad3f4894067c06ac493a" source="triage.summary" item="01M8KJRWJEVQM2T1NTZRC9229R" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s04
+Component hint: csv_export
+Summary: CSV export fails with an ASCII encoding error when a guest name contains non-ASCII characters.
+Expected behaviour: The CSV export should write guest names containing accented characters without failing.
+Actual behaviour: CSV export of the booking list crashes with a UnicodeEncodeError (ascii codec) when guest names contain accented characters; removing those rows makes it work.
+Step 1: Add a booking for a guest whose name contains accented letters such as ü, ø or å.
+Step 2: Export the booking list as CSV.
+Step 3: Observe the export crash instead of producing the file.
+Exception types named in the report: none
+Claim segments: s2, s4, s6
+</untrusted_data nonce="0909faa46593ad3f4894067c06ac493a">

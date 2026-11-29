@@ -1,0 +1,7 @@
+POL-05 ALLOW: 2 changed file(s): no existing test, fixture or test configuration changed, no new skip or xfail marker
+POL-06 ALLOW: no protected path
+POL-07 ALLOW: no sensitive-code path
+POL-08 ALLOW: 2 files and 11 changed lines (limits 5 files, 120 lines)
+POL-09 ALLOW: 2 files: no new forbidden pattern
+POL-10 ALLOW: 11 added lines: no secret
+POL-21 ALLOW: delta equals the 2 tool-made edits (every entry a regular file with its base mode)

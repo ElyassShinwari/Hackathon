@@ -1,0 +1,27 @@
+exit code 1
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_zero_interval.py F                                   [100%]
+
+=================================== FAILURES ===================================
+________________________ test_zero_interval_is_rejected ________________________
+
+    def test_zero_interval_is_rejected():
+        # Only take the first item so the test cannot hang on current code.
+        raised = False
+        try:
+            next(recurring_dates(date(2026, 11, 1), 0, 3))
+        except ValueError:
+            raised = True
+>       assert raised, "interval of 0 days should be rejected with ValueError"
+E       AssertionError: interval of 0 days should be rejected with ValueError
+E       assert False
+
+tests/test_sentinel_zero_interval.py:13: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_zero_interval.py::test_zero_interval_is_rejected
+============================== 1 failed in 0.02s ===============================
