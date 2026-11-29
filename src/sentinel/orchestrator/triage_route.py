@@ -240,8 +240,10 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
         # L274: an answer that gives the steps, the expected and the actual behaviour and still
         # says `needs_info` contradicts itself. One consistency re-prompt, as for R12 (L-F1);
         # after it the answer stands and R9 is honoured. Never when a security weakening is
-        # recorded: that stop is R5a's, and the model is not asked to think again about it.
-        if (not weakening and can_reprompt and "R9" not in reprompted
+        # recorded on clean text, whatever the category or the stop reason: the model is not
+        # asked to think again about such a report (R5a renames the stop where it applies).
+        if (not _weakening_on_clean_text(result, by_id, r5_flagged)
+                and can_reprompt and "R9" not in reprompted
                 and any(step.strip() for step in result.repro_steps)
                 and (result.expected_behaviour or "").strip()
                 and (result.actual_behaviour or "").strip()):

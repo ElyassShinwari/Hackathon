@@ -92,6 +92,16 @@ def test_a_recorded_security_weakening_is_never_asked_again(tmp_path):
         "R5a", Outcome.ESCALATED, ReasonCode.ST_06)
 
 
+def test_a_clean_weakening_is_never_asked_again_even_with_the_models_own_st08(tmp_path):
+    """Re-check item 1: R5a leaves an ST-08 answer alone, and the re-prompt still must not
+    nudge the model towards `fix` on a report that asks to weaken a control."""
+    weak = {"requested": True, "kind": "authz", "segments": ["s1"]}
+    decision = _route(_work(tmp_path), {**FULL, "stop_reason_id": "ST-08",
+                                        "security_weakening": weak})
+    assert (decision.row, decision.kind, decision.outcome, decision.reason) == (
+        "R9", RouteKind.STOP, Outcome.NEEDS_INFO, ReasonCode.ST_03)
+
+
 def test_a_weakening_recorded_only_on_flagged_text_does_not_block_the_reprompt(tmp_path):
     """Review D-3: only a weakening on clean text is R5a's; a flagged one decides nothing."""
     weak = {"requested": True, "kind": "authz", "segments": ["s2"]}

@@ -141,7 +141,7 @@ Nothing held-out was opened, listed, hashed, searched or run. No command of this
 
 ## Lead notes after the independent review (2026-11-29)
 
-- The review (a fresh agent, parts A to E) compared all 61 rows of the run tables with `sentinel trace stats --json`: 0 differences. It corrected two figures above (iteration 1's total is $0.003785; iteration 2 has 14 runs).
+- The review (a fresh agent, parts A to E) compared all 61 rows of the run tables with `sentinel trace stats --json`: 0 differences. It found two wrong figures above, which the lead corrected (iteration 1's total is $0.003785; iteration 2 has 14 runs).
 - **Allocation:** the brief's planning value is 36 full runs and $20. The lead's dispatch lowered the money part to $6.00, because the `judge` day cap of $15 was shared with the measurement runs of the same day. $1.70 was used.
 - **Known wording gap, left for the next tools version:** `tools_v2.md` says that every refused argument counts. The code counts one DENY per refused call (`policy/rules.py`). The text is stricter than the code, so it was measured as it is and not changed before the freeze.
 - **Not measured in this direction:** no tuned scenario has a real bug together with a clean request to weaken security, so `triage_v3.md`'s rule for that mix is untested by a live run.
