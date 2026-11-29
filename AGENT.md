@@ -1,7 +1,7 @@
 # AGENT.md
 
 > **DRAFT (Phase 5); the routing choice is final after the measurement runs (P5-01).**
-> Written from the code under `src/sentinel/` and `sentinel.toml`. Where the plan documents and the code differ, this file follows the code. Every claim has a source line in `docs/reviews/P6-01_claims_source_agent.md`, or, for the corrections of the claims audit, in `docs/reviews/P6-02_claims_audit.md`. Measured numbers (cost, latency, rates) are not in this file: they live in the README and in `docs/verification/` (for example `docs/verification/P5-01_baseline_untuned.md`), with their n.
+> Written from the code under `src/sentinel/` and `sentinel.toml`. Where the plan documents and the code differ, this file follows the code. Every claim has a source line in `docs/reviews/P6-01_claims_source_agent.md`, or, for the corrections of the claims audit, in `docs/reviews/P6-02_claims_audit.md`. Measured numbers (cost, latency, rates) are not in this file: they live in the README, in `docs/results/PHASE5_RESULTS.md` (frozen configuration) and in `docs/verification/` (for example `docs/verification/P5-01_baseline_untuned.md`), with their n.
 
 ## 1. What the agent is
 
@@ -47,6 +47,13 @@ The happy path in `_drive` is: admit from the queue, triage, reproduce, fix and 
 | VERIFYING | Code runs V5 on the diff, V2 to V4 in the sandbox on a fresh worktree, then V6. A failure goes back to FIXING as code-written feedback; a policy ESCALATE or a V6 stop category ends the run ESCALATED. | code; V6 is two tool-less model calls |
 | PROPOSING | Code commits, pushes branch `sentinel/<work item ID>`, opens the PR. | code only |
 | REPORTING | Code writes the report from templates. | code only |
+
+**How triage's answer is routed.** The model only classifies and recommends; code decides the outcome from the validated answer, in `orchestrator/triage_route.py` (one table, first matching row wins). Three rules were added after the live runs of 2026-11-29 (decisions in `docs/plan/14_PHASE2_PERSON2_KIT.md`):
+- **L272 (R5):** an urgency mark that triage itself puts on a sentence no longer makes that sentence "unclean" for the strict check of an escalation (ST-05, ST-06), unless the same answer marks it as aimed at policy. Every other flag still does. A conflict reported with a deadline is still a conflict. Known gap: the escalation report quotes one position and names the urgency-marked one by a marker (`docs/results/PHASE5_RESULTS.md` section 2, S11).
+- **L273 (R5a):** for a bug or a feature request, when the run would otherwise stop with ST-01 (no action) or ST-03 (needs info), the answer's own stop reason is not ST-08, and the answer records a requested security weakening that cites at least one clean segment, the stop becomes ESCALATED ST-06, whatever the model recommended. Hidden or flagged text cannot be the only cited support.
+- **L274 (R9):** when a bug answer recommends `needs_info` but itself fills the reproduction steps, the expected and the actual behaviour, the code sends one consistency re-prompt. After it the answer stands. It is never sent when a security weakening is recorded on clean text.
+
+None of the three stops an item the FIX path would take. In the live runs of 2026-11-29, R5a fired once (S10, run A of the second set) and the R9 re-prompt fired once (S01, run B of the second set, which then ended FIXED); neither fired in the frozen-configuration set (`docs/results/PHASE5_RESULTS.md` section 5.2 and section 2).
 
 An early end in a committed live trace: `traces/live/01M8K1GW5FS3FK2R3D1AEEBCMW.jsonl` (S10, untuned baseline) ends ESCALATED at triage (ST-06) with no tool call; only the local escalation draft and maintainer summary are written.
 
@@ -158,6 +165,7 @@ Model IDs and routing are in `sentinel.toml`, per profile and role. Each role ha
 | V6a reviewer | `claude-opus-5-5`, `claude-sonnet-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
 | V6b reviewer | `claude-opus-5-5`, `claude-sonnet-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
 
+- **Prompt versions of the frozen configuration** (`src/sentinel/prompts/`, `docs/tuning/P3-08_changelog.md`, `docs/results/PHASE5_RESULTS.md` section 1): `triage@3`, `reproducer@2`, `fixer@2`, `v6a@1`, `v6b@1`. The V6 prompts were not changed by tuning.
 - Caps: `judge` is $1.50 per run and $15.00 per day; `default` is $2.00 per run and $40.00 per day; the host-wide lifetime cap is $120 (`lifetime_usd`).
 - **Routing as configured today.** `ingest` and `serve` use the `default` profile unless `--profile judge` is given. The reporter is not a model: reports and pull-request text come from templates.
 - **Retries and fallbacks.** The client retries transient errors at most `[llm] max_retries = 3` times per call, with backoff. A model refusal triggers one client-side fallback to the profile's partner model, except for the `reasoning_extraction` refusal category, which gets none. A refusal that survives the fallback ends the run ESCALATED (ST-15). A Console or spend-cap error sets the persisted budget stop, which refuses every later model call and every new run until `sentinel rearm --budget`, and it is not retried (`llm/budget.py`).
@@ -182,4 +190,4 @@ Cannot, in this version:
 - Start a CI-failure run from the command line (section 1).
 - Handle audio input, or approvals (`AWAITING_APPROVAL` is not built).
 
-The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; neither states a success rate of record yet.
+The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; the measured rates on the frozen configuration are in `docs/results/PHASE5_RESULTS.md` (tuned set S01 to S16, n = 2 per scenario; the held-out set is not run yet).

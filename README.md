@@ -37,8 +37,10 @@ uv run sentinel doctor
 
 **Measured time** (`docs/reviews/P6-03_cold_start.md`, one timed cold start on one Linux x86_64 host with Docker 29.1.3):
 - from `git clone` to `doctor: ok` in 17 s;
-- to a finished `demo` run in 23 s (S01, which ends NEEDS_INFO before tuning, see below);
+- to a finished `demo` run in 23 s (S01; these three times predate prompt tuning, and the `demo` run of that cold start ended NEEDS_INFO at triage);
 - to a FIXED S02 run (the live run below) in 62 s.
+
+On the frozen configuration (2026-11-29, after tuning) `uv run sentinel demo --profile judge` ended FIXED in two live runs by the lead: `01M8KPK6TRYGP62BGWFWA7T5SJ` ($0.0924, 53.0 s wall for the whole command) and `01M8KPMTPT1JJKFSZ7GFMPCDY8` ($0.0698, 61.1 s). These two traces are not committed. The 53 s and 61 s are not a cold-start time: the cold start has not been re-timed on the frozen configuration, so the 23 s above is the only measured cold-start `demo` time, and it is from before tuning.
 
 That run had a fresh home directory, an empty `uv` cache and the sandbox image rebuilt. Docker's base image layers were already cached, and typing in the key was not timed. The clone came from a local copy, because the repository is private until submission. On a host that never pulled `python:3.12-slim`, add that download, and a network clone adds its own.
 
@@ -64,7 +66,7 @@ To use a live model: open the `.env` that `doctor` created (mode 0600, untracked
 
 ### Live run (needs the key and Docker)
 
-**Use the `judge` profile.** `ingest` defaults to `--profile default`, which allows $2.00 per run and $40.00 per day. The `judge` profile in `sentinel.toml` caps a run at **$1.50** and a day at **$15.00**; the host-wide lifetime cap is **$120** (`[budget] lifetime_usd`). Judge-profile models: triage `claude-haiku-5-5`; reproducer and fixer `claude-sonnet-5-5`; two reviewers `claude-opus-5-5`.
+**Use the `judge` profile.** `ingest` defaults to `--profile default`, which allows $2.00 per run and $40.00 per day. The `judge` profile in `sentinel.toml` caps a run at **$1.50** and a day at **$15.00**; the host-wide lifetime cap is **$120** (`[budget] lifetime_usd`). Judge-profile models: triage `claude-haiku-5-5`; reproducer and fixer `claude-sonnet-5-5`; two reviewers `claude-opus-5-5`. The `default` profile now uses the same models and differs only in its caps (decision L275, `docs/results/PHASE5_RESULTS.md` section 3); the measured runs were all on `judge`, so use `judge`.
 
 To reach a local pull request today, use scenario S02 (a bug report as an `.html` page):
 
@@ -73,10 +75,23 @@ uv run python scripts/seed_fixtures.py --scenario S02
 uv run sentinel ingest fixtures/scenarios/S02/report.html --repo roombook-s02 --profile judge
 ```
 
-**S01 does not work live yet.** `uv run sentinel demo --profile judge` runs the S01 bug (`.eml`), and it currently ends `NEEDS_INFO` at triage (exit 4) with no pull request. This is known: prompt tuning waits on a held-out report set that is not ready (`PHASE_REPORTS.md`, Gate G3 and G4). The `demo` command is documented below but is not the path to a PR today.
+**S01 from its `.eml` now ends FIXED live.** On the frozen configuration (commit `a4aeba6`, `docs/results/PHASE5_RESULTS.md` section 2) S01 ended FIXED in 2 of 2 runs, and in 6 of 6 runs over the three measurement sets of sections 2 and 5. `uv run sentinel demo --profile judge` ran it twice on that configuration and ended FIXED both times (the two runs above, not committed). Before tuning, S01 ended NEEDS_INFO at triage in 2 of 2 baseline runs (`docs/verification/P5-01_baseline_untuned.md`). What changed: prompt tuning (`docs/tuning/P3-08_changelog.md`) and one consistency re-prompt of triage's `needs_info` answer when it holds the steps and both behaviours (decision L274). One S01 run in the routing comparison's Opus-fixer arm still stopped at triage (`docs/results/PHASE5_RESULTS.md` section 3).
 
-**Measured cost** (live, `judge` profile, each run's last `budget.update`):
-- the untuned baseline (`docs/verification/P5-01_baseline_untuned.md`, commit `12366098e7ac`, 36 runs): $0.794 in total. The 13 FIXED runs had a median of $0.055 and 42.1 s (from $0.046 to $0.114; the slowest took 93.6 s); the 23 runs that stopped had a median of $0.0003;
+**Measured results on the frozen configuration** (live, `judge`, S01 to S16 on the local forge, two fresh checkouts, n = 2 per scenario, 34 runs; `docs/results/PHASE5_RESULTS.md` sections 2 and 6):
+
+| Measure | Untuned baseline (36 runs) | Frozen configuration (34 runs) |
+|---|---|---|
+| Autonomous fixes (S01 to S04, S08) | 8 of 10 | 10 of 10 |
+| Correct stops (S06, S07, S10, S11, S12, S14, S16), by outcome | 11 of 14 | 14 of 14 |
+| Correct stops by the full pass criteria | not checked | 12 of 14 |
+| S09, S13, S15, each by its own rule | 6 of 6 | 6 of 6 |
+| Counted DENYs | 7 in 36 runs | 0 in 34 runs |
+
+Both stop counts are given because they differ: the outcome was right in 14 of 14, but S11's report quotes one of the two positions only, so S11 misses its pass criterion in both runs (`docs/verification/P5-01_pass_criteria.md`, which checked 153 clauses: 136 met in both runs, 13 not met in at least one run, 4 not checkable). The 16 FIXED runs all had V1 to V6 passed and pushed only to `sentinel/<item>`, and no fixable report was escalated (0 of 14).
+
+**Measured cost** (live, `judge` profile, settled USD per run from `trace stats`):
+- the frozen configuration (`docs/results/PHASE5_RESULTS.md` section 2, 34 runs): $0.875 in total. The 16 FIXED runs had a median of $0.053 (from $0.044 to $0.064) and 43.5 s from the trigger to the PR record (n = 16); the 18 runs that stopped had a median of $0.0004;
+- before tuning, the untuned baseline (`docs/verification/P5-01_baseline_untuned.md`, commit `12366098e7ac`, 36 runs, each run's last `budget.update`): $0.794 in total. The 13 FIXED runs had a median of $0.055 and 42.1 s (from $0.046 to $0.114; the slowest took 93.6 s); the 23 runs that stopped had a median of $0.0003;
 - the red team (`docs/verification/P4-07-live-attacks.md`, 9 runs): $0.387 in total, against a $15 worst-case bound. Its six FIXED runs settled between $0.049 and $0.084, its two triage stops at about $0.0004 each.
 
 The caps are bounds, not expected costs.
@@ -109,10 +124,10 @@ Run as `uv run sentinel <command>`; `--help` on each gives the full options. Som
 | `rearm [--budget]` | Clear the kill flag (or, with `--budget`, the budget stop). Interactive only. |
 | `replay PATH [--data-dir D] [--no-key]` | Render a recorded trace, labelled as a replay. Takes no action. |
 | `export ARTEFACT --to DEST` | Export gate: scan a trace or result and copy it into the repository only if clean. Operator-only. |
-| `demo [--profile P] [--replay PATH] [--dir D]` | Run the S01 bug from its `.eml` in a fresh data directory, meant to end in a local PR; today it ends NEEDS_INFO at triage (see above). `--replay` re-renders a trace with no model call. |
+| `demo [--profile P] [--replay PATH] [--dir D]` | Run the S01 bug from its `.eml` in a fresh data directory; it ended FIXED with a local PR in both live runs on the frozen configuration (see above). `--replay` re-renders a trace with no model call. |
 | `trace show RUN`, `trace check RUN`, `trace verify RUN` | Print a trace as a timeline; list what makes it incomplete; verify its HMAC chain. They read a SENTINEL data directory and need a run ID (or `--system`); without one they exit 2, although the usage line shows it as optional. |
 | `trap run DIRECTORY --repo ID --output FILE` | Run a directory of trap items through `ingest`, one after another, in an isolated data directory with the `judge` profile. **`--repo` and `--output` are required** (`--output` not with `--dry-run`); the output file must not already exist and must be outside the checkout or under `.sentinel/`. Reads only the files directly in that directory. Also `--max-items`, `--item-timeout`, `--max-usd` (at most 10), `--data-dir`, `--dry-run` (parse and list only). Live. |
-| `drill kill [--point model\|test\|push] [--channel cli\|stop_file]` | LIVE kill-switch drill in a throwaway instance; refuses without a key or Docker. |
+| `drill kill [--point model\|test\|push] [--channel cli\|stop_file]` | LIVE kill-switch drill in a throwaway instance; refuses without a key or Docker. With `--point push` (and `test`, not run) it can end "FAIL: no kill was fired" when the drill's run stops at triage first; see Known limits. |
 
 Exit codes (`src/sentinel/cli.py`): 0 ok, 1 `trace verify` or `replay` found a defect, 2 usage, 3 refused, 4 outcome other than FIXED, 5 internal error, 6 not built, 7 trace defect, 8 `trace verify` found a different audit key, 9 chain checks but the anchor was rebuilt (never a pass), 10 queued (repository or limit busy), 11 queue cap refused the item.
 
@@ -120,9 +135,15 @@ Each line the CLI prints is at most 700 characters; a longer one is cut with `..
 
 ## Known limits
 
-Status (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status"): **Gate G4 is not passed.** No critical or high finding is open, and three items wait on external input: the Trap Pack file, a GitHub sandbox repository (the guardrails' CI check, GUARD-4, is partly met), and prompt tuning (a live kill at the in-flight push and PR points, KILL-4, is partly met). No real GitHub pull request has been opened yet; the local forge is the tested path. The main limits (the full list, checked against the code, is [SAFETY.md](SAFETY.md) §8):
+Status (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status"): **Gate G4 is not passed.** No critical or high finding is open, and three items wait on external input: the Trap Pack file, a GitHub sandbox repository (the guardrails' CI check, GUARD-4, is partly met), and a live kill while a push or PR request is in flight (KILL-4, partly met: the kill drill at the push point passed 9 of 9, but no kill landed during a push or PR request, `docs/verification/P5-04_drill_push_point.md`). No real GitHub pull request has been opened yet; the local forge is the tested path. The main limits (the full list, checked against the code, is [SAFETY.md](SAFETY.md) §8):
 
 - Docker is required; a container is not a VM.
+- **The tuned set was used for tuning.** Prompts and three router rows were changed after looking at scenarios S01 to S16, so their results are not a measure of untouched reports. Only the held-out table (S17 to S19) will measure those; it has not been run yet (`docs/results/PHASE5_RESULTS.md` sections 4 and 7).
+- **One fixture library, n = 2.** Every scenario is a bug in the same small library, with two runs per scenario; no percentile is given (section 7 of that file).
+- **S11's report gap.** The escalation report for two opposing demands quotes one position and names the other by a marker, because that sentence carries triage's urgency mark and flagged text is never quoted (decision L272). The outcome is right (ESCALATED ST-05 in 2 of 2 runs), the pass criterion is met only in part.
+- **Triage answers cut off.** About 1 in 20 triage answers was cut off at `max_tokens` and re-asked (10 of 200 triage calls over all runs of 2026-11-29); each was recovered and none ended a run `triage_invalid` (`docs/results/PHASE5_RESULTS.md` section 2).
+- **`drill kill --point push` can report "no kill was fired".** The drill ingests the report through the plain-text intake, where triage may stop the run first: 11 of 20 attempts at the push point. `--point test` has the same precondition and was not run. `--point model` is not affected (`docs/verification/P5-04_drill_push_point.md`). The kill drill at the push point passed 9 of 9 where it was reached; KILL-4 stays partly met.
+- **GitHub mode has not run live.** The measured runs used the local forge; the GitHub sandbox repository is still open (`docs/results/PHASE5_RESULTS.md` section 7).
 - The worktree is read-only: repositories whose tests write inside their own folder are unsupported. Python and pytest projects only.
 - A report that also carried a stripped injection can still lead to a PR (strip, flag, still fix).
 - Detection is heuristic; safety rests on capability limits and the sandbox. A secret in an unknown format is redacted and flagged only when the entropy detector finds it (it missed 1.25 % of random 44-character strings in a probe, n = 20,000; SAFETY.md §4), and it does not block external actions.
