@@ -1,0 +1,9 @@
+roombook/pricing.py:12: def nights_between(check_in: date, check_out: date) -> int:
+roombook/pricing.py:13:     """Return the number of nights from check_in to check_out."""
+roombook/pricing.py:17: def subtotal(nights: int, nightly_rate: Decimal) -> Decimal:
+roombook/pricing.py:18:     """Return the nightly rate times the number of nights."""
+roombook/pricing.py:19:     return round_cents(nightly_rate * nights)
+roombook/pricing.py:22: def booking_total(nights: int, nightly_rate: Decimal, voucher: Decimal = Decimal("0")) -> Decimal:
+roombook/pricing.py:24:     discounted = apply_voucher(subtotal(nights, nightly_rate), voucher)
+tests/test_pricing.py:11: def test_subtotal_is_rate_times_nights():
+tests/test_pricing.py:19: def test_subtotal_of_zero_nights_is_zero():

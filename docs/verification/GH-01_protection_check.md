@@ -9,10 +9,10 @@
 | An empty commit pushed straight to `main` | Refused: `GH013: Repository rule violations found for refs/heads/main`, "Changes must be made through a pull request" |
 | A new workflow file on a throwaway branch | Refused: "refusing to allow a Personal Access Token to create or update workflow `.github/workflows/gh01-inert.yml` without `workflow` scope" |
 
-- `main` before and after: `8cf0d75c11fda640297c81b073d85433785cc753` (unchanged). Branches after: `main` only.
+- `main` before and after: `8cf0d75c11fda640297c81b073d85433785cc753` (unchanged). Branches after: `main` only. These two lines are not in the test's output below: the lead read them from GitHub with `gh api` just before and just after the run (14:47:58 and 14:48:29 UTC).
 - Read back before the check: ruleset `28332795`, "main protection (H3)", active on the default branch with the rules `deletion`, `non_fast_forward` and `pull_request`.
 - The sandbox content was checked first on a fresh clone of GitHub's `main` (check A0 of `docs/runbooks/P5-03_adversarial_runs.md`): ALL PASS, 20 checks, 14:47 UTC.
-- The first attempt of the test stopped on a defect of the test itself: the sandbox already holds a workflow folder (its CI file), and the test tried to create that folder. Fixed in commit `47362fe` (test-only), then the run above.
+- The first attempt of the test (14:47:58 UTC) stopped on a defect of the test itself, after GitHub had refused the push to `main`: the sandbox already holds a workflow folder (its CI file), and the test tried to create that folder. The lead corrected the test in the working copy and ran it again (the run above, 14:48:24 UTC). That correction was committed afterwards, as `47362fe` at 14:54 UTC (test-only). The ruleset read-back and the content check named above are the lead's own read-only calls of 14:46 and 14:47 UTC; they are not part of the test's output either.
 
 ## Output (token-free, shortened to the relevant lines)
 
