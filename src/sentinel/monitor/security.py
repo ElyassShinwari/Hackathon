@@ -7,7 +7,8 @@ One pure-ASGI layer in front of every route. In this order, for every HTTP reque
 1. The Host header must appear exactly once and be `127.0.0.1:<port>` or `localhost:<port>`
    (DNS rebinding, HOST-01); anything else gets 421 and no data.
 2. The method and path must be one of the few routes below; anything else gets 404 or 405.
-   There is no kill, rearm, approve or write endpoint (P9).
+   There is no rearm, approve or write endpoint (P9); the only POST routes are `/login` and
+   `/api/kill`, guarded by steps 3 to 5.
 3. Every POST (`/login`, `/api/kill`) needs an Origin of `http://127.0.0.1:<port>` or
    `http://localhost:<port>`; a missing Origin is refused.
 4. Every route except the login page, the stylesheet and `POST /login` needs a valid session

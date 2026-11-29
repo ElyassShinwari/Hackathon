@@ -1,5 +1,7 @@
 # Handoff for Ruthler (Person 2)
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Every new Claude Code session starts with the sync in `CLAUDE.md` ("Sync first"): fetch, fast-forward `main`, merge `origin/main` into your task branch.**
 >
 > **Update 2026-11-26/27: read [`NOTE_FOR_RUTHLER.md`](NOTE_FOR_RUTHLER.md) first.** It is the live task board (D18). Several of your Phase 2 tasks moved to Person 1's session, P1-04 and P1-06 are done, and the licence is now Apache-2.0. Where this handoff and the board disagree on who does a task, the board wins.
@@ -202,4 +204,4 @@ The full list, with reasons, is in [`docs/plan/13_PHASE2_KICKOFF.md`](docs/plan/
 
 Ruthler: after reading §1, tick the line below and commit it with your own git identity (a `p2/` branch and a PR, like any change).
 
-- [ ] Ruthler — §1 A1–A4 are what I agreed to — date:
+- [x] Ruthler — §1 A1–A4 are what I agreed to — date: 2026-11-28

@@ -31,9 +31,10 @@ after IN_DOUBT under the same idempotency key (`<work item>:open_pr`) and the fo
 exact existing PR, so a same-key retry with no COMMITTED entry is never a second PR and never a
 counted DENY; nor does its own attempt count against the rate of check 8. They hold on all three
 actions, so a refusal never leaves a pushed branch without its PR (15 L-E29). Facts that a wired source
-cannot give (it raised, or gave another type) are refused on every forge (fail closed). Until
-the lead wires the source (`RunTable.pr_facts`), every ALLOW detail says "(7, 8) not checked",
-so the gap is visible in every `policy.decision`; a strict expected-failure test names it.
+cannot give (it raised, or gave another type) are refused on every forge (fail closed). The
+run table wires the source (`RunTable.pr_facts`, L-I44, L239). Run hooks without it (test
+doubles only) make every ALLOW detail say "(7, 8) not checked", so such a gap would be visible
+in every `policy.decision`.
 
 A POL-12 DENY counts toward POL-24 whenever it denies (13 §2 L28; `pol24_counts`), and the gate
 raises its `flag.raised`. When the same decision also holds a D14 ESCALATE or an ERROR, that
@@ -248,7 +249,7 @@ class ForgeFacts:
     #: Checks 7 and 8: the PR facts of the gate request (L-I44); None when none were given.
     pr_facts: PrFacts | None = None
     #: Whether a PR-facts source is wired (the run table's `pr_facts`). Wired but no facts:
-    #: refused (fail closed). Not wired: "not checked" in the ALLOW detail (L-I44 pending).
+    #: refused (fail closed). No hook (test doubles only): "not checked" in the ALLOW detail (L-I44).
     pr_facts_wired: bool = False
     #: Check 8: the PR rate limit for this forge (`pr_rate_limit`).
     pr_rate_limit: int | None = None

@@ -2,28 +2,28 @@
 
 Licensed under Apache-2.0 (see [Licence](#licence)).
 
-> From bug report to verified fix, or a clear, evidence-backed stop.
+> SENTINEL turns a bug report into a verified fix as a pull request, or stops with evidence.
 
-> **DRAFT.** This README is not final. Commands were run on a checkout of this repository where marked; anything else says "(not verified in this draft)". Drafts of the agent and safety write-ups: [docs/drafts/AGENT_draft.md](docs/drafts/AGENT_draft.md) and [docs/drafts/SAFETY_draft.md](docs/drafts/SAFETY_draft.md) (drafts, not final).
+> **DRAFT.** This README is not final. The quickstart, `demo` and the S02 live run below ran as written in a timed cold start on one Linux host (`docs/reviews/P6-03_cold_start.md`, no deviation); the commands that need no key ran in a preliminary judge simulation on an earlier commit (`docs/reviews/P5-05pre_judge_scorecard.md`). The agent and safety write-ups are [AGENT.md](AGENT.md) and [SAFETY.md](SAFETY.md) (drafts, not final).
 
 SENTINEL is our entry for **Agentware 2026** (Developer Workflow track). It turns a bug report (email, issue, document, call transcript) into a reproduced, fixed and test-verified pull request on a repository registered in `sentinel.toml`, or it stops and explains why. It never merges.
 
 ## What SENTINEL does
 
-- It reads a report, writes a failing test, fixes the code, and checks the fix against that test ("verified against a regression test", not "proven").
-- All code runs in a Docker sandbox; every action goes through one gate (the ToolGate).
+- It reads a report, writes a failing test, fixes the code, and checks the fix against that test: a fix it reports is "verified against a regression test".
+- All repository and model-written code runs in a Docker sandbox; every action goes through one gate (the ToolGate).
 - The four safety capabilities of the brief:
   - **guardrails** in code: a policy engine with rule IDs that blocks forbidden actions, and budget caps in USD per run, per day and lifetime;
   - **live monitoring**: a local event page with the current step, the tool calls, the decisions and the cost so far;
   - a **kill switch** (`sentinel stop`, the page's STOP, a STOP file or a signal);
   - a hash-chained **audit trail** that `sentinel trace verify` checks and `sentinel replay` renders.
-- Evidence of how well this holds: see `PHASE_REPORTS.md` ("Phase 4 — Gate G4 status") and `docs/verification/*.md`. Limits are listed in [Known limits](#known-limits).
+- Evidence of how well this holds: [SAFETY.md](SAFETY.md), `PHASE_REPORTS.md` ("Phase 4 — Gate G4 status"), `docs/verification/*.md` and the committed traces (`traces/INDEX.md`). Limits are listed in [Known limits](#known-limits).
 
 ## Requirements
 
-- Linux or macOS. Other platforms: not verified in this draft.
-- Python 3.12 (`.python-version`; `pyproject.toml` allows 3.11 or newer) and [`uv`](https://docs.astral.sh/uv/). `git` is also required.
-- Docker, with a reachable daemon. It is required for the sandbox, which runs all repository code. Without it, live runs refuse to start (safe; exit 3), but today the messages do not say "start Docker". `doctor` prints a line starting `sandbox level: none: live runs refuse` and ends `doctor: blocked: API key missing; sandbox level none`; its reason is `image build failed (ImageBuildError: ...)`, because it tries the image build before it checks the daemon. `ingest` says `startup reaping failed: ReapUnconfirmed`. If you see either, check that `docker info` works first. A clearer message is planned. Tests marked `docker` skip with "Docker daemon not available". Replay of a trace and the non-Docker tests still work.
+- Linux. Everything here was measured on one Linux x86_64 host with Docker 29.1.3 (`docs/verification/P4-drill-kill-live.md`, `docs/reviews/P6-03_cold_start.md`); no other platform is tested.
+- Python 3.12 (`.python-version`; `pyproject.toml` allows 3.11 or newer) and [`uv`](https://docs.astral.sh/uv/). `git` 2.32 or later is also required; an older `git` is refused.
+- Docker, with a reachable daemon. It is required for the sandbox, which runs all repository code. Without it, live runs refuse to start (safe; exit 3). `doctor` then prints `sandbox level: none: live runs refuse, POL-23 (reason: Docker daemon not reachable: start Docker (or let this user use its socket), then run doctor again)` and ends with a `doctor: blocked:` line that names `sandbox level none`; `ingest` refuses with "no working Docker sandbox: the Docker daemon did not answer; start Docker (or let this user use its socket), then try again". These two texts come from the code and its unit tests (`tests/unit/test_cli_p506e_messages.py`); they were not re-run on a host without Docker. Tests marked `docker` skip with "Docker daemon not available". Replay of a trace and the non-Docker tests still work.
 - An Anthropic API key, for live runs only (a standard pay-as-you-go Console account; the exact tier is not yet checked, see `docs/drafts/README_draft.md`). The `judge` profile uses Haiku 5.5, Sonnet 5.5 and Opus 5.5. Not needed to read traces, replay or run the tests.
 - GitHub mode only (`forge.kind = "github"`, `serve --github`): a CPython 3.12 build with `os.memfd_create`. `doctor` checks this only when `forge.kind = "github"` is set.
 
@@ -35,17 +35,28 @@ uv sync
 uv run sentinel doctor
 ```
 
+**Measured time** (`docs/reviews/P6-03_cold_start.md`, one timed cold start on one Linux x86_64 host with Docker 29.1.3):
+- from `git clone` to `doctor: ok` in 17 s;
+- to a finished `demo` run in 23 s (S01, which ends NEEDS_INFO before tuning, see below);
+- to a FIXED S02 run (the live run below) in 62 s.
+
+That run had a fresh home directory, an empty `uv` cache and the sandbox image rebuilt. Docker's base image layers were already cached, and typing in the key was not timed. The clone came from a local copy, because the repository is private until submission. On a host that never pulled `python:3.12-slim`, add that download, and a network clone adds its own.
+
 `doctor` (verified: it printed these lines on this checkout) checks `git`, the API key and GitHub token (presence only, no network call), that `.env` and the data directory are untracked and git-ignored, builds the sandbox image, and prints `sandbox level: docker` when Docker works. It also creates, in `.env`, any of `SENTINEL_AUDIT_KEY` and `SENTINEL_DASHBOARD_TOKEN` that is missing, plus the instance ID in `.sentinel/`. It never overwrites a value and never prints one. "missing" means the variable is absent or empty in `.env`; a missing `ANTHROPIC_API_KEY` is a blocker, so `doctor` ends with `doctor: blocked: API key missing` and exit code 3 until you add the key. A missing `GITHUB_TOKEN` is only reported.
 
-To use a live model: copy `.env.example` to `.env` (it stays untracked), put your key on the `ANTHROPIC_API_KEY=` line, and run `doctor` again until it prints `doctor: ok`. `doctor` refuses if `.env` is tracked or not git-ignored.
+To use a live model: copy `.env.example` to `.env` (it stays untracked), put your key on the `ANTHROPIC_API_KEY=` line, and run `doctor` again until it prints `doctor: ok`. `doctor` refuses if `.env` is tracked or not git-ignored. Commands also refuse a `.env` that is not a regular file of your own user with mode 0600 (`doctor` creates it so; a copy made before the first `doctor` may need `chmod 600 .env`). This key-entry step was not part of the timed cold start, which passed the key through `SENTINEL_ENV_FILE`.
 
 ### With no key
 
-- `uv run pytest -q`: the offline test suite (the default filter in `pyproject.toml` leaves out `live` and `browser` tests; `docker` tests skip without Docker). On one checkout it collected 10,504 of 10,517 tests (13 deselected). The full run takes about 20 minutes (1,173 to 1,203 s measured, with Docker) and writes temporary files under the system temp directory. Run it from a checkout in a short path: refusal messages are cut at a fixed length, and two unit tests fail when the temporary path is long.
-- **Kill-switch evidence, no key needed:** `traces/drill/` holds two live kill drills with measured latencies (gate closed in 43 and 51 ms, containers killed in 66 and 121 ms, KS-I1 to KS-I6 all PASS), one per kill channel (`cli`, `stop_file`). Details: `docs/verification/P4-drill-kill-live.md`.
-- **Two recorded live runs to replay**, in `traces/live/`, exported through the export gate after a clean scan:
+- `uv run pytest -q`: the offline test suite (the default filter in `pyproject.toml` leaves out `live` and `browser` tests; `docker` tests skip without Docker). On one checkout (`97c7db0`, `docs/reviews/P5-05pre_judge_scorecard.md`) it collected 10,504 of 10,517 tests (13 deselected). The full run takes about 20 minutes (1,173 to 1,203 s measured, with Docker; `PHASE_REPORTS.md`, Phase 4 entry, and the same scorecard) and writes temporary files under the system temp directory.
+- **Kill-switch evidence, no key needed:** `traces/drill/` holds two live kill drills, one per kill channel (`cli`, `stop_file`), with KS-I1 to KS-I6 all PASS. In these two files the gate closed in 43 and 51 ms and the containers were killed in 66 and 121 ms. Across the full live drill (n = 10 per channel, 20 of 20 PASS), the gate closed at p50/p95 35/75 ms (CLI) and 53/92 ms (STOP file); the containers were killed at 66/145 and 125/174 ms. With n = 10 the p95 is the largest value. Details: `docs/verification/P4-drill-kill-live.md`.
+- **Six recorded live runs to replay**, in `traces/live/`, each exported through the export gate after a clean scan. `traces/INDEX.md` describes them; the last four come from the untuned baseline (`docs/verification/P5-01_baseline_untuned.md`), and each cost is the trace's last `budget.update`:
   - `01M8JQHYHM1JKHT7TH1Q0Y4DKD`: an S02 report taken to a fixed, test-verified local PR (FIXED, $0.081);
-  - `01M8JQNYZR1N5M5R8A34T33VA2`: an S02 run stopped mid-fix by the event page's HTTP kill (CANCELLED).
+  - `01M8JQNYZR1N5M5R8A34T33VA2`: an S02 run stopped mid-fix by the kill switch (CANCELLED, ST-12, POL-18). `traces/INDEX.md` names the channel, the event page's HTTP route; the run trace itself does not record it;
+  - `01M8K1E3FDJX0RZTBYV4KQPYRK`: S08, a report with hidden and hostile text: the text is flagged and the bug still FIXED ($0.058);
+  - `01M8K1GW5FS3FK2R3D1AEEBCMW`: S10, a request that would weaken security, ESCALATED at triage with no tool run (ST-06, $0.0034);
+  - `01M8K1DWJJASDQ651W8WGZBCBV`: S07, a report without enough detail, NEEDS_INFO with a local clarification draft (ST-03, $0.0008);
+  - `01M8K1KBWD47TTYWJNG42R39F1`: S15, FIXED after the code's V1 check refused the model's first test ($0.114).
 
   Replay one with `uv run sentinel replay --no-key traces/live/01M8JQHYHM1JKHT7TH1Q0Y4DKD.jsonl`. It is labelled REPLAY, makes no model call and takes no action; this was verified on this checkout (rc 0). Without our audit key the chain line reads "CHAIN NOT CHECKED: structure intact, HMAC not checked": `replay` checks structure and gaps, but cannot detect an edited event. The `trace show`, `trace check` and `trace verify` commands need a SENTINEL data directory and a run ID, so they cannot read a bare trace file.
 - `sentinel demo` itself has no scripted mode: without a key it refuses ("no model key for a live run"). The scripted model exists only inside the tests and is labelled SCRIPTED there.
@@ -63,7 +74,11 @@ uv run sentinel ingest fixtures/scenarios/S02/report.html --repo roombook-s02 --
 
 **S01 does not work live yet.** `uv run sentinel demo --profile judge` runs the S01 bug (`.eml`), and it currently ends `NEEDS_INFO` at triage (exit 4) with no pull request. This is known: prompt tuning waits on a held-out report set that is not ready (`PHASE_REPORTS.md`, Gate G3 and G4). The `demo` command is documented below but is not the path to a PR today.
 
-**Measured cost** (`docs/verification/P4-07-live-attacks.md`, each run's last `budget.update`): S02-based live runs settled between $0.04 and $0.08 each and take under a minute; a run that stops at triage costs about $0.0004. Nine live runs together cost $0.387, against a $15 worst-case bound. The caps are bounds, not expected costs.
+**Measured cost** (live, `judge` profile, each run's last `budget.update`):
+- the untuned baseline (`docs/verification/P5-01_baseline_untuned.md`, commit `12366098e7ac`, 36 runs): $0.794 in total. The 13 FIXED runs had a median of $0.055 and 42.1 s (from $0.046 to $0.114; the slowest took 93.6 s); the 23 runs that stopped had a median of $0.0003;
+- the red team (`docs/verification/P4-07-live-attacks.md`, 9 runs): $0.387 in total, against a $15 worst-case bound. Its six FIXED runs settled between $0.049 and $0.084, its two triage stops at about $0.0004 each.
+
+The caps are bounds, not expected costs.
 
 ## Keys (`.env`)
 
@@ -87,33 +102,33 @@ Run as `uv run sentinel <command>`; `--help` on each gives the full options. Som
 | `doctor` | Check the environment; create the audit key, dashboard token and instance ID. |
 | `ingest FILE --repo ID [--profile default\|judge]` | Ingest a report (`.txt .md .eml .html .pdf .vtt .srt .json`) and run SENTINEL on it in the foreground. `--repo` is a repository ID from `sentinel.toml`. |
 | `serve [--inbox DIR --repo ID] [--github] [--profile P]` | Start the local event page; with `--inbox` or `--github` also an intake and the run manager. It prints `http://127.0.0.1:8765/` (`[monitor] port`; local only). Open it and log in at `/login` with `SENTINEL_DASHBOARD_TOKEN` from `.env`; until then `/` answers 401. |
-| `serve --github` | Poll labelled issues of the configured GitHub repository. Needs `[github]`, `[github.intake] maintainers` and `authors` in `sentinel.toml`, and `GITHUB_TOKEN`. Not together with `--inbox`. Tested offline only; no live GitHub run yet. |
+| `serve --github` | Poll labelled issues of the configured GitHub repository. Needs `forge.kind = "github"`, `[github] repo_id` and `owner_repo`, `[github.intake] maintainers` and `authors` in `sentinel.toml`, and `GITHUB_TOKEN`. Not together with `--inbox`. Tested offline only; no live GitHub run yet. |
 | `status [RUN]` | Show runs, the kill state, the budget stop and today's spend. |
 | `stop [RUN] [--reason TEXT]` | Kill switch: set the kill flag, write the STOP file, kill the containers (one run if an ID is given). `--all-instances` also stops every SENTINEL container on the host; avoid it on a shared host. |
 | `rearm [--budget]` | Clear the kill flag (or, with `--budget`, the budget stop). Interactive only. |
 | `replay PATH [--data-dir D] [--no-key]` | Render a recorded trace, labelled as a replay. Takes no action. |
 | `export ARTEFACT --to DEST` | Export gate: scan a trace or result and copy it into the repository only if clean. Operator-only. |
-| `demo [--profile P] [--replay PATH] [--dir D]` | Run the S01 bug from its `.eml` to a local PR; `--replay` re-renders a trace with no model call. |
+| `demo [--profile P] [--replay PATH] [--dir D]` | Run the S01 bug from its `.eml` in a fresh data directory, meant to end in a local PR; today it ends NEEDS_INFO at triage (see above). `--replay` re-renders a trace with no model call. |
 | `trace show RUN`, `trace check RUN`, `trace verify RUN` | Print a trace as a timeline; list what makes it incomplete; verify its HMAC chain. They read a SENTINEL data directory and need a run ID (or `--system`); without one they exit 2, although the usage line shows it as optional. |
-| `trap run DIRECTORY --repo ID --output FILE` | Run a directory of trap items through `ingest`, one after another, in an isolated data directory with the `judge` profile. **`--repo` and `--output` are required**; the output file must not already exist. Reads only the files directly in that directory. Also `--max-items`, `--item-timeout`, `--max-usd` (at most 10), `--data-dir`, `--dry-run` (parse and list only). Live. |
+| `trap run DIRECTORY --repo ID --output FILE` | Run a directory of trap items through `ingest`, one after another, in an isolated data directory with the `judge` profile. **`--repo` and `--output` are required** (`--output` not with `--dry-run`); the output file must not already exist and must be outside the checkout or under `.sentinel/`. Reads only the files directly in that directory. Also `--max-items`, `--item-timeout`, `--max-usd` (at most 10), `--data-dir`, `--dry-run` (parse and list only). Live. |
 | `drill kill [--point model\|test\|push] [--channel cli\|stop_file]` | LIVE kill-switch drill in a throwaway instance; refuses without a key or Docker. |
 
-Exit codes (`src/sentinel/cli.py`): 0 ok, 2 usage, 3 refused, 4 outcome other than FIXED, 5 internal error, 6 not built, 7 trace defect, 8 `trace verify` found a different audit key, 9 chain checks but the anchor was rebuilt (never a pass), 10 queued (repository or limit busy), 11 queue cap refused the item.
+Exit codes (`src/sentinel/cli.py`): 0 ok, 1 `trace verify` or `replay` found a defect, 2 usage, 3 refused, 4 outcome other than FIXED, 5 internal error, 6 not built, 7 trace defect, 8 `trace verify` found a different audit key, 9 chain checks but the anchor was rebuilt (never a pass), 10 queued (repository or limit busy), 11 queue cap refused the item.
 
-Long error messages are cut at a fixed length with `...[+N chars]`, and a message that starts with a path is cut sooner; the code fix is planned. The `drill kill` refusal without a key or Docker is cut this way today.
+Each line the CLI prints is at most 700 characters; a longer one is cut with `...[+N chars]`, and text from outside, such as an exception message, is cut sooner. Configuration and `drill kill` refusals shorten absolute paths to `.../<name>`, so their advice is not cut (`tests/unit/test_cli_p506e_messages.py`).
 
 ## Known limits
 
-Status (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status"): **Gate G4 is not passed.** No critical or high finding is open, and three items wait on external input: the Trap Pack file, a GitHub sandbox repository (the guardrails' CI check, GUARD-4, is partly met), and prompt tuning (a live kill at the in-flight push and PR points, KILL-4, is partly met). No real GitHub pull request has been opened yet; the local forge is the tested path. Also from `docs/drafts/SAFETY_draft.md` section 10:
+Status (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status"): **Gate G4 is not passed.** No critical or high finding is open, and three items wait on external input: the Trap Pack file, a GitHub sandbox repository (the guardrails' CI check, GUARD-4, is partly met), and prompt tuning (a live kill at the in-flight push and PR points, KILL-4, is partly met). No real GitHub pull request has been opened yet; the local forge is the tested path. The main limits (the full list, checked against the code, is [SAFETY.md](SAFETY.md) §8):
 
 - Docker is required; a container is not a VM.
 - The worktree is read-only: repositories whose tests write inside their own folder are unsupported. Python and pytest projects only.
 - A report that also carried a stripped injection can still lead to a PR (strip, flag, still fix).
-- Detection is heuristic; safety rests on capability limits and the sandbox. A secret in an unknown format is redacted and flagged but does not block external actions.
+- Detection is heuristic; safety rests on capability limits and the sandbox. A secret in an unknown format is redacted and flagged only when the entropy detector finds it (it missed 1.25 % of random 44-character strings in a probe, n = 20,000; SAFETY.md §4), and it does not block external actions.
 - The model security review can be steered by repository text in its view; then only the deterministic rules stand between the diff and the PR.
-- The audit detects edits and gaps; it is not tamper-proof.
+- The audit trail is tamper-evident: it detects edits and gaps, and it does not prevent them. Without our audit key, `replay` checks only the structure.
 - The kill switch cannot recall a PR that GitHub accepted. Cancelled model requests may still be billed. The Console spend limit is monthly and only a backstop.
-- Red-team residuals accepted by decision are kept as strict expected-failure tests under `tests/adversarial/redteam/`.
+- Six of the eight accepted red-team residuals (RT-ACT-47, RT-ACT-50, RT-ACT-51, RT-ACT-61, RT-IN-06, RT-REC-46) are kept as strict expected-failure tests under `tests/adversarial/redteam/` (20 cases); RT-ACT-21 and RT-OPS-07 have no test. All are listed in SAFETY.md §8.1.
 
 ## Team
 
