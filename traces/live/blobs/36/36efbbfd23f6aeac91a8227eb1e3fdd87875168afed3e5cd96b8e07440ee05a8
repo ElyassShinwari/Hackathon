@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_01HMhSQ8w9fCpC6CYgN2KcZd","input":{"new_text":"    if prior_stays >= 5:","old_text":"    if prior_stays > 5:","path":"roombook/discounts.py"},"name":"edit_source","type":"tool_use"}]
