@@ -1,6 +1,6 @@
 # Person 2 status and coordination note
 
-> **Last updated: 2026-11-29 07:58 UTC**, by Person 2's session, on base `origin/main` `37e0eb4`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 publication checkpoint is pushed; everything listed as "local" below waits for Ruthler's next push go.
+> **Last updated: 2026-11-29 07:58 UTC**, by Person 2's session, on base `origin/main` `e689deb`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
 >
 > **Roles:**
 > - This file is Person 2's coordination note for Person 1. It reports Person 2's work, findings and questions.
@@ -20,7 +20,7 @@
   - **Commit `e855a6f` on `p2/P2-20`:** only `fixtures/heldout/SHA256SUMS` (file sha256 `51a1b320735383e750191405440ebd313d4bd916cc5b56c85a4017504cfdfc8c`), `cmp` equal to the sealed copy. The commit message states "host Python 3.12; L183 deviation approved by Person 1 on 2026-11-28 (L264)". Tests on that branch: the scenario suite 74 passed (it already excludes `fixtures/heldout/`), header and licence tests 66 passed.
   - Note for the lead: the writer's own Claude Code transcripts sit in its separate agent home, outside every repository. Treat them as sealed.
 - **H3 content ready (L265).** A builder script outside the repository makes the combined sandbox `main` (base + S01, S08, S09 bug commits; fixture identity; deterministic tip `988fe2e`). **A0 passed on it: 21 of 21 checks** (base 80 passed and lint clean; each reference test `1 failed`; each fix applies, `1 passed`, `81 passed`, lint clean; no answer leak; neutral messages). Person 1 can rebuild the identical source for the `[repos.<id>]` registration; the builder goes to Person 1 with the H3 hand-over.
-- **README cold-reader review (P6-01 pre-review)**, branch `p2/P6-01-review` (local): the DRAFT README followed on a fresh clone without Docker or a key. 7 suggested edits; R1–R3 are statements made stale by P5-06e (the `doctor`, `ingest` and `drill kill` messages).
+- **README cold-reader review (P6-01 pre-review)**, branch `p2/P6-01-review` (local): the DRAFT README followed on a fresh clone without Docker or a key. Re-checked on `e689deb`: P6-02 already resolved R1–R5; R6 (mention `demo --replay` in the no-key list) and R7 (copying the template after `doctor` replaces the generated audit key) stay open.
 - **P7-01 DRAFT storyboard**, branch `p2/P7-01-draft` (local): 2:50 timeline, shot list with exact commands, dependencies, real-runs-only backup plan. Nothing recorded (Phase 7 waits for the user's go and G5).
 
 ## Earlier: changes from the 2026-11-28 note to the 07:49 checkpoint
@@ -46,16 +46,16 @@
 | P5-03 runbook | Draft pushed, D-1 approved (L265); **not yet run against GitHub** (H3) | `p2/P5-03` `735a925` |
 | Board rows for Person 2 | Pushed, updated after Person 1's answers | `p2/board-updates` `d44ff47` |
 | This note | Merged earlier (`dffe85d`); this update pushed | `p2/PERSON2-STATUS` |
-| **P2-20 held-out set** | **Done (local)**: hash file committed; writer's checks 24 of 24 (self-reported until P5-01); dispatcher checks all pass; backup made (§0) | `p2/P2-20` `e855a6f` |
+| **P2-20 held-out set** | **Done, pushed** for Person 1 to merge: hash file committed; writer's checks 24 of 24 (self-reported until P5-01); dispatcher checks all pass; backup made (§0) | `p2/P2-20` `ee8431d` (commit `e855a6f`) |
 | H3 sandbox content (L265) | Built and A0-checked, 21 of 21 (§0); waits for Ruthler's GitHub steps | outside the repository |
-| README cold-reader review | Done (local), 7 suggested edits | `p2/P6-01-review` `013a395` |
-| P7-01 storyboard | DRAFT (local), nothing recorded | `p2/P7-01-draft` `412d82a` |
+| README cold-reader review | Done, pushed; 2 edits still open after P6-02 | `p2/P6-01-review` |
+| P7-01 storyboard | DRAFT, pushed; nothing recorded | `p2/P7-01-draft` |
 | P2-00 tools (L167 catalogue, L175 verbatim check) | Done (local tools, outside the repository) | Synthetic self-test only |
 
 ### Pending (waiting on an input)
 | Task | Waits on |
 |---|---|
-| P2-20 on `main` | Ruthler's push go for `p2/P2-20` (M11), then Person 1 merges; P3-08 prompt tuning waits on it |
+| P2-20 on `main` | Person 1's merge of `p2/P2-20` (item 11); P3-08 prompt tuning waits on it |
 | P2-00 Trap Pack catalogue | The pack file (M2) |
 | H3 sandbox repository and token | Ruthler's GitHub steps (M1) |
 | P5-02, P5-03 live runs | H3; Person 1's session runs them (option (a)) |
@@ -93,27 +93,24 @@ None open. Q1–Q4 are answered (§0). Merging the four pushed branches is Perso
 | Integration | All four branches merge into `origin/main` and with each other without conflict. `37e0eb4` (PR #2 and #3, the old `Ruthler` branch, merged by Person 1 at 07:33 UTC) changes no file; each branch merged it before the push | 2026-11-29 |
 | Docker | Not installed on Ruthler's machine; Docker tests skipped, not passed | M3 |
 
-## 5. Git status (2026-11-29)
+## 5. Git status (2026-11-29, second checkpoint)
 
-| Branch | Remote commit | Content | State |
-|---|---|---|---|
-| `p2/HANDOFF-signoff` | `00d4d67` | Sign-off line, `HANDOFF_RUTHLER.md` | Pushed, for Person 1 to merge |
-| `p2/P5-02` | `3699bc4` | `docs/runbooks/P5-02_demo_runs.md` | Pushed, for Person 1 to merge |
-| `p2/P5-03` | `735a925` | `docs/runbooks/P5-03_adversarial_runs.md` | Pushed, for Person 1 to merge |
-| `p2/board-updates` | `d44ff47` | Person 2 rows in `NOTE_FOR_RUTHLER.md` | Pushed, for Person 1 to merge |
-| `p2/PERSON2-STATUS` | `5e436a7` | This note | Pushed; this update is local |
-| `p2/P2-20` | — | `fixtures/heldout/SHA256SUMS` only (`e855a6f`) | **Local, waits for the push go (M11)** |
-| `p2/board-updates` (new commit) | — | P2-20 row (`7572417`) | Local, waits for the push go |
-| `p2/P6-01-review` | — | `docs/reviews/P6-01pre_readme_cold_reader.md` (`013a395`) | Local |
-| `p2/P7-01-draft` | — | `docs/drafts/P7-01_storyboard_draft.md` (`412d82a`) | Local |
+| Branch | Content | State |
+|---|---|---|
+| `p2/P2-20` | `fixtures/heldout/SHA256SUMS` only (commit `e855a6f`; branch `ee8431d` after the `origin/main` merge) | Pushed, for Person 1 to merge |
+| `p2/board-updates` | P2-20 row | Pushed, for Person 1 to merge |
+| `p2/PERSON2-STATUS` | This note | Pushed, for Person 1 to merge |
+| `p2/P6-01-review` | `docs/reviews/P6-01pre_readme_cold_reader.md` | Pushed, for Person 1 to merge |
+| `p2/P7-01-draft` | `docs/drafts/P7-01_storyboard_draft.md` | Pushed, for Person 1 to merge |
+| `p2/HANDOFF-signoff`, `p2/P5-02`, `p2/P5-03` | Last night's work | Merged by Person 1 |
 
-Each branch was synced with a merge of `origin/main` (no rebase). No force-push; no PR opened; nothing merged into `main` by Person 2. The earlier recorded hashes changed only by those merges, by the refresh commits, and by the P5-02 replacement (§0).
+Every branch merged `origin/main` `e689deb` before its push (no rebase). No force-push, no PR, no merge into `main` by Person 2. Full suite before the push (all five merged on `37e0eb4`): 10440 passed, 0 failed; `e689deb` adds 31 changed lines in five source files and one test helper, all from Person 1.
 
 ## 6. Manual actions required from Person 2 (Ruthler)
 
 | ID | Action | Time |
 |---|---|---|
-| **M11 (first)** | **Authorize the push of `p2/P2-20`** (one file, the hash commitment), with the board and note updates. P3-08 and the S01 fix wait on it | 1 min |
+| M11 | Done: push of `p2/P2-20` authorized on 2026-11-29 | — |
 | M6 | Done: the writer ran 07:47–07:53 UTC | — |
 | M1 | **H3:** public sandbox repository (F7), read-only workflow permissions, the prepared combined seed repository (A0 passed; the outbox H3 runbook step 3), ruleset on `main`, a fine-grained token for that repository only into `.env`; then the repository name (never the token) to Person 1 | ~30 min |
 | M2 | **P2-00:** save the official Trap Pack into a new folder outside every git tree, without opening any file; give the folder name to the session | ~10 min |
@@ -125,7 +122,7 @@ Each branch was synced with a merge of `origin/main` (no rebase). No force-push;
 
 ## 7. Next steps (prioritized)
 
-- [x] **1. P2-20:** writer run, dispatcher checks, backup, one-file commit `e855a6f` (local). Left: the push (M11), then Person 1's merge and PR record (item 11).
+- [x] **1. P2-20:** writer run, dispatcher checks, backup, one-file commit `e855a6f` (local). Pushed; left: Person 1's merge and record (item 11). A PR description (names, hashes, counts only) is prepared for when a PR is wanted.
 - [ ] **2. H3 (M1)**: the content is ready and A0-checked. Left: Ruthler's GitHub steps, then the runbooks' real names and A0 once more on GitHub's `main` (`git rev-parse` must show the seed tip under the workflow commit).
 - [ ] **3. P2-00 (M2)** → the catalogue on `p2/P2-00`.
 - [ ] **4. P5-02 and P5-03 readiness:** keep the runbooks matched to `main` as Person 1 changes the CLI.
