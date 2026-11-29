@@ -1,7 +1,7 @@
 # AGENT.md
 
 > **DRAFT (Phase 5); the routing choice is final after the measurement runs (P5-01).**
-> Written from the code under `src/sentinel/` and `sentinel.toml`. Where the plan documents and the code differ, this file follows the code. Every claim has a source line in `docs/reviews/P6-01_claims_source_agent.md`. Measured numbers (cost, latency, rates) are not in this file: they live in the README and in `docs/verification/` (for example `docs/verification/P5-01_baseline_untuned.md`), with their n.
+> Written from the code under `src/sentinel/` and `sentinel.toml`. Where the plan documents and the code differ, this file follows the code. Every claim has a source line in `docs/reviews/P6-01_claims_source_agent.md`, or, for the corrections of the claims audit, in `docs/reviews/P6-02_claims_audit.md`. Measured numbers (cost, latency, rates) are not in this file: they live in the README and in `docs/verification/` (for example `docs/verification/P5-01_baseline_untuned.md`), with their n.
 
 ## 1. What the agent is
 
@@ -41,12 +41,14 @@ The happy path in `_drive` is: admit from the queue, triage, reproduce, fix and 
 
 | State | What happens | Who acts |
 |---|---|---|
-| TRIAGING | One model call with no tools and structured output. Items with no usable text end here without a model call (`unsupported_format` is NO_ACTION; no segment at all is NEEDS_INFO). | model (no tools), code validates |
+| TRIAGING | One model call with no tools and structured output (at most 2 re-prompts). Items with no usable text end here without a model call (`unsupported_format` is NO_ACTION; no segment at all is NEEDS_INFO). | model (no tools), code validates |
 | REPRODUCING | Model tool loop writes one new test. Code then checks the claim (guard, "V1" below). | model tools, code guard |
 | FIXING | Model tool loop edits existing source files. Code checks the diff (guard). | model tools, code guard |
-| VERIFYING | Code runs V2 to V6 on a fresh worktree. A failure goes back to FIXING as code-written feedback. | code; V6 is two tool-less model calls |
+| VERIFYING | Code runs V5 on the diff, V2 to V4 in the sandbox on a fresh worktree, then V6. A failure goes back to FIXING as code-written feedback; a policy ESCALATE or a V6 stop category ends the run ESCALATED. | code; V6 is two tool-less model calls |
 | PROPOSING | Code commits, pushes branch `sentinel/<work item ID>`, opens the PR. | code only |
 | REPORTING | Code writes the report from templates. | code only |
+
+An early end in a committed live trace: `traces/live/01M8K1GW5FS3FK2R3D1AEEBCMW.jsonl` (S10, untuned baseline) ends ESCALATED at triage (ST-06) with no tool call; only the local escalation draft and maintainer summary are written.
 
 ### 2.2 Bounded tool loops
 
@@ -72,7 +74,7 @@ Every action takes the same path through `tools/gate.py`, whoever started it (mo
 2. Kill check (POL-18): a DENY ends the run CANCELLED.
 3. Budget check (POL-16). A model call first reserves its worst-case cost; failure is BUDGET_EXHAUSTED.
 4. State allowlist (POL-01). Model calls skip it.
-5. Policy rules (POL-02, 03, 04, 05, 11, 23, and the write-policy rules): DENY, ESCALATE or ERROR.
+5. Policy rules (POL-02, 03, 04, 05, 11, 23, and the write-policy rules; forge actions also get POL-12 and the D14 re-check): DENY, ESCALATE or ERROR.
 6. Log `policy.decision` with every rule evaluated. If it is not persisted, nothing runs.
 7. Kill re-check (flag, STOP file, persisted record, the run's token).
 8. Execute, with a gate-issued single-use permit bound to the run, the action and the request hash.
@@ -102,6 +104,8 @@ A fix is reported as "verified against a regression test" only when all six pass
 | V6 | `review_passed` | Two fresh-context model calls with no tools and enum-only output: V6a reviews the diff without comments, V6b reviews only added or changed comments and docstrings. A high finding blocks the PR; one that is a stop category ends the run ESCALATED, any other goes back to FIXING. |
 
 In the code, VERIFYING runs V5 first, then V2, V3, V4 in the sandbox, then V6 only when the others passed. Each result for the current diff hash is recorded as evidence; PROPOSING refuses a PR unless V1 to V6 evidence exists for that diff hash and V1 and V2 refer to the same test hash.
+
+The committed live trace `traces/live/01M8K1KBWD47TTYWJNG42R39F1.jsonl` (S15, untuned baseline) shows the V1 check at work: it refused the model's first test (seq 166, `repro_failed` failed), passed the rewritten one (seq 296), and V2 to V6 then passed.
 
 ## 3. Tools and permissions
 
@@ -140,7 +144,7 @@ There is no shell tool, no network tool, no tool that reads secrets, and no merg
 ### 3.4 Execution and forge limits
 
 - Repository code runs only in a Docker container started with network off, a read-only root, and all capabilities dropped (`sandbox/launch.py`); the sandbox settings are in `sentinel.toml` `[sandbox]`. Without Docker, live runs refuse to start.
-- The only external write is the pull request, from branch `sentinel/<work item ID>` (`domain/common.py`). The default forge is `local` (`sentinel.toml`, `[forge] kind`). GitHub mode runs only when `forge.kind = "github"` is set with a registered repository and a token in `.env`.
+- The only external writes are the push of branch `sentinel/<work item ID>` and the pull request from it (`domain/common.py`). The default forge is `local` (`sentinel.toml`, `[forge] kind`). GitHub mode runs only when `forge.kind = "github"` is set with a registered repository and a token in `.env`.
 
 ## 4. Models
 
@@ -156,7 +160,7 @@ Model IDs and routing are in `sentinel.toml`, per profile and role. Each role ha
 
 - Caps: `judge` is $1.50 per run and $15.00 per day; `default` is $2.00 per run and $40.00 per day; the host-wide lifetime cap is $120 (`lifetime_usd`).
 - **Routing as configured today.** `ingest` and `serve` use the `default` profile unless `--profile judge` is given. The reporter is not a model: reports and pull-request text come from templates.
-- **Retries and fallbacks.** The client retries transient errors at most `[llm] max_retries = 3` times per call, with backoff. A model refusal triggers one client-side fallback to the profile's partner model, except for the `reasoning_extraction` refusal category, which gets none. A refusal that survives the fallback ends the run ESCALATED (ST-15). A Console or spend-cap error stops the run's budget and is not retried.
+- **Retries and fallbacks.** The client retries transient errors at most `[llm] max_retries = 3` times per call, with backoff. A model refusal triggers one client-side fallback to the profile's partner model, except for the `reasoning_extraction` refusal category, which gets none. A refusal that survives the fallback ends the run ESCALATED (ST-15). A Console or spend-cap error sets the persisted budget stop, which refuses every later model call and every new run until `sentinel rearm --budget`, and it is not retried (`llm/budget.py`).
 - **Routing comparison pending.** Which model fixes best per dollar (Opus, Sonnet, or Sonnet with Opus on retry) is the question of the P5-01 measurement runs. The table above is a configuration, not a measured result, and may change after those runs.
 
 ## 5. What a judge needs to run it
@@ -178,4 +182,4 @@ Cannot, in this version:
 - Start a CI-failure run from the command line (section 1).
 - Handle audio input, or approvals (`AWAITING_APPROVAL` is not built).
 
-The full list of limits, with measured rates, is in the README and in [SAFETY.md](SAFETY.md) once those are final.
+The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; neither states a success rate of record yet.
