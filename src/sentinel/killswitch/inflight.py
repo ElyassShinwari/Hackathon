@@ -53,9 +53,11 @@ class CallFate(StrEnum):
     IN_DOUBT = "in_doubt"
 
 
+#: Every sandbox command (`rules.SANDBOX_EXEC_ACTIONS` and `run_tests`); V2 was missing
+#: (P5-06a-tracer L1), so an in-flight V2 was recorded `completed_after_close`.
 _SANDBOX: Final = frozenset(
-    {ToolName.RUN_TESTS.value, CodeAction.V1_RERUN.value, CodeAction.V3_SUITE.value,
-     CodeAction.V4_LINT.value}
+    {ToolName.RUN_TESTS.value, CodeAction.V1_RERUN.value, CodeAction.V2.value,
+     CodeAction.V3_SUITE.value, CodeAction.V4_LINT.value}
 )  # fmt: skip
 _FORGE: Final = frozenset(
     {CodeAction.PUSH_BRANCH.value, CodeAction.OPEN_PR.value, CodeAction.FIND_PR.value,
