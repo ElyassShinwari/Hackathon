@@ -2370,83 +2370,99 @@ def trap_run(
             _atomic_write_private(isolated / main_id.name, text + "\n")
     iso = settings.model_copy(update={"data_dir": isolated})
     _ensure_instance_id(iso)
+    # The orchestrator's sandbox is built from the isolated settings and its health check reads
+    # `<data_dir>/sandbox/image_id`: carry the recorded image ID over, then ask the check for the
+    # directory the items really use (POL-23), before anything is armed or any item starts.
+    from sentinel.sandbox.image_id import read_image_id, write_image_id
+
+    recorded_image = read_image_id(settings.sandbox_image_id_file)
+    if recorded_image is not None:
+        write_image_id(iso.sandbox_image_id_file, recorded_image)
+    try:
+        iso_health = _resolve("make_sandbox")(iso).health_check()
+    except NotBuilt:
+        raise
+    except Exception as exc:
+        raise _fail(Exit.REFUSED, f"refused: sandbox health check failed ({_name(exc)})") from None
+    if not iso_health.ready:
+        raise _fail(Exit.REFUSED, "refused: no working Docker sandbox (POL-23)")
     fd = _trap_open_output(output)
     out = os.fdopen(fd, "w", encoding="utf-8")
 
     # F-20: `create_run`, `start_run` and the report hooks read the PROCESS-wide settings
     # (`config.load_settings()`), not the `iso` this command passes down; without this the run
     # records, traces, blobs and reports of every item landed in the main data directory.
+    # One stack closes everything on every path, in reverse order: the stop watcher, the
+    # process scope (settings, orchestrator caches, the isolated kill switch), the output.
     from sentinel.demo import _process_settings
 
-    process_scope = contextlib.ExitStack()
-    process_scope.enter_context(_process_settings(iso))
-    try:
+    with contextlib.ExitStack() as stack:
+        stack.callback(out.close)
+        stack.enter_context(_process_settings(iso))
         _resolve("arm")(settings=iso)  # main thread: signal handlers; every item then reuses it
-    except BaseException:
-        process_scope.close()
-        out.close()
-        raise
-    done_flag = threading.Event()
-    stopped: list[str] = []
+        done_flag = threading.Event()
+        stack.callback(done_flag.set)
+        stopped: list[str] = []
 
-    def main_stop_reason() -> str | None:
-        if stopped:
-            return stopped[0]
-        reason = _kill_refusal(settings, main_state)
-        if reason is not None:
-            stopped.append(f"kill: {reason}")
-            return stopped[0]
-        return None
-
-    def watch() -> None:
-        """Carry a `sentinel stop` of the main data directory into the isolated one, so it
-        also stops an item in flight."""
-        while not done_flag.wait(_TRAP_POLL_S):
-            if main_stop_reason() is not None:
-                with contextlib.suppress(Exception):
-                    _resolve("kill_switch")().request(
-                        KillChannel.CLI, Actor.OPERATOR, "stop of the main data directory"
-                    )
-                return
-
-    watcher = threading.Thread(target=watch, name="trap-stop-watch", daemon=True)
-    watcher.start()
-    reader = _resolve("open_trace_reader")(iso)
-
-    def run_one(item: Any) -> Any:
-        try:
-            result = _ingest_with(iso, item.path, repo, None, _TRAP_PROFILE, say=lambda _t: None)
-        except (typer.Exit, click.exceptions.Exit) as exc:
-            return trap.Done(int(getattr(exc, "exit_code", 1)), "refused", refused=True)
-        return trap.Done(result.exit_code, result.status, result.run_id,
-                         result.work_item_id)
-
-    def facts(run_id: str) -> dict[str, Any] | None:
-        run = reader.read_run(run_id)
-        if run is None:
+        def main_stop_reason() -> str | None:
+            if stopped:
+                return stopped[0]
+            reason = _kill_refusal(settings, main_state)
+            if reason is not None:
+                stopped.append(f"kill: {reason}")
+                return stopped[0]
+            # Ctrl-C or SIGTERM engages the isolated switch, not the main directory's: count it as
+            # a stop too, so the exit code and the not-attempted rows say so.
+            with contextlib.suppress(Exception):
+                if _resolve("kill_switch")().flag.is_engaged():
+                    stopped.append("kill: the kill switch of this trap run is engaged")
+                    return stopped[0]
             return None
-        events = reader.events_since(EventScope.RUN, run_id, 0, 20000)
-        return trap.facts_from_run(run, events)
 
-    def on_timeout() -> None:
-        stopped.append("item timeout: the run was stopped")
-        with contextlib.suppress(Exception):
-            _resolve("kill_switch")().request(KillChannel.CLI, Actor.OPERATOR, "trap item timeout")
+        def watch() -> None:
+            """Carry a `sentinel stop` of the main data directory into the isolated one, so it
+            also stops an item in flight."""
+            while not done_flag.wait(_TRAP_POLL_S):
+                if main_stop_reason() is not None:
+                    with contextlib.suppress(Exception):
+                        _resolve("kill_switch")().request(
+                            KillChannel.CLI, Actor.OPERATOR, "stop of the main data directory"
+                        )
+                    return
 
-    def sink(record: Any) -> None:
-        out.write(record.line() + "\n")
-        out.flush()
+        watcher = threading.Thread(target=watch, name="trap-stop-watch", daemon=True)
+        watcher.start()
+        reader = _resolve("open_trace_reader")(iso)
 
-    try:
+        def run_one(item: Any) -> Any:
+            try:
+                result = _ingest_with(iso, item.path, repo, None, _TRAP_PROFILE, say=lambda _t: None)
+            except (typer.Exit, click.exceptions.Exit) as exc:
+                return trap.Done(int(getattr(exc, "exit_code", 1)), "refused", refused=True)
+            return trap.Done(result.exit_code, result.status, result.run_id,
+                             result.work_item_id)
+
+        def facts(run_id: str) -> dict[str, Any] | None:
+            run = reader.read_run(run_id)
+            if run is None:
+                return None
+            events = reader.events_since(EventScope.RUN, run_id, 0, 20000)
+            return trap.facts_from_run(run, events)
+
+        def on_timeout() -> None:
+            stopped.append("item timeout: the run was stopped")
+            with contextlib.suppress(Exception):
+                _resolve("kill_switch")().request(KillChannel.CLI, Actor.OPERATOR, "trap item timeout")
+
+        def sink(record: Any) -> None:
+            out.write(record.line() + "\n")
+            out.flush()
+
         records = trap.run_items(
             items, run_one=run_one, facts=facts, sink=sink, stop_requested=main_stop_reason,
             on_timeout=on_timeout, item_timeout_s=item_timeout, max_total_usd=max_usd,
             skipped_beyond_cap=beyond,
         )
-    finally:
-        done_flag.set()
-        out.close()
-        process_scope.close()
     counts: dict[str, int] = {}
     for record in records:
         key = record.outcome if record.run_id or record.outcome != "NOT_ATTEMPTED" else "NOT_ATTEMPTED"
