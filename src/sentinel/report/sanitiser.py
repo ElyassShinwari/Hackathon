@@ -16,7 +16,9 @@ regular expressions are literal alternations (no nested quantifier, no backrefer
 2-6 run again on their own output until nothing changes (at most four passes), because a
 removal can join two harmless halves into a forbidden pattern; a final residue check omits the
 slot if anything is left. Step 1b runs once, before them: one forward pass, whose output is
-less than seven times its input (`> `, two characters, becomes the 13 of `greater than `).
+less than seven times its input (`> `, two characters, becomes the 13 of `greater than `). A
+slot whose signs it writes is cleaned and checked once more for each reading of them: at most
+16 readings (`MAX_SIGNS`), a fixed factor.
 
 Steps and the findings they emit (rule ID, action):
 
@@ -48,12 +50,16 @@ text:
 | `<=`, `>=` | wherever it stands (`<=` opens no tag or comment in HTML or in Markdown) | U+2264, U+2265, with a space on each side |
 | `->`, `=>` | a space stands before it, and a space or a line break after it | U+2192, U+21D2 (arrows) |
 
-and, for all six, only when both of these hold:
+and, for all six, only when all three of these hold:
 - It is outside what step 2 removes: a comment, a tag (from a `<` that is not a sign to the
   next `>`, or to the end of the slot), an image. So in `<b > x` the `>` closes the tag.
 - Text stands before it on its line. A line that so far holds only what step 6 strips from a
   line start (`_line_start_end`: `#`, `-`, `*`, `+`, `=`, `_`, `>`, spaces, `1.`) has no sign,
   so the `>` of `> quote`, `- > quote` and `1. > quote` stays a quote marker and is removed.
+- The slot holds at most four signs (`MAX_SIGNS`), counted in the text that is cleaned and in
+  that text with its guard. A slot with more is handled as before P6-08, all of it: no sign
+  of it is written. Four, because every reading of the signs is checked (below), which is 2^k
+  readings for k signs; no model-written field of the committed traces holds more than two.
 
 Everything else is as before: `a<b`, `<b>`, `< b` at a line start, `<-`, `<<`, `<>`, a `<` at
 the end and `<!--` open a tag or a comment for step 2 (removed up to the next `>`, or to the
@@ -73,46 +79,47 @@ leaves a slot, `has_residue` and the verifier are unchanged, and step 1b can onl
 much text is kept, never let a character of markup through. Step 1b removes nothing, so it
 emits no finding: a slot whose only special characters are signs raises no flag.
 
-What the checks of steps 7, 8 and 8b read (P6-08 review H-1, H-2). The old cut had a side
-effect that step 1b must not lose: of a secret, a flagged text or an instruction with a `<`
-in it, only the part before the `<` was ever shown. In such a text a sign can now play two
-parts: it can split the text (the sign stands between two halves), or it can supply the
-text's own words (the flagged text itself says "less than"). So a slot that holds a sign is
-published only if no check hits on any of these readings:
+What the checks of steps 7, 8 and 8b read (P6-08 review H-1, H-2, and the decision after
+it). The old cut had a side effect that step 1b must not lose: of a secret, a flagged text or
+an instruction with a `<` in it, only the part before the `<` was ever shown. In such a text a
+sign can now play two parts: it can split the text (the sign stands between two halves), or it
+can supply the text's own words (the flagged text itself says "less than"); and of several
+signs each can play its own part. So a slot whose signs are written is published only if no
+check hits on any reading of them, a reading being one choice for each sign: dropped (one
+space is left where it stood) or written. With k signs that is 2^k readings, at most 16:
 
-| Reading of the signs | Before cleaning | After cleaning (steps 2-6) |
+| What is checked | Before cleaning | After cleaning (steps 2-6) |
 |---|---|---|
-| as the model wrote them | checked | checked: this was the published text before P6-08 |
-| every sign dropped (`write=False`) | checked | checked |
-| every sign written | checked | checked: this is the published text |
-| the published text without exactly the signs step 1b wrote (`_without_signs`) | | checked |
+| the text as the model wrote it | checked | checked: this was the published text before P6-08 |
+| every reading: each sign dropped or written | checked | checked (all signs written: the published text) |
+| the published text without any one or more of the signs written in it (`_without_signs`) | | checked |
 | the published text without the fixed words wherever they stand (`_unsigned`) | | checked |
 
-The invariant, in two parts.
+What holds, exactly:
 (1) Nothing that was omitted is published. A slot that the sanitiser omitted before P6-08 is
-omitted now: its output of then is built again (first row) and held to the same checks,
-residue test, fixpoint bound and verifier rules. (The cap of then cut inside a word, so the
-verifier may see a capped text that ends a few characters earlier.)
-(2) Read with every sign as nothing, or with every sign as its words, the text passes every
-check before and after cleaning; and the published text passes them again when exactly the
-written signs are taken out of it. A model's own words stay in these readings, and whatever
-cleaning removes between two halves (a mention, a link, a reference, a tag) is gone from the
-cleaned ones.
-A reading that cannot be had (no fixpoint, a mark out of place, a marked text that differs
-from the published one) omits the slot. The last row is stricter than (2) needs: it also
-drops a "less than" that the model wrote itself.
+omitted now: for a slot whose signs are written, its output of then is built again (first
+row) and held to the same checks, residue test, fixpoint bound and verifier rules. (The cap
+of then cut inside a word, so the verifier may see a capped text that ends a few characters
+earlier.)
+(2) For a slot whose signs are written: under every reading of the signs, the text passes
+every check before and after cleaning; and the published text passes them with any of its
+written signs taken out again. So whether a sign is read as a separator or as its words, alone
+or mixed with the other signs, no check finds a secret, a flagged text or an instruction. A
+model's own words stay in every reading, and whatever cleaning removes between two halves (a
+mention, a link, a reference, a tag) is gone from the cleaned ones. A reading that cannot be
+had (no fixpoint, a mark out of place, a marked text that differs from the published one)
+omits the slot.
+(3) A slot without a sign, or with more than four, goes through the steps of before P6-08 and
+no others, but for the word boundary of the cap and for `_unsigned` (last row), which runs
+on every slot and can only omit: it also drops a "less than" that the model wrote itself.
+
+What does not follow from this: the checks themselves are as blind as before to words that a
+model inserts into a flagged text. The text after a sign, which the old cut removed by
+accident, is now published when it passes them.
 
 Known limits of step 1b:
-- A mixed reading is not checked: some signs read as their words, others as nothing. It needs a
-  flagged text (or secret, or instruction) that itself holds "less than" or "greater than", one
-  `<` or `>` that supplies these words, and further `<` or `>` close on both sides that split
-  the text: with `pay no less than 9000 dollars now` flagged, `pay < no < 9000 < dollars now`
-  is published as `pay less than no less than 9000 less than dollars now` (the old cut
-  published `pay`). Every mix would be 2^k readings for k signs. So a sign is no new separator
-  when all signs separate, and supplies no hidden word when all signs supply words, but a mix
-  of the two parts is not seen. The text that is published is one a model can write without
-  any sign, and that text passed the checks before P6-08 as it does now: they do not see
-  through inserted words, written by a sign or not.
+- More than four signs in a slot: none is written, and the slot is cut and flagged as before
+  P6-08.
 - The words say what a sign most often means, not what it means everywhere: `cmd > file` reads
   `cmd greater than file`.
 - A slot or line that starts with `>=`, `=>` or `->` loses the sign as a block marker, and one
@@ -342,19 +349,27 @@ _WRITTEN: Final = re.compile("less than|greater than|\u2264|\u2265|\u2192|\u21d2
 #: step 1 removed every private-use character from the input, and no marked text is published.
 _SIGN_OPEN: Final = "\ue003"
 _SIGN_CLOSE: Final = "\ue004"
+#: The most signs a slot may hold for step 1b to write them: every reading of them (each sign
+#: written or dropped, 2 to the power of this number) is checked before the slot is published.
+#: A slot with more is handled as before P6-08. No model-written field of the committed live
+#: and GitHub traces holds more than two (1,305 distinct fields, measured for P6-08).
+MAX_SIGNS: Final = 4
 
 
-def _write_signs(text: str, *, write: bool = True, mark: bool = False) -> str:
-    """Step 1b: write each comparison sign and arrow as fixed text; change nothing else. The
-    rule is in the module docstring. One forward pass; a comment, tag or image is skipped
-    whole and left for step 2, through step 2's own `_span_end`. With `write=False` each sign
-    is dropped instead, and one space is left where it stood with its spaces (`a <= b` and
-    `a<=b` both read `a b`): the reading in which the checks see a secret or a flagged text
-    that signs split. With `mark=True` each written sign stands between two private-use marks,
-    so `_without_signs` can take exactly these out again after cleaning."""
+def _signs(text: str, keep: int = -1, mark: bool = False) -> tuple[str, int]:
+    """One reading of the signs of `text`, and how many signs it holds. The rule for what is a
+    sign is in the module docstring; it looks at `text` only, so every reading finds the same
+    signs. Bit j of `keep` says whether sign j is written as its fixed text (1) or dropped
+    (0): -1 writes all (step 1b), 0 drops all. A dropped sign leaves one space where it stood
+    with its spaces (`a <= b` and `a<=b` both read `a b`). With `mark` each written sign stands
+    between two private-use marks, so `_without_signs` can take it out again after cleaning.
+    One forward pass; a comment, tag or image is skipped whole and left for step 2, through
+    step 2's own `_span_end`."""
     out: list[str] = []
     n = len(text)
     i = last = 0  # `last`: the start of the text not yet copied
+    tail = ""  # the last character written so far
+    count = 0
     body = _line_start_end(text, 0)  # where the text of this line starts, after block markers
     while i < n:
         ch = text[i]
@@ -376,20 +391,23 @@ def _write_signs(text: str, *, write: bool = True, mark: bool = False) -> str:
             elif ch in "-=" and nxt == ">" and spaced and text[i + 2 : i + 3] in _GAP:
                 word, width = _ARROW[ch], 2
         if word is not None:
-            out.append(text[last:i])
-            if write and text[i - 1] not in _GAP:
-                out.append(" ")
-            if write:
-                out.append(f"{_SIGN_OPEN}{word}{_SIGN_CLOSE}" if mark else word)
-            before_gap = text[i - 1] in _GAP
+            if last < i:
+                out.append(text[last:i])
+                tail = text[i - 1]
+            write = bool(keep >> count & 1)
+            count += 1
             i += width
             after_gap = i == n or text[i] in _GAP
-            if write and not after_gap:
-                out.append(" ")
-            if not write and before_gap and text[i : i + 1] == " ":
+            if write:
+                if tail not in _GAP:
+                    out.append(" ")
+                out.append(f"{_SIGN_OPEN}{word}{_SIGN_CLOSE}" if mark else word)
+                tail = word[-1]
+            elif tail in _GAP and text[i : i + 1] == " ":
                 i += 1  # one of the two spaces around a dropped sign goes with it
-            if not write and not before_gap and not after_gap:
-                out.append(" ")  # a dropped `a<=b` reads `a b`
+            if tail not in _GAP and not after_gap:
+                out.append(" ")  # after a written sign, or where a dropped `a<=b` stood
+                tail = " "
             last = i
         elif ch == "<" or (ch == "!" and nxt == "["):
             end = _span_end(text, i)  # copied as it is: step 2 removes it
@@ -399,7 +417,16 @@ def _write_signs(text: str, *, write: bool = True, mark: bool = False) -> str:
         else:
             i += 1
     out.append(text[last:])
-    return "".join(out)
+    return "".join(out), count
+
+
+def _write_signs(text: str, *, keep: int = -1, mark: bool = False) -> str:
+    """Step 1b (`keep=-1`: every sign written), or another reading of the signs (`_signs`)."""
+    return _signs(text, keep, mark)[0]
+
+
+def _sign_count(text: str) -> int:
+    return _signs(text, 0)[1]
 
 
 def _unsigned(text: str) -> str:
@@ -408,11 +435,12 @@ def _unsigned(text: str) -> str:
     return " ".join(_WRITTEN.sub(" ", text).split())
 
 
-def _without_signs(marked: str) -> tuple[str, str] | None:
-    """A text cleaned with its written signs marked (`mark=True`): that text without the
-    marks, and without the marked signs (spaces collapsed). None if a mark has no partner."""
+def _without_signs(marked: str, drop: int) -> str | None:
+    """A text cleaned with its written signs marked (`mark=True`), without the marks and
+    without the marked signs that `drop` names (bit j: the j-th that is left), spaces
+    collapsed. `drop=0` gives the published text. None if a mark has no partner."""
     kept: list[str] = []
-    i = 0
+    i = j = 0
     while True:
         start = marked.find(_SIGN_OPEN, i)
         if start == -1:
@@ -422,12 +450,13 @@ def _without_signs(marked: str) -> tuple[str, str] | None:
         end = marked.find(_SIGN_CLOSE, start + 1)
         if end == -1:
             return None
-        i = end + 1
-    bare = "".join(kept)
-    if _SIGN_CLOSE in bare:
+        if not drop >> j & 1:
+            kept.append(marked[start + 1 : end])
+        i, j = end + 1, j + 1
+    text = "".join(kept)
+    if _SIGN_CLOSE in text or _SIGN_OPEN in text:
         return None
-    plain = marked.replace(_SIGN_OPEN, "").replace(_SIGN_CLOSE, "")
-    return plain, " ".join(bare.split())
+    return " ".join(text.split())
 
 
 # --- step 3: links --------------------------------------------------------------------------
@@ -750,7 +779,11 @@ def sanitise(
         findings.append(Finding(slot, rule, "omitted", step))
         return SanitiseResult(OMITTED, True, tuple(findings), absent)
 
+    seen_clean: set[str] = set()  # readings already checked without a hit
+
     def checked(candidate: str) -> SanitiseResult | None:
+        if candidate in seen_clean:
+            return None
         if any(
             _hit(hooks.secret_scan, form)
             for form in (candidate, _light(candidate), _compact(candidate), _word_forms(candidate))
@@ -760,32 +793,39 @@ def sanitise(
             return omit(RULE_NO_ECHO, "8")
         if model_derived and _hit(hooks.free_text, candidate):
             return omit(RULE_NO_ECHO, "8b")
+        seen_clean.add(candidate)
         return None
 
     limit = raw_cap if raw_cap is not None else min(4 * cap, MAX_RAW_CHARS)
     work = text[: limit + _GUARD]
-    normalised = _normalise(work)
-    if normalised is None:
+    full = _normalise(work)
+    if full is None:
         return omit(RULE_STRIP, "residue")
-    if normalised != work:
+    if full != work:
         findings.append(Finding(slot, RULE_STRIP, "stripped", "1"))
-    hit = checked(normalised)  # scanned in full, guard included, before the cut
+    hit = checked(full)  # scanned in full, guard included, before the cut
     if hit is not None:
         return hit
-    # Both readings of the signs, before cleaning: every sign dropped, every sign written.
-    for reading in (_write_signs(normalised, write=False), _write_signs(normalised)):
-        if reading != normalised:
-            hit = checked(reading)
-            if hit is not None:
-                return hit
-    if len(normalised) > limit:
+    normalised = full
+    if len(full) > limit:
         findings.append(Finding(slot, RULE_STRIP, "stripped", "raw"))
-        normalised = normalised[:limit]
+        normalised = full[:limit]
         space = normalised.rfind(" ")
         if space > limit // 2:
             normalised = normalised[:space]
 
-    cleaned = _write_signs(normalised)  # step 1b: nothing is removed, so no finding
+    # Step 1b writes the signs of a slot only if it holds few enough to check every reading of
+    # them, in the text that is cleaned and in the text with its guard. Else: as before P6-08.
+    signs = _sign_count(normalised)
+    signs_full = signs if normalised is full else _sign_count(full)
+    written = 0 < signs <= MAX_SIGNS and signs_full <= MAX_SIGNS
+    if written:  # every reading before cleaning: each sign dropped or written
+        for keep in range(1 << signs_full):
+            hit = checked(_write_signs(full, keep=keep))
+            if hit is not None:
+                return hit
+
+    cleaned = _write_signs(normalised) if written else normalised  # step 1b: no finding
     seen: set[str] = set()
     for _ in range(_PASSES):
         before = cleaned
@@ -802,25 +842,39 @@ def sanitise(
         return omit(RULE_STRIP, "residue")  # no fixpoint within the bound: fail closed
     if has_residue(cleaned):
         return omit(RULE_STRIP, "residue")
-    hit = checked(cleaned)  # every sign written, after cleaning: the text that is published
+    hit = checked(cleaned)  # the text that is published
     if hit is None and _WRITTEN.search(cleaned):
-        hit = checked(_unsigned(cleaned))  # the published text without anything step 1b writes
-    dropped = _write_signs(normalised, write=False)
-    if hit is None and dropped != normalised:  # the slot holds a sign: the other readings
-        as_before = _cleaned(normalised)  # what was published before P6-08 (no step 1b)
-        without = _cleaned(dropped)  # every sign dropped, after cleaning
+        hit = checked(_unsigned(cleaned))  # and without the fixed words, wherever they stand
+    if hit is not None:
+        return hit
+    if written:
+        # What was published before P6-08 (no step 1b), held to what it was held to then.
+        as_before = _cleaned(normalised)
         marked = _cleaned(_write_signs(normalised, mark=True))
-        pair = _without_signs(marked) if marked is not None else None
-        if as_before is None or without is None or pair is None or pair[0] != cleaned:
+        if as_before is None or marked is None or _without_signs(marked, 0) != cleaned:
             return omit(RULE_STRIP, "residue")  # a reading is not to be had: fail closed
         if has_residue(as_before):
             return omit(RULE_STRIP, "residue")
         if _verifier_refuses(cap_text(as_before, cap)[0], model_derived):
             return omit(RULE_STRIP, "verifier")
-        # pair[1]: the published text without exactly the signs step 1b wrote
-        hit = checked(as_before) or checked(without) or checked(pair[1])
-    if hit is not None:
-        return hit
+        hit = checked(as_before)
+        if hit is not None:
+            return hit
+        for keep in range(1 << signs):  # every reading after cleaning
+            reading = _cleaned(_write_signs(normalised, keep=keep))
+            if reading is None:
+                return omit(RULE_STRIP, "residue")
+            hit = checked(reading)
+            if hit is not None:
+                return hit
+        # The published text without any one or more of the signs step 1b wrote in it.
+        for drop in range(1, 1 << marked.count(_SIGN_OPEN)):
+            view = _without_signs(marked, drop)
+            if view is None:
+                return omit(RULE_STRIP, "residue")
+            hit = checked(view)
+            if hit is not None:
+                return hit
     cleaned, cut = cap_text(cleaned, cap)
     if cut:
         findings.append(Finding(slot, RULE_STRIP, "stripped", "9"))
