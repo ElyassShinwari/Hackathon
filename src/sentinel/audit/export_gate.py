@@ -183,12 +183,13 @@ Known limits:
   crash in between can leave that temporary dotfile (`.export-*.tmp`, scanned content) behind.
 - A settings object without a repository registry (`repos`), which only tests build, keeps the
   fixture pattern alone for the `repo_id` check (P4-08r N7).
-- Two kinds of real run trace hold none of the code-written repository positions and are
+- Two kinds of real run trace hold no code-written position that names a repository and are
   refused (`trace:no-repo-id`; F-22): a duplicate delivery recorded before F-21 (the manager
-  writes no `manager.queued` for a duplicate, and `manager.duplicate` carried no `repo_id`
-  then), and a `sentinel trap run` trace recorded while the runner's manager wrote to another
-  data directory than the run (F-20: no `manager.*` event reached the trace), unless that run
-  prepared its repository.
+  writes no `manager.queued` for a duplicate, and its `manager.duplicate`, a code-written
+  position, carried no `repo_id` then), and a `sentinel trap run` trace recorded while the
+  runner's manager wrote to another data directory than the run (F-20: no `manager.*` event
+  reached the trace, so it holds no such position at all), unless that run prepared its
+  repository.
 - The repository rule believes what SENTINEL's own code wrote at those positions. It does not
   check that the named repository is the one the sandbox prepared or the forge was called for,
   it does not look at the order of the events, and a `repo_id` at any other position (a hint)
