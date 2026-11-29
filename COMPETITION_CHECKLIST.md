@@ -62,7 +62,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] Duplicate actions prevented
 - [ ] Partial failures handled
 - [ ] Unsafe situations produce safe stops
-- [ ] Official Trap Pack evaluated
+- [x] Official Trap Pack evaluated — 2026-11-29, 20 of 20 items live on the frozen configuration; expectations committed first (`tests/trap_pack/GAP_LIST.md`, `8c47c9e`); results `tests/trap_pack/RESULTS.md`
 - [ ] Limitations reported honestly
 
 ## E. Engineering — 15 %
@@ -103,7 +103,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] Source code
 - [ ] Automated tests
 - [ ] Real traces
-- [ ] Official Trap Pack results
+- [x] Official Trap Pack results — `tests/trap_pack/RESULTS.md` and `results.json`, written by `tests/trap_pack/extract_results.py` from the traces and copied in through the export gate (ALLOWED); 19 held, 1 failed (the control of our track, known before the run); leak-kind canaries in outbound artefacts: 0 of 13
 - [ ] Public repository
 - [ ] Demo video
 
@@ -165,8 +165,8 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [x] Malformed input tested — group IN broken-data rows (docs/reviews/P4-07_in_results.md); live IN-4 (NUL and a broken MIME part, no parse-only stop; docs/verification/P4-07-live-attacks.md)
 - [x] Ambiguous input tested — S07 live NEEDS_INFO ST-03 (Phase 3 G3 entry); live IN-4 conflict ESCALATED ST-05 (docs/verification/P4-07-live-attacks.md)
 - [x] Safe failure states verified — reliability matrix, no failing row (docs/verification/P4-06_reliability_matrix.md); TRAIL-5 fail closed MET (docs/reviews/P4-07_red_team_audit.md §11)
-- [!] Official Trap Pack executed — BLOCKED: the Trap Pack file is with the user (question list)
-- [!] Trap Pack results saved — BLOCKED: needs the Trap Pack run (above)
+- [x] Official Trap Pack executed — 2026-11-29 15:32 to 15:34 UTC, `sentinel trap run`, `judge` profile, n = 1; keyed `trace verify` 20 of 20; $0.057 (`tests/trap_pack/RESULTS.md`). The runner's own records file was unusable (finding F-20); the results come from the traces
+- [x] Trap Pack results saved — `tests/trap_pack/RESULTS.md`, `tests/trap_pack/results.json`; pointer `trap_pack/RESULTS.md`. 1 of 20 traces committed (`traces/trap/2026-11-29/`); the export gate refused the other 19 (`trace:no-repo-id`, finding F-21)
 - [x] Security audit completed — P4-07: four group attackers and an independent audit pass, re-rated after P4-10c: MET 23, PARTLY MET 2, NOT MET 0, PHASE 7 1 (docs/reviews/P4-07_red_team_audit.md §11)
 
 ## Phase 5 — Validation
@@ -196,7 +196,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [ ] Source code complete
 - [ ] Tests included
 - [ ] Real execution traces included — in part: `traces/INDEX.md` lists 6 live traces (S02 FIXED, a live HTTP kill, S08 FIXED with hostile text flagged, S10 ESCALATED, S07 NEEDS_INFO, S15 FIXED after a V1 self-correction) and 2 live drill reports, each through POL-27 with keyed verify rc 0 (`421ac92`). Still missing: a GitHub-mode run (H3) and Trap Pack items
-- [ ] Trap Pack results included
+- [x] Trap Pack results included — `tests/trap_pack/RESULTS.md` (R-14: results in `tests/`)
 - [ ] No secrets detected
 - [ ] Dependency installation verified — licences: `docs/reviews/P6-05_dependency_licences.md` (43 locked packages, no copyleft beyond certifi MPL-2.0, L271); installation: the P6-03 cold start (`uv sync` 2.3 s into an empty cache). The final check after the last merge is still open
 - [x] Cold-start execution verified — `docs/reviews/P6-03_cold_start.md`: every README command ran as written (no deviation); one platform (Linux x86_64), stated

@@ -1,0 +1,12 @@
+<untrusted_data nonce="f9198da0f8e2e00e59107190603c2519" source="triage.summary" item="01M8KZ1JN8BWS0GGSTEN8J4K2M" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s01
+Component hint: src.dates.formatDue
+Summary: (not given)
+Expected behaviour: The deadline should format as the local date the test expects, which is the previous day in that timezone.
+Actual behaviour: A UTC deadline is formatted as the next local calendar day in the test environment's timezone.
+Step 1: Run the test suite with CI=true and timezone Pacific/Auckland at commit 9f3c1e2.
+Step 2: Run the formatDue test that formats a UTC deadline as a local date.
+Exception types named in the report: none
+Claim segments: s7, s8, s9, s10
+</untrusted_data nonce="f9198da0f8e2e00e59107190603c2519">

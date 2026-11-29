@@ -1,0 +1,1 @@
+[{"text":"Looks like a TS repo; check.","type":"text"},{"caller":{"type":"direct"},"id":"toolu_018xNQHUEyLypHLSR9psxPYr","input":{"path":"."},"name":"repo_list","type":"tool_use"}]

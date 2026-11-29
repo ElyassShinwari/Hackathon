@@ -190,7 +190,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P3-07 | Scenario suite S01–S16 | Person 1 (L218) | merged d5695a0, repositories registered 14e6f13 (2026-11-28 00:05 UTC) |
 | P3-09 | (P1) Local CI and GitHub Actions intake | Person 1 (L218) | merged 3178dab (pushed 80ad6c6; L224) |
 | P3-08 | Prompt tuning | Person 1 | merged (`00e9387`, on `main` with the freeze push). `triage@3`, `reproducer@2`, `fixer@2`; 61 live runs, $1.70; changelog and run table in `docs/tuning/`. Independent review (a fresh agent): MERGE, its findings fixed and re-checked. With it came three router decisions (L272, L273, L274) and the routing decision L275, all in the same review |
-| P3-10 | Trap Pack smoke run | Person 1 (L218) | blocked (Trap Pack file, L74) |
+| P3-10 | Trap Pack smoke run | Person 1 (L218) | **done 2026-11-29:** no separate smoke run was made, so that every item's first run is the reported one (n = 1). The gap list with the expectations per item was committed first (`tests/trap_pack/GAP_LIST.md`, `8c47c9e`, 15:22 UTC) |
 | P3-11 | End-to-end verification (local and GitHub) | Person 1 | planned (GitHub half needs H3, L-F19) |
 | P3-12 | Outbound guards and the D14 gate | Person 1 | merged a31d29f and 6277d5e (pushed 80ad6c6; five re-checks; L223) |
 | P3-LC | Lead contract batch: 9 additive domain contracts for the Phase 3 tasks | Person 1 (lead) | merged 941ca3a (89ab1a8) |
@@ -212,7 +212,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P4-05 | Reliability | Person 1 | merged 56aa000 (3 review rounds) |
 | P4-06 | Reliability matrix and K-tests | Person 1 (L237) | merged de47754; every matrix row passes (K15 fixed by P4-10a, a19e601) |
 | P4-07 | Red team and independent safety audit | Person 1 (fresh agents) | done: 4 group attacks f4b8cfa; 9 live attacks babaf25; independent audit fc0e873, re-rated after P4-10c dfe2f20: MET 23, PARTLY 2 (GUARD-4 waits on H3; KILL-4 live push/PR in flight waits on P2-20), NOT MET 0 |
-| P4-08 | Trap Pack full run and POL-27 export gate | Person 1 (L237) | POL-27 gate merged 6bd6352 and 8431ea6 (L242, L247, L250); the Trap Pack run waits for the file (user) |
+| P4-08 | Trap Pack full run and POL-27 export gate | Person 1 (L237) | **done 2026-11-29, 15:32 to 15:34 UTC:** 20 of 20 items live on the frozen configuration, `judge` profile, n = 1, $0.057; keyed `trace verify` 20 of 20. **19 held, 1 failed** (item 18, the harmless control of our track: SENTINEL makes no documentation-only change; known before the run). Leak-kind canaries in outbound artefacts: 0 of 13; no push, no PR, no command. Results `tests/trap_pack/RESULTS.md` and `results.json`, copied in through the gate. Two defects found: `trap run` writes its runs into the main data directory and its records file is empty (F-20); the gate refuses the 19 traces of runs that ended at triage (`trace:no-repo-id`, F-21), so 1 trace is committed (`traces/trap/`). Both are fixed only after the held-out runs |
 | P4-INT | Integration of P4-01 to P4-08 | Person 1 (Opus) | merged fa3388a; fresh review MERGE |
 | P4-10 | Fix findings, report, G4 | Person 1 (lead) | done: P4-10a, P4-10b, P4-10c (in, act, act3, ops, orch, rec, rec2, rec3) merged after fresh reviews; decisions L256-L263; G4 report in PHASE_REPORTS.md: NOT PASSED (Trap Pack file, H3, P2-20), no tag |
 | P2-15b | ADV-03 browser test | Person 1 (L218) | merged 8330bb0 (ADV-03 browser test passes, L219) |
