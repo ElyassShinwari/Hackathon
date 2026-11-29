@@ -177,6 +177,6 @@ Ten live kill-drill reports, each with KS-I1 to KS-I6 all PASS:
 
 - **19 of the 20 traces of the first Trap Pack run, and 1 of the 20 of the second:** refused by the export gate (section "The official Trap Pack runs" above; findings F-20 and F-21). The pack itself is not committed; it is referenced by its checksum in `trap_pack/CATALOGUE.md`.
 - **A handled transient API error:** none occurred in these runs, so none is shown.
-- **The two duplicate deliveries of the GitHub runs** and the two of the local record set (S16): the export gate refuses the trace of a duplicate (`trace:no-repo-id`).
+- **The two duplicate deliveries of the GitHub runs** and the two of the local record set (S16): the export gate refuses the trace of a duplicate (`trace:no-repo-id`). Since a fix of 2026-11-29 (F-21) a new duplicate's event names its repository and its trace can be published; these four were written before it.
 
 Total size of `traces/`: about 24 MB.
