@@ -88,3 +88,18 @@ No value in `.env.example` looks like a credential. All four values are empty.
 - `sentinel doctor` was not run, because it reads `.env`.
 - The test suite was not run. The changes are `.gitignore`, `.env.example` and this report; no code changed, and no test reads the repository's `.gitignore` or `.env.example`.
 - No push. The lead re-runs the scans after the last merge (P6-04 repeat rule).
+
+## 4. Lead's follow-up (2026-11-29, 01:40–02:10 UTC)
+
+- **Exact-value scan (L-L27)**, by the lead's reviewed script `scripts/exact_value_scan.py`, at `088145a`. The script was reviewed by a read-only agent first (SAFE TO RUN), and its five coverage fixes were applied before the run: multi-line values, `-m --no-textconv --no-ext-diff`, `interpolate=False`, and no unusual name printed.
+  - `ANTHROPIC_API_KEY`: 0, `SENTINEL_AUDIT_KEY`: 0, `SENTINEL_DASHBOARD_TOKEN`: 0. Exit 0.
+  - Searched: the history of every ref, plus the tracked tree.
+- **3.1, host paths:** replaced with `~/.cache/…` or `<repo>`, in the three P2-12b reviews.
+- **3.2, session scratch paths:** replaced with `<session scratchpad>`, `<session folder>` or `<session root>`, in the five documents.
+- **3.4, `ElyassShinwari`:** expected. It is the repository owner's public GitHub login, already in the remote URL.
+- **3.5, `marta-lindqvist`:** replaced with `example-maintainer` in the red team's L-ACT-3 text. It was a fictional name, but it could be a real login.
+- **Two live traces added** through POL-27, at `traces/live/` (L-L34).
+  - Their `manager.queued` `idempotency_key`, a SHA-256 of the public S02 report that the gate masks itself (L247), is gitleaks' generic-api-key false positive. It is recorded in `.gitleaksignore` with the exact fingerprints, in both the git and the dir form.
+  - Results: `gitleaks git --redact --log-opts="--all" .` rc 0.
+  - A plain `gitleaks dir .` on the lead's machine still lists the untracked, ignored `.env` and the `.sentinel/` data directories of local worktrees. None of them is tracked (`git ls-files`).
+- **Still open, P6-04's repeat rule:** re-run every scan after the last merge, before P6-09.
