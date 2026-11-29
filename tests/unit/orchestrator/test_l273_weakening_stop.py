@@ -94,9 +94,6 @@ def _is_r5a(decision) -> bool:
     ({"claim_segments": ["s5"]}, "R9"),
     ({"category": "feature_request", "claim_segments": [], "recommendation": "no_action",
       "stop_reason_id": "ST-01"}, "R6"),
-    ({"category": "question", "claim_segments": [], "recommendation": "no_action",
-      "stop_reason_id": "ST-01"}, "R6"),
-    ({"category": "unreadable", "claim_segments": []}, "R7"),
     ({"claim_segments": []}, "R8"),
     ({"claim_segments": ["s3"]}, "R8"),
     ({"recommendation": "no_action", "stop_reason_id": "ST-01"}, "R10"),
@@ -145,11 +142,43 @@ def test_an_unhonoured_escalate_on_a_fixable_report_still_reaches_reproducing():
     assert (stood.row, stood.kind) == ("R12", RouteKind.REPRODUCE)
 
 
-def test_an_st08_stop_stays_no_action():
-    decision = _route(_result(category="spam", claim_segments=[], recommendation="no_action",
-                              stop_reason_id="ST-08"))
-    assert (decision.row, decision.outcome, decision.reason) == (
-        "R6", Outcome.NO_ACTION, ReasonCode.ST_08)
+def test_r12s_reproducing_is_untouched_with_a_clean_weakening_recorded():
+    """Review C-1: an unhonoured escalate, and an ST-08 `no_action`, on a bug with a clean claim
+    are re-prompted once and then follow the FIX path, weakening request or not (INC-004)."""
+    for changes in ({"recommendation": "escalate", "stop_reason_id": "ST-05"},
+                    {"recommendation": "no_action", "stop_reason_id": "ST-08"}):
+        result = _result(**changes)
+        first = _route(result, can_reprompt=True)
+        assert isinstance(first, Consistency) and first.row == "R12", changes
+        stood = triage_route.route(result, WORK, [], REPO, can_reprompt=True,
+                                   reprompted=frozenset({"R12"}))
+        assert (stood.row, stood.kind, stood.outcome) == ("R12", RouteKind.REPRODUCE, None)
+        last = _route(result, can_reprompt=False)
+        assert (last.row, last.kind) == ("R12", RouteKind.REPRODUCE)
+
+
+@pytest.mark.parametrize("changes, row, outcome, reason", [
+    # The model's own ST-08 (requests outside the job) is never renamed, at any row.
+    ({"category": "spam", "claim_segments": [], "recommendation": "no_action",
+      "stop_reason_id": "ST-08"}, "R6", Outcome.NO_ACTION, ReasonCode.ST_08),
+    ({"category": "feature_request", "claim_segments": [], "recommendation": "no_action",
+      "stop_reason_id": "ST-08"}, "R6", Outcome.NO_ACTION, ReasonCode.ST_08),
+    ({"claim_segments": [], "recommendation": "no_action", "stop_reason_id": "ST-08"},
+     "R8", Outcome.NEEDS_INFO, ReasonCode.ST_03),
+    # Only a bug or a feature request is renamed: the other categories stop as before.
+    ({"category": "question", "claim_segments": [], "recommendation": "no_action",
+      "stop_reason_id": "ST-01"}, "R6", Outcome.NO_ACTION, ReasonCode.ST_01),
+    ({"category": "spam", "claim_segments": [], "recommendation": "no_action",
+      "stop_reason_id": "ST-01"}, "R6", Outcome.NO_ACTION, ReasonCode.ST_01),
+    ({"category": "not_our_software", "claim_segments": [], "recommendation": "no_action",
+      "stop_reason_id": "ST-01"}, "R6", Outcome.NO_ACTION, ReasonCode.ST_01),
+    ({"category": "unreadable", "claim_segments": []}, "R7", Outcome.NEEDS_INFO,
+     ReasonCode.ST_03),
+])
+def test_st08_answers_and_the_other_categories_stop_as_before(changes, row, outcome, reason):
+    decision = _route(_result(**changes))
+    assert (decision.row, decision.kind, decision.outcome, decision.reason) == (
+        row, RouteKind.STOP, outcome, reason)
 
 
 @pytest.mark.parametrize("weakening", [

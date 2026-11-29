@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 """What the one tool-less triage call sends (P3-05; 09 §2, §3, §4, §9; 12 §1-§3; REG T-14).
 
-- System prompt (trusted): the `triage@1` role text, the shared data paragraph, the enum
+- System prompt (trusted): the current `triage` role text (`prompts.TRIAGE_PROMPT_ID`), the shared data paragraph, the enum
   definitions and the repository the run is bound to (15 L-F5), with its ID, description and
   package names from the settings object only. No nonce, run ID or time, so two renders for one
   repository are byte-identical and the prefix caches (09 §9; the client sets the breakpoint).

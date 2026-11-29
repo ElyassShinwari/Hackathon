@@ -34,8 +34,9 @@ lifetime_usd = 120
 # Every profile sets per-run and per-day USD caps and, per role, model, fallback (13 §2 L41),
 # effort, max_tokens (thinking included) and the per-attempt timeout. Every call streams (L40).
 # A profile cap never exceeds the lifetime cap (L194). The reproducer and fixer routing of
-# `default` was decided by P5-01's comparison on 2026-11-29 (13 §2 L42; L275): Sonnet 5.5 for
-# both, as measured (docs/results/PHASE5_RESULTS.md). Opus 5.5 stays the fallback.
+# `default` was set after P5-01's comparison on 2026-11-29 (13 §2 L42; L275). Only the fixer was
+# compared (Sonnet 5.5 kept); the reproducer follows the one configuration that ran live, also
+# Sonnet 5.5. Opus 5.5 stays the fallback. Data: docs/results/PHASE5_RESULTS.md, section 3.
 
 [profiles.default]
 run_usd = 2.00

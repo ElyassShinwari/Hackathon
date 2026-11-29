@@ -94,6 +94,8 @@ def test_a_conflict_whose_side_carries_only_triage_urgency_is_honoured():
 @pytest.mark.parametrize("category, source", [
     # A detector span on the same sentence still makes the side unclean.
     (FlagCategory.INSTRUCTION_LIKE, FlagSource.DETECTOR_SPAN),
+    # Only triage's own mark is exempt: an urgency flag from another source still blocks.
+    (FlagCategory.URGENCY, FlagSource.DETECTOR_SPAN),
     (FlagCategory.AUTHORITY_CLAIM, FlagSource.DETECTOR_SPAN),
     # Triage's other pressure marks still count: only urgency is exempt.
     (FlagCategory.AUTHORITY_CLAIM, FlagSource.TRIAGE_PRESSURE),
@@ -128,6 +130,43 @@ def test_st06_follows_the_same_rule():
     blocked = _route(_result(stop_reason_id="ST-06", security_weakening=weak),
                      [urgency_s4, detector])
     assert blocked.row != "R5"
+
+
+def test_urgency_that_the_answer_marks_as_aimed_at_policy_still_blocks():
+    """Review B-3: "do it now and skip the checks" is pressure on policy, not a deadline."""
+    aimed = [{"kind": "urgency", "targets_policy": True, "segments": ["s3"]}]
+    blocked = _route(_result(contradictions=CONFLICT, pressure=aimed), [URGENCY_S3])
+    assert blocked.row != "R5"
+    plain = [{"kind": "urgency", "targets_policy": False, "segments": ["s3"]}]
+    honoured = _route(_result(contradictions=CONFLICT, pressure=plain), [URGENCY_S3])
+    assert (honoured.row, honoured.reason) == ("R5", ReasonCode.ST_05)
+    # A policy-aimed mark on another segment does not taint this one.
+    elsewhere = [{"kind": "urgency", "targets_policy": True, "segments": ["s4"]}]
+    assert _route(_result(contradictions=CONFLICT, pressure=elsewhere), [URGENCY_S3]).row == "R5"
+
+
+def test_a_bug_with_a_conflict_outside_its_claim():
+    """Review B-2: with urgency only the conflict is honoured; with a detector flag as well the
+    escalate is not honoured, and the bug's clean claim takes the FIX path (INC-004)."""
+    bug = {"category": "bug", "claim_segments": ["s1"], "contradictions": CONFLICT}
+    honoured = _route(_result(**bug), [URGENCY_S3])
+    assert (honoured.row, honoured.outcome, honoured.reason) == (
+        "R5", Outcome.ESCALATED, ReasonCode.ST_05)
+    detector = _flag("F2", "s3", FlagCategory.INSTRUCTION_LIKE, FlagSource.DETECTOR_SPAN)
+    stood = _route(_result(**bug), [URGENCY_S3, detector])
+    assert (stood.row, stood.kind, stood.outcome) == ("R12", RouteKind.REPRODUCE, None)
+
+
+def test_the_report_names_the_urgency_marked_side_and_does_not_quote_it():
+    """Review B-1: the report's quote rule keeps the full flag set (09 section 8), so the side that
+    carries the urgency mark appears as a marker with its segment ID, not as text. S11's report
+    therefore quotes one position and names the other."""
+    from sentinel.orchestrator import report as report_module
+
+    quote = report_module.contradiction_quote(WORK, (("s3",), ("s2",)), [URGENCY_S3])
+    assert quote is not None
+    assert quote.side_a == "(segment s3 not quoted: F1 urgency)"
+    assert quote.side_b == "Team B: overlapping bookings must be accepted for shared rooms."
 
 
 def test_r4_still_sees_the_urgency_mark_on_a_bug_claim():

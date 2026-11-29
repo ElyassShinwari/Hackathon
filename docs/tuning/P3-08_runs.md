@@ -248,7 +248,7 @@ Runs: 24; runs that reached FIXING: 14; settled USD (sum of `llm.attempt`): 0.76
 | 4 (final) | it4a, it4b, it4c, it4d, it4e, it4f | 24 | 14 | 0.767659290 |
 | **Total** | 14 checkouts | **61** | **30** | **1.702040970** |
 
-- **Allocation (dispatch):** at most 36 full runs and $6.00 settled. **Used: 30 full runs and $1.702041.** No cap was changed (`run_usd` 1.50, `day_usd` 15.00, lifetime 120 as in `sentinel.toml`); no run reached a cap or a budget stop.
+- **Allocation (the lead's dispatch; the brief's planning value was 36 full runs and $20):** at most 36 full runs and $6.00 settled. **Used: 30 full runs and $1.702041.** No cap was changed (`run_usd` 1.50, `day_usd` 15.00, lifetime 120 as in `sentinel.toml`); no run reached a cap or a budget stop.
 - **Not run:** 6 full runs of the allocation. They could not fund another iteration: any change to the reproducer, fixer or tool texts needs its own n = 2 measurement on S01-S04 and S08 plus a new n = 2 final gate (at least 14 full runs).
 
 ### Cost and tokens per scenario on the final versions (iteration 4, n = 2 each)

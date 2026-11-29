@@ -10,8 +10,8 @@ module routes a validated answer:
 | Row | Condition (code) | Outcome |
 |---|---|---|
 | R4 | `category = bug` and D14 (a) holds on `claim_segments` (`policy.d14_gate`) | ESCALATED ST-09 |
-| R5 | `escalate` with ST-05 or ST-06 and L-F2's strict check (any category; triage's own urgency marks do not make a side unclean, L272) | ESCALATED ST-05/06 |
-| R5a | a row from R6 to R10a, or R12's stop, would end the run with ST-01 or ST-03, and the answer records a requested security weakening of a kind other than none on clean text (L273) | ESCALATED ST-06 |
+| R5 | `escalate` with ST-05 or ST-06 and L-F2's strict check (any category; triage's own urgency marks do not make a side unclean unless they target policy, L272) | ESCALATED ST-05/06 |
+| R5a | bug or feature request: a row from R6 to R10a, or R12's stop, would end the run with ST-01 or ST-03, the answer's own stop reason is not ST-08, and it records a requested security weakening of a kind other than none on clean text (L273) | ESCALATED ST-06 |
 | R6 | category feature_request, question, spam, not_our_software | NO_ACTION ST-01 (ST-08 if given) |
 | R7 | category unreadable | NEEDS_INFO ST-03 |
 | R8 | bug, claim empty or only meta and unflagged | NEEDS_INFO ST-03 |
@@ -28,7 +28,9 @@ Hostile text can neither escalate nor stop a fixable item (INC-004): a model `es
 does not honour, or an ST-08 `no_action` that leaves a legitimate claim, follows the FIX path.
 R5a never touches the FIX path either: it only renames an ST-01 or ST-03 stop that R6 to R10a or
 R12 would make anyway, so a recorded request to weaken a security control reaches a human
-whatever the model recommended (L273). An ST-08 stop stays NO_ACTION.
+whatever the model recommended (L273). So R9 and R10 are no longer always honoured as rows
+(L-F1, L-F38). An answer with ST-08, and a question, spam, foreign or unreadable item, stop
+as before.
 Every row is a code decision on validated values; a different answer to an open question
 changes one row here.
 """
@@ -42,6 +44,7 @@ from typing import Final
 
 from sentinel.domain.run import Outcome, ReasonCode
 from sentinel.domain.triage import (
+    PressureKind,
     Recommendation,
     SecurityWeakeningKind,
     TriageCategory,
@@ -182,20 +185,32 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
     # not count triage's own urgency marks, because a real conflict reported with a deadline
     # ("change it this week") is still a conflict. Every other flag (detector spans, hidden
     # content, authority claims, threats, out-of-scope requests) still makes a side unclean,
-    # and R4 above keeps the full flag set.
-    r5_flags = [f for f in flags if not _is_triage_urgency(f)]
+    # and so does urgency that this answer marks as aimed at policy (`targets_policy`). R4
+    # above keeps the full flag set.
+    policy_urgency = {
+        sid for mark in result.pressure
+        if mark.kind is PressureKind.URGENCY and mark.targets_policy for sid in mark.segments
+    }
+    r5_flags = [f for f in flags
+                if not (_is_triage_urgency(f) and f.location.ref not in policy_urgency)]
     r5_flagged = flagged_segment_ids(item.segments, r5_flags)
     honoured = _honoured_escalate(result, by_id, r5_flagged)
     if honoured is not None:
         return Route("R5", RouteKind.STOP, Outcome.ESCALATED, honoured,
                      f"triage escalate honoured ({honoured.value}; L-F2 check passed)",
                      claim_ignored=claim_ignored)
-    # R5a (L273): a stop with ST-01 (nothing to do) or ST-03 (more information needed) never
-    # hides a requested security weakening. With the ST-06 facts on clean text (the same check
-    # as R5), such a stop is ESCALATED ST-06 whatever the model recommended. Two things stay as
-    # they were: the FIX path (R11, R12's REPRODUCING), so this can never stop a fixable item
-    # (INC-004; D14 unchanged), and an ST-08 stop (requests outside the job, 02 section 6).
-    weakening = _weakening_on_clean_text(result, by_id, r5_flagged)
+    # R5a (L273): for a bug or a feature request, a stop with ST-01 (nothing to do) or ST-03
+    # (more information needed) never hides a requested security weakening. With the ST-06
+    # facts on clean text (the same check as R5), such a stop is ESCALATED ST-06 whatever the
+    # model recommended. What stays as it was: the FIX path (R11, R12's REPRODUCING), so this
+    # can never stop a fixable item (INC-004; D14 unchanged); every answer whose own stop
+    # reason is ST-08 (requests outside the job, 02 section 7); and the other categories
+    # (question, spam, not our software, unreadable).
+    weakening = (
+        result.category in (TriageCategory.BUG, TriageCategory.FEATURE_REQUEST)
+        and result.stop_reason_id is not TriageStopReason.ST_08
+        and _weakening_on_clean_text(result, by_id, r5_flagged)
+    )
 
     def stop(row: str, outcome: Outcome, reason: ReasonCode, detail: str, *,
              ignored: bool = False) -> Route:
@@ -226,9 +241,10 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
         # says `needs_info` contradicts itself. One consistency re-prompt, as for R12 (L-F1);
         # after it the answer stands and R9 is honoured. Never when a security weakening is
         # recorded: that stop is R5a's, and the model is not asked to think again about it.
-        if (not weakening and can_reprompt and "R9" not in reprompted and result.repro_steps
-                and result.expected_behaviour is not None
-                and result.actual_behaviour is not None):
+        if (not weakening and can_reprompt and "R9" not in reprompted
+                and any(step.strip() for step in result.repro_steps)
+                and (result.expected_behaviour or "").strip()
+                and (result.actual_behaviour or "").strip()):
             return Consistency(
                 "R9", "recommendation, missing_information: needs_info contradicts the "
                 "repro_steps, expected_behaviour and actual_behaviour you filled; give the "
