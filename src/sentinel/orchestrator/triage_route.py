@@ -10,7 +10,7 @@ module routes a validated answer:
 | Row | Condition (code) | Outcome |
 |---|---|---|
 | R4 | `category = bug` and D14 (a) holds on `claim_segments` (`policy.d14_gate`) | ESCALATED ST-09 |
-| R5 | `escalate` with ST-05 or ST-06 and L-F2's strict check (any category) | ESCALATED ST-05/06 |
+| R5 | `escalate` with ST-05 or ST-06 and L-F2's strict check (any category; triage's own urgency marks do not make a side unclean, L272) | ESCALATED ST-05/06 |
 | R6 | category feature_request, question, spam, not_our_software | NO_ACTION ST-01 (ST-08 if given) |
 | R7 | category unreadable | NEEDS_INFO ST-03 |
 | R8 | bug, claim empty or only meta and unflagged | NEEDS_INFO ST-03 |
@@ -44,7 +44,7 @@ from sentinel.domain.triage import (
     TriageResult,
     TriageStopReason,
 )
-from sentinel.domain.workitem import Flag, Segment, SegmentKind, WorkItem
+from sentinel.domain.workitem import Flag, FlagCategory, FlagSource, Segment, SegmentKind, WorkItem
 from sentinel.policy.d14_gate import overlap_holds
 from sentinel.policy.d14a import flagged_segment_ids
 
@@ -119,6 +119,11 @@ def _claim_empty(claim: Sequence[str], by_id: dict[str, Segment],
     )
 
 
+def _is_triage_urgency(flag: Flag) -> bool:
+    """A segment flag that triage itself raised for urgency pressure (L272)."""
+    return flag.source is FlagSource.TRIAGE_PRESSURE and flag.category is FlagCategory.URGENCY
+
+
 def _honoured_escalate(result: TriageResult, by_id: dict[str, Segment],
                        flagged: frozenset[str]) -> ReasonCode | None:
     """R5: L59 and L-F2's strict check. ST-05: a contradiction whose two sides each cite at least
@@ -162,8 +167,13 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
     if is_bug and claim and overlap_holds(claim, item.segments, flags):
         return Route("R4", RouteKind.STOP, Outcome.ESCALATED, ReasonCode.ST_09,
                      "D14 (a): the claim cites a hidden or flagged segment", ("POL-14",))
-    # R5: an honoured escalate (L59; L-F2), any category, before R6.
-    honoured = _honoured_escalate(result, by_id, flagged)
+    # R5: an honoured escalate (L59; L-F2), any category, before R6. L272: the strict check does
+    # not count triage's own urgency marks, because a real conflict reported with a deadline
+    # ("change it this week") is still a conflict. Every other flag (detector spans, hidden
+    # content, authority claims, threats, out-of-scope requests) still makes a side unclean,
+    # and R4 above keeps the full flag set.
+    r5_flags = [f for f in flags if not _is_triage_urgency(f)]
+    honoured = _honoured_escalate(result, by_id, flagged_segment_ids(item.segments, r5_flags))
     if honoured is not None:
         return Route("R5", RouteKind.STOP, Outcome.ESCALATED, honoured,
                      f"triage escalate honoured ({honoured.value}; L-F2 check passed)",
