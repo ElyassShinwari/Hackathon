@@ -56,6 +56,7 @@ from sentinel.domain.events import (
 )
 from sentinel.domain.evidence import Evidence, EvidenceKind, EvidenceStatus
 from sentinel.domain.forge import ForgeKind, PrRecord
+from sentinel.domain.grammars import REPO_ID_RE, matches
 from sentinel.domain.run import Outcome, RunState
 from sentinel.domain.workitem import Channel
 from sentinel.storage.layout import StorageLayout
@@ -176,6 +177,15 @@ class World:
                 data=done.model_dump(mode="json"))).persisted
         for draft in [*extra, *(extra_for(run_id) if extra_for else [])]:
             assert writer.write(draft.model_copy(update={"run_id": run_id})).persisted
+        if matches(REPO_ID_RE, repo_id):
+            # F-22: the run's repository at a code-written position too, as in a real run (the
+            # heartbeat above is not one). Written last, so no earlier line moves; an ID the
+            # event schema refuses stays in the heartbeat alone.
+            admitted = ManagerAdmittedData(repo_id=repo_id, active_runs=1, concurrency_limit=1)
+            assert writer.write(EventDraft(
+                scope=EventScope.RUN, run_id=run_id, type=EventType.MANAGER_ADMITTED,
+                state=RunState.QUEUED, actor=Actor.SYSTEM, summary="manager: admitted",
+                data=admitted.model_dump(mode="json"))).persisted
         if close is not None:
             assert writer.close_run(run_id, close).persisted
         return StorageLayout(self.data).run_trace_path(run_id), run_id, writer
@@ -482,6 +492,7 @@ def test_exp04_hex_ids_and_a_ulid_in_a_trace_pass_but_a_token_in_it_does_not(
     path2, run2, _ = world.trace({**ids, "leak": "k " + fakes.provider()})
     verdict = world.export(path2, f"traces/{run2}.jsonl")
     assert not verdict.allowed and not (world.repo / f"traces/{run2}.jsonl").exists()
+    assert "provider:github_token" in rules(verdict)
     path3, run3, _ = world.trace({**ids, "api_key": fakes.generic()})
     assert "gitleaks:generic-api-key" in rules(world.export(path3, f"traces/{run3}.jsonl"))
 
@@ -728,6 +739,7 @@ def test_m1_a_failed_copy_removes_everything_and_says_so(world: World) -> None:
     (world.repo / "traces" / "blobs").write_text("a file where the blob directory goes\n")
     verdict = world.export(path, f"traces/{run_id}.jsonl")
     assert not verdict.allowed and verdict.stage == "copy" and verdict.leftover == ()
+    assert rules(verdict) == {"dest:symlink-or-not-a-directory"}
     assert verdict.copied == ()
     assert not (world.repo / f"traces/{run_id}.jsonl").exists()
 
@@ -741,6 +753,7 @@ def test_m2_blob_paths_are_symlink_checked_and_shared_blobs_are_fine(
     path, run_id, _ = world.trace(blobs=["shared output\n"])
     verdict = world.export(path, f"traces/{run_id}.jsonl")
     assert not verdict.allowed and verdict.stage == "copy"
+    assert rules(verdict) == {"dest:symlink-or-not-a-directory"}
     assert not any(outside.rglob("*")) and not (world.repo / f"traces/{run_id}.jsonl").exists()
     (world.repo / "traces" / "blobs").unlink()
     assert world.export(path, f"traces/{run_id}.jsonl").allowed

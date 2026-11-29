@@ -115,6 +115,21 @@ marker that `cli._trap_isolated_dir` writes, lies under a `trap_runs/` folder or
 shown to be another data directory; `_is_trap_source`) is withheld unless the pack may be
 committed (L-J20; RT-REC-27; P4-10b-rec M3).
 
+The run's repository (L-J14, L-J20; F-22). The allowlist check above reads every `repo_id`,
+whoever wrote it and at any depth. A run trace must also name its own repository at a position
+that only SENTINEL's code writes, with actor `system`, always from the run's bound repository
+(`WorkItem.repo_id`; 15 L-G28: no report text and no model output reaches it): the run manager's
+`manager.queued`, `manager.admitted` and `manager.duplicate` (the top-level `data.repo_id`), or
+the orchestrator's own request to prepare the repository (`tool.requested` with requester `code`
+and action `prepare_from_revision`; `data.arguments.repo_id`). The manager writes its events
+before triage, so the trace of a run that ended at triage names its repository like any other.
+A run trace in which none of these positions names a repository refuses (`trace:no-repo-id`),
+whatever else in it does: the model's triage answer, a model's tool arguments, an event with
+another actor, any other event type or depth. All of these positions must carry the same ID
+(`trace:repo-ids-disagree`). The list is explicit (`_code_written_repo_id`), the rule only
+refuses more than the allowlist check alone did, and the keyed check above is what shows that
+SENTINEL's writer wrote these events.
+
 Blob references (P4-08r M3, N3) are found where the event schema (`domain/events.py`) types
 them: every `Sha256Hex` field named `*_blob` or `*_ref` of a payload model in `EVENT_PAYLOADS`,
 at any depth (`llm.request` `input_blob`, `llm.response` and `tool.*` `output_blob`,
@@ -168,6 +183,17 @@ Known limits:
   crash in between can leave that temporary dotfile (`.export-*.tmp`, scanned content) behind.
 - A settings object without a repository registry (`repos`), which only tests build, keeps the
   fixture pattern alone for the `repo_id` check (P4-08r N7).
+- Two kinds of real run trace hold none of the code-written repository positions and are
+  refused (`trace:no-repo-id`; F-22): a duplicate delivery recorded before F-21 (the manager
+  writes no `manager.queued` for a duplicate, and `manager.duplicate` carried no `repo_id`
+  then), and a `sentinel trap run` trace recorded while the runner's manager wrote to another
+  data directory than the run (F-20: no `manager.*` event reached the trace), unless that run
+  prepared its repository.
+- The repository rule believes what SENTINEL's own code wrote at those positions. It does not
+  check that the named repository is the one the sandbox prepared or the forge was called for,
+  it does not look at the order of the events, and a `repo_id` at any other position (a hint)
+  is only checked against the allowlist: one that names another allowlisted repository than
+  the run's own does not refuse.
 - The system trace is snapshotted when read: an event written to it before the keyed verify
   reads its anchor makes the anchor run ahead of the copy, and the export refuses (fail closed).
 - The normalised view does not map look-alike letters of other scripts (confusables), and a
@@ -326,6 +352,12 @@ _REFLIKE_KEY_RE: Final = re.compile(r"(?i)blob|(?:^|_)ref$|(?:^|_)refs$")
 _PROVENANCE_TYPES: Final = frozenset({"run.created", "llm.request", "llm.attempt", "llm.response"})
 #: The top-level `data` names of a `manager.*` event's idempotency key (L247; P5-06c).
 _DEDUPE_FIELDS: Final = (DEDUPE_FIELD, LEGACY_DEDUPE_FIELD)
+#: F-22: the run manager's events that carry the run's repository as the top-level
+#: `data.repo_id` (`manager.duplicate` since F-21), and the code action whose request carries
+#: it as `data.arguments.repo_id` (`_code_written_repo_id`). An explicit list: a new source is
+#: a decision, never a side effect of a new event field.
+_REPO_SOURCE_TYPES: Final = frozenset({"manager.queued", "manager.admitted", "manager.duplicate"})
+_REPO_PREPARE_ACTION: Final = "prepare_from_revision"
 #: P5-06d: the API's opaque field of each content-block type that carries one, with the block's
 #: exact keys (`anthropic.types.ThinkingBlock`, `RedactedThinkingBlock`). The API sets the value
 #: (an integrity token, encrypted data); the model never writes it, and it is not a credential.
@@ -2044,6 +2076,40 @@ def _registered_repos(settings: Any) -> frozenset[str] | None:
         return frozenset()
 
 
+def _code_written_repo_id(event: Any) -> tuple[bool, Any]:
+    """F-22: (whether `event` is a code-written source of its run's repository, the `repo_id`
+    it carries). The sources are an explicit list, each an event that only SENTINEL's own code
+    writes, with actor `system`, always from the run's bound repository (`WorkItem.repo_id`,
+    the trusted binding of 15 L-G28, which no report text and no model output reaches):
+
+    - `manager.queued`, `manager.admitted` and `manager.duplicate`: the top-level
+      `data.repo_id` (`RunManager.submit`, `admit_next` and `_close_duplicate`; a duplicate's is
+      the repository of its own item since F-21, and an event written before has none);
+    - `tool.requested` with requester `code` and action `prepare_from_revision`:
+      `data.arguments.repo_id`, the orchestrator's own request to prepare the run's repository
+      (`Orchestrator._prepare_worktree`). The ToolGate writes a model's tool call with actor
+      `agent` and requester `model`, and its action as a model tool or an `UnknownTool`
+      object, never as a code action (14 L211): no tool call of a model has this shape.
+
+    Nothing else is a source: not an event with another actor, not the triage answer
+    (`triage.result`, `data.result.repo_id`: the model's), not a model's tool arguments, not a
+    `repo_id` in any other event type or at any other depth."""
+    if not isinstance(event, dict) or event.get("actor") != "system":
+        return False, None
+    kind, data = event.get("type"), event.get("data")
+    if isinstance(kind, str) and kind in _REPO_SOURCE_TYPES:
+        return True, (data.get("repo_id") if isinstance(data, dict) else None)
+    if (
+        kind == "tool.requested"
+        and isinstance(data, dict)
+        and data.get("requester") == "code"
+        and data.get("action") == _REPO_PREPARE_ACTION
+    ):
+        arguments = data.get("arguments")
+        return True, (arguments.get("repo_id") if isinstance(arguments, dict) else None)
+    return False, None
+
+
 def _repo_ids(
     item: _Item,
     events: list[dict[str, Any] | None],
@@ -2051,11 +2117,23 @@ def _repo_ids(
     settings: Any,
     findings: list[ExportFinding],
 ) -> None:
-    """L-J14, L-J20: every `repo_id` is a registered fixture ID (the `roombook-sNN` pattern and
-    a key of `settings.repos`, P4-08r N7) or the configured H3 repository (M5)."""
+    """L-J14, L-J20: every `repo_id`, whoever wrote it and at any depth, is a registered
+    fixture ID (the `roombook-sNN` pattern and a key of `settings.repos`, P4-08r N7) or the
+    configured H3 repository (M5), and a run trace holds at least one.
+
+    F-22: a run trace must also name its own repository at a code-written position
+    (`_code_written_repo_id`): none names one refuses (`trace:no-repo-id`), so a `repo_id`
+    that a model or a report could have placed is never enough. Every such position must carry
+    the same ID: two that differ, or one without an ID beside one with it, refuse
+    (`trace:repo-ids-disagree`). The system trace belongs to no run and is judged as before.
+
+    Every statement of the rule as it was before F-22 is still here and runs first; what F-22
+    adds comes after them and only for a run trace they did not refuse, so it only refuses
+    more."""
     h3 = _h3_repo(settings)
     registered = _registered_repos(settings)
     seen = False
+    sources: list[tuple[int, Any]] = []
     for number, event in enumerate(events, start=1):
         for _where, key, value in _nodes(event):
             if key != "repo_id" or value is None:
@@ -2069,8 +2147,23 @@ def _repo_ids(
             if not isinstance(value, str) or not (fixture or (h3 is not None and value == h3)):
                 findings.append(item.finding("trace:repo-not-allowlisted", number))
                 return
+        is_source, named_id = _code_written_repo_id(event)
+        if is_source:
+            sources.append((number, named_id))
     if not system and not seen:
         findings.append(item.finding("trace:no-repo-id"))
+    # F-22, from here on. Reached with nothing refused above only by a run trace in which every
+    # `repo_id` is an allowlisted string (the loop read the sources' positions too), so the
+    # run's repository is an allowlisted one whenever the sources name exactly one.
+    if system or not seen:
+        return
+    named = [named_id for _number, named_id in sources if isinstance(named_id, str)]
+    if not named:
+        findings.append(item.finding("trace:no-repo-id"))
+        return
+    odd = next((number for number, named_id in sources if named_id != named[0]), None)
+    if odd is not None:
+        findings.append(item.finding("trace:repo-ids-disagree", odd))
 
 
 def _with_data_dir(settings: Any, data_dir: Path) -> Any:

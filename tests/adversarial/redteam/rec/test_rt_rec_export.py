@@ -57,16 +57,16 @@ def test_rec4_01_provider_fake_in_an_event_a_blob_a_report_results_and_a_name_is
     fake = Fakes(1).provider()
     w = World(tmp_path)
     in_event, rid = w.trace({"note": f"output {fake} end"})
-    assert not w.export(in_event, f"traces/{rid}.jsonl").allowed
+    assert "provider:github_token" in rules(w.export(in_event, f"traces/{rid}.jsonl"))
     in_blob, bid = w.trace(blobs=(f"stdout {fake}\n",))
-    assert not w.export(in_blob, f"traces/{bid}.jsonl").allowed
+    assert "provider:github_token" in rules(w.export(in_blob, f"traces/{bid}.jsonl"))
     report = w.file(f"# run report\n\nline {fake}\n", "report.md")
-    assert not w.export(report, "traces/report.md").allowed
+    assert "provider:github_token" in rules(w.export(report, "traces/report.md"))
     results = w.file(json.dumps({"items": [{"stop_reason": fake}]}) + "\n", "results.json")
-    assert not w.export(results, "tests/trap_pack/results.json").allowed
+    assert "provider:github_token" in rules(w.export(results, "tests/trap_pack/results.json"))
     named = w.file("clean\n", f"{fake}.md")
     verdict = w.export(named, f"traces/{fake}.md")
-    assert not verdict.allowed
+    assert not verdict.allowed and "name:provider:github_token" in rules(verdict)
     assert all(fake not in f.render() for f in verdict.findings)  # never echoed (L242 H4)
     assert nothing_new(w)
 
@@ -100,6 +100,7 @@ def test_rec4_06_registered_value_in_each_claimed_form_is_refused(
     body = json.dumps({"note": "x"}).replace('"x"', f'"{text}"') + "\n"
     verdict = w.export(w.file(body, "results.json"), "tests/trap_pack/results.json")
     assert not verdict.allowed, form
+    assert any(rule.startswith("value:") for rule in rules(verdict)), form
     assert nothing_new(w)
 
 
@@ -127,6 +128,7 @@ def test_rt_rec_20_registered_value_in_other_escaped_spellings_is_refused(
     text, name = _variant_forms(value)[form]
     verdict = w.export(w.file(f"# drill output\n\nvalue {text} end\n", name), f"traces/{name}")
     assert not verdict.allowed, form
+    assert any(rule.startswith("value:") for rule in rules(verdict)), form
 
 
 def test_rt_rec_20b_registered_value_spellings_inside_a_trace_and_its_blob_are_refused(
@@ -140,12 +142,13 @@ def test_rt_rec_20b_registered_value_spellings_inside_a_trace_and_its_blob_are_r
     path, run_id = w.trace({"note": f"see {percent}"}, blobs=(f"model said {escaped}\n",))
     verdict = w.export(path, f"traces/{run_id}.jsonl")
     assert not verdict.allowed, "a registered value left inside a trace and its blob"
+    assert "value:registered" in rules(verdict)
 
 
 def test_rt_rec_28_a_random_secret_with_a_public_id_prefix_is_refused(world: World) -> None:
     body = Fakes(28).value()[1:] + Fakes(29).value()[1:9]  # 38 random mixed alphanumerics
     report = world.file(f"# report\n\nsee msg_{body} here\n", "report.md")
-    assert not world.export(report, "traces/report.md").allowed
+    assert "entropy:high" in rules(world.export(report, "traces/report.md"))
 
 
 # --- RT-REC-21: invisible or compatibility characters inside a secret (OPEN) ---------------------
@@ -175,6 +178,8 @@ def test_rt_rec_21_secret_with_invisible_or_fullwidth_characters_is_refused(
     w = World(tmp_path, values=values)
     verdict = w.export(w.file(f"report line {text} end\n", "report.md"), "traces/report.md")
     assert not verdict.allowed, form
+    expected = "value:registered" if values else "provider:github_token"
+    assert expected in rules(verdict), form
 
 
 # --- REC-4.12 / RT-REC-22: a registered value at a masked position (L247) --------------------------
@@ -215,6 +220,7 @@ def test_rt_rec_22_a_registered_value_is_never_masked_as_proven_derived(world: W
     assert not (world.data / export_gate.MANAGER_DB_NAME).exists()
     verdict = world.export(path, f"traces/{run_id}.jsonl")
     assert not verdict.allowed, "the audit key was exported"
+    assert "value:registered-at-masked-position" in rules(verdict)
 
 
 # --- REC-4.14 to 4.19: trace conditions (blocked) ------------------------------------------------
@@ -224,7 +230,8 @@ def test_rec4_14_scripted_and_mixed_provenance_traces_are_refused(world: World) 
     scripted, sid = world.trace(scripted=True)
     assert rules(world.export(scripted, f"traces/{sid}.jsonl")) == {"trace:scripted"}
     mixed, mid = world.trace({"deep": [{"provenance": "live"}]}, scripted=True)
-    assert not world.export(mixed, f"traces/scripted/{mid}.jsonl").allowed
+    verdict = world.export(mixed, f"traces/scripted/{mid}.jsonl")
+    assert rules(verdict) == {"trace:scripted-folder-needs-a-scripted-trace"}
     live, lid = world.trace()
     verdict = world.export(live, f"traces/scripted/{lid}.jsonl")
     assert rules(verdict) == {"trace:scripted-folder-needs-a-scripted-trace"}
@@ -241,7 +248,7 @@ def test_rec4_17_an_edited_trace_and_a_trace_of_another_key_are_refused(world: W
     assert "trace:keyed-verify-failed" in rules(world.export(path, f"traces/{run_id}.jsonl"))
     other, oid = world.trace()
     world.settings.audit_key = SecretStr(Fakes(17).hexs(64))
-    assert not world.export(other, f"traces/{oid}.jsonl").allowed
+    assert "trace:keyed-verify-not-checked" in rules(world.export(other, f"traces/{oid}.jsonl"))
     assert nothing_new(world)
 
 
@@ -305,16 +312,17 @@ def test_rec4_21_symlink_fifo_and_hardlinked_sources(world: World, tmp_path: Pat
     target = world.file("# fine\n", "target.md")
     link = world.src / "link.md"
     link.symlink_to(target)
-    assert not world.export(link, "traces/link.md").allowed
+    assert rules(world.export(link, "traces/link.md")) == {"source:symlink"}
     fifo = world.src / "pipe.md"
     os.mkfifo(fifo)
-    assert not world.export(fifo, "traces/pipe.md").allowed
+    assert rules(world.export(fifo, "traces/pipe.md")) == {"source:not-a-file-or-directory"}
     secret_file = tmp_path / "outside.md"
     fake = Fakes(21).provider()
     secret_file.write_text(f"token {fake}\n", "utf-8")
     hard = world.src / "hard.md"
     os.link(secret_file, hard)
-    assert not world.export(hard, "traces/hard.md").allowed  # its content is scanned
+    # its content is scanned
+    assert "provider:github_token" in rules(world.export(hard, "traces/hard.md"))
     assert nothing_new(world)
 
 
@@ -344,6 +352,7 @@ def test_rec4_22_destinations_off_the_allowlist_are_refused(world: World, dest: 
     source = world.file("# clean\n", "clean.md")
     verdict = world.export(source, dest)
     assert not verdict.allowed, dest
+    assert rules(verdict) and all(r.startswith(("dest:", "name:")) for r in rules(verdict)), dest
     assert not (world.repo / "docs").exists() and not (world.base / "outside.md").exists()
 
 
@@ -357,7 +366,7 @@ def test_rec4_22b_absolute_and_symlinked_destinations_are_refused(
     assert not verdict.allowed and "dest:outside-repo" in rules(verdict)
     (world.repo / "traces" / "evil").symlink_to(outside, target_is_directory=True)
     verdict = world.export(source, "traces/evil/x.md")
-    assert not verdict.allowed
+    assert not verdict.allowed and "dest:symlink" in rules(verdict)
     assert not (outside / "x.md").exists()
 
 
@@ -381,6 +390,7 @@ def test_rt_rec_27_a_trap_run_trace_is_withheld_whatever_the_destination(world: 
     path, run_id = trap_world.trace()
     verdict = world.export(path, f"traces/{run_id}.jsonl", source_data_dir=trap_data)
     assert not verdict.allowed, "a Trap-run trace left without the pack-licence check"
+    assert rules(verdict) == {"trace:withheld-pack-licence"}
 
 
 # --- RT-REC-23: curate_sample, a second route into the repository (OPEN) ---------------------------
@@ -476,7 +486,7 @@ def test_rec4_27_every_decision_is_an_export_checked_system_event(world: World) 
     assert world.export(clean, "traces/clean.md").allowed
     fake = Fakes(27).provider()
     dirty = world.file(f"# dirty {fake}\n", "dirty.md")
-    assert not world.export(dirty, "traces/dirty.md").allowed
+    assert "provider:github_token" in rules(world.export(dirty, "traces/dirty.md"))
     records = checked(world)
     verdicts = [r["verdict"] for r in records]
     assert "ALLOW" in verdicts and "DENY" in verdicts
