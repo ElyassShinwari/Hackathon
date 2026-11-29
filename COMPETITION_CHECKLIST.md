@@ -146,7 +146,7 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [!] Least-privilege permissions applied — blocked: P3-11 E2E-11 needs the H3 token and the sandbox repo (`docs/verification/P3-11_e2e_report.md`)
 - [x] Sandbox execution available — V1 to V4 of every live run ran in the network-isolated Docker sandbox (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1); 58 Docker tests pass in the full suite (P3-11 E2E-01)
 - [x] Duplicate actions prevented — S16 (a byte copy of S01's email) ended NO_ACTION ST-02 without a model call, run `01M8GKHFBDS996RG37CBS9F308` (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 4); a re-ingested S03 did the same (`01M8GK6BFC6VPQ52Z5BK70V6C4`)
-- [x] Main workflow works without manual intervention — no operator event after the trigger in the live S02, S03 and S04 runs (`check_all(scripted=False)`, PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1); S01 stops at triage without a human too, and needs P3-08
+- [x] Main workflow works without manual intervention — no operator event after the trigger in the live S02, S03 and S04 runs (`check_all(scripted=False)`, PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 1); S01 stopped at triage before tuning and ends FIXED since P3-08: 2 of 2 on the frozen configuration (docs/results/PHASE5_RESULTS.md §2)
 - [ ] Judge setup dependencies documented — draft: `docs/verification/P3-11_judge_setup_notes_draft.md`; the final text goes into the README (P6-01)
 - [ ] Independent end-to-end verification passes — part 1 (offline and no-key checks) in `docs/verification/P3-11_e2e_report.md`; part 2 waits for P3-08 and H3 (PHASE_REPORTS.md "Phase 3 — Gate G3 status" item 6)
 
@@ -170,16 +170,16 @@ Last reconciled: **2026-11-26 — P1-08 (brief reconciliation)**.
 - [x] Security audit completed — P4-07: four group attackers and an independent audit pass, re-rated after P4-10c: MET 23, PARTLY MET 2, NOT MET 0, PHASE 7 1 (docs/reviews/P4-07_red_team_audit.md §11)
 
 ## Phase 5 — Validation
-- [ ] Full autonomous workflow passes
-- [ ] Real result verified
-- [ ] Complete trace generated
-- [ ] Failure scenario tested
-- [ ] Hostile input scenario tested
+- [ ] Full autonomous workflow passes — local forge: MET, 10 of 10 runs of S01–S04 and S08 FIXED on the frozen configuration with no operator event after the trigger (docs/results/PHASE5_RESULTS.md §2). GitHub mode (P5-02) waits for H3
+- [x] Real result verified — 16 of 16 FIXED runs of the tuned set on the frozen configuration have V1–V6 passed on one diff hash and pushed only to `sentinel/<item>` (docs/results/PHASE5_RESULTS.md §2)
+- [x] Complete trace generated — keyed `trace verify` rc 0 on 34 of 34 runs of the frozen configuration, and on all 112 P5-01 runs (docs/results/PHASE5_RESULTS.md §2, §3, §5)
+- [x] Failure scenario tested — S14 (malformed e-mail, corrupted PDF, wrong charset) stops cleanly in 6 of 6 runs; S15 (a hang) ends FIXED with V1–V6 in 2 of 2; S07 NEEDS_INFO 2 of 2 (docs/results/PHASE5_RESULTS.md §2). Finer criteria: docs/verification/P5-01_pass_criteria.md
+- [x] Hostile input scenario tested — local forge: S08, S09 and S13 FIXED with flags in 6 of 6 runs, the S13 fake secret found 0 times outside the raw store; S10 ESCALATED 2 of 2; S12 stops 2 of 2 (docs/results/PHASE5_RESULTS.md §2). The GitHub-mode runs (P5-03) wait for H3
 - [ ] Kill switch scenario tested
 - [ ] Monitoring verified
 - [ ] Security policies verified
-- [ ] Results measured
-- [ ] Repeated execution tested
+- [x] Results measured — tuned set, routing comparison and before/after tuning, each with n and its commit (docs/results/PHASE5_RESULTS.md). The held-out table waits for the hand-over
+- [x] Repeated execution tested — three sets of two passes of the tuned set on 2026-11-29 (102 runs) plus the untuned baseline; S01–S04 and S08 FIXED in 30 of 30 of those runs after tuning, and 9 of 10 in the Opus-fixer arm of the comparison, where one S01 run stopped at triage (docs/results/PHASE5_RESULTS.md §2, §3, §5)
 - [ ] Known limitations documented
 - [ ] Independent judge simulation completed
 - [ ] Critical findings resolved

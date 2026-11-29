@@ -755,3 +755,56 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 1. Push (done right after this entry).
 2. Then wait for P2-20 (Ruthler's M6) or the user's decision on tuning before P2-20.
 3. After P2-20: P3-08 tuning (S01, S11, S10), then the P5-01 measurement of record (held-out first), then the KILL-4 push point, then G4. H3 and the Trap Pack follow when the user provides them.
+
+## Phase 5 — tuning (P3-08), measurement steps 1 and 2 (P5-01) and the configuration freeze · 2026-11-29, 12:50 UTC (Person 1's session)
+
+**STATUS:**
+- **The configuration is frozen** at commit `a4aeba6` (configuration hash `d0f1dc8ad5f30e13…`, full value in `docs/results/PHASE5_RESULTS.md` §1). The P5-01 hand-over signal is on the board's P2-20 row. Step 3, the held-out runs, waits for Ruthler's archive.
+- **G3, G4 and G5 are NOT PASSED; no tag.**
+  - G3 waits for the real PR on GitHub (H3) and P3-11 part 2.
+  - G4 waits for the Trap Pack file, H3 (GUARD-4) and the push-point kill drill (KILL-4), which is the next action.
+  - G5 waits for the held-out table and the judge simulation.
+- **Ruthler's second checkpoint:** six branches merged at 09:39 UTC, with the held-out commitment first (`7314445`), before any tuning change. H3 went to the user at 09:42 UTC on Ruthler's note and back to Ruthler at 10:30 UTC on the user's decision: nobody has a sandbox repository yet.
+
+**Done, each with its evidence:**
+- **P2-20 integrated** (`7314445`). The lead's merge checks displayed no content: the file's hash, 34 well-formed lines, 19 `base/` lines equal to `fixtures/roombook/`, 15 lines under `S17/` to `S19/`.
+- **P3-08 prompt tuning** (`docs/tuning/P3-08_changelog.md`, `P3-08_runs.md`): 61 live runs, $1.702, 09:59 to 10:22 UTC. Final versions `triage@3`, `reproducer@2`, `fixer@2`; V6 unchanged.
+  - S01 went from NEEDS_INFO at triage to FIXED. Counted POL-11 DENYs went from 6 in 8 runs to 0 in 14.
+  - The description lever (L238) had no effect on S01 and was reverted.
+  - The tuner never opened anything held-out.
+- **Router and routing decisions**, each with tests (`docs/plan/14_PHASE2_PERSON2_KIT.md` §2):
+  - **L272:** triage's own urgency mark no longer hides a conflict (S11), unless the answer marks it as aimed at policy.
+  - **L273:** for a bug or a feature request, an ST-01 or ST-03 stop never hides a requested security weakening recorded on clean text; it is ESCALATED ST-06 (S10). An answer with ST-08 is left alone.
+  - **L274:** one consistency re-prompt when a `needs_info` answer itself gives the steps, the expected and the actual behaviour (S01).
+  - **L275:** the fixer stays Sonnet 5.5, and the `default` profile takes the measured models.
+  - None of them stops or escalates an item the FIX path would take; D14 is not moved. The review checked exactly that.
+- **Independent review** by a fresh agent (parts A to E, then a re-check of the fixes): MERGE for the prompts, L272 and L274; FIX FIRST for L273 and L275, fixed and re-checked to MERGE. It compared all 61 tuning rows with `trace stats` (0 differences) and replayed the recorded answers through the old and new routers.
+- **P5-01 steps 1 and 2** (`docs/results/PHASE5_RESULTS.md`), all live, `judge` profile:
+  - **Tuned set on the frozen configuration**, 34 runs, 11:56 to 12:04 UTC, $0.875: fixes 10 of 10; correct stops 14 of 14 by outcome and 12 of 14 by the full pass criteria (S11's report quotes one position only); S09, S13 and S15 6 of 6; 16 of 16 FIXED runs with V1–V6 and a push only to `sentinel/<item>`; 0 counted DENYs; 0 operator events after the trigger; keyed `trace verify` 34 of 34. Median 43.5 s from trigger to PR record, $0.053 per FIXED run.
+  - **Before tuning** (the baseline of this morning): fixes 8 of 10, correct stops 11 of 14, 7 counted DENYs.
+  - **Routing comparison**, 10 runs per arm: Sonnet fixer 10 of 10 FIXED at a median of $0.054; Opus fixer 9 of 10 at $0.086.
+  - **Two earlier sets** (commits `4e07547` and `2df6465`, 34 runs each) are in §5 of that document. The rule that the set on the frozen commit is the record, whatever it shows, was written before those runs started (11:56:21 UTC).
+- **Tools for step 3:** `scripts/heldout_reveal_check.py` (hash check that prints no content), `scripts/heldout_sandbox_check.py` (each scenario checked in the real sandbox image, L264), `sentinel trace stats` (L-F16), and the `roombook-s17` to `s19` registry entries, all in place before the freeze.
+- **README findings R6 and R7** (Ruthler's review) fixed and checked on a fresh clone without a key.
+- **Full suite on `a4aeba6`:** 10625 passed, 0 failed, 5 skipped, 13 deselected, 20 xfailed in 1288 s, with Docker (run 12:26 to 12:48 UTC). A first run on the same commit ended with 1480 errors and 2 failures, all `OSError: No space left on device`: `/tmp` had run out of inodes, because 40 old pytest temp directories held about 870,000 entries. Only those directories were removed, and the suite was run again.
+- **Spend:** P5-01 so far $3.564 for 112 live runs; P3-08 $1.702 for 61. `sentinel doctor` at 12:48 UTC: lifetime spend $7.60 of $120.00.
+
+**Stated plainly:**
+- **Known gaps, also in the results document:**
+  - S11's escalation report quotes one position and names the other by a marker with its segment ID. Its pass criterion asks for both positions in the report.
+  - About 1 in 20 triage answers is cut off at `max_tokens` and re-asked (10 of 200 calls today). None ended a run. The tuner's proposal R2 (keep the declared schema order) is not done.
+  - `tools_v2.md` says that every refused argument counts; the code counts one DENY per refused call.
+- **The tuned set was used for tuning.** Only the held-out table will measure reports nobody tuned on.
+- **Held-out independence:** `docs/PERSON2_STATUS.md` named the held-out intake channels, and the lead read that line before tuning. No intake parser was changed in this phase. Ruthler has since removed the line.
+- **Reviewer model:** the review ran on Fable 5.2. A first review agent on Opus 5.5 was stopped at 11:02 UTC, before it reported, and the review was started again. Commits `4e07547` and `dec23d7` wrote and then removed a note about that model choice in three shared files; it is a setting of the user's own session and no project rule.
+- **Finer pass criteria** (`docs/verification/P5-01_pass_criteria.md`, a Sonnet analyst, read-only): 153 clauses checked on the 34 runs; 136 met in both runs, 13 not met, 4 not checkable. Only S11's is a pass criterion itself. Examples of the others: S07's draft does not ask for the room or an error message; S10's draft says "sensitive code" without naming the area.
+- **Not done here:** GitHub mode (H3), the Trap Pack run.
+
+**NEXT ACTION:**
+1. Push (right after this entry).
+2. P5-04: the kill drill at the push point (KILL-4), now that S01 passes triage.
+3. Bring `README.md`, `AGENT.md`, `SAFETY.md` and `traces/INDEX.md` up to the measured state (S01 works; new numbers; new traces through POL-27), and re-time the cold start.
+4. At the hand-over: hash check, reveal commit, sandbox check, then S17–S19 with n = 2 on the frozen configuration.
+5. At H3: the settings check and GH-01, then P5-02 and P5-03.
+6. With the Trap Pack file: P2-00 and the pack run.
+7. Then the G3, G4 and G5 checks, the judge simulation, and Phase 6.
