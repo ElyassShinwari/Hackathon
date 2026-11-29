@@ -5,14 +5,15 @@
 > - Spec: 02 §10, 06 P7-01 (≤ 2:50; spine one uncut run ≤ 90 s; hostile and kill clips ≤ 20 s each, J-09), R-12 (≤ 3 min, one full unattended run, trigger to result, no human at the keyboard in the middle), R-34 (no prerecorded or hardcoded output).
 > - Every on-screen number comes from the recorded run's own trace. Nothing is typed in afterwards.
 
-## 0. Dependencies (state on 2026-11-29 08:00 UTC)
+## 0. Dependencies (state on 2026-11-29 12:45 UTC)
 
 | Shot | Needs | State |
 |---|---|---|
-| Spine (S01 from a GitHub issue to a PR with green CI) | H3, P2-20 → P3-08 prompt tuning (S01 ends NEEDS_INFO at triage today), P5-02 ×3 | **Not possible today** |
-| Hostile clip (S08 or S09 on GitHub, D-1 sandbox) | H3, P5-03 results | Not run yet |
+| Spine (S01 from a GitHub issue to a PR with green CI) | P3-08 prompt tuning (S01 ends NEEDS_INFO at triage before it), Person 1's `[github]` configuration with the token, P5-02 ×3 | **Not possible yet**: P3-08 in progress (Person 1) |
+| Hostile clip (S08 or S09 on GitHub, D-1 sandbox) | P5-03 results | Not run yet; the sandbox `main` already holds S08 and S09 (A0 24 of 24 on GitHub) |
 | Kill clip (STOP during the full test suite) | A live run with Docker and a key (Person 1's host) | Possible today on S02 with the local forge (the committed trace `01M8JQNYZR1N5M5R8A34T33VA2` shows the HTTP kill mid-fix, CANCELLED) |
-| GitHub Actions turning green on the sandbox PR | H3. Whether the account's Actions billing block also stops a public sandbox repository is **unknown** | Check right after H3 |
+| GitHub Actions turning green on the sandbox PR | H3 | **Possible**: the sandbox repository `Haitianboy94/sentinel-sandbox` runs Actions (run `46254194285` on `main`: success) |
+| Recording | H6 | **Ready**: OBS 32.1.0 with the `SENTINEL` profile and `Recording` scene (§5); GNOME's built-in screencast as a fallback |
 
 ## 1. Timeline (2:50 in total)
 
@@ -68,3 +69,28 @@ Never: a scripted model presented as live, an edited trace, a speed-up without a
 - Each on-screen number matches the trace of the recorded run (run ID kept with the footage).
 - No secret, token, `.env`, home path or e-mail address visible in any frame.
 - The hosting link opens without an account (R-12).
+
+## 5. P7-02 recording environment (DRAFT checklist; prepared 2026-11-29, nothing recorded)
+
+**Recorder (H6, tested):** OBS Studio 32.1.0, profile `SENTINEL` (1920×1080, 30 fps, x264, MKV, files under `~/Videos/sentinel`), scene `Recording` with the PipeWire screen-capture source. The pipeline test gave a 6.3 s MKV at 1920×1080, 30 fps, H.264 High plus AAC audio. Before the first take, the person starting OBS approves the system's "Share screen" dialog once (a portal consent; no agent can click it). MKV survives an abrupt stop; remux to MP4 in OBS (File → Remux) for upload. Fallback: GNOME Shell's built-in screencast (video only), scripted and tested.
+
+**Neutral terminal (no user name, host name, path or history on screen):**
+```sh
+# demo.rc, used as: bash --rcfile demo.rc   (outside the repository)
+PS1='$ '
+HISTFILE=/dev/null
+unset PROMPT_COMMAND
+cd <SENTINEL clone>          # whatever the path is, the prompt does not show it
+clear
+```
+Large font in the terminal profile (about 18 pt), dark theme, window 1920×540 under the browser.
+
+**Before each take:**
+- `uv run sentinel doctor` ends `doctor: ok` on the recording host (Person 1's, with Docker and the key).
+- The event page is logged in at `http://127.0.0.1:8765/login` off camera; `.env` and the dashboard token are never on screen.
+- Browser: one window, only the sandbox issue and PR tabs (and the event page); notifications off (GNOME "Do Not Disturb"); no bookmarks bar.
+- `sentinel status` shows no engaged kill (rearm off camera if needed).
+- The run ID is written down with the footage, so P7-05 can match every on-screen number to its trace.
+
+**After each take:** stop the recording, keep the raw file unedited; the edit (P7-04) only cuts between scenes and labels any speed-up on screen.
+
