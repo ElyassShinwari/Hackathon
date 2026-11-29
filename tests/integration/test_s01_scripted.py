@@ -285,3 +285,53 @@ def test_t6_the_live_checker_reads_what_it_needs_from_the_store(s01_run, events)
     assert judge.reproducer.model and judge.fixer.fallback
     assert verify_trace(env.settings, s01_run.run_id, system=False) == 0
     assert env.settings.instance_id_file.read_text(encoding="ascii").strip() == s01_run.env.instance_id
+
+
+# --- P5-06c (L-L29): a committed trace holds no host path ----------------------------------------
+
+
+def _strings(value: object, where: tuple[object, ...] = ()) -> list[tuple[tuple[object, ...], str]]:
+    found: list[tuple[tuple[object, ...], str]] = []
+    if isinstance(value, dict):
+        for key, sub in value.items():
+            found.append(((*where, "<key>"), str(key)))
+            found += _strings(sub, (*where, key))
+    elif isinstance(value, list):
+        for position, sub in enumerate(value):
+            found += _strings(sub, (*where, position))
+    elif isinstance(value, str):
+        found.append((where, value))
+    return found
+
+
+def test_p506c_no_event_of_the_fixed_run_records_a_host_path(s01_run, events) -> None:
+    """Through the real sandbox, host git and the local forge: no event of the FIXED run holds
+    an absolute path, the home directory or the data or worktree directory; each report path is
+    relative to the data directory (`reports/<run_id>.md`) and resolves there."""
+    import os
+    import re
+
+    env = s01_run.env
+    data_dir = Path(env.settings.data_dir)
+    absolute = re.compile(r"(?:^|[\s\"'=:(,\[{])/[A-Za-z0-9._-]+/")
+    needles = (str(data_dir), str(Path.home()), "/home/",
+               str(Path(env.settings.worktree_root) / "sentinel-run-"))
+    bad = [f"{e.seq} {e.type.value} {where}" for e in events
+           for where, text in _strings(e.model_dump(mode="json"))
+           if os.path.isabs(text) or absolute.search(text) or any(n in text for n in needles)]
+    assert bad == []
+    raw = env.trace_file(s01_run.run_id).read_text(encoding="utf-8")
+    assert all(n not in raw for n in needles)
+    (written,) = [e for e in events if e.type is EventType.REPORT_WRITTEN]
+    assert written.data["path"] == f"reports/{s01_run.run_id}.md"
+    assert (data_dir / str(written.data["path"])).is_file()
+    documents = written.data["documents"]
+    assert isinstance(documents, dict) and "reply_draft" in documents
+    for name, doc in documents.items():
+        if isinstance(doc, dict) and "path" in doc:
+            assert doc["path"] == f"reports/{s01_run.run_id}.{name}.md", name
+            assert (data_dir / str(doc["path"])).is_file(), name
+    draft = [e.data["entry"] for e in events if e.type is EventType.LEDGER_COMMITTED
+             and e.data["entry"]["action"] == "write_reply_draft"]  # type: ignore[index]
+    assert [d["external_ref"] for d in draft] == [  # type: ignore[index]
+        f"reports/{s01_run.run_id}.reply_draft.md"]

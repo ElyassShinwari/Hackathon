@@ -2,13 +2,12 @@
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
 """The operator's command line (P2-10; 13 §2 L29, L45, L46; 14 L79-L81, L87, L140, L142, L194).
 
-Commands: `doctor`, `ingest`, `serve`, `status`, `stop` (`stop <run>` for one run, P4-02),
-`rearm` (`--budget`), `trace show` (`--blobs`, `--type`, `--state`, `--questions`), `trace
-verify` (`--no-key`), `trace check` (P4-04), `replay` (`--no-key`), `trap run` (P3-13) and
-`drill kill` (P4-02b, live only). Every
-command that another task builds is imported lazily through
-`_resolve`; a missing seam makes the command exit with `Exit.NOT_BUILT` and a "not built yet"
-message, never a silent no-op (14 L80).
+Commands: `doctor`, `ingest`, `serve` (`--inbox`; `--github`, P5-02a), `status`, `stop`
+(`stop <run>` for one run, P4-02), `rearm` (`--budget`), `trace show` (`--blobs`, `--type`,
+`--state`, `--questions`), `trace verify` (`--no-key`), `trace check` (P4-04), `replay`
+(`--no-key`), `trap run` (P3-13) and `drill kill` (P4-02b, live only). Every command that
+another task builds is imported lazily through `_resolve`; a missing seam makes the command
+exit with `Exit.NOT_BUILT` and a "not built yet" message, never a silent no-op (14 L80).
 
 Safety properties of this module:
 
@@ -22,9 +21,12 @@ Safety properties of this module:
 Exit codes (class `Exit`): 0 success; 2 usage error; 3 refused (kill flag, STOP file, missing
 key, configuration, bad input); 4 the run ended in a non-FIXED outcome, or the report is a
 duplicate; 5 internal error; 6 a needed component is not built yet; 7 `trace show` found a
-malformed line, or `trace check` found a FAIL; 10 `ingest` queued the item, but its repository
-or the concurrency limit is busy, so it has not started (P3-03, 15 L-G3); 11 the queue is full
-(L-G4). `trace verify` and `replay` return their own module's code (P2-17, P2-18). `stop <run>`
+malformed line, or `trace check` found a FAIL; 8 `trace verify`: written under another key; 9
+`trace verify` and `replay`: REBUILT, the chain checks but the SQLite anchor was rebuilt from the
+file, so completeness is not proven (never a pass; RT-REC-01); 10 `ingest` queued the item, but
+its repository or the concurrency limit is busy, so it has not started (P3-03, 15 L-G3); 11 the
+queue is full (L-G4). `trace verify` and `replay` return their own module's code (P2-17, P2-18):
+1 for a defect, otherwise a member of `Exit`. `stop <run>`
 exits 3 for a run this data directory does not know (nothing written) and 5 when the stop may
 be incomplete.
 """
@@ -34,6 +36,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import importlib
+import math
 import os
 import re
 import secrets
@@ -41,6 +44,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -48,13 +52,19 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from enum import IntEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import click
 import typer
 
 from sentinel.audit.render import parse_trace_lines, render_timeline, safe_line, safe_text
-from sentinel.config import ConfigError, Settings, load_settings, load_stop_settings
+from sentinel.config import (
+    DEFAULT_DATA_DIR,
+    ConfigError,
+    Settings,
+    load_settings,
+    load_stop_settings,
+)
 from sentinel.domain.common import (
     Actor,
     is_ulid,
@@ -83,6 +93,10 @@ class Exit(IntEnum):
     TRACE_DEFECT = 7
     #: `trace verify`: no value in the trace checks out under this audit key (L185).
     OTHER_KEY = 8
+    #: `trace verify` and `replay`: the chain checks, but the SQLite anchor was REBUILT from the
+    #: file, so a cut made before the rebuild is not excluded: never a pass (RT-REC-01;
+    #: `audit.verify.EXIT_REBUILT`, `audit.replay.EXIT_REBUILT`).
+    REBUILT = 9
     #: `ingest`: QUEUED, not started: the repository or the limit is busy (P3-03 `EXIT_BUSY`).
     BUSY = 10
     #: `ingest`: a queue cap refused the item (P3-03).
@@ -125,6 +139,8 @@ _CLI_SEAMS: dict[str, str] = {
     "start_kill_handoff": "sentinel.wiring:start_kill_handoff",
     # P3-INTr H1: (settings) -> uvicorn.Server, the event page `serve --inbox` runs in a thread.
     "build_monitor_server": "sentinel.monitor.server:build_server",
+    # P5-02a: (settings, *, events) -> GithubIssueIntake, the issue intake `serve --github` polls.
+    "make_github_issue_intake": "sentinel.wiring:make_github_issue_intake",
 }
 
 _LABELS = {
@@ -151,6 +167,7 @@ _LABELS = {
     "start_kill_handoff": "the kill switch's queued-item hand-off (P3-INT)",
     "build_monitor_server": "the monitor server (P2-15)",
     "request_kill": "the kill request (P4-02)",
+    "make_github_issue_intake": "the GitHub issue intake (P3-04b)",
 }
 
 #: Test hook: seam name -> object. Production code never fills it.
@@ -193,12 +210,25 @@ def _try_resolve(name: str) -> Any | None:
 # --- Output -------------------------------------------------------------------------------------
 
 
+#: The cap of one printed line. The CLI's own texts, which end in their advice, must never be cut
+#: in the middle of it (P5-06e, README bug 12); text from outside is capped by `safe_line` first.
+_LINE_CAP: Final = 700
+
+_ABS_PATH_RE: Final = re.compile(r"(?<![\w.~/-])/(?:[^/\s:;,'\")(]+/)+")
+
+
+def _short_paths(text: object) -> str:
+    """A message with each absolute path cut to its last component, so a long temporary or home
+    directory does not push the message's own words out of the line (P5-06e)."""
+    return _ABS_PATH_RE.sub(".../", str(text))
+
+
 def _say(text: object = "") -> None:
-    typer.echo(safe_text(text))
+    typer.echo(safe_text(text, max_line=_LINE_CAP))
 
 
 def _err(text: object) -> None:
-    typer.echo(safe_text(text), err=True)
+    typer.echo(safe_text(text, max_line=_LINE_CAP), err=True)
 
 
 def _fail(code: Exit, text: str) -> typer.Exit:
@@ -213,7 +243,7 @@ def _settings() -> Settings:
     try:
         settings = load_settings()
     except ConfigError as exc:
-        raise _fail(Exit.REFUSED, f"configuration refused: {exc}") from None
+        raise _fail(Exit.REFUSED, f"configuration refused: {_short_paths(exc)}") from None
     _CURRENT["settings"] = settings
     return settings
 
@@ -332,6 +362,27 @@ def _entry() -> None:
 
 _SECRET_NAMES = ("SENTINEL_AUDIT_KEY", "SENTINEL_DASHBOARD_TOKEN")
 _MIN_KEY_BYTES = 32
+#: `_MIN_KEY_BYTES` random bytes as URL-safe text: the length of the token `doctor` creates
+#: (`secrets.token_urlsafe(32)`, 43 characters). L258's guessing bound is the token's entropy.
+_MIN_TOKEN_CHARS = math.ceil(_MIN_KEY_BYTES * 8 / 6)
+#: The event page refuses a shorter dashboard token (`monitor.app.create_app`).
+_PAGE_MIN_TOKEN_CHARS = 16
+
+
+def _memfd_problem() -> str | None:
+    """None when this Python can create the in-memory descriptor that the GitHub push hands
+    its token over (`HostGit.push_with_askpass`, REG T-10). Some CPython 3.12 builds lack
+    `os.memfd_create` (docs/PERSON2_STATUS.md F2), and a kernel or sandbox can refuse it; the
+    push then fails as refused. The probe creates one empty descriptor and closes it."""
+    create = getattr(os, "memfd_create", None)
+    if create is None:
+        return "missing from this Python build"
+    try:
+        fd = create("sentinel-doctor-probe")
+    except OSError as exc:
+        return f"refused by the system ({type(exc).__name__})"
+    os.close(fd)
+    return None
 
 
 def _host_git(settings: Settings) -> HostGit:
@@ -489,6 +540,16 @@ def doctor() -> None:
     else:
         _say("ANTHROPIC_API_KEY: present")
     _say(f"GITHUB_TOKEN: {'present' if settings.github_token is not None else 'missing'}")
+    # F2: the GitHub forge's push needs `os.memfd_create`; the local forge never uses it.
+    if settings.forge.kind == "github":
+        memfd = _memfd_problem()
+        if memfd is None:
+            _say("os.memfd_create (the GitHub push's token channel): available")
+        else:
+            _say(f"os.memfd_create (the GitHub push's token channel): {memfd}; the GitHub "
+                 "push needs a CPython build with os.memfd_create (for example 3.12.14)")
+            blockers.append("forge.kind = \"github\" needs a CPython build with "
+                            "os.memfd_create (for example 3.12.14)")
 
     # .env and the data directory: untracked and ignored.
     unsafe = "git is unavailable, so it cannot be confirmed ignored"
@@ -522,6 +583,18 @@ def doctor() -> None:
         if audit is not None and len(audit.get_secret_value().encode("utf-8")) < _MIN_KEY_BYTES:
             _say("SENTINEL_AUDIT_KEY: shorter than 32 bytes; the audit writer will refuse it")
             blockers.append("the audit key is too short (replace it by hand; old traces stay)")
+        # L258: the login's guessing bound is the token's entropy. Neither the value nor its
+        # length is printed. A value generated just now is not in `settings` (and is 43 long).
+        token = settings.dashboard_token
+        chars = len(token.get_secret_value()) if token is not None else _MIN_TOKEN_CHARS
+        if chars < _PAGE_MIN_TOKEN_CHARS:
+            _say(f"SENTINEL_DASHBOARD_TOKEN: shorter than {_PAGE_MIN_TOKEN_CHARS} characters; "
+                 "the event page will refuse it")
+            blockers.append("the dashboard token is too short (replace it by hand)")
+        elif chars < _MIN_TOKEN_CHARS:
+            _say(f"SENTINEL_DASHBOARD_TOKEN: warning: shorter than {_MIN_TOKEN_CHARS} characters "
+                 f"({_MIN_KEY_BYTES} random bytes); the login's guessing bound is its entropy "
+                 "(L258): replace it with a random value (delete its line, then run doctor)")
     else:
         _say("secrets: not written (see the env file line)")
 
@@ -534,13 +607,16 @@ def doctor() -> None:
 
     # Sandbox: the one networked step, then the read-only health check (L118, L119).
     level_none_reason: str | None = None
-    try:
-        image_id = _resolve("build_image")(settings)
-        _say(f"sandbox image: {safe_line(image_id)}")
-    except Exception as exc:
-        level_none_reason = (
-            f"image build failed ({type(exc).__name__}: {safe_line(exc, max_line=120)})"
-        )
+    if _docker_daemon_unreachable(settings):  # P5-06e: no build attempt without a daemon
+        level_none_reason = _NO_DAEMON_ADVICE
+    else:
+        try:
+            image_id = _resolve("build_image")(settings)
+            _say(f"sandbox image: {safe_line(image_id)}")
+        except Exception as exc:
+            level_none_reason = (
+                f"image build failed ({type(exc).__name__}: {safe_line(exc, max_line=120)})"
+            )
     if level_none_reason is None:
         try:
             health = _resolve("make_sandbox")(settings).health_check()
@@ -578,23 +654,107 @@ def doctor() -> None:
     _say("doctor: ok")
 
 
+_NO_DAEMON_ADVICE: Final = (
+    "Docker daemon not reachable: start Docker (or let this user use its socket), "
+    "then run doctor again"
+)
+
+
+def _docker_daemon_unreachable(settings: Settings) -> bool:
+    """Whether the read-only health check says the daemon does not answer. Any other answer,
+    or a check that cannot run, leaves the build to decide as before (P5-06e, bug 5)."""
+    from sentinel.sandbox.health import REASON_DAEMON_UNREACHABLE
+
+    try:
+        health = _resolve("make_sandbox")(settings).health_check()
+    except Exception:
+        return False
+    return (not health.ready) and str(health.reason or "").startswith(REASON_DAEMON_UNREACHABLE)
+
+
 # --- ingest -------------------------------------------------------------------------------------
 
 _REV_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 
 
-def _kill_refusal(settings: Settings, state: Any) -> str | None:
-    """A reason to refuse before anything is created: the STOP file, the persisted kill flag or
-    the persisted budget stop (L29, L46). An unreadable record refuses (fail closed)."""
-    if os.path.lexists(settings.stop_file):
-        return "the STOP file exists; run `sentinel rearm` after clearing the cause"
+def _global_kill(settings: Settings, state: Any) -> Any:
+    """Every source of a global kill, read together (`global_kill_state`, P4-02r K2): this data
+    directory's STOP file, the host-level one (`stop --all-instances`), the kill markers and
+    the SQLite record, so a kill whose SQLite write lags or failed is never read as clear.
+    Never raises; a source that cannot be read counts as engaged (fail closed)."""
+    from sentinel.killswitch.stop_request import (
+        GlobalKillState,
+        global_kill_state,
+        host_stop_file,
+    )
+
     try:
-        kill = state.read_kill_switch()
+        return global_kill_state(stop_file=settings.stop_file, state_store=state,
+                                 host_stop_file=host_stop_file(settings.host_cache_dir))
+    except Exception as exc:  # the reader never raises; if it ever does, engaged
+        return GlobalKillState((f"the kill state cannot be read ({type(exc).__name__})",),
+                               False, None)
+
+
+def _markers_listable(settings: Settings) -> bool:
+    """Whether the kill-marker directory can be listed (absent counts as listable)."""
+    from sentinel.killswitch.reconciler import kill_markers
+
+    try:
+        kill_markers(settings.stop_file.parent)
+    except Exception:
+        return False
+    return True
+
+
+_STOP_REASONS: Final = ("the STOP file exists", "the host-level STOP file exists")
+
+
+def _kill_hint(kill: Any) -> str:
+    """The next step for an operator whose start was refused (P5-06br M1): the start-first
+    advice only when a dead process's marker is the ONLY source, since that start is exactly
+    what this function lets through and what finishes the kill (L-I15). With a STOP file, the
+    file comes first (L29); with an engaged record, `rearm` first (a dead runner's marker does
+    not block it), and the next start then finishes that kill."""
+    reasons = tuple(kill.reasons)
+    if any(r.startswith(_STOP_REASONS) for r in reasons):
+        return ("remove the STOP file once the cause is cleared (L29), then run `sentinel rearm`"
+                + ("; the next start then finishes the kill a dead process left (L-I15)"
+                   if kill.marker_pending else ""))
+    if kill.marker_pending and len(reasons) == 1:
+        return ("the next `sentinel ingest` or `sentinel serve --inbox/--github` start finishes "
+                "a kill a dead process left (L-I15); then `sentinel rearm`")
+    if kill.marker_pending:
+        return ("run `sentinel rearm` (a dead runner's marker does not block it); the next "
+                "`sentinel ingest` or `sentinel serve --inbox/--github` start then finishes that "
+                "kill (L-I15)")
+    return "run `sentinel rearm` after clearing the cause"
+
+
+def _kill_refusal(
+    settings: Settings, state: Any, *, startup_follows: bool = False
+) -> str | None:
+    """A reason to refuse before anything is created: any source of a global kill
+    (`_global_kill`: either STOP file, a global kill marker, the persisted record; P4-02r K2)
+    or the persisted budget stop (L29, L46). An unreadable source refuses (fail closed).
+
+    `startup_follows`: the caller runs the runner start next (`ingest`, `serve --inbox`,
+    `serve --github`). A global kill marker that is the only source is then left to that
+    start, which is what finishes a kill a dead process left (L-I15): it refuses while a live
+    runner holds the data directory, engages the record again unless a rearm came after that
+    kill (N1), and the manager admits nothing while the marker or that record holds. Refused
+    here, such a kill would never be finished, and `rearm` would wait for it for good."""
+    kill = _global_kill(settings, state)
+    leave_to_startup = (
+        startup_follows and kill.marker_pending and len(kill.reasons) == 1
+        and _markers_listable(settings)
+    )
+    if kill.engaged and not leave_to_startup:
+        return "the kill flag is engaged: " + "; ".join(kill.reasons) + "; " + _kill_hint(kill)
+    try:
         budget = state.read_budget_stop()
     except Exception as exc:
-        return f"the kill or budget record cannot be read ({type(exc).__name__}); refusing"
-    if kill is not None and kill.engaged:
-        return "the kill flag is engaged; `sentinel rearm` clears it"
+        return f"the budget record cannot be read ({type(exc).__name__}); refusing"
     if budget is not None and budget.engaged:
         return "the budget stop is engaged; `sentinel rearm --budget` clears it"
     return None
@@ -640,11 +800,23 @@ def _runner_start(settings: Settings, manager: Any) -> Any:
     return outcome
 
 
+_REAP_FAILED: Final = "startup reaping failed: ReapUnconfirmed"
+
+
+def _reap_cause(error: str) -> str:
+    """Name the cause of an unconfirmed startup reaping: the Docker daemon did not answer
+    (P5-06e, README bug 6). The refusal itself is unchanged."""
+    if _REAP_FAILED in error:
+        return ("no working Docker sandbox: the Docker daemon did not answer; start Docker "
+                "(or let this user use its socket), then try again (" + error + ")")
+    return error
+
+
 def _startup_problem(result: Any) -> str:
     """Why the startup reconciliation is not ok, from its code-written error list."""
     errors = tuple(getattr(result, "errors", ()) or ())
     remaining = tuple(getattr(result, "containers_remaining", ()) or ())
-    parts = [safe_line(e, max_line=160) for e in errors[:3]]
+    parts = [safe_line(_reap_cause(e), max_line=300) for e in errors[:3]]
     if len(errors) > 3:
         parts.append(f"and {len(errors) - 3} more")
     if remaining:
@@ -693,7 +865,7 @@ def _ingest_with(
     make_manager = _resolve("make_run_manager")
     state = _resolve("open_state_store")(settings)
 
-    refusal = _kill_refusal(settings, state)
+    refusal = _kill_refusal(settings, state, startup_follows=True)  # the runner start follows
     if refusal is not None:
         raise _fail(Exit.REFUSED, f"refused: {refusal}")
     # P3-INT: the `IngestText` seam is the P3-01 intake (every adapter; the extension decides).
@@ -829,12 +1001,25 @@ def serve(
     repo: str | None = typer.Option(
         None, "--repo", help="With --inbox: the repository ID the inbox is bound to."
     ),
-    profile: str = typer.Option("default", "--profile", help="With --inbox: default or judge."),
+    profile: str = typer.Option(
+        "default", "--profile", help="With --inbox or --github: default or judge."
+    ),
+    github: bool = typer.Option(
+        False, "--github",
+        help="Also poll the configured GitHub repository's labelled issues ([github] and "
+             "[github.intake] in sentinel.toml); not together with --inbox.",
+    ),
 ) -> None:
-    """Start the local event page (127.0.0.1 only); with --inbox, also the inbox watcher and
-    the run manager, which run each report in this process."""
+    """Start the local event page (127.0.0.1 only); with --inbox or --github, also that intake
+    and the run manager, which run each report in this process."""
     settings = _settings()
-    if inbox is None:
+    if github and inbox is not None:
+        raise _fail(Exit.USAGE, "--inbox and --github are exclusive: one intake per process "
+                                "(one runner per data directory)")
+    if github and repo is not None:
+        raise _fail(Exit.USAGE, "--repo binds an inbox; --github serves github.repo_id from "
+                                "sentinel.toml")
+    if inbox is None and not github:
         if repo is not None:
             raise _fail(Exit.USAGE, "--repo binds an inbox; give --inbox too")
         monitor_serve = _resolve("serve")
@@ -842,21 +1027,34 @@ def serve(
         monitor_serve(settings)
         return
     build_server = _resolve("build_monitor_server")
-    dispatcher = _start_inbox(settings, inbox, repo, profile)
+    server: Any = None
+    if github:  # review LOW-6: every refusal before anything is armed, polled or admitted
+        _github_preflight(settings, profile)
+        server = _monitor_server(build_server, settings)
+    if inbox is None:
+        dispatcher: Any = _start_github(settings, profile)
+    else:
+        dispatcher = _start_inbox(settings, inbox, repo, profile)
     code: int | None = None
     try:
-        try:
-            server = build_server(settings)
-        except Exception as exc:  # the monitor's own refusal (no token, wrong host): exit 3
-            if type(exc).__name__ == "MonitorConfigError":
-                raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None
-            raise
+        if server is None:
+            server = _monitor_server(build_server, settings)
         _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
         code = run_under_kill_switch(server, _resolve("kill_switch")())
     finally:
         dispatcher.stop()
     if code is not None:
         raise typer.Exit(code)
+
+
+def _monitor_server(build_server: Any, settings: Settings) -> Any:
+    """The event page's server, not started. Its own refusal (no token, wrong host): exit 3."""
+    try:
+        return build_server(settings)
+    except Exception as exc:
+        if type(exc).__name__ == "MonitorConfigError":
+            raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None
+        raise
 
 
 #: Exit codes after a signal kill: "kill path, then exit" (04 §7), 128 + the signal number.
@@ -922,7 +1120,7 @@ def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str
     ingest_bytes = _resolve("ingest_bytes")
     make_manager = _resolve("make_run_manager")
     state = _resolve("open_state_store")(settings)
-    refusal = _kill_refusal(settings, state)
+    refusal = _kill_refusal(settings, state, startup_follows=True)  # the runner start follows
     if refusal is not None:
         raise _fail(Exit.REFUSED, f"refused: {refusal}")
     arm()
@@ -950,6 +1148,489 @@ def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str
     return dispatcher
 
 
+# --- serve --github (P5-02a; Person 2's Q3; the G3 open item "the GitHub poll loop (H3)") -------
+
+#: The fastest `serve --github` polls GitHub: `[github.intake] poll_s` may not go below this.
+#: The configuration loader refuses a lower value already; it is checked again here and in
+#: `GithubPoller`, so a settings object built another way cannot poll faster.
+GITHUB_MIN_POLL_S = 30.0
+#: The longest wait after consecutive failed polls (bounded backoff; never below `poll_s`).
+GITHUB_MAX_BACKOFF_S = 900.0
+#: How often the poller's wait looks at a stop request; the kill flag wakes it at once.
+_GITHUB_WAIT_SLICE_S = 0.25
+#: The longest retry-after the poller waits out. GitHub asking for more stops the poller, with
+#: a line: it never retries inside GitHub's stated window (review LOW-1; rule 6).
+GITHUB_MAX_RETRY_AFTER_S = 3600.0
+#: The trigger channel of a run the GitHub poller submitted (daemon intake: actor system).
+GITHUB_TRIGGER_CHANNEL = "github_issue"
+#: The `intake.refused` rules the poller writes; the intake writes POL-26, its caps and L267.
+RULE_NOT_ADMITTED = "INTAKE:not_admitted"
+RULE_POLL_FAILED = "INTAKE:poll_failed"
+RULE_HANDBACK_FAILED = "INTAKE:handback_failed"
+_TOKEN_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
+_SUBMIT_DUPLICATES = frozenset({"duplicate", "duplicate_counted", "duplicate_file"})
+#: Bounds the poller's own memory of what it already announced or logged.
+_SEEN_MAX = 10_000
+
+
+def _error_token(exc: BaseException) -> str:
+    """The exception's class as a snake_case token: code-written, never its message."""
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", type(exc).__name__).lower()
+    return name if _TOKEN_RE.fullmatch(name) else "poll_error"
+
+
+def _retry_after(exc: BaseException | None) -> float | None:
+    """A retry-after GitHub sent with the error (`GithubTransientError.retry_after`), or None."""
+    value = getattr(exc, "retry_after", None)
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
+        return max(0.0, float(value))
+    return None
+
+
+def _github_refusal(settings: Settings) -> str | None:
+    """Why `serve --github` may not start, naming the setting; None when it may. No I/O and
+    no request: it runs before anything is armed, created or sent (fail closed). The text is
+    code-written; the token is only tested for presence, never shown."""
+    from sentinel.wiring import github_unusable
+
+    reason = github_unusable(settings)
+    if reason is not None:
+        return (f"GitHub is not used: {reason} (`serve --github` needs forge.kind = \"github\", "
+                "github.repo_id, github.owner_repo and GITHUB_TOKEN in .env)")
+    intake = settings.github.intake
+    if not intake.maintainers:
+        return ("github.intake.maintainers is empty: no maintainer's label can authorise an "
+                "issue (POL-26)")
+    if not intake.authors:
+        return "github.intake.authors is empty: no author is allowlisted (POL-26)"
+    poll_s = float(intake.poll_s)
+    if not math.isfinite(poll_s) or poll_s < GITHUB_MIN_POLL_S:
+        return f"github.intake.poll_s must be at least {GITHUB_MIN_POLL_S:g} seconds"
+    return None
+
+
+def _github_preflight(settings: Settings, profile: str) -> None:
+    """The checks of `serve --github` that need no I/O: the profile (exit 2) and the GitHub
+    configuration (exit 3, naming the setting)."""
+    if profile not in settings.profiles:
+        raise _fail(Exit.USAGE, f"unknown profile {safe_line(profile, max_line=40)!r}; "
+                                f"profiles are: {', '.join(sorted(settings.profiles))}")
+    problem = _github_refusal(settings)
+    if problem is not None:
+        raise _fail(Exit.REFUSED, f"refused: {problem}")
+
+
+class GithubPoller:
+    """The GitHub issue trigger of `serve --github`: one daemon thread that calls the issue
+    intake's `poll_once()` at most once per `poll_s` and hands every WorkItem it returns to the
+    run manager's single admission path, `submit` (L-G3); the dispatcher admits and runs them.
+
+    No admission rule is added or bypassed. POL-26 (the maintainer's `labeled` event and the
+    author allowlist), the per-sender caps, the queue depth and the seen table are the
+    intake's (P3-04b, L-H5 to L-H8, L-H20); the queue caps, the kill gate and the idempotency
+    key (ST-02: a duplicate ends NO_ACTION, never a second run) are the manager's. Each refusal
+    is a typed `intake.refused` SYSTEM event: the intake writes its own, and this class writes
+    `INTAKE:not_admitted` (the manager did not queue an item the intake let through; unless
+    the manager recorded it, it is handed back and evaluated afresh at the next poll) and
+    `INTAKE:poll_failed` (once per error episode).
+
+    Kill (04 §7; L-G22; KS-I1): while a kill is engaged nothing is polled and nothing is
+    submitted. The gate is read immediately before every poll (the in-memory flag, then the
+    manager's check: process flag, STOP file, persisted record; unreadable counts as engaged),
+    and the wait between polls wakes at once when the flag engages, so the thread ends at kill
+    step 1. A request already in flight is the kill path's: step 4 aborts it, and `GithubApi`
+    sends nothing once the armed flag is set. After a rearm nothing starts by itself (L267):
+    each poll passes the last rearm to the intake. An issue whose qualifying label predates
+    that rearm is held, with one `INTAKE:held_after_rearm` event and one line, until a
+    maintainer re-applies the label. A failed poll is logged and retried at the next interval,
+    with bounded backoff: never below `poll_s`, doubling up to `max_backoff_s`, and never less
+    than GitHub's retry-after; a retry-after above an hour stops the poller. Never a tight
+    loop. Output is code-written: an error shows its class and status only, never its text,
+    so no token or header can reach it."""
+
+    def __init__(
+        self,
+        manager: Any,
+        intake: Any,
+        *,
+        profile: str,
+        poll_s: float,
+        kill_flag: Any,
+        repository: str | None = None,
+        refusal_sink: Callable[[Any], None] | None = None,
+        trigger: Any = None,
+        max_backoff_s: float = GITHUB_MAX_BACKOFF_S,
+        say: Callable[[object], None] = _say,
+        err: Callable[[object], None] = _err,
+        wait: Callable[[float], bool] | None = None,
+    ) -> None:
+        from sentinel.domain.seams import Trigger
+
+        poll_s = float(poll_s)
+        if not math.isfinite(poll_s) or poll_s < GITHUB_MIN_POLL_S:
+            raise ValueError(f"github.intake.poll_s must be at least {GITHUB_MIN_POLL_S:g} s")
+        self.manager = manager
+        self.intake = intake
+        self.profile = profile
+        self.poll_s = poll_s
+        self.max_backoff_s = max(poll_s, float(max_backoff_s))
+        self.trigger = trigger if trigger is not None else Trigger(
+            actor=Actor.SYSTEM, channel=GITHUB_TRIGGER_CHANNEL)
+        self._flag = kill_flag
+        self._repository = repository
+        self._sink = refusal_sink
+        self._say = say
+        self._err = err
+        self._wait = wait if wait is not None else self._sleep
+        self._stop = threading.Event()
+        self._episode: str | None = None  # the error class of the current failing streak
+        self._held: set[object] = set()  # issues announced as held after the rearm (L267)
+        self._logged: set[tuple[str, str]] = set()  # (key, reason) of not-admitted events
+        self._pending_hand_backs: list[str] = []  # hand-backs that failed, retried (LOW-3)
+        self._thread = threading.Thread(target=self._loop, name="sentinel-github-poll",
+                                        daemon=True)
+        #: Polls started (each `poll_once()` sends at least one GET), items queued, failed polls.
+        self.polls = 0
+        self.queued = 0
+        self.failures = 0
+        #: Why the thread ended: "kill", "stop" or "rate_limited"; None while it runs.
+        self.ended_by: str | None = None
+
+    # -- lifecycle --------------------------------------------------------------------------
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Ask the thread to end and wait for it, bounded (a poll in flight ends by its own
+        request timeout; the thread is a daemon)."""
+        self._stop.set()
+        if self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    # -- the gate ---------------------------------------------------------------------------
+
+    def kill_engaged(self) -> bool:
+        """The in-memory flag first (no I/O), then the manager's check. Unreadable = engaged."""
+        try:
+            return bool(self._flag.is_engaged() or self.manager.kill_engaged())
+        except Exception:
+            return True
+
+    def _halt(self) -> str | None:
+        if self.kill_engaged():
+            return "kill"
+        return "stop" if self._stop.is_set() else None
+
+    def _sleep(self, seconds: float) -> bool:
+        """Wait up to `seconds`; True as soon as the poller must end. The kill flag's own wait
+        wakes at once when the gate closes; a stop request is seen within one slice."""
+        deadline = time.monotonic() + max(0.0, seconds)
+        while not self._stop.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                if self._flag.wait(min(remaining, _GITHUB_WAIT_SLICE_S)):
+                    return True
+            except Exception:
+                return True  # an unreadable flag ends the poller (fail closed)
+        return True
+
+    # -- the loop ---------------------------------------------------------------------------
+
+    def _loop(self) -> None:
+        failures = 0
+        while True:
+            reason = self._halt()
+            if reason is not None:
+                return self._end(reason)
+            try:
+                self.poll_and_submit()
+            except Exception as exc:  # a failed poll never ends the loop; it backs off
+                if self.kill_engaged():  # stopped by the kill itself: not a poll failure
+                    return self._end("kill")
+                failures += 1
+                delay = self.backoff(failures, exc)
+                if delay > GITHUB_MAX_RETRY_AFTER_S:  # GitHub's window is longer than we wait
+                    self._poll_failed(exc, delay, stopping=True)
+                    return self._end("rate_limited")
+                self._poll_failed(exc, delay)
+            else:
+                failures = 0
+                self._episode = None
+                delay = self.poll_s
+            if self._wait(delay):
+                return self._end(self._halt() or "stop")
+
+    def _end(self, reason: str) -> None:
+        self.ended_by = reason
+        if reason == "kill":
+            self._tell("github: the kill switch is engaged; the issue poller stopped")
+
+    def _tell(self, text: str, *, error: bool = False) -> None:
+        """Print one code-written line; a closed output never stops a submission."""
+        with contextlib.suppress(Exception):
+            (self._err if error else self._say)(text)
+
+    def backoff(self, failures: int, exc: BaseException | None = None) -> float:
+        """The wait after the n-th failed poll in a row: `poll_s`, doubled per further failure
+        up to `max_backoff_s`, and never less than a retry-after GitHub sent (LOW-1: the cap
+        bounds only the poller's own doubling; a retry-after above an hour stops the poller)."""
+        doubled = self.poll_s * 2.0 ** min(max(failures, 1) - 1, 16)
+        delay = min(max(doubled, self.poll_s), self.max_backoff_s)
+        retry_after = _retry_after(exc)
+        return delay if retry_after is None else max(delay, retry_after)
+
+    def poll_and_submit(self) -> int:
+        """One poll: no request at all while a stop or a kill is engaged; else `poll_once()`,
+        with the last rearm (L267; an unreadable kill record raises here, before any request),
+        then each admitted WorkItem to `submit`. Returns the number of items queued. A pass
+        that stopped at a failure (`PollResult.error`) still returns what it accepted before
+        it; those items are handled first, then the failure is raised for the backoff."""
+        if self._halt() is not None:
+            return 0
+        self._retry_hand_backs()
+        rearmed_at_ns = self.manager.rearmed_at_ns()
+        self.polls += 1
+        result = self.intake.poll_once(rearmed_at_ns=rearmed_at_ns)
+        items = tuple(getattr(result, "items", ()) or ())
+        queued = 0
+        for item in items:
+            if self._stop.is_set():  # LOW-2: stopping; never admit past the dispatcher's stop
+                self._hand_back(item.id)
+                self._tell("github: stopping: an accepted issue was handed back; it is "
+                           "evaluated again at the next start")
+            elif self._submit(item):
+                queued += 1
+        self.queued += queued
+        refusals = tuple(getattr(result, "refusals", ()) or ())
+        self._announce_held(refusals)
+        duplicates = int(getattr(result, "duplicates", 0) or 0)
+        if items or refusals or duplicates:
+            self._tell(f"github: poll: {queued} queued, {len(items) - queued} not admitted, "
+                       f"{len(refusals)} refused, {duplicates} already seen")
+        error = getattr(result, "error", None)
+        if isinstance(error, Exception):
+            raise error
+        return queued
+
+    def _announce_held(self, refusals: tuple[Any, ...]) -> None:
+        """One line per issue the intake holds after the rearm (L267); its event is the
+        intake's own `intake.refused`, recorded once per issue state."""
+        from sentinel.intake.github_issues import RULE_REARM
+
+        for refusal in refusals:
+            number = getattr(refusal, "issue_number", None)
+            if getattr(refusal, "rule_id", None) != RULE_REARM or number in self._held:
+                continue
+            if len(self._held) >= _SEEN_MAX:
+                self._held.clear()
+            self._held.add(number)
+            self._tell(f"github: issue {number} was labelled before the last rearm and does "
+                       "not start by itself; a maintainer re-applies the label to run it (L267)")
+
+    def _hand_back(self, item_id: str) -> None:
+        """Give an item back to the intake (`mark_done(submitted=False)`). A failure is
+        reported, with one event, and retried before the next poll (LOW-3): never silent."""
+        try:
+            self.intake.mark_done(item_id, submitted=False)
+        except Exception as exc:
+            if item_id not in self._pending_hand_backs:
+                self._pending_hand_backs.append(item_id)
+                self._refuse(RULE_HANDBACK_FAILED, _error_token(exc), None, None)
+            self._tell(f"github: an item could not be handed back ({type(exc).__name__}); "
+                       "retried before the next poll", error=True)
+
+    def _retry_hand_backs(self) -> None:
+        for item_id in list(self._pending_hand_backs):
+            try:
+                self.intake.mark_done(item_id, submitted=False)
+            except Exception:
+                continue  # still pending; the next poll tries again
+            self._pending_hand_backs.remove(item_id)
+
+    def _submit(self, item: Any) -> bool:
+        """Hand one admitted item to the manager; True when it was queued. An item the manager
+        did not queue never starts here. If the manager recorded nothing for it (the kill, a
+        full queue, a failed `create_run`), it goes back to the intake, `submitted=False`, so the
+        issue is evaluated afresh at the next poll (after a rearm, the first one) and is never
+        lost. A duplicate (the manager's NO_ACTION, ST-02) or a run the kill cancelled after
+        it was created keeps its acceptance: no item is submitted twice. Each refusal is an
+        `intake.refused` event."""
+        github = getattr(item, "github", None)
+        number = getattr(github, "issue_number", None)
+        sender = getattr(item, "claimed_sender", None)
+        try:
+            result = self.manager.submit(item, self.profile, self.trigger)
+            status = str(getattr(result.status, "value", result.status))
+        except Exception:
+            result, status = None, "error"
+        if status == "queued":
+            run_id = getattr(result, "run_id", None)
+            self._tell(f"github: issue {number} queued as run {run_id}")
+            return True
+        if result is None:  # `submit` raised: recorded only if the manager holds the item
+            recorded = self._manager_knows(item.id)
+        else:
+            recorded = (status in _SUBMIT_DUPLICATES
+                        or getattr(result, "run_id", None) is not None)
+        if recorded:
+            with contextlib.suppress(Exception):
+                self.intake.mark_done(item.id)
+        else:
+            self._hand_back(item.id)
+        if status in _SUBMIT_DUPLICATES:
+            self._tell(f"github: issue {number}: duplicate (NO_ACTION, ST-02)")
+            return False
+        refused_by = getattr(result, "refused_by", None)
+        reason = f"{status}_{refused_by}" if isinstance(refused_by, str) else status
+        reason = reason if _TOKEN_RE.fullmatch(reason) else "error"
+        # LOW-4: one event and one line per snapshot and reason, not one per poll.
+        key = (str(getattr(item, "idempotency_key", None) or item.id), reason)
+        if key in self._logged:
+            return False
+        if len(self._logged) >= _SEEN_MAX:
+            self._logged.clear()
+        self._logged.add(key)
+        self._refuse(RULE_NOT_ADMITTED, reason, number if isinstance(number, int) else None,
+                     sender)
+        later = "" if recorded else "; it is evaluated again at the next poll"
+        self._tell(f"github: issue {number}: not admitted "
+                   f"({_SUBMIT_TEXT.get(status, status)}){later}")
+        return False
+
+    def _manager_knows(self, item_id: str) -> bool:
+        """After a `submit` that raised: does the manager hold this item? An unreadable answer
+        counts as no, so the item is handed back rather than lost; ST-02 still makes a second
+        submission NO_ACTION, never a second run."""
+        try:
+            return self.manager.state_of(item_id) is not None
+        except Exception:
+            return False
+
+    def _poll_failed(self, exc: BaseException, delay: float, *, stopping: bool = False) -> None:
+        """One failed poll: a code-written line (class and status only) every time, and one
+        `intake.refused` SYSTEM event per failing streak and error class. Never raises."""
+        self.failures += 1
+        status = getattr(exc, "status", None)
+        shown = type(exc).__name__
+        if isinstance(status, int) and not isinstance(status, bool):
+            shown += f", status {status}"
+        if stopping:
+            self._tell(f"github: poll failed ({shown}); GitHub asks to wait {delay:g} s, more "
+                       f"than {GITHUB_MAX_RETRY_AFTER_S:g} s: the issue poller stopped; start "
+                       "`serve --github` again after that time", error=True)
+        else:
+            self._tell(f"github: poll failed ({shown}); next poll in {delay:g} s", error=True)
+        token = _error_token(exc)
+        if token != self._episode:
+            self._episode = token
+            self._refuse(RULE_POLL_FAILED, token, None, None)
+
+    def _refuse(self, rule_id: str, reason: str, number: int | None, sender: Any) -> None:
+        """One `intake.refused` SYSTEM event through the intake's typed sink. Never raises: the
+        refusal stands whether or not it was written (as the intake's own refusals)."""
+        if self._sink is None or self._repository is None:
+            return
+        from sentinel.intake.github_issues import Refusal
+
+        with contextlib.suppress(Exception):
+            self._sink(Refusal(rule_id=rule_id, reason=reason, repository=self._repository,
+                               issue_number=number, updated_at=None,
+                               sender=sender if isinstance(sender, str) else None))
+
+
+class _GithubServing:
+    """What `serve --github` stops when the event page ends: the poller, then the dispatcher
+    (which releases the runner lock)."""
+
+    def __init__(self, poller: GithubPoller, dispatcher: Any) -> None:
+        self.poller = poller
+        self.dispatcher = dispatcher
+
+    def stop(self) -> None:
+        try:
+            self.poller.stop()
+        finally:
+            self.dispatcher.stop()
+
+
+def _start_github(settings: Settings, profile: str) -> _GithubServing:
+    """`serve --github` (P5-02a): `serve --inbox`'s startup with the GitHub issue poller in
+    place of the inbox watcher. It refuses, exit 3 and naming the setting, before anything is
+    armed, created or sent, when GitHub is not usable (`wiring.github_unusable`), the
+    maintainer or author list is empty, or `github.intake.poll_s` is below 30 s. Then the kill
+    refusal (STOP file, persisted kill or budget stop), the intake
+    (`wiring.make_github_issue_intake`: the GET-only reader, POL-26 from `[github.intake]`,
+    refusals as `intake.refused` SYSTEM events), `arm()`, the run manager (the intake's
+    `mark_done` once an item leaves the queue), the one startup sequence under the runner lock
+    (a second runner refuses), the dispatcher, the kill switch's queued-item hand-off, and last
+    the poller. Every item's repository is the configured `github.repo_id`, the trusted
+    binding (L-F5), never taken from an issue."""
+    from sentinel.audit.chain import ChainKeyError
+    from sentinel.domain.seams import Trigger
+    from sentinel.intake.github_issues import system_event_sink
+    from sentinel.orchestrator.manager import AlreadyRunning, Dispatcher
+
+    _github_preflight(settings, profile)
+    create_run = _resolve("create_run")
+    start_run = _resolve("start_run")
+    arm = _resolve("arm")
+    make_events = _resolve("make_event_sink")
+    make_intake = _resolve("make_github_issue_intake")
+    make_manager = _resolve("make_run_manager")
+    kill_switch = _resolve("kill_switch")
+    start_kill_handoff = _resolve("start_kill_handoff")
+    state = _resolve("open_state_store")(settings)
+    refusal = _kill_refusal(settings, state, startup_follows=True)  # the runner start follows
+    if refusal is not None:
+        raise _fail(Exit.REFUSED, f"refused: {refusal}")
+    try:
+        events = make_events(settings)
+    except ChainKeyError:
+        raise _fail(Exit.REFUSED, "refused: the audit key is missing or too short; run "
+                                  "`sentinel doctor`") from None
+    try:
+        intake = make_intake(settings, events=events)
+    except Exception as exc:  # the factory's own refusal (`wiring.WiringRefused`): exit 3
+        if type(exc).__name__ == "WiringRefused":
+            raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None
+        raise
+    arm()
+    manager = make_manager(settings, create_run=create_run, start_run=start_run,
+                           state_store=state, events=events, on_finished=(intake.mark_done,),
+                           **_unstarted_hooks())
+    # P4-INT D: the one startup sequence under the runner lock, before the first poll or the
+    # first admission (a second runner on this data directory refuses here).
+    _runner_start(settings, manager)
+    switch = kill_switch()
+    dispatcher = Dispatcher(manager, poll_s=settings.manager.poll_s)
+    try:
+        dispatcher.start()
+    except AlreadyRunning:
+        raise _fail(Exit.REFUSED, "refused: another runner's dispatcher runs on this data "
+                                  "directory") from None
+    owner_repo = settings.github.owner_repo or ""
+    poll_s = float(settings.github.intake.poll_s)
+    poller = GithubPoller(manager, intake, profile=profile, poll_s=poll_s, kill_flag=switch.flag,
+                          repository=owner_repo, refusal_sink=system_event_sink(events),
+                          trigger=Trigger(actor=Actor.SYSTEM, channel=GITHUB_TRIGGER_CHANNEL))
+    serving = _GithubServing(poller, dispatcher)
+    try:
+        start_kill_handoff(manager, switch)
+        poller.start()
+    except BaseException:
+        serving.stop()
+        raise
+    _say(f"github: polling {owner_repo} every {poll_s:g} s for repository "
+         f"{settings.github.repo_id} (profile {profile})")
+    return serving
+
+
 # --- status -------------------------------------------------------------------------------------
 
 
@@ -963,8 +1644,13 @@ def status(run: str | None = typer.Argument(None, help="A run ID.")) -> None:
     state = _resolve("open_state_store")(settings)
     reader = _resolve("open_trace_reader")(settings)
 
+    # P4-02r K2: every source of a global kill, beside the record, so a kill whose SQLite write
+    # failed or lags (its marker or a STOP file holds it) is never shown as clear.
+    sources = _global_kill(settings, state)
+    record_clear = False
     try:
         kill = state.read_kill_switch()
+        record_clear = kill is None or not kill.engaged
         kill_text = (
             "never set"
             if kill is None
@@ -974,7 +1660,11 @@ def status(run: str | None = typer.Argument(None, help="A run ID.")) -> None:
         )
     except Exception as exc:
         kill_text = f"UNREADABLE ({type(exc).__name__}): treat as engaged"
+    if record_clear and sources.engaged:
+        kill_text += " (the SQLite record only; the kill is ENGAGED: next line)"
     _say(f"kill flag: {kill_text}")
+    _say("kill sources: " + ("ENGAGED: " + "; ".join(sources.reasons) if sources.engaged
+                             else "clear"))
     _say(f"STOP file: {'present' if os.path.lexists(settings.stop_file) else 'absent'}")
     try:
         budget = state.read_budget_stop()
@@ -1061,7 +1751,8 @@ def _stop_settings() -> Settings:
         _CURRENT["settings"] = settings
     except Exception as exc:
         # A ConfigError never echoes a value; any other exception shows only its class.
-        detail = safe_line(exc, max_line=160) if isinstance(exc, ConfigError) else _name(exc)
+        detail = (safe_line(_short_paths(exc), max_line=300) if isinstance(exc, ConfigError)
+                  else _name(exc))
         _err(f"configuration refused ({detail}); stopping with minimal settings")
         settings = _stop_settings_fallback()
     return settings
@@ -1137,6 +1828,11 @@ def stop(
     _say(f"flag persisted: {report.flag_persisted}")
     _say(f"STOP file written: {report.stop_file_written}")
     _say(f"containers killed: {len(report.containers.killed)}")
+    # RT-AUD-03 (P5-06a-killr L1): listed but removed by another path first, as the kill
+    # report prints it; each container is counted once, by the kill that removed it.
+    from sentinel.killswitch.kill_path import ALREADY_GONE
+
+    _say(f"containers {ALREADY_GONE}: {len(report.containers.already_gone)}")
     _say(f"containers remaining: {len(report.containers.remaining)}")
     for error in report.errors:
         _say(f"error: {error}")
@@ -1206,6 +1902,22 @@ def do_rearm(
         _err(f"refused: the {what} cannot be read ({type(exc).__name__}); nothing changed")
         return Exit.REFUSED
     if current is None or not current.engaged:
+        if not budget:
+            # P4-02r K2: the record alone is not the kill. A global kill marker (its record
+            # lags or failed, or a dead process left the kill) is never "nothing to do".
+            sources = _global_kill(settings, state)
+            if sources.marker_pending and not _markers_listable(settings):
+                _err("refused: the kill markers cannot be read; fix the data directory's "
+                     "KILLS_IN_PROGRESS, then rearm. The kill flag is unchanged.")
+                return Exit.REFUSED
+            if sources.marker_pending:
+                _err("refused: a global kill marker is pending: start SENTINEL once so its "
+                     "startup finishes the kill (L-I15), then rearm. The kill flag is "
+                     "unchanged.")
+                return Exit.REFUSED
+            if sources.engaged:
+                _err("refused: " + "; ".join(sources.reasons) + ". The kill flag is unchanged.")
+                return Exit.REFUSED
         _say(f"the {what} is not engaged; nothing to do")
         return Exit.OK
     if not budget:
@@ -1507,17 +2219,45 @@ _TRAP_PROFILE = "judge"
 _TRAP_POLL_S = 0.5
 
 
+def _trap_in_checkout(project_root: Path, path: Path) -> bool:
+    """RT-REC-24: whether `path` lies inside the checkout but not under its ignored
+    `.sentinel/` folder (the rule `config._data_dir` applies to the main data directory). Both
+    the path as given and with every symlink resolved are checked; either one inside refuses."""
+    roots = {Path(os.path.abspath(project_root)), Path(os.path.realpath(project_root))}
+    forms = {Path(os.path.abspath(path)), Path(os.path.realpath(path))}
+    for root in roots:
+        for form in forms:
+            if form == root or form.is_relative_to(root):
+                parts = form.relative_to(root).parts
+                if not parts or parts[0] != DEFAULT_DATA_DIR:
+                    return True
+    return False
+
+
 def _trap_isolated_dir(settings: Settings, chosen: Path | None) -> Path:
-    """A fresh, empty data directory for one smoke run, never the main one (L-H11)."""
+    """A fresh, empty data directory for one smoke run, never the main one (L-H11), and never
+    inside the checkout outside its ignored `.sentinel/` (RT-REC-24: its traces, blobs and the
+    pack's content would sit in the tree without the export gate). It gets the Trap marker, so
+    the export gate knows its traces hold a Trap item's content (L-J20; P4-10b-rec M3)."""
+    from sentinel.audit.export_gate import TRAP_MARKER_NAME, TRAP_MARKER_TEXT
+
     main = settings.data_dir.resolve()
     target = chosen if chosen is not None else settings.data_dir / "trap_runs" / new_ulid()
     target = target.expanduser().absolute()
     resolved = target.resolve()
     if resolved == main or main.is_relative_to(resolved):
         raise _fail(Exit.USAGE, "the isolated data directory must not be the main one")
+    if _trap_in_checkout(settings.project_root, target):
+        raise _fail(
+            Exit.USAGE,
+            f"the isolated data directory must be outside the checkout or under its "
+            f"{DEFAULT_DATA_DIR}/ folder; traces enter the repository only through "
+            "`sentinel export` (POL-27)",
+        )
     if os.path.lexists(target) and (target.is_symlink() or not target.is_dir() or any(target.iterdir())):
         raise _fail(Exit.USAGE, "the isolated data directory must be new or empty")
     target.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _atomic_write_private(target / TRAP_MARKER_NAME, TRAP_MARKER_TEXT)
     return target
 
 
@@ -1574,6 +2314,10 @@ def trap_run(
         return
     if output is None:
         raise _fail(Exit.USAGE, "--output is required unless --dry-run")
+    if _trap_in_checkout(settings.project_root, output):  # RT-REC-24: never into the tree
+        raise _fail(Exit.USAGE, f"--output must be outside the checkout or under its "
+                    f"{DEFAULT_DATA_DIR}/ folder; results enter the repository only through "
+                    "`sentinel export` (POL-27)")
     if not items:
         raise _fail(Exit.USAGE, "the trap directory has no items")
 
@@ -1669,6 +2413,8 @@ def trap_run(
     total = sum((Decimal(r.cost_usd) for r in records), Decimal("0"))
     _say(f"trap run: {len(records)} record(s) written to {safe_line(str(output), max_line=200)}")
     _say("outcomes: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    for line in trap.provenance_lines(records):  # live, scripted, ... per record (RT-REC-47)
+        _say(line)
     _say(f"total cost: ${total}")
     _say(f"isolated data directory: {safe_line(str(isolated), max_line=200)}")
     if stopped or any(r.stop_reason and r.stop_reason.startswith("not attempted") for r in records):
@@ -1791,7 +2537,7 @@ def drill_kill(
             build_image=_resolve("build_image"), drill_dir=directory, say=_say,
         )
     except drill.DrillRefused as exc:
-        raise _fail(Exit.REFUSED, str(exc)) from None
+        raise _fail(Exit.REFUSED, _short_paths(exc)) from None
     raise typer.Exit(int(Exit.OK if results and all(r.passed for r in results) else Exit.OUTCOME))
 
 

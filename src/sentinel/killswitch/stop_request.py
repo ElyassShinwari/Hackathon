@@ -29,6 +29,9 @@ P4-02 (16 L-I12, L-I15, L-I28, L-I55; 14 L183):
   record and the L-I50 per-run read is not in `domain/` yet (requested from the lead).
 - `rearm_blockers` lists why a rearm must be refused now: either STOP file, or a kill still in
   progress in a live runner (L29, L-I15, L-I55). The CLI's `rearm` calls it; it never rearms.
+- `global_kill_state` reads every source of a global kill together (the flag, both STOP files,
+  the kill markers, the SQLite record) for readers that must not see the SQLite record alone
+  (P4-02r K2); it never raises, and an unreadable source counts as engaged.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ import os
 import stat
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -46,7 +50,7 @@ from pydantic import Field, ValidationError
 from sentinel.domain.common import Actor, ContractModel, is_ulid
 from sentinel.domain.events import KillStepTiming
 from sentinel.domain.grammars import Ulid
-from sentinel.domain.run import KillChannel, KillFlag, KillScope, StateStore
+from sentinel.domain.run import KillChannel, KillFlag, KillScope, KillSwitchRecord, StateStore
 from sentinel.domain.sandbox import ContainerScope, LabelKillReport
 from sentinel.domain.seams import StopReport
 from sentinel.killswitch import kill_path
@@ -57,11 +61,13 @@ from sentinel.killswitch.kill_path import (
     KillRequest,
     OrderedWriter,
     clean_text,
+    container_counts,
     kill_acknowledged_draft,
     kill_completed_draft,
     kill_record_for,
     kill_requested_draft,
     load_dependencies,
+    merge_sweeps,
     ns_to_datetime,
     write_event,
     write_status,
@@ -294,6 +300,71 @@ def refuse_if_stopped(
         )
 
 
+@dataclass(frozen=True)
+class GlobalKillState:
+    """Every source of a global kill, read together (P4-02r K2), for a reader that must not see
+    only the SQLite record: that record follows the durable small files (K10) and can fail while
+    they hold, so `status`, the submit/ingest refusal, `rearm` and the run manager would lag the
+    kill or miss it."""
+
+    #: What engages it, in `refuse_if_stopped`'s order; fixed wording, never operator text.
+    reasons: tuple[str, ...]
+    #: A global kill marker, or one that cannot be read, is on disk: a kill in progress, or one
+    #: a dead process left that the next startup finishes (L-I15). While the SQLite record is
+    #: clear, `rearm` has nothing to rearm yet: start once, then rearm.
+    marker_pending: bool
+    #: The SQLite record as read; None when never set or unreadable.
+    record: KillSwitchRecord | None
+
+    @property
+    def engaged(self) -> bool:
+        return bool(self.reasons)
+
+
+def global_kill_state(
+    *,
+    stop_file: Path,
+    state_store: StateStore,
+    host_stop_file: Path | None = None,
+    flag: KillFlag | None = None,
+) -> GlobalKillState:
+    """The in-memory flag (when the caller holds it), both STOP files, the kill markers and the
+    SQLite record. Never raises and never blocks on a FIFO: a source that cannot be read counts
+    as engaged (fail closed)."""
+    from sentinel.killswitch.reconciler import kill_markers
+
+    reasons: list[str] = []
+    if flag is not None:
+        try:
+            if flag.is_engaged():
+                reasons.append("the in-memory kill flag is engaged")
+        except Exception:
+            reasons.append("the in-memory kill flag cannot be read")
+    if stop_file_present(stop_file):
+        reasons.append("the STOP file exists")
+    if host_stop_file is not None and stop_file_present(host_stop_file):
+        reasons.append("the host-level STOP file exists (stop --all-instances)")
+    marker_pending = False
+    try:
+        markers = kill_markers(Path(stop_file).parent)
+    except Exception as exc:
+        marker_pending = True
+        reasons.append(f"the kill markers cannot be read ({type(exc).__name__})")
+    else:
+        if any(content is None or content.scope is KillScope.GLOBAL for _, content in markers):
+            marker_pending = True
+            reasons.append("a global kill is in progress or unfinished (its marker is on disk)")
+    record: KillSwitchRecord | None = None
+    try:
+        record = state_store.read_kill_switch()
+    except Exception as exc:
+        reasons.append(f"the kill record cannot be read ({type(exc).__name__})")
+    else:
+        if record is not None and record.engaged:
+            reasons.append(f"the global kill is engaged (via {record.channel.value})")
+    return GlobalKillState(tuple(reasons), marker_pending, record)
+
+
 # --- stop ------------------------------------------------------------------------------------------
 
 
@@ -492,7 +563,7 @@ def execute_stop(
             at_ms=ms(containers_mono) if swept else None,
             ok=swept,
             detail=(
-                f"killed {len(containers.killed)}, remaining {len(containers.remaining)} "
+                f"{container_counts(containers)}; remaining {len(containers.remaining)} "
                 f"({scope.value})"
                 if containers is not None
                 else "label kill not performed"
@@ -660,7 +731,7 @@ def execute_run_stop(
             at_ms=ms(containers_mono) if swept else None,
             ok=swept,
             detail=(
-                f"killed {len(containers.killed)}, remaining {len(containers.remaining)} (run)"
+                f"{container_counts(containers)}; remaining {len(containers.remaining)} (run)"
                 if containers is not None
                 else "label kill not performed"
             ),
@@ -750,13 +821,15 @@ def _sweep(
         sweeps += 1
         try:
             if run_id is None:
-                report = deps.label_killer.kill_by_label(scope)
+                swept = deps.label_killer.kill_by_label(scope)
             else:
-                report = deps.label_killer.kill_by_label(scope, run_id)
+                swept = deps.label_killer.kill_by_label(scope, run_id)
         except Exception as exc:
             last_error = f"label kill failed: {type(exc).__name__}"
         else:
             last_error = ""
+            # Every sweep's kills are kept (RT-AUD-03); `remaining` is the last sweep's.
+            report = merge_sweeps(report, swept)
             if not report.remaining:
                 return report
         if sweeps >= LABEL_KILL_ATTEMPTS and time.monotonic() >= deadline:

@@ -1,0 +1,21 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_voucher_order.py F                                   [100%]
+
+=================================== FAILURES ===================================
+_______________________ test_voucher_applied_before_tax ________________________
+
+    def test_voucher_applied_before_tax():
+        total = booking_total(2, Decimal("100"), Decimal("30"))
+>       assert total == Decimal("204.00")
+E       AssertionError: assert Decimal('210.00') == Decimal('204.00')
+E        +  where Decimal('204.00') = Decimal('204.00')
+
+tests/test_sentinel_voucher_order.py:8: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_voucher_order.py::test_voucher_applied_before_tax
+============================== 1 failed in 0.02s ===============================

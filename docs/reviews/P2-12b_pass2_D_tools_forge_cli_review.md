@@ -187,7 +187,7 @@ $ uv run pytest -q -rs -m "not docker and not live and not browser" tests/unit/t
 $ uv run pytest -q -rs -m "not docker and not live and not browser" -p no:cacheprovider
 2300 passed, 30 deselected in 72.54s (0:01:12)
 $ uv run pytest -q -rs -p no:cacheprovider -m docker tests/integration/tools/test_tools_run_tests_docker.py tests/unit/test_cli_doctor_build.py
-waiting for the host-wide docker test lock /home/es/.cache/sentinel/docker-tests.lock
+waiting for the host-wide docker test lock ~/.cache/sentinel/docker-tests.lock
 docker test session instance ID: 80e6dc293a96011faedd518122dbb798
 sandbox image ID: sha256:d56df5b668a9f1687067c1da4c37df9aa98f8588180bfb587cc594943660ed29
 ....docker test session sweep: removed 0, remaining 0

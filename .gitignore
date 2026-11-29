@@ -32,3 +32,23 @@ htmlcov/
 
 # Operating system files.
 .DS_Store
+
+# SQLite databases and their write-ahead, shared-memory and journal files (never committed).
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+
+# Logs, screen recordings and screenshots produced at run time. Traces (traces/) stay tracked.
+*.log
+logs/
+recordings/
+screenshots/
+*.mp4
+*.webm
+*.mov

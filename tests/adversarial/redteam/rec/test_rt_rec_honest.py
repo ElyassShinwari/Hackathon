@@ -165,12 +165,6 @@ def test_rec5_04_demo_replay_is_labelled_before_and_after(tmp_path: Path) -> Non
     assert "=== REPLAY of a recorded trace" in out and "SCRIPTED" in out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-47: a `trap run` record (results.json line) carries no live/scripted label: "
-    "TrapRecord and facts_from_run drop the run's provenance, so a record from a scripted run "
-    "reads like a live one (LOW, label; production trap run is live only)",
-)
 def test_rec5_05_a_trap_record_says_whether_the_run_was_scripted() -> None:
     """Expected (05 section 1 rule 3: scripted results "are labelled as such" and never appear in
     reported results; 13 L48): the record built from a scripted run carries that label."""
@@ -181,4 +175,5 @@ def test_rec5_05_a_trap_record_says_whether_the_run_was_scripted() -> None:
     facts = trap.facts_from_run(run, [])
     record = trap.TrapRecord("item.eml", None, None, **facts)
     line = json.loads(record.line())
-    assert "scripted" in line or "provenance" in line
+    # Strengthened at the fix (P4-10c-rec3r LOW-1): the label must be the run's own.
+    assert line.get("provenance") == "scripted"

@@ -660,6 +660,13 @@ class RunTestsTool(_Tool):
 # --- the harness ---------------------------------------------------------------------------------
 
 
+def data_path(data_dir: Path, recorded: str) -> Path:
+    """A file path recorded in an event, resolved against the run's data directory (P5-06c):
+    the event holds the relative form (`reports/<run_id>.md`), never an absolute one."""
+    assert not Path(recorded).is_absolute() and ".." not in Path(recorded).parts, recorded
+    return Path(data_dir) / recorded
+
+
 @dataclass
 class Harness:
     tmp: Path
@@ -729,6 +736,13 @@ class Harness:
 
     def of_type(self, run_id: str, etype: str) -> list[dict[str, Any]]:
         return [e for e in self.events(run_id) if e["type"] == etype]
+
+    def report_file(self, run_id: str) -> Path:
+        """The run report that `report.written` names. Since P5-06c its `path` is relative to
+        the data directory (`reports/<run_id>.md`, never a host path; L-L29), so it is resolved
+        against this harness's data directory."""
+        written = self.of_type(run_id, "report.written")[0]["data"]["path"]
+        return data_path(self.settings.data_dir, written)
 
     def loop_events(self, run_id: str, etype: str) -> list[dict[str, Any]]:
         """Events of one type outside TRIAGING (P3-05: the triage call's own events left out)."""

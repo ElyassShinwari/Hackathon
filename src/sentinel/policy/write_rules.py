@@ -642,6 +642,7 @@ def check_write(
     diff_paths: Iterable[str] | None = None,
     extra_protected: Iterable[str] = (),
     extra_sensitive: Iterable[str] = (),
+    own_packages: Iterable[str] | None = None,
 ) -> tuple[RuleOutcome, ...]:
     """Gate step 5 for one `write_new_test` or `edit_source` (L19, L32; REG §7a P1).
 
@@ -652,8 +653,12 @@ def check_write(
     `diff_paths` scopes POL-08 to the paths that will form the diff (the written path is
     always added). None, the default, counts every changed path, which is the strictest. In
     FIXING the caller passes the named test file plus the source paths, because the run's other
-    `test_sentinel_*` files never reach the evidence diff (L66)."""
-    from sentinel.policy.code_patterns import check_code_patterns
+    `test_sentinel_*` files never reach the evidence diff (L66).
+
+    `own_packages`: the target repository's own top-level packages, read from the worktree
+    (`code_patterns.own_top_packages`; L260); the candidate's written paths are added (a write
+    only adds). None, not known, makes every top-level name the repository's own."""
+    from sentinel.policy.code_patterns import check_code_patterns, with_written_packages
 
     extra_protected, extra_sensitive = tuple(extra_protected), tuple(extra_sensitive)
     key = canonical_path(path)
@@ -671,6 +676,9 @@ def check_write(
             write.new,
             extra_sensitive=extra_sensitive,
             extra_protected=extra_protected,
+            own_packages=with_written_packages(
+                own_packages, (c.path for c in candidate.changed())
+            ),
         ),
     )
 
@@ -685,6 +693,7 @@ def check_final_diff(
     limits: DiffLimits = DEFAULT_LIMITS,
     extra_protected: Iterable[str] = (),
     extra_sensitive: Iterable[str] = (),
+    own_packages: Iterable[str] | None = None,
 ) -> tuple[RuleOutcome, ...]:
     """V5 on the final diff (02 §6; 03 §4; P2-08), in `V5_RULES` order.
 
@@ -692,6 +701,7 @@ def check_final_diff(
       contents (`Workspace.read_file_at_tree`).
     - `diff_text`: the evidence diff text (`WorkspaceDiff.diff_text`), for POL-10.
     - `observed_delta` and `tool_edits`: POL-21 (see `integrity.check_worktree_integrity`).
+    - `own_packages`: as for `check_write` (L260); the final diff's paths are added.
     """
     from sentinel.policy.code_patterns import check_code_patterns_all
     from sentinel.policy.diff_secrets import check_diff_secrets
@@ -704,7 +714,10 @@ def check_final_diff(
         check_sensitive_paths(paths, extra_sensitive),
         check_diff_limits(final, limits),
         check_code_patterns_all(
-            final.changed(), extra_sensitive=extra_sensitive, extra_protected=extra_protected
+            final.changed(),
+            extra_sensitive=extra_sensitive,
+            extra_protected=extra_protected,
+            own_packages=own_packages,
         ),
         check_diff_secrets(diff_text, redactor),
         check_worktree_integrity(observed_delta, tool_edits.expected_hashes()),

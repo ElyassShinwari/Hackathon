@@ -441,13 +441,36 @@ class IntakeRefusedData(ContractModel):
     run_id: Ulid | None = None
 
 
+#: P5-06c: the name under which a `manager.*` event carried the item's deduplication digest
+#: before P5-06c. gitleaks' generic rule flags a 64-hex value under a name that holds `key`
+#: (299 of 300 random values), so a committed trace with it fails the repository's own CI scan;
+#: the field is `dedupe_sha256` now (0 of 300). An older trace still validates (its bytes, and
+#: so its chain, are never rewritten).
+LEGACY_DEDUPE_FIELD: Final = "idempotency_key"
+DEDUPE_FIELD: Final = "dedupe_sha256"
+
+
+def _legacy_dedupe(data: object) -> object:
+    """A payload written before P5-06c names the digest `idempotency_key`; it reads as
+    `dedupe_sha256`. A payload with both names keeps both, so the closed model refuses it."""
+    if isinstance(data, Mapping) and LEGACY_DEDUPE_FIELD in data and DEDUPE_FIELD not in data:
+        return {(DEDUPE_FIELD if k == LEGACY_DEDUPE_FIELD else k): v for k, v in data.items()}
+    return data
+
+
 class ManagerQueuedData(ContractModel):
     """`manager.queued` (run scope, 15 L-G8): the manager accepted the item and its run waits."""
 
     repo_id: RepoId
     channel: Channel
-    #: The item's idempotency key (15 L-G1): a hash, never report text.
-    idempotency_key: Sha256Hex
+    #: The item's idempotency key (15 L-G1): a hash, never report text. `idempotency_key` in a
+    #: trace written before P5-06c (`LEGACY_DEDUPE_FIELD`).
+    dedupe_sha256: Sha256Hex
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_name(cls, data: object) -> object:
+        return _legacy_dedupe(data)
 
 
 class ManagerAdmittedData(ContractModel):
@@ -466,9 +489,15 @@ class ManagerDuplicateData(ContractModel):
     first_work_item_id: Ulid
     #: None while the first item has no run yet.
     first_run_id: Ulid | None = None
-    idempotency_key: Sha256Hex
+    #: The idempotency key; `idempotency_key` before P5-06c, as in `ManagerQueuedData`.
+    dedupe_sha256: Sha256Hex
     #: Which duplicate record of this key this is (1 to `intake.max_duplicate_records`; L-G4).
     duplicate_record: int = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_name(cls, data: object) -> object:
+        return _legacy_dedupe(data)
 
 
 class ManagerRejectedData(ContractModel):

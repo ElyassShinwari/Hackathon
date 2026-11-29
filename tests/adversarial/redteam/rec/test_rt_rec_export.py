@@ -428,13 +428,6 @@ def _main_settings(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(project_root=root, data_dir=root / ".sentinel")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-24: trap run --data-dir accepts a directory inside the checkout outside "
-    ".sentinel/ (e.g. traces/x) and --output any file in it (e.g. "
-    "tests/trap_pack/results.json): raw traces, blobs and Trap results land in export paths "
-    "without POL-27",
-)
 def test_rt_rec_24_trap_run_paths_inside_the_checkout_are_refused(tmp_path: Path) -> None:
     settings = _main_settings(tmp_path)
     inside = settings.project_root / "traces" / "trap-run"
@@ -469,11 +462,6 @@ def test_rec4_26_ci_scans_the_whole_tree_and_the_history() -> None:
     assert not (REPO_ROOT / ".gitleaks.toml").exists()  # no path allowlist in a config
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RT-REC-26: CI's tree and history scans run without --ignore-gitleaks-allow, so an "
-    "inline allow marker hides a finding from CI, while POL-27 refuses any marker (hardening)",
-)
 def test_rt_rec_26_ci_scan_ignores_inline_allow_markers() -> None:
     ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8")
     scans = [ln for ln in ci.splitlines() if re.search(r"gitleaks\S*\s+(dir|git)\s", ln)]

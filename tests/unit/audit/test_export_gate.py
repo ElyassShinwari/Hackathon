@@ -866,16 +866,22 @@ def test_cli_export_exit_code_and_output(world: World, monkeypatch: pytest.Monke
 # --- L247: the manager idempotency key, and .txt drill output ------------------------------------
 
 
-def manager_events(key: str) -> Any:
+def manager_events(key: str, *, legacy: bool = False) -> Any:
+    """`manager.queued` and `manager.admitted`. `legacy` writes the digest under the name a run
+    manager used before P5-06c (`idempotency_key`): a trace of that time, which still verifies."""
+
     def make(run_id: str) -> list[EventDraft]:
         queued = ManagerQueuedData(repo_id="roombook-s01", channel=Channel.TEXT,
-                                   idempotency_key=key)
+                                   dedupe_sha256=key).model_dump(mode="json")
+        if legacy:
+            queued = {("idempotency_key" if k == "dedupe_sha256" else k): v
+                      for k, v in queued.items()}
         admitted = ManagerAdmittedData(repo_id="roombook-s01", active_runs=1,
                                        concurrency_limit=1)
         return [
             EventDraft(scope=EventScope.RUN, run_id=run_id, type=EventType.MANAGER_QUEUED,
                        state=RunState.QUEUED, actor=Actor.SYSTEM, summary="queued",
-                       data=queued.model_dump(mode="json")),
+                       data=queued),
             EventDraft(scope=EventScope.RUN, run_id=run_id, type=EventType.MANAGER_ADMITTED,
                        state=RunState.QUEUED, actor=Actor.SYSTEM, summary="admitted",
                        data=admitted.model_dump(mode="json")),
@@ -884,11 +890,13 @@ def manager_events(key: str) -> Any:
     return make
 
 
-def fixed_trace_with_manager_events(world: World, key: str) -> tuple[Path, str]:
+def fixed_trace_with_manager_events(
+    world: World, key: str, *, legacy: bool = False
+) -> tuple[Path, str]:
     outcome = EventDraft(scope=EventScope.RUN, run_id=new_ulid(), type=EventType.RUN_OUTCOME,
                          state=RunState.ENDED, actor=Actor.SYSTEM, summary="outcome",
                          data=RunOutcomeData(outcome=Outcome.FIXED).model_dump(mode="json"))
-    manager = manager_events(key)
+    manager = manager_events(key, legacy=legacy)
 
     def events(run_id: str) -> list[EventDraft]:
         return [*manager(run_id), outcome]
@@ -906,16 +914,29 @@ def fixed_trace_with_manager_events(world: World, key: str) -> tuple[Path, str]:
     return path, run_id
 
 
-#: A 64-hex key from a fixed seed; the scanner's generic rule flags it under this name.
+#: A 64-hex key from a fixed seed; the scanner's generic rule flags it under the old name
+#: `idempotency_key`, never under `dedupe_sha256` (P5-06c).
 IDEMPOTENCY = Fakes(20).hexs(64)
 
 
 def test_l247_a_fixed_run_with_manager_events_now_exports(world: World) -> None:
     path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY)
-    assert IDEMPOTENCY.encode() in path.read_bytes()
+    assert f'"dedupe_sha256":"{IDEMPOTENCY}"'.encode() in path.read_bytes()
+    assert b"idempotency_key" not in path.read_bytes()
     verdict = world.export(path, f"traces/{run_id}.jsonl")
     assert verdict.allowed, verdict.findings
     assert (world.repo / f"traces/{run_id}.jsonl").read_bytes() == path.read_bytes()
+
+
+def test_p506c_a_trace_from_before_the_rename_is_refused_by_the_raw_pass(world: World) -> None:
+    """P5-06c: the old name is masked (L247) but gitleaks also reads the raw bytes, which CI's
+    plain scans would flag in the committed file: refused, nothing copied."""
+    path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY, legacy=True)
+    assert f'"idempotency_key":"{IDEMPOTENCY}"'.encode() in path.read_bytes()
+    verdict = world.export(path, f"traces/{run_id}.jsonl")
+    assert not verdict.allowed and rules(verdict) == {"gitleaks:generic-api-key"}
+    assert IDEMPOTENCY not in shown(verdict) and IDEMPOTENCY not in recorded_text(world)
+    assert nothing_new(world)
 
 
 def test_l247_the_same_hex_in_any_other_field_or_event_type_is_refused(world: World) -> None:
@@ -931,7 +952,7 @@ def test_l247_the_same_hex_in_any_other_field_or_event_type_is_refused(world: Wo
 
 
 def test_l247_no_masking_without_a_passing_keyed_verify(world: World) -> None:
-    path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY)
+    path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY, legacy=True)
     data = path.read_bytes()
     # Under another key the chain does not verify: the key is scanned as it is, and flagged.
     other = settings_for(world.data, new_key())
@@ -1064,7 +1085,7 @@ def test_n3_blob_positions_come_from_the_event_schema_and_plan_updated_exports(
     assert positions["llm.request"] == (("input_blob",),)  # never prompt_sha256
     assert positions["llm.response"] == positions["tool.finished"] == (("output_blob",),)
     assert positions["evidence.recorded"] == (("evidence", "output_ref"),)
-    assert positions["manager.queued"] == ()  # idempotency_key is a hash, not a blob
+    assert positions["manager.queued"] == ()  # dedupe_sha256 is a hash, not a blob
     assert "plan.updated" not in positions  # free-form: its top-level `*_blob` is the position
     writer = make_writer(world.data, world.key)
     sha = writer.put_blob(b"plan: reproduce, then fix\n").sha256
@@ -1090,13 +1111,21 @@ def manager_store(world: World, work_item: str, key: str) -> None:
 
 
 def test_n5_the_idempotency_mask_follows_the_runs_work_item_record(world: World) -> None:
-    path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY)
+    # A trace from before P5-06c (`idempotency_key`): gitleaks flags the value unmasked.
+    path, run_id = fixed_trace_with_manager_events(world, IDEMPOTENCY, legacy=True)
     work_item = json.loads(path.read_text().splitlines()[0])["data"]["work_item_id"]
     manager_store(world, work_item, Fakes(31).hexs(64))
     verdict = world.export(path, f"traces/{run_id}.jsonl")
     assert "gitleaks:generic-api-key" in rules(verdict)  # not the recorded key: not masked
+    # P5-06c: the recorded key is masked, but the raw pass reads it as CI would: still refused.
+    # The mask itself (N5, either name) is checked in test_p506c_publishable_traces.py.
     manager_store(world, work_item, IDEMPOTENCY)
     verdict = world.export(path, f"traces/{run_id}.jsonl")
+    assert rules(verdict) == {"gitleaks:generic-api-key"}
+    renamed, renamed_id = fixed_trace_with_manager_events(world, IDEMPOTENCY)
+    renamed_item = json.loads(renamed.read_text().splitlines()[0])["data"]["work_item_id"]
+    manager_store(world, renamed_item, IDEMPOTENCY)
+    verdict = world.export(renamed, f"traces/{renamed_id}.jsonl")
     assert verdict.allowed, verdict.findings
 
 

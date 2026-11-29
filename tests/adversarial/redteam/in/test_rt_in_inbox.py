@@ -168,7 +168,8 @@ def test_in7_a_flood_from_one_claimed_sender_stops_at_the_sender_cap(tmp_path):
     "source that varies its From line is never capped per sender; only the total queue cap "
     "holds (TH-12). Documented by design in watcher.py N3 for a SPOOFED sender of another; "
     "this records the evasion direction. Suggested fix: none in v1 beyond the total cap, or a "
-    "per-channel rate cap; needs a decision."))
+    "per-channel rate cap; needs a decision. ACCEPTED LIMIT by decision L252 (the per-sender cap "
+    "on unauthenticated inboxes is best effort; the total queue cap holds): kept as the record."))
 def test_rt_in_06_varied_from_headers_evade_the_per_sender_cap(tmp_path):
     """Expected (TH-12 per-sender caps, read as a cap per real source): six reports from one
     source with six different From lines are capped like one sender (at most 2 queued)."""

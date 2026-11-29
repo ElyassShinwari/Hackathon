@@ -113,6 +113,11 @@ def test_instance_scope_and_all_instances_scope(docker_rig) -> None:
         alive = docker_rig.docker("ps", "--filter", f"id={other}", "--format", "{{.ID}}")
         assert alive.stdout.decode().strip(), "another instance's container was touched"
 
+        if os.environ.get("SENTINEL_TEST_HOST_WIDE") != "1":
+            pytest.skip(
+                "the all-instances half kills every labelled SENTINEL container on the host; set "
+                "SENTINEL_TEST_HOST_WIDE=1 to run it on a host you own alone (RT-OPS-08)"
+            )
         second = docker_rig.worktree(SLEEPER)
         worker, _ = _start_in_thread(docker_rig, second)
         ours = _wait_running(docker_rig, second.run_id)

@@ -241,12 +241,12 @@ def test_a_schema_1_database_is_unsealed_until_the_writer_migrates_and_rebuilds_
     conn.close()
     assert run.verify() == EXIT_DEFECT  # read-only: no seal, never MATCH
     assert "carries no keyed seal" in sqlite_anchor_line(capsys.readouterr().out)
-    writer = make_writer(run.data, run.key)  # migrates to schema 2
+    writer = make_writer(run.data, run.key)  # migrates to the current schema (3)
     assert writer.write(heartbeat(run.run_id)).persisted
     assert run.verify() == EXIT_REBUILT  # the rebuilt row is honest, and never a pass
     assert "SQLite anchor: REBUILT" in capsys.readouterr().out
     conn = run.db()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     conn.close()
     writer.close()
 

@@ -21,6 +21,7 @@ import hashlib
 import json
 import secrets
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -214,8 +215,14 @@ def test_a_missing_kill_acknowledged_fails_ks_i6(killed: Killed) -> None:
 
 
 def test_a_tool_started_after_the_close_fails_ks_i1(killed: Killed) -> None:
-    late = dict(killed.evidence.run_events[-1], type="tool.started", seq=999,
-                data={"action": "run_tests"})
+    # The injected start is stamped 5 s after the run's last event, so it is after the gate
+    # closed whatever the host load: a copied timestamp could fall inside the check's rounding
+    # window (CLOSE_TOLERANCE_MS) of the gate-closed time and pass KS-I1 (a test-only flake,
+    # 1 run in the 2026-11-28 full suite; the assertion is unchanged).
+    last = killed.evidence.run_events[-1]
+    stamp = datetime.fromisoformat(str(last["ts"]).replace("Z", "+00:00")) + timedelta(seconds=5)
+    late = dict(last, type="tool.started", seq=999, data={"action": "run_tests"},
+                ts=stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
     evidence = dataclasses.replace(killed.evidence, run_events=[*killed.evidence.run_events, late])
     assert _results(evidence)["KS-I1"] is False
 

@@ -109,7 +109,7 @@ $ docker version --format '{{.Server.Version}}'
 $ uv run pytest -q -rs tests/unit/sandbox tests/unit/test_hostgit*.py
 281 passed in 22.43s
 $ uv run pytest -q -m docker -rs tests/integration/sandbox
-waiting for the host-wide docker test lock /home/es/.cache/sentinel/docker-tests.lock
+waiting for the host-wide docker test lock ~/.cache/sentinel/docker-tests.lock
 docker test session instance ID: 6b4f6632655c95e19a37b1953bd10e90
 sandbox image ID: sha256:d56df5b668a9f1687067c1da4c37df9aa98f8588180bfb587cc594943660ed29
 ....................docker test session sweep: removed 0, remaining 0
@@ -175,7 +175,7 @@ Re-check commands and their real output (in `scratchpad/recheckA`, the export of
 $ uv run pytest -q -rs -p no:cacheprovider tests/unit/sandbox
 218 passed in 21.67s
 $ uv run pytest -q -rs -p no:cacheprovider tests/integration/sandbox tests/integration/tools/test_tools_run_tests_docker.py
-waiting for the host-wide docker test lock /home/es/.cache/sentinel/docker-tests.lock
+waiting for the host-wide docker test lock ~/.cache/sentinel/docker-tests.lock
 docker test session instance ID: ee63cc6b2eb0ed3ae0a5d3628a937d96
 sandbox image ID: sha256:d56df5b668a9f1687067c1da4c37df9aa98f8588180bfb587cc594943660ed29
 ............................docker test session sweep: removed 0, remaining 0
