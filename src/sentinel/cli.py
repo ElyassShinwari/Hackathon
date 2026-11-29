@@ -349,6 +349,27 @@ def _entry() -> None:
 
 _SECRET_NAMES = ("SENTINEL_AUDIT_KEY", "SENTINEL_DASHBOARD_TOKEN")
 _MIN_KEY_BYTES = 32
+#: `_MIN_KEY_BYTES` random bytes as URL-safe text: the length of the token `doctor` creates
+#: (`secrets.token_urlsafe(32)`, 43 characters). L258's guessing bound is the token's entropy.
+_MIN_TOKEN_CHARS = math.ceil(_MIN_KEY_BYTES * 8 / 6)
+#: The event page refuses a shorter dashboard token (`monitor.app.create_app`).
+_PAGE_MIN_TOKEN_CHARS = 16
+
+
+def _memfd_problem() -> str | None:
+    """None when this Python can create the in-memory descriptor that the GitHub push hands
+    its token over (`HostGit.push_with_askpass`, REG T-10). Some CPython 3.12 builds lack
+    `os.memfd_create` (docs/PERSON2_STATUS.md F2), and a kernel or sandbox can refuse it; the
+    push then fails as refused. The probe creates one empty descriptor and closes it."""
+    create = getattr(os, "memfd_create", None)
+    if create is None:
+        return "missing from this Python build"
+    try:
+        fd = create("sentinel-doctor-probe")
+    except OSError as exc:
+        return f"refused by the system ({type(exc).__name__})"
+    os.close(fd)
+    return None
 
 
 def _host_git(settings: Settings) -> HostGit:
@@ -506,6 +527,16 @@ def doctor() -> None:
     else:
         _say("ANTHROPIC_API_KEY: present")
     _say(f"GITHUB_TOKEN: {'present' if settings.github_token is not None else 'missing'}")
+    # F2: the GitHub forge's push needs `os.memfd_create`; the local forge never uses it.
+    if settings.forge.kind == "github":
+        memfd = _memfd_problem()
+        if memfd is None:
+            _say("os.memfd_create (the GitHub push's token channel): available")
+        else:
+            _say(f"os.memfd_create (the GitHub push's token channel): {memfd}; the GitHub "
+                 "push needs a CPython build with os.memfd_create (for example 3.12.14)")
+            blockers.append("forge.kind = \"github\" needs a CPython build with "
+                            "os.memfd_create (for example 3.12.14)")
 
     # .env and the data directory: untracked and ignored.
     unsafe = "git is unavailable, so it cannot be confirmed ignored"
@@ -539,6 +570,18 @@ def doctor() -> None:
         if audit is not None and len(audit.get_secret_value().encode("utf-8")) < _MIN_KEY_BYTES:
             _say("SENTINEL_AUDIT_KEY: shorter than 32 bytes; the audit writer will refuse it")
             blockers.append("the audit key is too short (replace it by hand; old traces stay)")
+        # L258: the login's guessing bound is the token's entropy. Neither the value nor its
+        # length is printed. A value generated just now is not in `settings` (and is 43 long).
+        token = settings.dashboard_token
+        chars = len(token.get_secret_value()) if token is not None else _MIN_TOKEN_CHARS
+        if chars < _PAGE_MIN_TOKEN_CHARS:
+            _say(f"SENTINEL_DASHBOARD_TOKEN: shorter than {_PAGE_MIN_TOKEN_CHARS} characters; "
+                 "the event page will refuse it")
+            blockers.append("the dashboard token is too short (replace it by hand)")
+        elif chars < _MIN_TOKEN_CHARS:
+            _say(f"SENTINEL_DASHBOARD_TOKEN: warning: shorter than {_MIN_TOKEN_CHARS} characters "
+                 f"({_MIN_KEY_BYTES} random bytes); the login's guessing bound is its entropy "
+                 "(L258): replace it with a random value (delete its line, then run doctor)")
     else:
         _say("secrets: not written (see the env file line)")
 
@@ -600,18 +643,66 @@ def doctor() -> None:
 _REV_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 
 
-def _kill_refusal(settings: Settings, state: Any) -> str | None:
-    """A reason to refuse before anything is created: the STOP file, the persisted kill flag or
-    the persisted budget stop (L29, L46). An unreadable record refuses (fail closed)."""
-    if os.path.lexists(settings.stop_file):
-        return "the STOP file exists; run `sentinel rearm` after clearing the cause"
+def _global_kill(settings: Settings, state: Any) -> Any:
+    """Every source of a global kill, read together (`global_kill_state`, P4-02r K2): this data
+    directory's STOP file, the host-level one (`stop --all-instances`), the kill markers and
+    the SQLite record, so a kill whose SQLite write lags or failed is never read as clear.
+    Never raises; a source that cannot be read counts as engaged (fail closed)."""
+    from sentinel.killswitch.stop_request import (
+        GlobalKillState,
+        global_kill_state,
+        host_stop_file,
+    )
+
     try:
-        kill = state.read_kill_switch()
+        return global_kill_state(stop_file=settings.stop_file, state_store=state,
+                                 host_stop_file=host_stop_file(settings.host_cache_dir))
+    except Exception as exc:  # the reader never raises; if it ever does, engaged
+        return GlobalKillState((f"the kill state cannot be read ({type(exc).__name__})",),
+                               False, None)
+
+
+def _markers_listable(settings: Settings) -> bool:
+    """Whether the kill-marker directory can be listed (absent counts as listable)."""
+    from sentinel.killswitch.reconciler import kill_markers
+
+    try:
+        kill_markers(settings.stop_file.parent)
+    except Exception:
+        return False
+    return True
+
+
+def _kill_refusal(
+    settings: Settings, state: Any, *, startup_follows: bool = False
+) -> str | None:
+    """A reason to refuse before anything is created: any source of a global kill
+    (`_global_kill`: either STOP file, a global kill marker, the persisted record; P4-02r K2)
+    or the persisted budget stop (L29, L46). An unreadable source refuses (fail closed).
+
+    `startup_follows`: the caller runs the runner start next (`ingest`, `serve --inbox`,
+    `serve --github`). A global kill marker that is the only source is then left to that
+    start, which is what finishes a kill a dead process left (L-I15): it refuses while a live
+    runner holds the data directory, engages the record again unless a rearm came after that
+    kill (N1), and the manager admits nothing while the marker or that record holds. Refused
+    here, such a kill would never be finished, and `rearm` would wait for it for good."""
+    kill = _global_kill(settings, state)
+    leave_to_startup = (
+        startup_follows and kill.marker_pending and len(kill.reasons) == 1
+        and _markers_listable(settings)
+    )
+    if kill.engaged and not leave_to_startup:
+        hint = (
+            "the next `sentinel ingest` or `sentinel serve --inbox/--github` start finishes a "
+            "kill a dead process left (L-I15); then `sentinel rearm`"
+            if kill.marker_pending
+            else "run `sentinel rearm` after clearing the cause"
+        )
+        return "the kill flag is engaged: " + "; ".join(kill.reasons) + "; " + hint
+    try:
         budget = state.read_budget_stop()
     except Exception as exc:
-        return f"the kill or budget record cannot be read ({type(exc).__name__}); refusing"
-    if kill is not None and kill.engaged:
-        return "the kill flag is engaged; `sentinel rearm` clears it"
+        return f"the budget record cannot be read ({type(exc).__name__}); refusing"
     if budget is not None and budget.engaged:
         return "the budget stop is engaged; `sentinel rearm --budget` clears it"
     return None
@@ -710,7 +801,7 @@ def _ingest_with(
     make_manager = _resolve("make_run_manager")
     state = _resolve("open_state_store")(settings)
 
-    refusal = _kill_refusal(settings, state)
+    refusal = _kill_refusal(settings, state, startup_follows=True)  # the runner start follows
     if refusal is not None:
         raise _fail(Exit.REFUSED, f"refused: {refusal}")
     # P3-INT: the `IngestText` seam is the P3-01 intake (every adapter; the extension decides).
@@ -965,7 +1056,7 @@ def _start_inbox(settings: Settings, inbox: Path, repo: str | None, profile: str
     ingest_bytes = _resolve("ingest_bytes")
     make_manager = _resolve("make_run_manager")
     state = _resolve("open_state_store")(settings)
-    refusal = _kill_refusal(settings, state)
+    refusal = _kill_refusal(settings, state, startup_follows=True)  # the runner start follows
     if refusal is not None:
         raise _fail(Exit.REFUSED, f"refused: {refusal}")
     arm()
@@ -1431,7 +1522,7 @@ def _start_github(settings: Settings, profile: str) -> _GithubServing:
     kill_switch = _resolve("kill_switch")
     start_kill_handoff = _resolve("start_kill_handoff")
     state = _resolve("open_state_store")(settings)
-    refusal = _kill_refusal(settings, state)
+    refusal = _kill_refusal(settings, state, startup_follows=True)  # the runner start follows
     if refusal is not None:
         raise _fail(Exit.REFUSED, f"refused: {refusal}")
     try:
@@ -1489,8 +1580,13 @@ def status(run: str | None = typer.Argument(None, help="A run ID.")) -> None:
     state = _resolve("open_state_store")(settings)
     reader = _resolve("open_trace_reader")(settings)
 
+    # P4-02r K2: every source of a global kill, beside the record, so a kill whose SQLite write
+    # failed or lags (its marker or a STOP file holds it) is never shown as clear.
+    sources = _global_kill(settings, state)
+    record_clear = False
     try:
         kill = state.read_kill_switch()
+        record_clear = kill is None or not kill.engaged
         kill_text = (
             "never set"
             if kill is None
@@ -1500,7 +1596,11 @@ def status(run: str | None = typer.Argument(None, help="A run ID.")) -> None:
         )
     except Exception as exc:
         kill_text = f"UNREADABLE ({type(exc).__name__}): treat as engaged"
+    if record_clear and sources.engaged:
+        kill_text += " (the SQLite record only; the kill is ENGAGED: next line)"
     _say(f"kill flag: {kill_text}")
+    _say("kill sources: " + ("ENGAGED: " + "; ".join(sources.reasons) if sources.engaged
+                             else "clear"))
     _say(f"STOP file: {'present' if os.path.lexists(settings.stop_file) else 'absent'}")
     try:
         budget = state.read_budget_stop()
@@ -1663,6 +1763,11 @@ def stop(
     _say(f"flag persisted: {report.flag_persisted}")
     _say(f"STOP file written: {report.stop_file_written}")
     _say(f"containers killed: {len(report.containers.killed)}")
+    # RT-AUD-03 (P5-06a-killr L1): listed but removed by another path first, as the kill
+    # report prints it; each container is counted once, by the kill that removed it.
+    from sentinel.killswitch.kill_path import ALREADY_GONE
+
+    _say(f"containers {ALREADY_GONE}: {len(report.containers.already_gone)}")
     _say(f"containers remaining: {len(report.containers.remaining)}")
     for error in report.errors:
         _say(f"error: {error}")
@@ -1732,6 +1837,22 @@ def do_rearm(
         _err(f"refused: the {what} cannot be read ({type(exc).__name__}); nothing changed")
         return Exit.REFUSED
     if current is None or not current.engaged:
+        if not budget:
+            # P4-02r K2: the record alone is not the kill. A global kill marker (its record
+            # lags or failed, or a dead process left the kill) is never "nothing to do".
+            sources = _global_kill(settings, state)
+            if sources.marker_pending and not _markers_listable(settings):
+                _err("refused: the kill markers cannot be read; fix the data directory's "
+                     "KILLS_IN_PROGRESS, then rearm. The kill flag is unchanged.")
+                return Exit.REFUSED
+            if sources.marker_pending:
+                _err("refused: a global kill marker is pending: start SENTINEL once so its "
+                     "startup finishes the kill (L-I15), then rearm. The kill flag is "
+                     "unchanged.")
+                return Exit.REFUSED
+            if sources.engaged:
+                _err("refused: " + "; ".join(sources.reasons) + ". The kill flag is unchanged.")
+                return Exit.REFUSED
         _say(f"the {what} is not engaged; nothing to do")
         return Exit.OK
     if not budget:

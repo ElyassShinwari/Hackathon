@@ -29,7 +29,8 @@ Locking and recovery choices, stated so the review can check them:
    `engaged_at` of the most recent global kill, judged by the persisted kill record in the same
    transaction that claims it. Every older QUEUED item is CANCELLED and reported as held for an
    explicit operator re-submit, also when no runner saw the kill (no daemon was up, or the
-   kill and the rearm fell between two passes). An unreadable record admits nothing.
+   kill and the rearm fell between two passes). An unreadable record admits nothing, and so
+   does a pending global kill marker, whose kill the record may not show yet (P4-02r K2).
 """
 
 from __future__ import annotations
@@ -340,12 +341,40 @@ class RunManager:
             return "day_cap"
         return None
 
+    def global_marker_pending(self) -> bool:
+        """A global kill's in-progress marker, one that cannot be read, or a marker directory
+        that cannot be listed (P4-02r K2): a kill whose SQLite record lags or failed (K10), or
+        one a dead process left for the next startup to finish (L-I15). The rule is
+        `global_kill_state`'s, the start guard's own; it never raises (an error = pending).
+
+        Whatever the marker's time against the record's `rearmed_at` (N1), it counts as a kill
+        until a startup or its own kill path clears it: these reads never clear a kill early.
+        A marker is cleared only once its record is persisted (kill path) or re-engaged at
+        startup, so the record's `engaged_at` covers that kill from then on."""
+        from sentinel.killswitch.stop_request import global_kill_state
+
+        try:
+            return global_kill_state(
+                stop_file=self.deps.stop_file, state_store=self.deps.state_store
+            ).marker_pending
+        except Exception:
+            return True
+
+    def _refuse_if_marker(self) -> None:
+        from sentinel.killswitch import KillEngaged
+
+        if self.global_marker_pending():
+            raise KillEngaged("a global kill marker is pending: its kill counts as engaged")
+
     def rearmed_at_ns(self) -> int | None:
         """The last nanosecond of the millisecond in which the last `rearm` happened (ns since
         the epoch), or None if never. L-G35: the watcher reads only files newer than this. The
         record keeps milliseconds, so a file from the rearm's own millisecond counts as older
-        (fail closed, N4). Raises when the record is unreadable."""
+        (fail closed, N4). Raises when the record is unreadable, and while a global kill marker
+        is pending (P4-02r K2): the watcher then reads nothing and the GitHub poller sends no
+        request."""
         record = self.deps.state_store.read_kill_switch()
+        self._refuse_if_marker()
         if record is None or record.engaged or record.rearmed_at is None:
             return None
         delta = record.rearmed_at - _EPOCH
@@ -355,8 +384,10 @@ class RunManager:
     def kill_cutoff(self) -> str | None:
         """`engaged_at` of the most recent global kill, engaged or rearmed, as store text, or
         None if there never was one. An item created at or before it never starts (N1).
-        Raises when the record is unreadable; callers fail closed."""
+        Raises when the record is unreadable, and while a global kill marker is pending (its
+        kill is not in the record yet, P4-02r K2); callers fail closed."""
         record = self.deps.state_store.read_kill_switch()
+        self._refuse_if_marker()
         return None if record is None else _ts(record.engaged_at)
 
     def sender_at_cap(self, sender: str | None) -> bool:
@@ -821,10 +852,13 @@ class RunManager:
         nothing, and the kill thread's `cancel_queued` still gets every ID, M5). The manager
         writes no CANCELLED record: the IDs go to `on_cancelled`, and a note marks each as held
         for an explicit operator re-submit (L-G2: a re-submit of the same bytes stays a
-        duplicate until a re-ingest flag exists)."""
+        duplicate until a re-ingest flag exists). A pending global kill marker is a kill whose
+        record may not be written yet (P4-02r K2): None, as for an engaged record."""
         try:
             record = self.deps.state_store.read_kill_switch()
         except Exception:
+            return None
+        if self.global_marker_pending():
             return None
         if record is None:
             return []
