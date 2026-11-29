@@ -41,6 +41,7 @@ from test_export_gate_repo_source import (
     REPO,
     Drafts,
     admitted,
+    duplicate_data,
     event,
     outcome,
     prepare_request,
@@ -165,6 +166,35 @@ def test_a_disagreement_with_a_repository_off_the_allowlist_keeps_the_allowlist_
 ) -> None:
     path, run_id = triage_run(world, [queued(REPO), admitted(FOREIGN)])
     assert rules(export(world, path, run_id)) == {"trace:repo-not-allowlisted"}
+    assert nothing_new(world)
+
+
+@needs_gitleaks
+@pytest.mark.parametrize("shape", ["null", "old-shaped"])
+def test_a_duplicate_event_without_a_repository_beside_a_named_source_is_refused(
+    world: World, shape: str
+) -> None:
+    """A source without an ID beside one with it, written by the real writer: a
+    `manager.duplicate` whose `repo_id` is null (the manager's store held no valid ID), or one
+    of before F-21 (no `repo_id` field), beside a `manager.admitted` that names a fixture. Only
+    the disagreement refuses, at the line of the source that names nothing."""
+    data = duplicate_data(None)
+    if shape == "old-shaped":
+        del data["repo_id"]
+    drafts = [
+        admitted(REPO),
+        event(EventType.MANAGER_DUPLICATE, RunState.QUEUED, data),
+        transition(RunState.QUEUED, RunState.ENDED),
+        outcome(Outcome.NO_ACTION, ReasonCode.ST_02),
+    ]
+    path, run_id = write_run(world, drafts, Outcome.NO_ACTION)
+    text = path.read_text("utf-8")
+    assert text.count('"repo_id":"roombook-s01"') == 1
+    assert text.count('"repo_id":null') == (1 if shape == "null" else 0)
+    assert text.count('"repo_id"') == (2 if shape == "null" else 1)
+    verdict = export(world, path, run_id)
+    assert not verdict.allowed and rules(verdict) == {"trace:repo-ids-disagree"}
+    assert [f.line for f in verdict.findings] == [3]  # `manager.duplicate`
     assert nothing_new(world)
 
 
@@ -509,12 +539,39 @@ def _events(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line]
 
 
+#: The H3 repository ID each committed GitHub run was made under (`traces/INDEX.md`, "GitHub
+#: mode": set A registered the sandbox repository as `sandbox`, set B as `roombook`). Pinned
+#: here, never read from the trace: a trace that names another repository fails the test.
+_H3_OF_GITHUB_RUN: dict[str, str] = {
+    "01M8KXPX2RGFXS094JRTEV18AZ": "sandbox",
+    "01M8KXWHCJNTDY6J2Y3S9W0CJR": "sandbox",
+    "01M8KY33H8ATM0FQ2JA1GDZGSA": "sandbox",
+    "01M8KYJQFAS6WS2R3A53K1EGZ9": "sandbox",
+    "01M8KYND5716ABNHQHSVM9M12G": "sandbox",
+    "01M8KYP49NWNG5B3HN5ZYXZNJH": "sandbox",
+    "01M8KYT2PVDJ9YZ1VPWGZ4C1C7": "roombook",
+    "01M8KYWG9JREV85WJXZF28D85G": "roombook",
+    "01M8KYWQYPJWJH47R9ZE3D2H2E": "roombook",
+    "01M8M16G921T3910ECAKS3Y8SC": "roombook",
+    "01M8M18EAAS916WTFDMKF2MMWZ": "roombook",
+    "01M8M1JJYPNJ7QTSTP0T3P3A57": "roombook",
+    "01M8M22GJWQP153EEA34AAFJSF": "roombook",
+    "01M8M29Z4F987E3PF5RWW12YPY": "roombook",
+    "01M8M2CS6E7A7F066HH5PEJDK8": "roombook",
+}
+#: The two IDs the one sandbox repository was registered under. A GitHub trace committed after
+#: this table was written must name one of them.
+_H3_IDS: frozenset[str] = frozenset(_H3_OF_GITHUB_RUN.values())
+
+
 def test_every_committed_live_and_github_trace_still_satisfies_the_rule() -> None:
     """The traces under `traces/live/` and `traces/github/` were exported before F-22. Each
     names exactly one repository at its code-written positions: a registered fixture (live), or
-    the H3 repository of the checkout that made the run (github). The rule finds nothing in any
-    of them, also in the runs that ended at triage. Their keyed verify needs each run's own
-    data directory and is not repeated here. Only our own fixture runs are read."""
+    the H3 repository of the checkout that made the run (github; the pinned ID of the run,
+    never the trace's own). The rule finds nothing in any of them, also in the runs that ended
+    at triage, and it refuses each GitHub trace under the other pinned ID. Their keyed verify
+    needs each run's own data directory and is not repeated here. Only our own fixture runs are
+    read."""
     live, github = _committed("live"), _committed("github")
     if not live and not github:
         pytest.skip("no committed live or github trace")
@@ -528,7 +585,18 @@ def test_every_committed_live_and_github_trace_still_satisfies_the_rule() -> Non
         (repo,) = named
         if path in live:
             assert repo in registered, path.name
-        settings = SimpleNamespace(github=SimpleNamespace(repo_id=None if path in live else repo),
-                                   repos=registered)
+            h3 = None
+        else:
+            assert repo in _H3_IDS, path.name
+            h3 = _H3_OF_GITHUB_RUN.get(path.stem, repo)
+            assert repo == h3, path.name
+        settings = SimpleNamespace(github=SimpleNamespace(repo_id=h3), repos=registered)
         assert _rule_now(events, False, settings) == [], path.name
         assert _rule_before_f22(events, False, settings) == [], path.name
+        if h3 is not None:
+            # The allowlist half can fail: under the other pinned ID the trace is refused.
+            (other,) = _H3_IDS - {h3}
+            wrong = SimpleNamespace(github=SimpleNamespace(repo_id=other), repos=registered)
+            refused = _rule_now(events, False, wrong)
+            assert [rule for rule, _line in refused] == ["trace:repo-not-allowlisted"], path.name
+    assert not github or set(_H3_OF_GITHUB_RUN) <= {path.stem for path in github}
