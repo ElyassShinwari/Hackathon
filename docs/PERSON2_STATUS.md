@@ -1,6 +1,6 @@
 # Person 2 status and coordination note
 
-> **Last updated: 2026-11-29 07:58 UTC**, by Person 2's session, on base `origin/main` `e689deb`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
+> **Last updated: 2026-11-29 09:16 UTC**, by Person 2's session, on base `origin/main` `e689deb`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
 >
 > **Roles:**
 > - This file is Person 2's coordination note for Person 1. It reports Person 2's work, findings and questions.
@@ -10,6 +10,20 @@
 > **What it never contains:** credentials, tokens, P2-20 sealed content, prompt material, or Trap Pack content.
 >
 > **Status words:** *implemented* (written and committed), *locally validated* (local tests or checks passed; never CI), *published* (on a remote `p2/` branch), *integrated* (merged into `origin/main` by Person 1), *independently evaluated* (checked by someone other than its author, such as P5-01 for P2-20), *blocked* (waits on a named input), *draft* (not a deliverable).
+
+## A. Phase status and readiness (09:16 UTC)
+
+| Phase | Gate | Person 2's items | State |
+|---|---|---|---|
+| 1 | G1 passed (`phase-1-pass`) | H3, H5, H6, HANDOFF sign-off | Sign-off **integrated** (`f5853ec`). H3, H5, H6 **blocked** on a person (§6) |
+| 2 | G2 passed (`phase-2-pass`) | P2-00, P2-12, P2-20 | P2-20 **published** (`p2/P2-20`), not yet integrated, **not independently evaluated** (P5-01). P2-00 **blocked** (the pack file). P2-12 done by Person 1 under its fallback (L213) |
+| 3 | G3 not passed (no tag) | — | Waits on H3, P2-20 → P3-08 (Person 1) |
+| 4 | G4 NOT PASSED (no tag) | — | Waits on the Trap Pack file, H3, P2-20 (Person 1's G4 report) |
+| 5 | in progress (L-K10) | P5-02, P5-03 (run by Person 1's session, option (a)) | Runbooks **integrated**; live runs **blocked** on H3. P5-01 hand-over procedure **published** (`docs/runbooks/P5-01_heldout_handover.md`), waits on Person 1's L-L21 step 2 signal |
+| 6 | not started formally (G5 not passed) | P6-01 final pass, P6-03, P6-06 | P6-01 final pass after G5. README cold-reader review **published**: R1–R5 resolved by P6-02, R6 and R7 open. P6-03 and P6-06 done in part by Person 1's session on its Docker host (board) |
+| 7 | not started (needs the user's go and G5) | P7-01, P7-02, P7-04 | P7-01 storyboard **draft, published**. P7-02 **blocked** on OBS (sudo). Nothing recorded |
+
+**Submission readiness: NO-GO today.** No real GitHub PR yet (H3), S01 (the demo spine) ends NEEDS_INFO until P3-08 tuning, the Trap Pack is not evaluated (P2-00), G3, G4 and G5 are not passed, and CI cannot start (F8). None of these is a Person 2 task that a session can do alone; each waits on a person or on Person 1 (§2, §6).
 
 ## 0. Since the 07:49 UTC checkpoint
 
@@ -68,7 +82,10 @@ None on Person 1. Everything open waits on a manual action of Ruthler's (§6).
 
 ## 2. Decisions required from Person 1
 
-None open. Q1–Q4 are answered (§0). Merging the four pushed branches is Person 1's (11 rule 3). Each is a docs-only change that merges cleanly into `origin/main` `37e0eb4`, alone and all four together.
+- **R1. H3: the sandbox repository's name.** Ruthler reports that Person 1 already has one. Please write its name on the board's H3 row (never the token), take H3 if it is yours, and land the L265 content: `docs/runbooks/H3_sandbox_setup.md` has the deterministic builder (tip `988fe2e`) and A0 (21 of 21 locally). No second repository is made.
+- **R2. P5-01 signal.** At L-L21 step 2 (tuned suite run, configuration frozen), write the signal on the board; the hand-over follows `docs/runbooks/P5-01_heldout_handover.md`. Until then the held-out set stays sealed.
+- **R3. Merges** of `p2/P2-20`, `p2/board-updates`, `p2/PERSON2-STATUS`, `p2/P6-01-review`, `p2/P7-01-draft`, `p2/H3-P5-01-handover` (11 rule 3). All docs or the one hash file; each merges cleanly into `origin/main` `e689deb`.
+- **R4. README R6 and R7** (`docs/reviews/P6-01pre_readme_cold_reader.md`), the README being Person 1's until P6-01's final pass.
 
 ## 3. Engineering findings
 
@@ -114,7 +131,8 @@ Every branch merged `origin/main` `e689deb` before its push (no rebase). No forc
 |---|---|---|
 | M11 | Done: push of `p2/P2-20` authorized on 2026-11-29 | — |
 | M6 | Done: the writer ran 07:47–07:53 UTC | — |
-| M1 | **H3:** public sandbox repository (F7), read-only workflow permissions, the prepared combined seed repository (A0 passed; the outbox H3 runbook step 3), ruleset on `main`, a fine-grained token for that repository only into `.env`; then the repository name (never the token) to Person 1 | ~30 min |
+| M1 | **H3:** Person 1 reportedly has the sandbox repository, so no new one. Ruthler only if Person 1 asks: the GitHub steps of `docs/runbooks/H3_sandbox_setup.md` §2–§3 under a person's login | — |
+| M12 | **P5-01 hand-over:** at Person 1's board signal, send the archive `sentinel-heldout-20261129T075537Z.tar.gz` to Elyass by a private file transfer (never chat, issue, PR or repository), and its sha256 separately | ~5 min |
 | M2 | **P2-00:** save the official Trap Pack into a new folder outside every git tree, without opening any file; give the folder name to the session | ~10 min |
 | M9 | Before 2026-11-29 14:00 UTC: the three P5-02 demo issues, label applied last (L-H5), after `serve --github` runs (P5-02 runbook step 0) | ~10 min |
 | M3 | Docker (`docker.io`, `docker-buildx`; the `docker` group is root-equivalent) | ~10 min |
@@ -125,8 +143,9 @@ Every branch merged `origin/main` `e689deb` before its push (no rebase). No forc
 ## 7. Next steps (prioritized)
 
 - [x] **1. P2-20:** writer run, dispatcher checks, backup, one-file commit `e855a6f` (local). Pushed; left: Person 1's merge and record (item 11). A PR description (names, hashes, counts only) is prepared for when a PR is wanted.
-- [ ] **2. H3 (M1)**: the content is ready and A0-checked. Left: Ruthler's GitHub steps, then the runbooks' real names and A0 once more on GitHub's `main` (`git rev-parse` must show the seed tip under the workflow commit).
+- [ ] **2. H3**: content and runbook published for Person 1's existing sandbox repository (R1). Left: its name, the GitHub steps by a person, then A0 once more on GitHub's `main`.
+- [ ] **2b. P5-01 hand-over** at Person 1's signal (R2, M12).
 - [ ] **3. P2-00 (M2)** → the catalogue on `p2/P2-00`.
 - [ ] **4. P5-02 and P5-03 readiness:** keep the runbooks matched to `main` as Person 1 changes the CLI.
-- [ ] **5. Phase 6:** review Person 1's DRAFT `SAFETY.md` and `AGENT.md` once they land on `main` (findings under `docs/reviews/`); P6-01 final pass after G5.
+- [ ] **5. Phase 6:** P6-01 final pass after G5 (the DRAFT `SAFETY.md` and `AGENT.md` are on `main`, audited by P6-02).
 - [ ] **6. Phase 7:** H6 (OBS) before any recording; the video starts only on the user's instruction.
