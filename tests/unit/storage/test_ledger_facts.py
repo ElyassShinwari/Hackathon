@@ -213,18 +213,18 @@ def test_keys_do_not_mix(tmp_path: Path, key: str) -> None:
     assert statuses(w.index.latest_by_status(other)) == [LedgerStatus.COMMITTED]
 
 
-# --- the additive schema change (schema 2 keeps its version) ---------------------------------
+# --- the schema change (schema 3, P5-06a-ledgerr L1) -------------------------------------------
 
 
 def _tables(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-def test_a_new_file_has_the_table_at_schema_2(tmp_path: Path) -> None:
+def test_a_new_file_has_the_table_at_schema_3(tmp_path: Path) -> None:
     database = Database(tmp_path / "sentinel.db")
     conn = database.connection()
     assert "ledger_facts" in _tables(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
     database.close()
 
 
@@ -242,12 +242,13 @@ def test_a_schema_2_file_without_the_table_gets_it_filled_from_the_ledger_rows(
     w.close()
     conn = sqlite3.connect(data / "sentinel.db")
     conn.execute("DROP TABLE ledger_facts")  # a schema-2 file written before this change
+    conn.execute("PRAGMA user_version = 2")
     conn.commit()
     conn.close()
 
     w = make_writer(data, key)  # opening it adds the table, filled from the ledger rows
     conn = w.database.connection()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3  # upgraded 2 -> 3
     assert statuses(w.index.latest_by_status(KEY)) == [LedgerStatus.COMMITTED]
     assert statuses(w.index.latest_by_status(forge_rules.open_pr_key(pushed))) == [
         LedgerStatus.INTENT
@@ -286,3 +287,17 @@ def test_a_newer_schema_is_still_refused(tmp_path: Path) -> None:
     conn.close()
     with pytest.raises(SchemaVersionError):
         Database(path).connection()
+
+
+def test_an_older_build_refuses_a_schema_3_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P5-06a-ledgerr L1: a build that knows only schema 2 must refuse the file, never skip the
+    ledger_facts table and let a later INTENT hide a COMMITTED again."""
+    from sentinel.storage import db as db_mod
+
+    database = Database(tmp_path / "sentinel.db")
+    database.connection()
+    database.close()
+    monkeypatch.setattr(db_mod, "SCHEMA_VERSION", 2)
+    with pytest.raises(db_mod.SchemaVersionError):
+        Database(tmp_path / "sentinel.db").connection()
+

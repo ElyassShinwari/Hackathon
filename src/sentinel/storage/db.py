@@ -41,7 +41,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 
 _SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS traces (
@@ -229,8 +229,9 @@ class Database:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(traces)")}
             if "mac" not in columns:
                 conn.execute("ALTER TABLE traces ADD COLUMN mac TEXT")
-            # Additive in schema 2 (RT-ACT-20): the per-status ledger facts start from the
-            # ledger's rows, the latest entry of every key (empty in a new file).
+            # Schema 2 -> 3 (RT-ACT-20; P5-06a-ledgerr L1): the per-status ledger facts start
+            # from the ledger's rows, the latest entry of every key (empty in a new file). The
+            # version bump makes an older build refuse this file instead of skipping the table.
             if fill_facts:
                 conn.execute(_FILL_LEDGER_FACTS)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
