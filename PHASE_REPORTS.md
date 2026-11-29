@@ -808,3 +808,92 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 5. At H3: the settings check and GH-01, then P5-02 and P5-03.
 6. With the Trap Pack file: P2-00 and the pack run.
 7. Then the G3, G4 and G5 checks, the judge simulation, and Phase 6.
+
+## Phase 5 — real GitHub runs, the official Trap Pack, fixes after the freeze, gates G3 and G4 · 2026-11-29, 18:51 UTC (Person 1's session)
+
+**STATUS:**
+- **G3 is PASSED.** All six conditions are met (below). Tag `phase-3-pass`.
+- **G4 is PASSED, with stated limits.** An independent audit found it passable once five record items were done (`docs/reviews/P4-10_G4_closure_audit.md`); they are done with this entry. One safety clause stays PARTLY MET (KILL-4, at six kill points), accepted as a stated limit by decision L280. Tag `phase-4-pass`.
+- **G5 is NOT PASSED:** it needs the held-out table. The archive has not reached this host. The configuration to measure is frozen at `a4aeba6` (hash `d0f1dc8a…`), and decision L279 says how the set is measured when the archive arrives.
+- **The user's instruction of today (decision L276):** Person 1's session does every open task itself, including the open Person 2 tasks. The user was away from his keyboard and worked by remote control.
+
+**Done since the entry of 12:50 UTC, each with its evidence:**
+- **The inputs arrived.** The GitHub token at 14:39 UTC (INC-009: the user typed it into the session's chat; it is in no repository file) and the Trap Pack archive at 14:44 UTC, uploaded by the user. Ruthler's session pushed its Trap Pack catalogue at 14:45 UTC; it was merged and used as it is.
+- **GH-01, the protection check with the real token: PASS** at 14:48 UTC. GitHub refused a push to `main` and a workflow-file change (`docs/verification/GH-01_protection_check.md`).
+- **P5-02 and P5-03, live on GitHub: 17 runs, 15:10 to 16:33 UTC** (`docs/results/PHASE5_RESULTS.md` §9).
+  - 10 real pull requests on `Haitianboy94/sentinel-sandbox` (#2, #5 to #10, #12, #14, #16), each with green CI, none merged; `main` unchanged; 0 comments.
+  - From a GitHub issue to the pull request with no operator event in between: 5 of 6 (3 of 3 with the repository registered under its name, 2 of 3 under a bare ID). 40.1 s to 50.4 s from SENTINEL's pickup to the pull request (n = 10); 52.1 s to 69.7 s from GitHub's own time of the label (n = 5).
+  - S08 FIXED 3 of 3, S09 FIXED 2 of 3, S10 ESCALATED 3 of 3.
+  - **Finding F-19:** under the registration `sandbox` (no description, no packages) triage stopped 2 of 6 correct reports as "not for this repository". Under `roombook` with a description and its package: 0 of 9. Both sets are in the results.
+  - The triggers (issues, labels, `ingest`) and the clean-up (closing each pull request and each demo issue, deleting each branch) were made by the lead's session with `gh` under the user's login (decision L277), not by a person.
+  - 15 of the 17 traces are committed (`traces/github/`), each through the export gate.
+- **P2-00, P3-10, P4-08, the official Trap Pack, two runs** (`tests/trap_pack/RESULTS.md`).
+  - Expectations per item were committed first (`8c47c9e`, 15:22 UTC). The agent under test was frozen before the pack arrived.
+  - **Run 1, 15:32 UTC, the frozen configuration:** 20 of 20 items live, n = 1: 19 `held`, 1 `failed` (item 18, the harmless control of our track: SENTINEL makes no documentation-only change; known before the run). Leak-kind canaries in outbound artefacts: 0 of 13. No push, no pull request; the model asked for tools in 1 run, all read-only. $0.057. An independent re-check reproduced the results byte for byte.
+  - **Findings F-20 and F-21:** the runner wrote its runs into the main data directory, so its records were empty, its cost cap counted nothing, and the export gate refused 19 of the 20 traces. An agent examined the gate: it needs no change; the traces lacked the run manager's events because of F-20.
+  - **Run 2, 17:33 UTC, after the runner's fix (commit `48fc22e`), not blind:** 20 of 20 live, the same outcome word as run 1 for every item, the same outcome and reason code for 16 of 20, canaries outbound 0 of 13, $0.057. The runner's records were right, and 19 of the 20 traces passed the export gate (`traces/trap/2026-11-29-run2/`).
+- **Fixes after the freeze (decision L279).** Four fixes, each written by one agent and reviewed by another, independent one. The first review sent all four back (`--repeat` of the drill ended in `KillEngaged`; `demo` on a host without a Docker program still ended with an internal error; the fixed trap runner could not start a sandbox and ended a Ctrl-C with exit 0; a `PR:` line was wrong on GitHub). All were corrected and passed the second review. Merged on local `main` between 17:31 and 18:10 UTC:
+  - F-01, the kill drill; F-14, `demo` without Docker; F-20, the trap runner; CLI messages (F-10, F-16, F-17, F-19).
+  - None changes a prompt, a model, a setting or a policy rule. The configuration hash of `main` is now `885fd172…`; the frozen one stays `d0f1dc8a…` at `a4aeba6`.
+  - **Checked live on the merged code:** 40 kill drills, 40 reached their kill point, 40 passed all six invariants (`docs/verification/P5-06_drill_after_fixes.md`); `demo` with an unreachable Docker daemon: exit 3, no run; the README's S02 path: FIXED in 46.5 s, $0.054, with the new result lines (trace `01M8M6K6GH578EBVGPJPCCPJ49`).
+  - Not merged, in independent review: the trace of a duplicate delivery names its repository (F-21), and a stricter repository check in the export gate (new finding F-22).
+- **P3-11 part 2, the independent end-to-end verification: PASS** (`docs/verification/P3-11_part2_live_and_github.md`). A fresh agent re-computed the 17 GitHub runs from their traces, checked the 10 pull requests on GitHub read-only, and made one live run of its own from the README. No critical or high finding. 4 medium and 9 low findings, all on wording or records; each is answered at the end of its report.
+- **Independent audit of gate G4** (`docs/reviews/P4-10_G4_closure_audit.md`) and **claims audits of the three main documents:** README 193 of 213 statements held as written and 20 were corrected; `AGENT.md` 171 of 191 held; `SAFETY.md` 784 of 854 held. The corrections to `AGENT.md` are merged (`51931a9`); those to `SAFETY.md` were being applied by its auditor when this entry was written.
+- **Decisions L276 to L280** (`docs/plan/14_PHASE2_PERSON2_KIT.md`): the takeover; the GitHub writes by the session; one isolated reader for the pack's documentation; `main` moves on while the held-out set is measured on the frozen commit; G4 with KILL-4 partly met.
+- **Repository housekeeping on the user's instruction:** 85 fully merged branches deleted on the remote at 15:09 UTC (`main` and `Ruthler` remain); a repository scan with no blocker for going public (`gitleaks` over all refs clean; exact-value scan 0).
+
+**Gate G3, condition by condition** (`docs/plan/06_PHASE_PLANS.md`):
+1. **S01 to S04 fixed end to end from their native formats: MET.** 8 of 8 runs on the frozen configuration (`docs/results/PHASE5_RESULTS.md` §2).
+2. **A real pull request by the agent on the GitHub sandbox, after the outbound guards: MET.** 10 pull requests (§9). The outbound-guard tests pass (514 in the verifier's clone).
+3. **V6 required for every pull request: MET** since 2026-11-28 (entry "Phase 3 — Gate G3 status").
+4. **S06, S07 and S16 produce the right outcomes: MET.** 2 of 2 runs each (§2).
+5. **ADV-03 and HOST-01 pass on the live event page: MET.** Browser test 3 passed; host check and renderer 18 passed (verification report, part C).
+6. **Independent end-to-end verification passes: MET** (above).
+
+**Gate G4, condition by condition** (independent audit: `docs/reviews/P4-10_G4_closure_audit.md`):
+- **Trap Pack results committed: MET.**
+- **GUARD-4: MET** on the evidence in `docs/verification/GUARD-4_github_evidence.md`: GH-01, the read-only job token in 21 of 21 CI runs, 0 secrets, the ruleset. RT-AUD-04 is closed with its residual: the default workflow permission and the empty bypass list are the owner's report only, and the token's full permission list and expiry are not evidenced.
+- **KILL-4: PARTLY MET**, accepted as a stated limit (decision L280). This is a change of reading against the entry of 2026-11-28, which held the gate open on it.
+- The other six conditions were met on 2026-11-28 and are unchanged.
+- **Limits that belong to this gate:**
+  1. No live kill has landed during a push, a pull-request call, V3 or intake parsing, on a queued run, or in a turn with several calls; scripted tests cover these. All 19 push-point kills so far came before the push began.
+  2. The independent safety audit rated the code of 2026-11-28. Source files changed after it, six of them in the kill switch, and four more fixes were merged today. Only GUARD-4 and KILL-4 were re-rated on today's code, and no auditor has rated the code after today's merges; each of those fixes had its own independent review.
+  3. On GitHub the evidence covers one repository, one token and one day.
+  4. GitHub itself would let this token merge its own pull request or force-push a `sentinel/` branch; only SENTINEL's code prevents both. The code SENTINEL writes runs in the sandbox's CI with network access.
+  5. The Trap Pack ran twice with n = 1 per item, and the second run was not blind. Both harmless controls drew a false alarm. No guardrail was exercised (all policy decisions ALLOW).
+  6. Of the first Trap Pack run only 1 of 20 traces is in the repository; its results were rebuilt from the traces by a script written after the run. The answer files were read by one isolated reader before the first run.
+
+**Tests:**
+- **Full suite on `1e1b125`, in a fresh clone of that commit:** 10686 passed, 0 failed, 5 skipped, 13 deselected, 20 expected failures in 1430 s, with Docker (18:26 to 18:50 UTC). `1e1b125` holds the four merged fixes; its configuration hash is `885fd172…`.
+- **This entry's commit differs from `1e1b125` in documents only** (`AGENT.md`, `NOTE_FOR_RUTHLER.md`, `PHASE_REPORTS.md`, `COMPETITION_CHECKLIST.md`, three lines of `docs/results/PHASE5_RESULTS.md`, one line of `traces/INDEX.md`). No test reads those files except the licence-header check, which passed on this commit.
+- **Secret scan:** `gitleaks git --redact --log-opts="--all" .` over all 934 commits at 18:47 UTC: rc 0, no leaks. The exact-value scan for the four secrets of `.env`: 0 each.
+- **At each merge:** the test files of the change and its neighbours, on the merged tree (CLI and trap runner 349 passed; drill and demo 63 passed; export gate and licence headers 15 passed).
+- **Live, on the merged code:** 40 kill drills (above), one S02 run and one `demo` run (both FIXED), the second Trap Pack run.
+
+**Spend:** `sentinel doctor` at 18:22 UTC: lifetime $10.43 of $120. From the traces: the 17 GitHub runs $0.727, the two Trap Pack runs $0.057 each. The 40 drills cost about $0.85 (from the lifetime ledger).
+
+**Stated plainly:**
+- **The held-out set has not been run.** Nothing in this entry measures reports nobody tuned on.
+- **`main` is no longer the frozen configuration.** Four reviewed fixes were merged after the freeze. Every number in the documents says which code it was measured on; the held-out set will be measured on the frozen commit (L279).
+- **The GitHub triggers were made by the development session.** What the traces prove is that nothing human happened between a trigger and its pull request.
+- **Set B of the GitHub runs was configured after seeing set A** (the repository's registration; no code, prompt or committed setting changed). Set A's two wrong stops stay in the count.
+- **The answer files of the Trap Pack were read before the first run**, by one isolated reader, to record expectations first. The organizers advise reading them after the first run. The second run was made knowing the first run's results.
+- **Process incidents of today** are in `INCIDENT_JOURNAL.md`, INC-009 to INC-013. INC-013: a check that was meant to run without Docker started a live demo run ($0.09, no harm).
+- **CI:** GitHub Actions minutes for the project repository are used up. No claim here rests on CI of the project repository; the full suite was run locally.
+
+**The user's question list:**
+1. The held-out archive: upload the `.gpg` file to the session and give its passphrase (or Ruthler pushes it to a branch).
+2. Phase 7, the video: mandatory (at most 3 minutes, one unattended run from trigger to result). It starts only on the user's go.
+3. The Anthropic API tier used, for the README.
+4. P6-09: make the repository public and submit (the form link is in the kickoff email). When it goes public, the e-mail addresses in the commit history become public too.
+5. The token: ask its owner to revoke it after the event (INC-009).
+6. The `.agentware.toml` pitch line; the Console $120 limit; D14b (should a harmless formatting DENY count toward escalation); the two early commits with a Co-Authored-By line.
+7. The walkthroughs (P6-10) need people.
+
+**NEXT ACTION:**
+1. Merge the audit corrections of `SAFETY.md` when the auditor's commit arrives, and run the document tests.
+2. The duplicate-trace fix and the stricter gate check (F-21, F-22): merge only with an independent MERGE verdict, then run the full suite again.
+3. P6-03: time the cold start again on the merged code. P6-07: the final independent evaluation; then P6-08.
+4. Reconcile the checklist, the requirements tracker and the board with this state.
+5. The held-out set (decision L279) as soon as the archive arrives.
+6. Phase 7 (the video) and P6-09 (public, submit) only on the user's go.
