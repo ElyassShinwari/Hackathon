@@ -1,5 +1,7 @@
 # SENTINEL (README draft)
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **DRAFT, planning only (2026-11-27). Every statement is PLANNED, not built. P6-01 rewrites this from the code; P6-02 checks every claim. Do not copy a sentence into the real file until the code, a test or a trace shows it.**
 
 Source tags in brackets point to the plan section. Placeholders look like `[measured in P5-01: ...]`. The trace wins over this text (R-13): if a claim here is more than a committed trace shows, the claim goes.

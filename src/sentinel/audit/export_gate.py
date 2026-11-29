@@ -141,7 +141,7 @@ Known limits:
   letters-only values).
 - The entropy rule does not read the API's opaque block fields themselves (P5-06d, above), and
   only the API sets them in a live run (a scripted run's come from committed fixtures, which CI
-  scans). So two cases pass that the rule refused before (P5-06dr): a token that only gitleaks
+  scans). So three cases pass that the rule refused before (P5-06dr): a token that only gitleaks
   knows (no SENTINEL pattern, not random-looking by the rule) inside the decoded bytes, as
   gitleaks decodes only a value that is base64 as a whole; a value split across two such
   fields, or across one and the next text (REC-4.11: split across fields); and a token encoded

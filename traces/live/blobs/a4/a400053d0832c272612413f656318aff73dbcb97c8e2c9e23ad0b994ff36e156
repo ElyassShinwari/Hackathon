@@ -1,0 +1,15 @@
+        kept = [h for h in self._holds if self.is_active(h)]
+        dropped = len(self._holds) - len(kept)
+        self._holds = kept
+        return dropped
+
+
+def recurring_dates(start: date, every_days: int, count: int) -> Iterator[date]:
+    """Yield count dates from start, repeating every every_days days."""
+    produced: set[date] = set()
+    current = start
+    while len(produced) < count:
+        if current not in produced:
+            produced.add(current)
+            yield current
+        current += timedelta(days=every_days)

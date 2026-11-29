@@ -1,5 +1,7 @@
 # 10 — Scenario specifications S01–S16
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 ## Header
 **Purpose.** For each tuned scenario S01–S16 this file fixes the injected bug, the report text, the expected outcome and the pass criterion, so that the fixture engineer (P2-07, P3-07) can build files and the test designers can judge runs. It states EXPECTED outcomes (specs). It contains no measured result.
 
