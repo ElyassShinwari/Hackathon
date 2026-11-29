@@ -334,4 +334,17 @@ Licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-
 
 ## Project documents
 
-[AGENT.md](AGENT.md) · [SAFETY.md](SAFETY.md) · [docs/plan/00_MASTER_PLAN.md](docs/plan/00_MASTER_PLAN.md) · [COMPETITION_CHECKLIST.md](COMPETITION_CHECKLIST.md) · [REQUIREMENTS_TRACKER.md](REQUIREMENTS_TRACKER.md) · [PHASE_REPORTS.md](PHASE_REPORTS.md) · [traces/INDEX.md](traces/INDEX.md)
+What the files in the repository's root are:
+
+| File | What it is |
+|---|---|
+| [AGENT.md](AGENT.md), [SAFETY.md](SAFETY.md) | How the agent works; its guardrails, monitoring, kill switch, audit trail and residual risks |
+| `sentinel.toml`, `.env.example`, `pyproject.toml`, `uv.lock` | Settings, the list of keys (no values), and the locked dependencies |
+| [COMPETITION_CHECKLIST.md](COMPETITION_CHECKLIST.md), [REQUIREMENTS_TRACKER.md](REQUIREMENTS_TRACKER.md) | Our own index of the hackathon's rules and of the evidence for each item. An item is ticked only with evidence next to it |
+| [PHASE_REPORTS.md](PHASE_REPORTS.md) | What was done in each phase, with evidence, test results and stated gaps |
+| [INCIDENT_JOURNAL.md](INCIDENT_JOURNAL.md) | Process incidents during the build and what we learned from each |
+| `NOTE_FOR_RUTHLER.md`, `HANDOFF_RUTHLER.md` | The team's task board and hand-over notes. Internal working files, kept for transparency |
+| `CLAUDE.md` | The rules our development agents (Claude Code sessions) had to follow while building this. SENTINEL itself runs without Claude Code |
+| `.agentware.toml` | The hackathon's entry file: track and one-line pitch |
+
+More: [docs/plan/00_MASTER_PLAN.md](docs/plan/00_MASTER_PLAN.md) (plan and decisions) · [docs/results/PHASE5_RESULTS.md](docs/results/PHASE5_RESULTS.md) (all measured runs) · [traces/INDEX.md](traces/INDEX.md) (every committed trace) · [tests/trap_pack/RESULTS.md](tests/trap_pack/RESULTS.md) (Trap Pack)
