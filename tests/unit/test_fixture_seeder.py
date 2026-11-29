@@ -336,3 +336,67 @@ def test_a_relative_destination_is_seeded_where_it_names(tmp_path, monkeypatch) 
     assert (tmp_path / "rel-sources" / "roombook-rel" / "HEAD").is_file()
     assert repos[0].path == Path("rel-sources") / "roombook-rel"
 
+
+# --- P5-01a: held-out-format folders, --scenarios-dir and --bug-message ---
+
+S02_TIP = "a71d3cb8b2eea5e465e8b090f6dbcde74720e903"
+
+
+def _heldout_folder(root: Path) -> Path:
+    """A synthetic held-out-format folder: S90 with spec, report, bug.patch and reference/."""
+    src = ROOT / "fixtures" / "scenarios" / "S02"
+    folder = root / "heldout" / "S90"
+    (folder / "reference").mkdir(parents=True)
+    shutil.copyfile(src / "bug.patch", folder / "bug.patch")
+    shutil.copyfile(src / "report.html", folder / "report.html")
+    (folder / "spec.md").write_text("dummy spec\n", encoding="utf-8")
+    (folder / "reference" / "regression_test.ref").write_text("dummy test\n", encoding="utf-8")
+    (folder / "reference" / "fix.patch").write_text("dummy fix\n", encoding="utf-8")
+    return root / "heldout"
+
+
+def test_existing_scenario_tip_is_unchanged_by_new_options(tmp_path):
+    (repo,) = seeder.seed("S02", "roombook-s02", tmp_path / "s")
+    assert repo.tip_commit == S02_TIP
+
+
+def test_heldout_folder_seeds_two_commits_with_given_message(tmp_path):
+    scen = _heldout_folder(tmp_path)
+    (repo,) = seeder.seed("S90", "roombook-s90", tmp_path / "out", scenarios_dir=scen,
+                          bug_message="Tidy up internal helpers")
+    log = git(repo.path, "log", "--format=%H|%s|%an <%ae>|%cn <%ce>|%aI", "main").splitlines()
+    assert len(log) == 2
+    assert log[0].split("|")[:2] == [repo.tip_commit, "Tidy up internal helpers"]
+    assert log[0].split("|", 2)[2] == (
+        "Fixture Maintainer <maintainer@example.org>|Fixture Maintainer <maintainer@example.org>"
+        "|2026-09-15T14:30:00Z"
+    )
+    assert repo.tip_commit != repo.base_commit
+
+
+def test_heldout_material_is_in_no_commit(tmp_path):
+    scen = _heldout_folder(tmp_path)
+    (repo,) = seeder.seed("S90", "roombook-s90", tmp_path / "out", scenarios_dir=scen,
+                          bug_message="Tidy up internal helpers")
+    for rev in git(repo.path, "rev-list", "--all").split():
+        for name in git(repo.path, "ls-tree", "-r", "--name-only", rev).splitlines():
+            assert "reference" not in Path(name).parts
+            assert Path(name).name not in {"spec.md", "bug.patch"}
+            assert not Path(name).name.startswith("report.")
+
+
+def test_default_message_without_override(tmp_path):
+    scen = _heldout_folder(tmp_path)
+    (repo,) = seeder.seed("S90", "roombook-s90", tmp_path / "out", scenarios_dir=scen)
+    assert git(repo.path, "log", "-1", "--format=%s", "main").strip() == seeder.BUG_MESSAGE
+
+
+def test_cli_accepts_new_options(tmp_path):
+    scen = _heldout_folder(tmp_path)
+    rc = seeder.main(["--scenarios-dir", str(scen), "--scenario", "S90",
+                      "--bug-message", "Tidy up internal helpers",
+                      "--dest-root", str(tmp_path / "cli")])
+    assert rc == 0
+    assert git(tmp_path / "cli" / "roombook-s90", "log", "-1", "--format=%s",
+               "main").strip() == "Tidy up internal helpers"
+
