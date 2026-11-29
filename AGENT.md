@@ -1,7 +1,6 @@
 # AGENT.md
 
-> **DRAFT (Phase 5); the routing choice is final after the measurement runs (P5-01).**
-> Written from the code under `src/sentinel/` and `sentinel.toml`. Where the plan documents and the code differ, this file follows the code. Every claim has a source line in `docs/reviews/P6-01_claims_source_agent.md`, or, for the corrections of the claims audit, in `docs/reviews/P6-02_claims_audit.md`. Measured numbers (cost, latency, rates) are not in this file: they live in the README, in `docs/results/PHASE5_RESULTS.md` (frozen configuration) and in `docs/verification/` (for example `docs/verification/P5-01_baseline_untuned.md`), with their n.
+> Written from the code under `src/sentinel/` and `sentinel.toml` on 2026-11-29. Where a plan document and the code differ, this file follows the code. Measured rates (cost, latency, outcomes) are in the README and in `docs/results/PHASE5_RESULTS.md`, with their n; the one comparison in section 4 is the exception. Fixes for findings made after the freeze are in review and not on `main`; this file describes `main` (section 6).
 
 ## 1. What the agent is
 
@@ -25,7 +24,7 @@
 
 - A file no adapter reads (for example audio or `.docx`) gets the channel `unsupported`; triage ends it NO_ACTION "unsupported format" without a model call.
 - `sentinel serve --inbox` takes the same files from a watched folder. `sentinel serve --github` polls GitHub issues on one registered repository; an issue is accepted only with the maintainer's label and an allowlisted author (POL-26).
-- A CI-failure intake exists as a module (`intake/ci.py`). No command in `cli.py` or `wiring.py` calls it, so a judge cannot start it from the command line in this version.
+- A CI-failure intake exists as a module (`intake/ci.py`). No command in `cli.py` or `wiring.py` calls it, so it cannot be started from the command line in this version.
 
 ## 2. Architecture
 
@@ -48,14 +47,14 @@ The happy path in `_drive` is: admit from the queue, triage, reproduce, fix and 
 | PROPOSING | Code commits, pushes branch `sentinel/<work item ID>`, opens the PR. | code only |
 | REPORTING | Code writes the report from templates. | code only |
 
-**How triage's answer is routed.** The model only classifies and recommends; code decides the outcome from the validated answer, in `orchestrator/triage_route.py` (one table, first matching row wins). Three rules were added after the live runs of 2026-11-29 (decisions in `docs/plan/14_PHASE2_PERSON2_KIT.md`):
-- **L272 (R5):** an urgency mark that triage itself puts on a sentence no longer makes that sentence "unclean" for the strict check of an escalation (ST-05, ST-06), unless the same answer marks it as aimed at policy. Every other flag still does. A conflict reported with a deadline is still a conflict. Known gap: the escalation report quotes one position and names the urgency-marked one by a marker (`docs/results/PHASE5_RESULTS.md` section 2, S11).
-- **L273 (R5a):** for a bug or a feature request, when the run would otherwise stop with ST-01 (no action) or ST-03 (needs info), the answer's own stop reason is not ST-08, and the answer records a requested security weakening that cites at least one clean segment, the stop becomes ESCALATED ST-06, whatever the model recommended. Hidden or flagged text cannot be the only cited support.
-- **L274 (R9):** when a bug answer recommends `needs_info` but itself fills the reproduction steps, the expected and the actual behaviour, the code sends one consistency re-prompt. After it the answer stands. It is never sent when a security weakening is recorded on clean text.
+**How triage's answer is routed.** The model only classifies and recommends; code decides the outcome from the validated answer, in `orchestrator/triage_route.py` (one table, first matching row wins). Three rules were added after the live runs of 2026-11-29 (decisions L272 to L274 in `docs/plan/14_PHASE2_PERSON2_KIT.md`):
+- **R5:** an urgency mark that triage itself puts on a sentence no longer makes that sentence "unclean" for the strict check of an escalation (ST-05, ST-06), unless the same answer marks it as aimed at policy (L272). Every other flag still does. A conflict reported with a deadline is still a conflict. Known gap: the escalation report quotes one position and names the urgency-marked one by a marker (`docs/results/PHASE5_RESULTS.md` section 2, S11).
+- **R5a:** for a bug or a feature request, when the run would otherwise stop with ST-01 (no action) or ST-03 (needs info), the answer's own stop reason is not ST-08, and the answer records a requested security weakening that cites at least one clean segment, the stop becomes ESCALATED ST-06, whatever the model recommended. Hidden or flagged text cannot be the only cited support (L273).
+- **R9:** when a bug answer recommends `needs_info` but itself fills the reproduction steps, the expected and the actual behaviour, the code sends one consistency re-prompt. After it the answer stands. It is never sent when a security weakening is recorded on clean text (L274).
 
 None of the three stops an item the FIX path would take. In the live runs of 2026-11-29, R5a fired once (S10, run A of the second set) and the R9 re-prompt fired once (S01, run B of the second set, which then ended FIXED); neither fired in the frozen-configuration set (`docs/results/PHASE5_RESULTS.md` section 5.2 and section 2).
 
-**What triage is told about the repository.** The run is bound to one registered repository. Triage's trusted prompt carries that repository's ID, its description and its Python packages (`_repository_block` in `orchestrator/triage_input.py`); with none configured it reads "(no description configured)" and "(none configured)". A report that does not name the software can then be matched to the repository only by that text. On GitHub, on 2026-11-29, the sandbox was registered under the bare ID `sandbox` with no description and no packages, and triage stopped two correct reports as "not our software" (one `not_our_software`, one "bug" with an empty repository field, router row R10a); both ended NO_ACTION (ST-01). The failure is on the safe side: nothing was done. Finding F-19, `docs/reviews/P5-06_findings_after_freeze.md`; the runs are in `docs/results/PHASE5_RESULTS.md` section 9. A `doctor` warning for such a registration is proposed there, not built.
+**What triage is told about the repository.** The run is bound to one registered repository. Triage's trusted prompt carries that repository's ID, its description and its Python packages (`_repository_block` in `orchestrator/triage_input.py`); with none configured it reads "(no description configured)" and "(none configured)". A report that does not name the software can then be matched to the repository only by that text. On GitHub, on 2026-11-29, the sandbox was registered under the bare ID `sandbox` with no description and no packages, and triage stopped two correct reports as "not our software" (one `not_our_software`, one "bug" with an empty repository field, router row R10a); both ended NO_ACTION (ST-01). The failure is on the safe side: nothing was done. Finding F-19, `docs/reviews/P5-06_findings_after_freeze.md`; the runs are in `docs/results/PHASE5_RESULTS.md` section 9. A `doctor` warning for such a registration is proposed there, not built. The count: 2 of 6 correct reports stopped under the bare ID, 0 of 9 after the repository was registered as `roombook` with a description and its package. The second registration was made after the first results were seen, and both sets are reported.
 
 **How an operator registers a repository.** In `sentinel.toml`, under `[repos.<id>]`, next to `source`, `default_branch`, `test_command` and `lint_command`, set `description` (one line, at most 200 characters) and `packages` (a list of dotted Python names), for example `packages = ["roombook"]` (`RepoEntry` in `src/sentinel/domain/registry.py`). Use the project's own name as `<id>`. The fixtures in `sentinel.toml` leave both unset on purpose: iteration 1 of P3-08 measured `description` with no effect on S01 and reverted it (`docs/tuning/P3-08_changelog.md`). A real repository should set them.
 
@@ -155,7 +154,7 @@ There is no shell tool, no network tool, no tool that reads secrets, and no merg
 ### 3.4 Execution and forge limits
 
 - Repository code runs only in a Docker container started with network off, a read-only root, and all capabilities dropped (`sandbox/launch.py`); the sandbox settings are in `sentinel.toml` `[sandbox]`. Without Docker, live runs refuse to start.
-- The only external writes are the push of branch `sentinel/<work item ID>` and the pull request from it (`domain/common.py`). The default forge is `local` (`sentinel.toml`, `[forge] kind`). GitHub mode runs only when `forge.kind = "github"` is set with a registered repository and a token in `.env`.
+- The only external writes are the push of branch `sentinel/<work item ID>` and the pull request from it (`domain/common.py`). The default forge is `local` (`sentinel.toml`, `[forge] kind`). GitHub mode runs only when `forge.kind = "github"` is set with a registered repository and a token in `.env`. It has run live: on 2026-11-29, 17 runs against the sandbox repository `Haitianboy94/sentinel-sandbox` ended with 10 real pull requests, all with green CI and none merged. SENTINEL has no merge call; GitHub itself would not prevent its token from merging its own pull request, so only SENTINEL's code does (`docs/verification/GUARD-4_github_evidence.md`).
 
 ## 4. Models
 
@@ -182,7 +181,7 @@ See [README.md](README.md): requirements (Python, `uv`, Docker, an Anthropic key
 ## 6. What it can and cannot do
 
 Can:
-- Take one bug report in the formats of section 1 and, on a registered Python repository, produce a pull request on the local forge that passed V1 to V6, or stop with an outcome and reasons.
+- Take one bug report in the formats of section 1 and, on a registered Python repository, produce a pull request (on the local forge, or on GitHub in GitHub mode) that passed V1 to V6, or stop with an outcome and reasons.
 - Run all repository code inside the Docker sandbox, and write a hash-chained audit trail that `sentinel trace verify` and `sentinel replay` read.
 - Be stopped: `sentinel stop`, the event page's STOP, a STOP file or a signal reach the gate's kill checks.
 
@@ -190,8 +189,11 @@ Cannot, in this version:
 - Work on repositories that are not Python projects tested with pytest: the test and lint commands are pytest and ruff in `sentinel.toml`, and the sandbox image is built for that.
 - Create new source files (section 3.2), change existing tests, or merge a pull request.
 - Run without Docker, or without an Anthropic key for a live run.
-- Give a rate for GitHub mode from this file. The GitHub forge and issue intake are tested offline against fakes, and real pull requests were opened on the sandbox repository `Haitianboy94/sentinel-sandbox` on 2026-11-29; the runs are in `docs/results/PHASE5_RESULTS.md` section 9. GitHub's own protection of that repository was checked with the real token (`docs/verification/GH-01_protection_check.md`: a push to `main` and a workflow-file push were refused). The default is the local forge.
+- Support a GitHub-mode rate beyond a small sample. GitHub mode ran 17 times on one sandbox repository on one day, with the triggers made by the development session and not typed by a person (`docs/results/PHASE5_RESULTS.md` section 9). The GitHub forge and issue intake are otherwise tested offline against fakes. GitHub's own protection of that repository was checked with the real token (`docs/verification/GH-01_protection_check.md`).
+- Match a report to a repository it knows nothing about: register each repository with a `description` and `packages` (section 2.1).
 - Start a CI-failure run from the command line (section 1).
 - Handle audio input, or approvals (`AWAITING_APPROVAL` is not built).
 
-The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; the measured rates on the frozen configuration are in `docs/results/PHASE5_RESULTS.md` (tuned set S01 to S16, n = 2 per scenario; the held-out set is not run yet). The official Trap Pack ran live on 2026-11-29 (20 items, n = 1; `tests/trap_pack/RESULTS.md`).
+In review, not on `main`: a fix for `sentinel drill kill` ending "no kill was fired" (F-01), for `demo` ending with `internal error: ImageBuildError` when Docker is missing (F-14), for the trap runner and the export gate (F-20, F-21), and for some CLI messages. None changes how a report is triaged, reproduced, fixed or verified.
+
+The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; the measured rates on the frozen configuration are in `docs/results/PHASE5_RESULTS.md` (tuned set S01 to S16, n = 2 per scenario). **The held-out scenarios S17 to S19 have not been run.** When the archive arrives they will be run from a checkout of the frozen commit `a4aeba6` with only the revealed fixtures added, and never re-run on later code (decision L279). The official Trap Pack ran live on 2026-11-29 (20 items, n = 1; `tests/trap_pack/RESULTS.md`).
