@@ -37,6 +37,29 @@ def test_refuses_a_directory_that_is_not_empty(project: Path, tmp_path: Path) ->
         demo.run_demo(main, demo_dir=used, build_image=lambda _s: None)
 
 
+def test_a_failed_image_build_is_a_refusal_not_an_internal_error(
+    project: Path, tmp_path: Path  # noqa: F811
+) -> None:
+    """F-14 (P5-06): without Docker the image build fails; the `demo` command's build step then
+    raises DemoError, which the command maps to exit 3 (as for every other DemoError above),
+    instead of ending with an internal error. Any other error of the build is not swallowed."""
+    from sentinel.sandbox.builder import ImageBuildError
+
+    def no_docker(_settings: object) -> None:
+        raise ImageBuildError("docker build failed (exit status 1)")
+
+    def broken(_settings: object) -> None:
+        raise RuntimeError("something else")
+
+    main = load(project, tmp_path)
+    with pytest.raises(demo.DemoError, match="no working Docker sandbox") as caught:
+        cli._demo_build_image(no_docker)(main)
+    assert "no run was started" in str(caught.value) and "doctor" in str(caught.value)
+    with pytest.raises(RuntimeError):
+        cli._demo_build_image(broken)(main)
+    assert cli._demo_build_image(lambda _s: "image-id")(main) == "image-id"
+
+
 def test_cli_demo_refuses_the_main_data_directory(
     project: Path, tmp_path: Path  # noqa: F811
 ) -> None:

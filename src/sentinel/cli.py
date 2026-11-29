@@ -2504,6 +2504,25 @@ def export_cmd(
         _say("  " + safe_line(str(path), max_line=400))
 
 
+def _demo_build_image(build: Callable[[Settings], Any]) -> Callable[[Settings], Any]:
+    """F-14 (P5-06): when the sandbox image cannot be built (no Docker), `demo` refuses as
+    `ingest` does, with exit 3, instead of ending with an internal error and a traceback."""
+    from sentinel import demo as demo_module
+    from sentinel.sandbox.builder import ImageBuildError
+
+    def guarded(target: Settings) -> Any:
+        try:
+            return build(target)
+        except ImageBuildError:
+            raise demo_module.DemoError(
+                "no working Docker sandbox (POL-23): the sandbox image could not be built. "
+                "Start Docker (or let this user use its socket), run `uv run sentinel doctor`, "
+                "then try again; no run was started"
+            ) from None
+
+    return guarded
+
+
 @app.command()
 @guarded
 def demo(
@@ -2523,7 +2542,8 @@ def demo(
         raise typer.Exit(int(demo_module.replay_demo(replay_path, settings)))
     try:
         result = demo_module.run_demo(
-            settings, profile=profile, demo_dir=directory, build_image=_resolve("build_image")
+            settings, profile=profile, demo_dir=directory,
+            build_image=_demo_build_image(_resolve("build_image")),
         )
     except demo_module.DemoError as exc:
         raise _fail(Exit.REFUSED, str(exc)) from None
