@@ -122,7 +122,7 @@ def render_report(facts: ReportFacts, *, code_facts_only: bool = False) -> str:
         f"- Provenance: {facts.provenance.value}",
         f"- Reproduce attempts used: {run.attempts.reproduce_used} of {run.attempts.reproduce_max}",
         f"- Fix attempts used: {run.attempts.fix_used} of {run.attempts.fix_max}",
-        f"- Model calls: {run.usage.steps}; tool calls: {run.usage.tool_calls}",
+        f"- Model calls: {run.usage.steps}; tool calls asked by the model: {run.usage.tool_calls}",
         f"- Settled spend (USD): {run.usage.usd_settled}",
         f"- Counted security DENYs: {run.security_deny_count}",
         f"- Taint: {'set' if run.taint else 'not set'}",
