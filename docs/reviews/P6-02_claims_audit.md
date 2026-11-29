@@ -280,3 +280,15 @@ Each finding: severity; location (file and line as received); evidence; fix; sta
 | banned-wording grep after the corrections | no match, rc 1 |
 | `gitleaks dir --redact --no-banner README.md AGENT.md SAFETY.md docs/reviews/P6-02_claims_audit.md` (gitleaks 8.30.1) | "no leaks found", rc 0 (it reported about 19.9 MB scanned, so it read more than the four files); the same scan of each file alone: rc 0 four times |
 | `gitleaks git --staged --redact .` before the commit | in the commit message |
+
+## 7. Lead follow-up (2026-11-29)
+
+- **`src/sentinel/monitor/app.py` docstring:** corrected. It now says the page's one write path is a STOP click through the kill switch's `request_kill`. No behaviour changed.
+- **`traces/INDEX.md` (L-3):**
+  - The kill run's channel now cites its source, the lead's kill driver log (not committed): `POST /api/kill`, HTTP 202 "kill requested", request `01M8JQQ3F6FD7317CGF6MSJKPD`, 62 ms after `tool.started` at seq 213. The run trace records the kill, not the channel.
+  - The S10 row now says SENTINEL wrote its local escalation draft and maintainer summary (`report.written`), and nothing to the repository.
+- **P6-03 quickstart times:** added to the README quickstart, with the caveats of `docs/reviews/P6-03_cold_start.md` (a local clone, cached Docker base layers, key entry not timed).
+- **L-L17 banner:** a "Planning record" banner was added after the title of the 18 files in `docs/plan/`, the 3 in `docs/drafts/` and `HANDOFF_RUTHLER.md`.
+  - Each file gained two lines, so the five line citations in `docs/reviews/P6-01_claims_source_safety.md` that point into them were shifted by 2.
+  - One of them, R-10, cited the wrong line from the start (a PR recall line). It now cites the billing line, `docs/drafts/SAFETY_draft.md:108`.
+  - Older reviews keep their line numbers as of their own commit.

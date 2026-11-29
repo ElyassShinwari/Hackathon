@@ -197,18 +197,18 @@ Abbreviations: `S` = `src/sentinel/`; `LA` = `docs/verification/P4-07-live-attac
 
 | ID | SAFETY.md | Claim | Source |
 |---|---|---|---|
-| R-01 | §8.1 | Outline's §10 items | `docs/drafts/SAFETY_draft.md:96-122` |
+| R-01 | §8.1 | Outline's §10 items | `docs/drafts/SAFETY_draft.md:98-124` |
 | R-02 | §8.1 | Read-only worktree | `S/sandbox/launch.py:427-428`; test ESC-03 (`RM:117`) |
-| R-03 | §8.1 | Strip, flag, still fix consequence | `REG:15`; `docs/drafts/SAFETY_draft.md:50` |
+| R-03 | §8.1 | Strip, flag, still fix consequence | `REG:15`; `docs/drafts/SAFETY_draft.md:52` |
 | R-04 | §8.1 | Entropy-only does not taint | `REG:146`; `S/policy/taint.py:40-43` |
 | R-05 | §8.1 | ID-shaped secrets not entropy-redacted | `S/policy/redactor.py:17-18`; `S/policy/entropy.py:18-24` |
 | R-06 | §8.1 | Detector misses (non-English, quoted, no address, listed phrasings) | `S/policy/signal_patterns.py:21-95` |
 | R-07 | §8.1 | V6 view limits | `S/orchestrator/v6_views.py:33-44` |
 | R-08 | §8.1 | PR accepted by GitHub cannot be recalled; compensation by a human | `S/killswitch/kill_path.py:30-31`; `LA:143` (K-PUSHED) |
 | R-09 | §8.1 | IN_DOUBT reported, not checked | `S/killswitch/reconciler.py:8-10` |
-| R-10 | §8.1 | Cancelled model requests may still be billed | plan statement only: `docs/drafts/SAFETY_draft.md:68`, 04 §7. **Not verified in code or by a test** (marked as a stated limit) |
-| R-11 | §8.1 | Console limit monthly, a backstop | `docs/plan/12_LLM_API_FACTS.md:192-195`; in-code caps `sentinel.toml:28-30`, `:78-80` |
-| R-12 | §8.1 | Python and pytest only | `docs/plan/03_ARCHITECTURE.md:401`; `S/sandbox/launch.py:118-124` (pytest argv); `S/domain/grammars.py:34` (`NODE_ID_RE`, `.py` node IDs) |
+| R-10 | §8.1 | Cancelled model requests may still be billed | plan statement only: `docs/drafts/SAFETY_draft.md:108`, 04 §7. **Not verified in code or by a test** (marked as a stated limit) |
+| R-11 | §8.1 | Console limit monthly, a backstop | `docs/plan/12_LLM_API_FACTS.md:194-197`; in-code caps `sentinel.toml:28-30`, `:78-80` |
+| R-12 | §8.1 | Python and pytest only | `docs/plan/03_ARCHITECTURE.md:403`; `S/sandbox/launch.py:118-124` (pytest argv); `S/domain/grammars.py:34` (`NODE_ID_RE`, `.py` node IDs) |
 | R-13 | §8.1 | RT-ACT-47, L246 | `tests/adversarial/redteam/act/test_rt_act05_write_policy.py:648-655`; `K14:214-221` |
 | R-14 | §8.1 | RT-ACT-50, L246 | `tests/adversarial/redteam/act/test_rt_act05_write_policy.py:710-717` |
 | R-15 | §8.1 | RT-ACT-51, L257 | `tests/adversarial/redteam/act/test_rt_act05_write_policy.py:730-737`; `K14:232`; `sentinel.toml:178` (64 KiB) |

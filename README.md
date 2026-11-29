@@ -35,6 +35,13 @@ uv sync
 uv run sentinel doctor
 ```
 
+**Measured time** (`docs/reviews/P6-03_cold_start.md`, one timed cold start on one Linux x86_64 host with Docker 29.1.3):
+- from `git clone` to `doctor: ok` in 17 s;
+- to a finished `demo` run in 23 s (S01, which ends NEEDS_INFO before tuning, see below);
+- to a FIXED S02 run (the live run below) in 62 s.
+
+That run had a fresh home directory, an empty `uv` cache and the sandbox image rebuilt. Docker's base image layers were already cached, and typing in the key was not timed. The clone came from a local copy, because the repository is private until submission. On a host that never pulled `python:3.12-slim`, add that download, and a network clone adds its own.
+
 `doctor` (verified: it printed these lines on this checkout) checks `git`, the API key and GitHub token (presence only, no network call), that `.env` and the data directory are untracked and git-ignored, builds the sandbox image, and prints `sandbox level: docker` when Docker works. It also creates, in `.env`, any of `SENTINEL_AUDIT_KEY` and `SENTINEL_DASHBOARD_TOKEN` that is missing, plus the instance ID in `.sentinel/`. It never overwrites a value and never prints one. "missing" means the variable is absent or empty in `.env`; a missing `ANTHROPIC_API_KEY` is a blocker, so `doctor` ends with `doctor: blocked: API key missing` and exit code 3 until you add the key. A missing `GITHUB_TOKEN` is only reported.
 
 To use a live model: copy `.env.example` to `.env` (it stays untracked), put your key on the `ANTHROPIC_API_KEY=` line, and run `doctor` again until it prints `doctor: ok`. `doctor` refuses if `.env` is tracked or not git-ignored. Commands also refuse a `.env` that is not a regular file of your own user with mode 0600 (`doctor` creates it so; a copy made before the first `doctor` may need `chmod 600 .env`). This key-entry step was not part of the timed cold start, which passed the key through `SENTINEL_ENV_FILE`.

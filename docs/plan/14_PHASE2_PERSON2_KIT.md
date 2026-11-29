@@ -1,5 +1,7 @@
 # 14 — Phase 2 kit for Person 2's tasks, and the task-board rules (D18)
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Planning text only, no code.** Prepared on 2026-11-26/27 (UTC), before kickoff, by Person 1's session. The kickoff kit (13) has briefs only for Person 1's tasks. This file adds dispatch briefs for every Person 2 task in Phase 2 and the lead decisions they need. Since D18 (2026-11-27) most of those tasks run in Person 1's session; Ruthler keeps P2-00, P2-12 and P2-20 (the live split is the board in `NOTE_FOR_RUTHLER.md`). Nothing here is built or tested yet.
 
 **Authority** is as in 13 §1: D1–D19 (00 §3), the P1-07 register §1 and §7a, the lead decisions in 13 §2 (L1–L68), then the decisions below (L69–L183). A brief that disagrees with any of them is corrected, not followed.
