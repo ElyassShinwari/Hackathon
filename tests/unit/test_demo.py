@@ -1,20 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Elyass Shinwari and Ruthler Louis
-"""P3-15 `sentinel demo`: refusal on the main data directory, a fresh directory each time, and
-the REPLAY labels. Offline: no model, no Docker, no network. The scripted FIXED run through the
-real sandbox is `tests/integration/test_demo_scripted.py` (docker)."""
+"""P3-15 `sentinel demo`: refusal on the main data directory, a fresh directory each time, the
+refusal without a working Docker sandbox (P5-06 F-14) and the REPLAY labels. Offline: no model,
+no Docker, no network. The scripted FIXED run through the real sandbox is
+`tests/integration/test_demo_scripted.py` (docker)."""
 
 from __future__ import annotations
 
+import secrets
+import tempfile
 from pathlib import Path
 
 import pytest
-from cli_testkit import load, project  # noqa: F401  (fixture)
+from cli_testkit import (
+    FakeSandbox,
+    environ_for,
+    fake,
+    load,
+    not_ready_sandbox,
+    placeholder,
+    project,  # noqa: F401  (fixture)
+    write_env,
+)
+from click.testing import Result
 from typer.testing import CliRunner
 
 from sentinel import cli, demo
 from sentinel.audit.replay import BANNER
 from sentinel.domain.common import new_ulid
+from sentinel.sandbox.health import REASON_DAEMON_UNREACHABLE, REASON_IMAGE_MISSING
+from sentinel.storage.layout import StorageLayout
 from sink_support import evidence_event, make_writer, new_key, run_created, run_trace_path
 
 runner = CliRunner()
@@ -37,27 +52,168 @@ def test_refuses_a_directory_that_is_not_empty(project: Path, tmp_path: Path) ->
         demo.run_demo(main, demo_dir=used, build_image=lambda _s: None)
 
 
-def test_a_failed_image_build_is_a_refusal_not_an_internal_error(
-    project: Path, tmp_path: Path  # noqa: F811
+# --- no working Docker sandbox (P5-06 F-14) ------------------------------------------------------
+
+
+def _daemon_answers_no_image_yet() -> FakeSandbox:
+    """The health check of a fresh demo directory where the daemon answers: not ready, because
+    no image is recorded yet. The build is what follows."""
+    return not_ready_sandbox(f"{REASON_IMAGE_MISSING}: no valid image ID recorded (run doctor)")
+
+
+def _a_project_that_reaches_the_build(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F-14 (P5-06): without Docker the image build fails; the `demo` command's build step then
-    raises DemoError, which the command maps to exit 3 (as for every other DemoError above),
-    instead of ending with an internal error. Any other error of the build is not swallowed."""
+    """`demo` builds the image only after its key checks: an audit key, and a placeholder where
+    the model key goes, both made at run time (never a real key). Every test below ends at the
+    build, so no run starts and no model is called. `demo` reads the host directories from the
+    process environment: they point into the test's own tree."""
+    write_env(root, f"SENTINEL_AUDIT_KEY={secrets.token_urlsafe(32)}\n"
+                    f"ANTHROPIC_API_KEY={placeholder()}\n")
+    for name, value in environ_for(tmp_path).items():
+        monkeypatch.setenv(name, value)
+
+
+def _refused_cleanly(result: Result, demo_dir: Path) -> str:
+    """Exit 3 with a refusal, never an internal error or a traceback; no run was created."""
+    output = result.output
+    assert result.exit_code == int(cli.Exit.REFUSED), output
+    assert "no working Docker sandbox (POL-23)" in output and "no run was started" in output
+    assert "`uv run sentinel doctor`" in output
+    assert "internal error" not in output and "Traceback" not in output
+    layout = StorageLayout(demo_dir / ".sentinel")
+    assert not layout.traces_dir.exists() and not layout.db_path.exists()
+    return output
+
+
+def test_a_failed_image_build_is_a_refusal_not_an_internal_error(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """F-14 (P5-06): the image build fails; the `demo` command's build step then raises
+    DemoError, which the command maps to exit 3 (as for every other DemoError above), with the
+    builder's own step text made safe to print. Any other error of the build is not swallowed."""
     from sentinel.sandbox.builder import ImageBuildError
 
-    def no_docker(_settings: object) -> None:
+    def no_build(_settings: object) -> None:
         raise ImageBuildError("docker build failed (exit status 1)")
+
+    def odd(_settings: object) -> None:
+        raise ImageBuildError("docker build did not complete:\x1b[2J\n" + "x" * 400)
 
     def broken(_settings: object) -> None:
         raise RuntimeError("something else")
 
     main = load(project, tmp_path)
+    fake(monkeypatch, "make_sandbox", lambda _settings: _daemon_answers_no_image_yet())
     with pytest.raises(demo.DemoError, match="no working Docker sandbox") as caught:
-        cli._demo_build_image(no_docker)(main)
-    assert "no run was started" in str(caught.value) and "doctor" in str(caught.value)
+        cli._demo_build_image(no_build)(main)
+    text = str(caught.value)
+    assert "could not be built (docker build failed (exit status 1))" in text
+    assert "no run was started" in text and "`uv run sentinel doctor`" in text
+    assert "then try again; no run was started" in text and "--dir" not in text
+    assert "Start Docker" not in text  # that advice is for a daemon that does not answer
+    with pytest.raises(demo.DemoError) as capped:
+        cli._demo_build_image(odd)(main)
+    assert "\x1b" not in str(capped.value) and "\n" not in str(capped.value)
+    assert "x" * 121 not in str(capped.value) and "chars]" in str(capped.value)
     with pytest.raises(RuntimeError):
         cli._demo_build_image(broken)(main)
     assert cli._demo_build_image(lambda _s: "image-id")(main) == "image-id"
+
+
+def test_without_a_daemon_no_build_is_tried_and_the_refusal_says_start_docker(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    built: list[object] = []
+
+    def build(settings: object) -> None:
+        built.append(settings)
+        raise RuntimeError("the build must not be tried")
+
+    main = load(project, tmp_path)
+    fake(monkeypatch, "make_sandbox", lambda _s: not_ready_sandbox(REASON_DAEMON_UNREACHABLE))
+    with pytest.raises(demo.DemoError, match="no working Docker sandbox") as caught:
+        cli._demo_build_image(build)(main)
+    text = str(caught.value)
+    assert built == []
+    assert "Start Docker" in text and "no Docker CLI is installed" in text
+    assert "then try again; no run was started" in text and "--dir" not in text
+    with pytest.raises(demo.DemoError) as named:
+        cli._demo_build_image(build, named_dir=True)(main)
+    assert "then try again with a new or empty `--dir` directory" in str(named.value)
+    assert built == []
+
+
+def test_cli_demo_refuses_when_the_image_build_fails(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The command, with the build seam raising what the builder raises when `docker build`
+    exits non-zero. With `--dir` the directory is seeded by then: the refusal says that the next
+    attempt needs a new or empty one, and the same directory again is refused."""
+    from sentinel.sandbox.builder import ImageBuildError
+
+    def no_build(_settings: object) -> None:
+        raise ImageBuildError("docker build failed (exit status 1)")
+
+    _a_project_that_reaches_the_build(project, tmp_path, monkeypatch)
+    fake(monkeypatch, "make_sandbox", lambda _settings: _daemon_answers_no_image_yet())
+    fake(monkeypatch, "build_image", no_build)
+    fresh = tmp_path / "fresh"
+    output = _refused_cleanly(runner.invoke(cli.app, ["demo", "--dir", str(fresh)]), fresh)
+    assert "could not be built (docker build failed (exit status 1))" in output
+    assert "then try again with a new or empty `--dir` directory" in output
+    assert "Start Docker" not in output
+    again = runner.invoke(cli.app, ["demo", "--dir", str(fresh)])
+    assert again.exit_code == int(cli.Exit.REFUSED), again.output
+    assert "the demo directory must be new or empty" in again.output
+
+
+def test_cli_demo_refuses_when_the_docker_daemon_does_not_answer(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The command without `--dir` (a fresh temporary directory, here in the test's tree): the
+    health check says the daemon does not answer, so no build is tried."""
+    built: list[object] = []
+
+    def build(settings: object) -> None:
+        built.append(settings)
+        raise RuntimeError("the build must not be tried")
+
+    _a_project_that_reaches_the_build(project, tmp_path, monkeypatch)
+    fake(monkeypatch, "make_sandbox", lambda _s: not_ready_sandbox(REASON_DAEMON_UNREACHABLE))
+    fake(monkeypatch, "build_image", build)
+    base = tmp_path / "tmp"
+    base.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(base))
+    result = runner.invoke(cli.app, ["demo"])
+    [made] = list(base.glob("sentinel-demo-*"))
+    output = _refused_cleanly(result, made)
+    assert built == []
+    assert "Start Docker" in output and "then try again; no run was started" in output
+    assert "--dir" not in output
+
+
+def test_cli_demo_refuses_on_a_host_without_a_docker_cli(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A host with no `docker` binary at all: the REAL sandbox and the REAL builder, with the
+    search for the binary made to find nothing (no fixed directory, an empty PATH directory), so
+    no Docker process starts. The review measured "internal error: DockerNotFound" and exit 5:
+    the builder makes its Docker CLI outside its own error handling."""
+    from sentinel.sandbox import dockercli
+
+    _a_project_that_reaches_the_build(project, tmp_path, monkeypatch)
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    monkeypatch.setattr(dockercli, "DOCKER_SEARCH_DIRS", ())
+    monkeypatch.setenv("PATH", str(empty))
+    with pytest.raises(dockercli.DockerNotFound):
+        dockercli.DockerCli()  # the precondition of this test: no binary is found
+    fresh = tmp_path / "fresh"
+    output = _refused_cleanly(runner.invoke(cli.app, ["demo", "--dir", str(fresh)]), fresh)
+    assert "no Docker CLI is installed" in output and "Start Docker" in output
+    assert "DockerNotFound" not in output
+    assert "then try again with a new or empty `--dir` directory" in output
 
 
 def test_cli_demo_refuses_the_main_data_directory(
