@@ -157,7 +157,7 @@ def test_v1_rerun_docker_cli_exit_code_is_a_sandbox_error_never_a_result(tmp_pat
     data = h.outcome_event(run_id)
     assert (data["reason"], data["rule_ids"]) == ("ST-14", ["POL-23"])
     assert [e for e in h.evidence(run_id) if e["kind"] == "repro_failed"] == []
-    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(run_id).read_text()
     assert "the Docker CLI exited 125" in report
 
 
@@ -311,7 +311,7 @@ def test_i_the_pr_carries_v1_to_v6_for_the_diff_hash_and_no_phase2_label(tmp_pat
     h = make_harness(tmp_path)
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.FIXED
-    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(run_id).read_text()
     assert "PR record:" in report
     record_events = [e for e in h.events(run_id) if e["type"] == "ledger.committed"]
     assert [e["data"]["entry"]["action"] for e in record_events] == ["push_branch", "open_pr"]
@@ -324,7 +324,7 @@ def test_in_doubt_ledger_ends_error(tmp_path):
     h.forge.skip_commit_ledger = True
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.ERROR
-    assert "IN_DOUBT" in open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    assert "IN_DOUBT" in h.report_file(run_id).read_text()
 
 
 def test_a_push_with_an_unknown_outcome_is_in_doubt_and_ends_error(tmp_path):
@@ -347,7 +347,7 @@ def test_a_push_with_an_unknown_outcome_is_in_doubt_and_ends_error(tmp_path):
     h.forge.push_branch = push_in_doubt  # type: ignore[method-assign]
     run_id, outcome = h.run(fix_turns(reproduce_turns(Script())))
     assert outcome is Outcome.ERROR
-    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(run_id).read_text()
     assert "push_branch IN_DOUBT" in report
     failed = [e for e in h.of_type(run_id, "tool.failed") if e["data"]["action"] == "push_branch"]
     assert failed and "ForgeInDoubt" in failed[0]["data"]["summary"]
@@ -372,7 +372,7 @@ def test_reproducer_escalate_is_honoured_and_code_records_its_check(tmp_path):
     run_id, outcome = h.run(Script().turn(("finish_state", finish)))
     assert outcome is Outcome.ESCALATED
     assert h.outcome_event(run_id)["reason"] == "ST-06"
-    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(run_id).read_text()
     assert "ST-06 not supported by the diff" in report
 
 

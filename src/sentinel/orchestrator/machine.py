@@ -176,6 +176,7 @@ from sentinel.orchestrator.report import (
     flagged_span_check,
     render_report,
     render_stop_documents,
+    report_ref,
     report_secret_free,
     trace_link,
     write_report,
@@ -2430,8 +2431,11 @@ class Orchestrator:
     ) -> None:
         request = ReleaseRequest(run_id=run_id, worktree=handle, failed=failed)
         token = self._table.cancellation_token(run_id)
+        # P5-06c (L-L29): the logged request names the worktree by its directory name below the
+        # run's directory, never by its host path; the permit binds the full typed request.
         await self._code_or_error(
-            run_id, state, CodeAction.RELEASE, {"path": handle.path, "failed": failed},
+            run_id, state, CodeAction.RELEASE,
+            {"worktree": Path(handle.path).name, "failed": failed},
             lambda permit: self._sandbox.release(request, permit=permit, cancel=token),
             typed=request)
 
@@ -2825,7 +2829,7 @@ class Orchestrator:
                     written[name] = self._write_reply_draft(run_id, name, text)
                     continue
                 path, digest = write_report(self._config.report_dir, run_id, text, name)
-                written[name] = {"path": str(path), "sha256": digest}
+                written[name] = {"path": report_ref(path), "sha256": digest}  # P5-06c
         except Exception as exc:  # a template failure never changes the outcome
             written["error"] = {"written": False, "reason": _name(exc)}
         return written
@@ -2870,7 +2874,9 @@ class Orchestrator:
         def execute(permit: Any) -> str:
             registry.consume(permit, binding_for(action, typed))
             path, _ = write_report(data_dir / self._config.report_dir.name, run_id, text, name)
-            return str(path)
+            # P5-06c: the ledger's external_ref and the documents' path name the draft
+            # relative to the data directory (`rel`), never the host path.
+            return report_ref(path)
 
         try:
             outcome = self._gate.run_code_action(request, execute, typed_request=typed)
@@ -2973,7 +2979,7 @@ class Orchestrator:
             ok = self._write(
                 run_id, RunState.ENDED, EventType.REPORT_WRITTEN, Actor.SYSTEM,
                 f"report written ({end.outcome.value})",
-                {"path": str(path), "sha256": digest, "outcome": end.outcome.value,
+                {"path": report_ref(path), "sha256": digest, "outcome": end.outcome.value,
                  # RT-IN-07 review F-3: the run's final risk, after every flag (the stop
                  # documents' slot flags included); `run.outcome` is a closed contract.
                  "risk": self._table.run(run_id).risk.value,

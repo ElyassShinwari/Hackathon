@@ -12,12 +12,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import secrets
+from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from sentinel.audit.chain import Chain
 from sentinel.audit.writer import EventWriter
 from sentinel.domain.common import Actor, new_ulid, utc_now
 from sentinel.domain.events import (
@@ -39,10 +42,27 @@ from sentinel.domain.evidence import (
 from sentinel.domain.run import KillChannel, KillScope, RunState
 from sentinel.storage.layout import StorageLayout
 
+#: The secret scanner's generic-api-key rule flags a value only above this Shannon entropy.
+GENERIC_RULE_ENTROPY = 3.5
+
+
+def _entropy(text: str) -> float:
+    counts = Counter(text)
+    return -sum(n / len(text) * math.log2(n / len(text)) for n in counts.values())
+
 
 def new_key() -> str:
-    """A fresh audit key (64 hex characters)."""
-    return secrets.token_hex(32)
+    """A fresh audit key (64 hex characters).
+
+    P5-06c: drawn again while its fingerprint's entropy is above the scanner's generic-rule
+    threshold. The export gate now also scans a trace raw, and `run.created` carries the
+    fingerprint as `key_fingerprint`, which the generic rule flags for about 3 in 100 random
+    keys (such a key can export no trace; tests/unit/audit/test_p506c_publishable_traces.py
+    covers it). A test key never does, so a test that exports a trace never fails at random."""
+    while True:
+        key = secrets.token_hex(32)
+        if _entropy(Chain(key).fingerprint()) <= GENERIC_RULE_ENTROPY:
+            return key
 
 
 class FakeRedactor:

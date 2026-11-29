@@ -239,7 +239,7 @@ def test_d_refusal_then_fallback_pass_records_the_fallback_model_and_the_refusal
     assert [(r["data"]["stop_reason"], r["data"]["refusal_category"]) for r in responses] == [
         ("refusal", "cyber"), ("end_turn", None)]
     assert responses[1]["data"]["model"] == "scripted-sonnet"  # the fallback answered
-    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(run_id).read_text()
     assert "v6a: the primary model refused and the fallback scripted-sonnet answered" in report
 
 
@@ -260,7 +260,7 @@ def test_d_reasoning_extraction_ends_escalated_without_a_fallback(tmp_path):
     assert outcome is Outcome.ESCALATED
     assert h.outcome_event(run_id)["reason"] == "ST-15"
     assert len(_v6_requests(h)) == 1  # no fallback (L41)
-    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(run_id).read_text()
     assert "prompt defect in v6a@1 for P3-08" in report
 
 

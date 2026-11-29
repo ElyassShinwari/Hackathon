@@ -504,7 +504,7 @@ class RunManager:
             return SubmitResult(SubmitStatus.REFUSED_KILL, item_id=item_id, run_id=handle.run_id)
         self.run_event(handle.run_id, EventType.MANAGER_QUEUED, ManagerQueuedData,
                        repo_id=work_item.repo_id, channel=work_item.channel,
-                       idempotency_key=key)
+                       dedupe_sha256=key)
         return SubmitResult(SubmitStatus.QUEUED, item_id=item_id, run_id=handle.run_id,
                             busy=self._busy(work_item.repo_id, item_id))
 
@@ -564,7 +564,7 @@ class RunManager:
                 record = row[1] if row is not None else 1
             self.run_event(run_id, EventType.MANAGER_DUPLICATE, ManagerDuplicateData,
                            first_work_item_id=first_item, first_run_id=first_run,
-                           idempotency_key=dup.idem_key, duplicate_record=max(1, record))
+                           dedupe_sha256=dup.idem_key, duplicate_record=max(1, record))
         notes = (f"duplicate of work item {first_item}",)
         if first_run:
             notes += (f"first run {first_run}",)
