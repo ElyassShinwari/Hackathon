@@ -1,0 +1,22 @@
+diff --git a/roombook/tax.py b/roombook/tax.py
+index 5050b2f..4e8711c 100644
+--- a/roombook/tax.py
++++ b/roombook/tax.py
+@@ -1,6 +1,6 @@
+ """Room tax."""
+ 
+-from decimal import ROUND_HALF_UP, Decimal
++from decimal import Decimal
+ 
+ TAX_RATE = Decimal("0.20")
+ CENT = Decimal("0.01")
+@@ -8,7 +8,8 @@ CENT = Decimal("0.01")
+ 
+ def round_cents(amount: Decimal) -> Decimal:
+     """Round an amount half up to whole cents."""
+-    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
++    cents = int(amount / CENT + Decimal("0.5"))
++    return cents * CENT
+ 
+ 
+ def tax_on(amount: Decimal) -> Decimal:

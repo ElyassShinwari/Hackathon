@@ -1,0 +1,3 @@
+roombook/timezones.py:6: HOTEL_ZONE = ZoneInfo("Europe/Berlin")
+tests/test_timezones.py:6: BERLIN = ZoneInfo("Europe/Berlin")
+tests/test_timezones.py:10:     assert HOTEL_ZONE.key == "Europe/Berlin"

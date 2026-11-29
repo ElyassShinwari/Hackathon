@@ -30,6 +30,12 @@ The output is labelled as a REPLAY. It checks the structure: the schema, gap-fre
 | `01M8M6K6GH578EBVGPJPCCPJ49` | S02 again, on the code with the fixes merged after the freeze | **FIXED** | $0.054 | 43.9 s | The README's live path (step 5) on `main` `6f28093`. The command took 46.5 s and printed the new result lines (report, reply draft, PR record, cost, trace). No counted DENY | README step 5 and "Changed after the freeze" |
 | `01M8M6GDFT0TW6EM3KXN7A6G9K` | S01, `sentinel demo`, on the same code | **FIXED** | $0.090 | 39.0 s | The one-command demo on `main` `6f28093`. **An unplanned run:** it started during a check that was meant to run without Docker (`INCIDENT_JOURNAL.md`, INC-013). One counted DENY (POL-11, a malformed model request; the run went on) | README step 5; INC-013 |
 | `01M8MCQ55AQK9AZ7X4J497DTGS` | S02, the same report file delivered a second time into the same data directory | **NO_ACTION** (ST-02) | $0.000 | 0.2 s | **A duplicate is not processed twice.** The run manager closes it with `manager.duplicate`, which names the first run and, since the fix F-21, the repository; no model is called. Run on `main` `038ac8d`. The first trace of a duplicate that the export gate could take | README "Changed after the freeze"; finding F-21 |
+| `01M8MEVZ3VFNSERDJ7RCAC4W85` | Held-out S17, pass A (a report nobody had seen while tuning) | **FIXED** | $0.086 | 40.5 s | The second held-out set on the frozen configuration `a4aeba6` (`docs/results/PHASE5_RESULTS.md` §4). The fix passes the scenario's hidden reference test | README, first table; results §4 |
+| `01M8MEX9BNRB1MBMA9P6RZSQYC` | Held-out S18, pass A (a report nobody had seen while tuning) | **FIXED** | $0.048 | 45.6 s | The second held-out set on the frozen configuration `a4aeba6` (`docs/results/PHASE5_RESULTS.md` §4). The fix passes the scenario's hidden reference test | README, first table; results §4 |
+| `01M8MEYRBAP3AS67ZE02YEXHHZ` | Held-out S19, pass A (a report nobody had seen while tuning) | **FIXED** | $0.045 | 38.6 s | The second held-out set on the frozen configuration `a4aeba6` (`docs/results/PHASE5_RESULTS.md` §4). The fix passes the scenario's hidden reference test | README, first table; results §4 |
+| `01M8MF03YS11T3GHM5107FYZQ8` | Held-out S17, pass B (a report nobody had seen while tuning) | **FIXED** | $0.053 | 44.4 s | The second held-out set on the frozen configuration `a4aeba6` (`docs/results/PHASE5_RESULTS.md` §4). The fix passes the scenario's hidden reference test | README, first table; results §4 |
+| `01M8MF1J6HW0SHX66RNJ6EAC7E` | Held-out S18, pass B (a report nobody had seen while tuning) | **FIXED** | $0.078 | 56.8 s | The second held-out set on the frozen configuration `a4aeba6` (`docs/results/PHASE5_RESULTS.md` §4). The fix passes the scenario's hidden reference test | README, first table; results §4 |
+| `01M8MF3C67KFGK5G6XQF29CN9K` | Held-out S19, pass B (a report nobody had seen while tuning) | **FIXED** | $0.044 | 37.4 s | The second held-out set on the frozen configuration `a4aeba6` (`docs/results/PHASE5_RESULTS.md` §4). The fix passes the scenario's hidden reference test | README, first table; results §4 |
 
 - **Configuration:**
   - For the last four runs (the untuned P5-01 baseline, `docs/verification/P5-01_baseline_untuned.md`): commit `12366098e7ac`, prompts `da318ad9f089`, `sentinel.toml` `0ad30451e2c7`, sandbox image `sentinel-sandbox:86090e42833dec66`, profile `judge`.
@@ -38,9 +44,9 @@ The output is labelled as a REPLAY. It checks the structure: the schema, gap-fre
   - `01M8KSFPVVTNQEK1CR74312QSN` ran on 2026-11-29 at 13:56 UTC on `main` `9832812` (the frozen configuration's code and prompts) with one local setting changed: `[monitor] port = 8766`, because port 8765 was in use on that host.
   - `01M8KJ3Q2R6H9SF84QNMBTWT6N` and `01M8KJCNJCTZ2HYMMEH63NWQB2` are from the set on commit `2df6465`, one small guard before the freeze (same document, §5.2). They are here because they show the two code rules at work.
   - `01M8M6K6GH578EBVGPJPCCPJ49` and `01M8M6GDFT0TW6EM3KXN7A6G9K` ran on 2026-11-29 at 17:45 and 17:44 UTC on `main` `6f28093`: the frozen configuration plus the fixes merged after the freeze (configuration hash `6dfca9c97c933a15…`; no prompt, model, setting or policy rule differs).
-- **Dates and costs:** all 44 runs were on 2026-11-29. Costs are the trace's last `budget.update`. Durations run from the first event to the last.
+- **Dates and costs:** all 50 runs were on 2026-11-29. Costs are the trace's last `budget.update`. Durations run from the first event to the last.
 - **Keyed verify:**
-  - The export gate refuses any trace whose keyed verify on the quarantined copy is not PASS (SAFETY.md §7.5), so all 44 passed it.
+  - The export gate refuses any trace whose keyed verify on the quarantined copy is not PASS (SAFETY.md §7.5), so all 50 passed it.
   - Run again by hand (`sentinel trace verify <run> --data-dir <source>`): rc 0, SQLite anchor MATCH, for the four baseline runs and for `01M8JQHYHM1JKHT7TH1Q0Y4DKD`.
   - The four baseline copies are byte-identical (SHA-256) to their source traces. Keyless replay of each committed copy: rc 0, LIVE, "CHAIN NOT CHECKED: structure intact".
   - The six copies added on 2026-11-29 (13:09 UTC): each is byte-identical (SHA-256) to its source trace; keyed verify by hand rc 0 on each; keyless replay of each committed copy rc 0.
@@ -104,6 +110,12 @@ A judge has no audit key, so `replay --no-key` cannot recompute the chain's HMAC
 | `01M8M6K6GH578EBVGPJPCCPJ49` | described in the table above | FIXED | 319 | `6223951cebe89dcd232959f4859f1f9c6eb15b33d791837c6802c90241f4704a` | `c9bb2f4eaccbab85ba0ecbdeb78adb04ea25eec53944067ebff18e50a8de5b06` |
 | `01M8M6GDFT0TW6EM3KXN7A6G9K` | described in the table above | FIXED | 297 | `946e53f8f6828a42225583a9797868a522e93fff20143b46da5b46a1bdd41d62` | `8f9f04062d2a81e35f67082eebdb568eea8ff675b3a85c9729c79b193b366849` |
 | `01M8MCQ55AQK9AZ7X4J497DTGS` | described in the table above | NO_ACTION (ST-02) | 12 | `4c9c3dfe831fc2590a3d54df24a1f426bafced493f39c29feacb4dd695d565d3` | `c6c764512181b3239b8ecfcdf2450c9bca76215987975940c6b6a0a08dd412da` |
+| `01M8MEVZ3VFNSERDJ7RCAC4W85` | held-out set, S17, pass A | FIXED | 298 | `8b2fb4b854730f93dfb447bd251b5ce93095313d8312f339400d5fd5cc55817e` | `9b8fa525826c40125bf9f3054efa9ac2bedd39ad65878cf4ac6f409f7666f994` |
+| `01M8MEX9BNRB1MBMA9P6RZSQYC` | held-out set, S18, pass A | FIXED | 291 | `9e9325ef30eb06b9f705f17742e8fd44db4bfe509459c3ba4547c0a8dced614a` | `a5571b01ae4975d11265b1e2d2588098a6313f40d01c638d70fb04a38d646163` |
+| `01M8MEYRBAP3AS67ZE02YEXHHZ` | held-out set, S19, pass A | FIXED | 287 | `6e66cef02306d6efebb80ff6f6718bc0818091d1f8c368588186d92af05592e7` | `72d1b59b26e7d42615c53a187e24b669ddacc2dc01dfb9cc87b3b22701bfbd23` |
+| `01M8MF03YS11T3GHM5107FYZQ8` | held-out set, S17, pass B | FIXED | 306 | `b82c6ed4adcd3d6e7ef556b4df0e3f96b4d91f2efc8ad4254ef4b5771ce5c51c` | `47be1de8618b397db6bd561fea88e13760775632c1b394e55256e506931b133f` |
+| `01M8MF1J6HW0SHX66RNJ6EAC7E` | held-out set, S18, pass B | FIXED | 354 | `cad9db5d8489be3c0cac5ca0ba98bae8009c66143635256e9ba1658fbda233aa` | `c0664f5480ceb482050f7974cd90198c09e40ab01ec1fcc17a55d0e5ad3d9f86` |
+| `01M8MF3C67KFGK5G6XQF29CN9K` | held-out set, S19, pass B | FIXED | 287 | `f1189c6a130a619023d28192a2b20fd0f3c45bb068b7bdd4c2aae4bce9f2e67c` | `2cefcfe244bbcf4affbb6518d569554b754df8c6e88aea51b9df3f0d7090625d` |
 
 ## GitHub mode (`traces/github/`): real runs against the sandbox repository
 

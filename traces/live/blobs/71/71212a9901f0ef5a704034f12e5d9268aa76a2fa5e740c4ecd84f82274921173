@@ -1,0 +1,29 @@
+<untrusted_data nonce="2538f5df98aed45ff70fb8b216cca6fd" source="tool.output" item="01M8MF02WFQSW399QZ5C6RKX4W">
+Code's own run of tests/test_sentinel_credit_rounding.py::test_credit_note_mirrors_invoice_tax_and_gross at the base revision: exit 1, AssertionError.
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_credit_rounding.py F                                 [100%]
+
+=================================== FAILURES ===================================
+________________ test_credit_note_mirrors_invoice_tax_and_gross ________________
+
+    def test_credit_note_mirrors_invoice_tax_and_gross():
+        net = Decimal("0.625")
+>       assert tax_on(-net) == -tax_on(net)
+E       AssertionError: assert Decimal('-0.12') == -Decimal('0.13')
+E        +  where Decimal('-0.12') = tax_on(-Decimal('0.625'))
+E        +  and   Decimal('0.13') = tax_on(Decimal('0.625'))
+
+tests/test_sentinel_credit_rounding.py:8: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_credit_rounding.py::test_credit_note_mirrors_invoice_tax_and_gross
+============================== 1 failed in 0.03s ===============================
+
+</untrusted_data nonce="2538f5df98aed45ff70fb8b216cca6fd">
+<untrusted_data nonce="2538f5df98aed45ff70fb8b216cca6fd" source="reproducer.hints" item="01M8MF02WFQSW399QZ5C6RKX4W" provenance="model-written, unverified">
+- roombook/tax.py :: round_cents
+</untrusted_data nonce="2538f5df98aed45ff70fb8b216cca6fd">

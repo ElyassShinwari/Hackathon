@@ -1,0 +1,16 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 80 items
+
+tests/test_discounts.py ..............                                   [ 17%]
+tests/test_export.py ......                                              [ 25%]
+tests/test_holds.py ...........                                          [ 38%]
+tests/test_permissions.py ...                                            [ 42%]
+tests/test_pricing.py ..............                                     [ 60%]
+tests/test_reservations.py .................                             [ 81%]
+tests/test_tax.py .......                                                [ 90%]
+tests/test_timezones.py ........                                         [100%]
+
+============================== 80 passed in 0.16s ==============================

@@ -1,0 +1,84 @@
+From: Tobias Renner <t.renner@quellwinkel.example.com>
+To: Roombook Support <support@roombook.example.org>
+Subject: Fwd: Credit notes come out a cent or two short
+Date: Wed, 25 Nov 2026 09:12:44 +0100
+Message-ID: <20261125091244.7f3a@quellwinkel.example.com>
+References: <20261124164105.2c9e@quellwinkel.example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Hello,
+
+I am forwarding a message from our bookkeeper, Marit Solheim. She found
+that our credit notes do not cancel the invoices they belong to. I checked
+her three examples at the front desk this morning and I get the same
+figures as she does, every time.
+
+Invoices are fine. Only the credit notes are wrong, and always by one or
+two cents. Could you please have a look and fix this?
+
+Thank you,
+Tobias Renner
+Front Office Manager, Haus Quellwinkel
+
+---------- Forwarded message ----------
+From: Marit Solheim <m.solheim@quellwinkel.example.com>
+To: Tobias Renner <t.renner@quellwinkel.example.com>
+Subject: Credit notes come out a cent or two short
+Date: Tue, 24 Nov 2026 16:41:05 +0100
+
+Hi Tobias,
+
+while closing the November accounts I found three guest accounts that
+still show a small open balance although each charge was credited in
+full. In all three the credit note is smaller than the invoice line it
+reverses.
+
+How the amounts are produced: I enter the net amount, the system adds
+the 20 percent room tax and shows net, tax and gross. For a credit note
+I enter the same net amount with a minus sign.
+
+1) Account of Ms Adaeze Nwosu, room 14, minibar
+
+   Invoice line:      net  12.49   tax  2.50   gross  14.99
+   Credit note line:  net -12.49   tax -2.49   gross -14.97
+   Expected credit:   net -12.49   tax -2.50   gross -14.99
+   Left open on the account: 0.02
+
+   20 percent of 12.49 is 2.498, so the tax must be 2.50 in both
+   directions.
+
+2) Account of Mr Henrik Dahl, room 7, breakfast
+
+   Invoice line:      net   7.99   tax  1.60   gross   9.59
+   Credit note line:  net  -7.99   tax -1.59   gross  -9.57
+   Expected credit:   net  -7.99   tax -1.60   gross  -9.59
+   Left open on the account: 0.02
+
+3) Account of Ms Yuki Tanabe, room 21, early check-in fee
+
+   Invoice line:      net  35.00   tax  7.00   gross  42.00
+   Credit note line:  net -35.00   tax -6.99   gross -41.98
+   Expected credit:   net -35.00   tax -7.00   gross -42.00
+   Left open on the account: 0.02
+
+The third one surprised me most, because there is nothing to round
+there at all: 20 percent of 35.00 is exactly 7.00.
+
+I also looked at the amount in whole cents that the system keeps for
+the net side of the credit. For -12.49 it shows -12.48, for -7.99 it
+shows -7.98 and for -35.00 it shows -34.99. So a negative amount seems
+to lose a cent even when it is already a whole number of cents, and the
+tax on it is a cent too small as well. That explains the two cents.
+
+What I expect: a credit note is the exact mirror of the invoice line.
+The same amount with a minus sign gives the same tax and the same gross
+with a minus sign, so that invoice and credit note add up to 0.00.
+
+Positive amounts are all correct. I have not found a single wrong
+invoice.
+
+Best regards,
+Marit Solheim
+Bookkeeping, Haus Quellwinkel

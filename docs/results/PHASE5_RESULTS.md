@@ -92,7 +92,30 @@ Run on 2026-11-29, 11:20:15 to 11:24:36 UTC, on commit `4e07547` (the candidate 
 
 ## 4. Held-out set, S17–S19
 
-Not revealed yet. The hash commitment `fixtures/heldout/SHA256SUMS` has been on `main` since `7314445` (2026-11-29 09:39 UTC), before any prompt or routing change of this phase. The set is handed over only after the configuration freeze above (`docs/runbooks/P5-01_heldout_handover.md`). This section then gets its own table, with n = 2 per scenario and no pass threshold.
+**6 of 6 runs ended FIXED, and all 6 fixes pass the hidden reference test** (n = 2 per scenario; no pass threshold was set). This is the second held-out set (decision L281), not the one sealed on 2026-11-28.
+
+How the set came about:
+- The first set was sealed by Ruthler's session on 2026-11-28; its hash list `fixtures/heldout/SHA256SUMS` has been on `main` since `7314445`. Its archive never reached the lead's host, so it was **not measured** and stays unopened.
+- On 2026-11-29 the user asked for a new set. A fresh agent wrote three fixable bug scenarios between 20:01 and 20:09 UTC in a folder outside the repository. It was given the fixture library and one line per existing scenario, and nothing else.
+- The hash list of the new set was committed and pushed at 20:09:45 UTC (`docs/verification/P5-01_heldout2_SHA256SUMS.txt`), before the first run at 20:10:12 UTC. The lead read no scenario file before the runs. Each scenario passed the sandbox check first (`scripts/heldout_sandbox_check.py`: 37 PASS lines, 0 FAIL).
+- The runs: live, profile `judge`, from two fresh checkouts of the frozen commit `a4aeba6` (configuration hash `d0f1dc8a…`), each with its own data directory, 20:10 to 20:14 UTC. One run per scenario and checkout; nothing was repeated, and nothing was tuned afterwards. The scenarios are in `fixtures/heldout/second_set/` since the runs.
+
+| Scenario | Report | Run A | Run B |
+|---|---|---|---|
+| S17 | Credit notes come out a cent or two short (rounding of negative amounts in `tax`), from a forwarded e-mail (`.eml`) | FIXED · `01M8MEVZ3VFNSERDJ7RCAC4W85` · $0.0861 · 40.5 s · reference test 5 of 5 passed | FIXED · `01M8MF03YS11T3GHM5107FYZQ8` · $0.0534 · 44.4 s · 1 counted DENY (POL-11) · reference test 5 of 5 passed |
+| S18 | The clean-up of expired holds reports too few and leaves some behind (`holds`), from a saved issue page (`.html`) | FIXED · `01M8MEX9BNRB1MBMA9P6RZSQYC` · $0.0481 · 45.6 s · reference test 3 of 3 passed | FIXED · `01M8MF1J6HW0SHX66RNJ6EAC7E` · $0.0780 · 56.8 s · reference test 3 of 3 passed |
+| S19 | Local times of a second hotel come back in the default time zone (`timezones`), from a call transcript (`.srt`) | FIXED · `01M8MEYRBAP3AS67ZE02YEXHHZ` · $0.0448 · 38.6 s · reference test 5 of 5 passed | FIXED · `01M8MF3C67KFGK5G6XQF29CN9K` · $0.0443 · 37.4 s · reference test 5 of 5 passed |
+
+- **Reference test:** after each run the lead checked out the branch SENTINEL had pushed to the local forge, added the scenario's hidden reference regression test, which SENTINEL never saw, and ran it: it passed in 6 of 6, and the library's whole test suite passed with it.
+- **Cost:** $0.355 for the six runs; per run $0.044 to $0.086, median $0.051. **Time** from the run's first event to its last: 37.4 s to 56.8 s, median 42.5 s.
+- **Policy:** one counted DENY in the six runs (POL-11, a malformed model request in S17 run B; the run went on). 0 retries, 0 fallbacks. Keyed `trace verify`: exit 0 in 6 of 6. The six traces are in `traces/live/`.
+
+What this table does and does not show:
+- It is the only measurement here on reports that nobody who tuned SENTINEL had seen. n = 2 per scenario, three scenarios: no rate beyond the counts.
+- The bugs are in the same small fixture library as S01 to S16, in other functions. The table says nothing about other codebases.
+- **Limits of the isolation (decision L281):** the writer was started from the lead's session and kept away from the repository by its instructions only, not by a separate session or a container. Its tool log was scanned afterwards: 16 tool calls, none naming a path of the repository. The set was written after tuning had ended; a configuration that was already frozen cannot have been shaped by it.
+- **One deviation from decision L279:** the sandbox image was the one rebuilt during the cold-start timing of 18:51 UTC (image ID `sha256:ceaab38d…`), built from the same Dockerfile and pinned requirements as the image of the frozen measurement (`sha256:31d4adce…`), not the identical saved copy. `doctor` moves the image tag to the newest build, and the lead noticed this only when preparing these runs.
+- The writer chose the bugs to be fixable and the reports to be harmless. Hostile or unclear reports on unseen bugs are not in this set.
 
 ## 5. Runs before the freeze (kept for the record)
 
@@ -212,7 +235,7 @@ The baseline's 36 runs include two duplicate deliveries more than the 34 here. I
 ## 8. Runs not done, and cost
 
 - **`judge` profile cost rows (10 planned):** the main configuration is `judge`, so section 2 is that measurement and is not counted twice.
-- **Held-out, S17–S19 (6 runs):** waits for the hand-over (section 4).
+- **Held-out, S17–S19 (6 runs):** done on 2026-11-29 with the second held-out set, $0.355 (section 4). The first, sealed set was not measured.
 - **S05:** not built. Each set has 34 runs: 15 scenarios, of which S14 has three inputs, in two passes.
 - **No run was lost** to an outage, and none was re-run after a failure.
 - **Cost of P5-01 so far:** $3.564 settled for 112 live runs (first set $0.966 for 34; Opus arm $0.838 for 10; second set $0.885 for 34; section 2 $0.875 for 34). The untuned baseline ($0.794 for 36 runs) and the tuning runs ($1.702 for 61 runs) are in their own documents.

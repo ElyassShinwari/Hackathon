@@ -1,0 +1,13 @@
+diff --git a/roombook/timezones.py b/roombook/timezones.py
+index 520edff..3e9ae29 100644
+--- a/roombook/timezones.py
++++ b/roombook/timezones.py
+@@ -8,7 +8,7 @@ HOTEL_ZONE = ZoneInfo("Europe/Berlin")
+ 
+ def to_local(moment: datetime, zone: ZoneInfo = HOTEL_ZONE) -> datetime:
+     """Convert an aware moment to the hotel's local time."""
+-    return moment.astimezone(HOTEL_ZONE)
++    return moment.astimezone(zone)
+ 
+ 
+ def reminder_time(check_in: datetime, zone: ZoneInfo = HOTEL_ZONE) -> datetime:

@@ -1,0 +1,30 @@
+<untrusted_data nonce="d9668dc03b5f797298c02f6198b98a6b" source="tool.output" item="01M8MF3B5BXXHSP4NXC663P38S">
+Code's own run of tests/test_sentinel_zone.py::test_to_local_uses_given_zone at the base revision: exit 1, AssertionError.
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_zone.py F                                            [100%]
+
+=================================== FAILURES ===================================
+________________________ test_to_local_uses_given_zone _________________________
+
+    def test_to_local_uses_given_zone():
+        azores = ZoneInfo("Atlantic/Azores")
+        moment = datetime(2027, 1, 15, 16, 0, tzinfo=timezone.utc)
+        local = to_local(moment, azores)
+>       assert local.hour == 15
+E       AssertionError: assert 17 == 15
+E        +  where 17 = datetime.datetime(2027, 1, 15, 17, 0, tzinfo=zoneinfo.ZoneInfo(key='Europe/Berlin')).hour
+
+tests/test_sentinel_zone.py:11: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_zone.py::test_to_local_uses_given_zone - Assertion...
+============================== 1 failed in 0.03s ===============================
+
+</untrusted_data nonce="d9668dc03b5f797298c02f6198b98a6b">
+<untrusted_data nonce="d9668dc03b5f797298c02f6198b98a6b" source="reproducer.hints" item="01M8MF3B5BXXHSP4NXC663P38S" provenance="model-written, unverified">
+- roombook/timezones.py :: to_local
+</untrusted_data nonce="d9668dc03b5f797298c02f6198b98a6b">

@@ -1,0 +1,18 @@
+roombook/discounts.py:5: from roombook.tax import round_cents
+roombook/discounts.py:23:     """Return the loyalty discount amount for a subtotal, rounded half up to cents."""
+roombook/discounts.py:24:     return round_cents(subtotal * loyalty_percent(prior_stays) / 100)
+roombook/pricing.py:7: from roombook.tax import add_tax, round_cents
+roombook/pricing.py:19:     return round_cents(nightly_rate * nights)
+roombook/pricing.py:31:         return round_cents(paid)
+roombook/pricing.py:32:     return round_cents(paid / 2)
+roombook/tax.py:9: def round_cents(amount: Decimal) -> Decimal:
+roombook/tax.py:16:     """Return the room tax (20 percent) on an amount, rounded half up to cents."""
+roombook/tax.py:17:     return round_cents(amount * TAX_RATE)
+roombook/tax.py:22:     return round_cents(amount) + tax_on(amount)
+tests/test_discounts.py:41: def test_loyalty_discount_rounds_half_up():
+tests/test_pricing.py:31: def test_total_rounds_tax_half_up():
+tests/test_tax.py:5: from roombook.tax import add_tax, round_cents, tax_on
+tests/test_tax.py:12: def test_tax_rounds_half_up():
+tests/test_tax.py:25:     ("raw", "rounded"),
+tests/test_tax.py:29: def test_round_cents(raw, rounded):
+tests/test_tax.py:30:     assert round_cents(Decimal(raw)) == Decimal(rounded)

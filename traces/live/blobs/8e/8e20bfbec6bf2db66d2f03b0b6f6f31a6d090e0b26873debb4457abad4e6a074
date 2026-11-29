@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_01SBBTPtqFCYStmj78AxmGU2","input":{"node_ids":["tests/test_sentinel_to_local_zone.py::test_to_local_uses_given_zone"]},"name":"run_tests","type":"tool_use"}]

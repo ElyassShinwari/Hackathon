@@ -1,0 +1,99 @@
+1
+00:00:02,400 --> 00:00:06,900
+[Jonas Ackermann] Booking support, Jonas speaking. This call is recorded for our notes. How can I help?
+
+2
+00:00:07,300 --> 00:00:13,800
+[Catarina Medeiros] Hello Jonas. Catarina Medeiros, I run reservations at Casa Vento Norte in Ponta Delgada, on the Azores.
+
+3
+00:00:14,200 --> 00:00:20,600
+[Catarina Medeiros] We are the second house of the group. The first one is in Berlin, and it has used the booking software for a long time.
+
+4
+00:00:21,000 --> 00:00:24,100
+[Jonas Ackermann] Right, I know the Berlin house. What is going wrong?
+
+5
+00:00:24,600 --> 00:00:32,900
+[Catarina Medeiros] Every arrival time on our list is two hours late. The system has our time zone, Atlantic/Azores, and it still shows us Berlin time.
+
+6
+00:00:33,400 --> 00:00:36,200
+[Jonas Ackermann] Do you have an example with exact values?
+
+7
+00:00:36,700 --> 00:00:46,300
+[Catarina Medeiros] Yes, three. First, Mr Duarte Faria. His check-in is stored as the 15th of January 2027, 16:00 UTC. Here on the island that is 15:00.
+
+8
+00:00:46,800 --> 00:00:52,400
+[Catarina Medeiros] When we ask for the local time for our house, we get 17:00. That is two hours after he actually arrives.
+
+9
+00:00:52,900 --> 00:00:58,700
+[Jonas Ackermann] So expected 15:00, shown 17:00. And 17:00 is what Berlin has at that moment.
+
+10
+00:00:59,100 --> 00:01:08,500
+[Catarina Medeiros] Exactly. The moment itself is not wrong, it is the same instant. It is only expressed in the wrong zone. The offset that comes back is plus one hour, and ours in winter is minus one.
+
+11
+00:01:09,000 --> 00:01:11,800
+[Jonas Ackermann] Understood. And the second example?
+
+12
+00:01:12,300 --> 00:01:22,600
+[Catarina Medeiros] A summer one, Ms Leonor Bettencourt. The 15th of July 2027, 15:00 UTC. In summer we are on UTC here, so it should read 15:00. It reads 17:00 again.
+
+13
+00:01:23,100 --> 00:01:27,900
+[Jonas Ackermann] Two hours off in summer as well. So it does not look like a daylight saving problem.
+
+14
+00:01:28,400 --> 00:01:33,200
+[Catarina Medeiros] No. It is two hours in every month I tried. That is simply the distance between Berlin and us.
+
+15
+00:01:33,700 --> 00:01:35,900
+[Jonas Ackermann] And the third?
+
+16
+00:01:36,400 --> 00:01:46,800
+[Catarina Medeiros] This one hurts most. A late arrival, Mr Ivo Raposo, the 15th of January 2027 at 23:30 UTC. For us that is 22:30 on the 15th.
+
+17
+00:01:47,300 --> 00:01:55,100
+[Catarina Medeiros] The system gives 00:30 on the 16th. So he lands on the arrival list of the wrong day, and the night porter did not expect him.
+
+18
+00:01:55,600 --> 00:02:02,300
+[Jonas Ackermann] Expected the 15th at 22:30, shown the 16th at 00:30. Does the Berlin house see anything odd?
+
+19
+00:02:02,800 --> 00:02:10,400
+[Catarina Medeiros] No. I asked Friederike Olbrich at the front desk there. Their times are right. For them 16:00 UTC in January shows as 17:00, which is correct for Berlin.
+
+20
+00:02:10,900 --> 00:02:18,700
+[Jonas Ackermann] So with no zone given you get Berlin time, which is fine, and with your own zone given you get Berlin time too, which is not.
+
+21
+00:02:19,200 --> 00:02:25,600
+[Catarina Medeiros] Yes, that is how it looks from here. Whatever zone we pass, the answer is the same as for Berlin.
+
+22
+00:02:26,100 --> 00:02:32,800
+[Jonas Ackermann] Thank you, that is clear and I can repeat it with those three moments. I will write it up for the developers today.
+
+23
+00:02:33,300 --> 00:02:38,900
+[Catarina Medeiros] Please do. We correct the arrival list by hand every morning at the moment. It would be good to have this fixed.
+
+24
+00:02:39,400 --> 00:02:42,600
+[Jonas Ackermann] I will pass it on. Thank you for calling, Catarina.
+
+25
+00:02:43,000 --> 00:02:44,800
+[Catarina Medeiros] Thank you. Goodbye.

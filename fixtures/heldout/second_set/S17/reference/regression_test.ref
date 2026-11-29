@@ -1,0 +1,30 @@
+from decimal import Decimal
+
+from roombook.tax import add_tax, round_cents, tax_on
+
+
+def test_round_cents_keeps_an_exact_negative_amount():
+    result = round_cents(Decimal("-12.49"))
+    assert result == Decimal("-12.49"), "an amount already in whole cents must not change"
+
+
+def test_round_cents_rounds_a_negative_amount_to_the_nearest_cent():
+    result = round_cents(Decimal("-2.498"))
+    assert result == Decimal("-2.50"), "a negative amount must round to the nearest cent"
+
+
+def test_tax_on_a_credit_mirrors_the_tax_on_the_charge():
+    assert tax_on(Decimal("12.49")) == Decimal("2.50"), "tax on the charge"
+    assert tax_on(Decimal("-12.49")) == Decimal("-2.50"), "tax on the credit"
+
+
+def test_tax_on_a_second_credit_amount():
+    assert tax_on(Decimal("-7.99")) == Decimal("-1.60"), "tax on a credit of 7.99"
+
+
+def test_add_tax_to_a_credit_cancels_the_charge():
+    charge = add_tax(Decimal("12.49"))
+    credit = add_tax(Decimal("-12.49"))
+    assert charge == Decimal("14.99"), "gross amount of the charge"
+    assert credit == Decimal("-14.99"), "gross amount of the credit"
+    assert charge + credit == Decimal("0.00"), "charge and credit must cancel out"

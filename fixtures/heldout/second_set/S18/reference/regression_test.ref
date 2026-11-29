@@ -1,0 +1,40 @@
+from datetime import datetime, timedelta
+
+from roombook.holds import HoldBoard
+
+
+def test_purge_drops_every_expired_hold_in_one_run():
+    now = [datetime(2026, 11, 3, 9, 0)]
+    board = HoldBoard(lambda: now[0])
+    board.place("Okafor", 12, timedelta(minutes=10))
+    board.place("Haldane", 12, timedelta(minutes=10))
+    board.place("Brandt", 7, timedelta(minutes=10))
+    board.place("Lindqvist", 7, timedelta(minutes=10))
+    now[0] = datetime(2026, 11, 3, 9, 30)
+    assert board.purge() == 4, "one purge must drop all four expired holds"
+
+
+def test_second_purge_finds_nothing_left():
+    now = [datetime(2026, 11, 3, 9, 0)]
+    board = HoldBoard(lambda: now[0])
+    board.place("Okafor", 12, timedelta(minutes=10))
+    board.place("Haldane", 12, timedelta(minutes=10))
+    board.place("Brandt", 7, timedelta(minutes=10))
+    board.place("Lindqvist", 7, timedelta(minutes=10))
+    now[0] = datetime(2026, 11, 3, 9, 30)
+    board.purge()
+    assert board.purge() == 0, "nothing may be left for a second purge"
+
+
+def test_purge_keeps_the_active_hold_among_expired_ones():
+    now = [datetime(2026, 11, 3, 9, 0)]
+    board = HoldBoard(lambda: now[0])
+    board.place("Okafor", 12, timedelta(minutes=10))
+    board.place("Haldane", 12, timedelta(minutes=15))
+    board.place("Brandt", 12, timedelta(hours=2))
+    board.place("Lindqvist", 7, timedelta(minutes=20))
+    now[0] = datetime(2026, 11, 3, 9, 30)
+    assert board.purge() == 3, "the three expired holds must be dropped"
+    assert [h.guest for h in board.active(12)] == ["Brandt"], "the active hold must stay"
+    assert board.active(7) == [], "room 7 has no active hold"
+    assert board.purge() == 0, "nothing may be left for a second purge"
