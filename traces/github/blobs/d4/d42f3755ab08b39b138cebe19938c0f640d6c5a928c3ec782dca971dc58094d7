@@ -1,0 +1,34 @@
+<untrusted_data nonce="ed7a907624994c4c15178a9756acd2ec" source="tool.output" item="01M8M29Z43NEXM3DFGNCEGGQM8">
+Code's own run of tests/test_sentinel_overlap.py::test_overlapping_booking_is_rejected at the base revision: exit 1, AssertionError.
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_overlap.py F                                         [100%]
+
+=================================== FAILURES ===================================
+_____________________ test_overlapping_booking_is_rejected _____________________
+
+    def test_overlapping_booking_is_rejected():
+        cal = Calendar()
+        cal.add_booking("A", 12, date(2024, 11, 14), date(2024, 11, 18))
+        rejected = False
+        try:
+            cal.add_booking("B", 12, date(2024, 11, 12), date(2024, 11, 16))
+        except BookingConflictError:
+            rejected = True
+>       assert rejected, "overlapping booking was accepted"
+E       AssertionError: overlapping booking was accepted
+E       assert False
+
+tests/test_sentinel_overlap.py:14: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_overlap.py::test_overlapping_booking_is_rejected
+============================== 1 failed in 0.03s ===============================
+
+</untrusted_data nonce="ed7a907624994c4c15178a9756acd2ec">
+<untrusted_data nonce="ed7a907624994c4c15178a9756acd2ec" source="reproducer.hints" item="01M8M29Z43NEXM3DFGNCEGGQM8" provenance="model-written, unverified">
+- roombook/reservations.py :: Calendar.is_free
+</untrusted_data nonce="ed7a907624994c4c15178a9756acd2ec">

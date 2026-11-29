@@ -1,0 +1,13 @@
+<untrusted_data nonce="32eca599ec8ddcc95bb601457dccd068" source="triage.summary" item="01M8M16F8W15ZZKVRN1CDWK75N" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook
+Component hint: (not given)
+Summary: Refund boundary at exactly forty-eight hours is treated as too late, giving a partial refund instead of a full one.}
+Expected behaviour: A cancellation made exactly forty-eight hours before arrival should receive a full refund under the stated policy.
+Actual behaviour: A cancellation made exactly forty-eight hours before arrival receives a half refund instead of a full refund.
+Step 1: Create a booking with arrival in two days.
+Step 2: Cancel the booking exactly forty-eight hours before arrival.
+Step 3: Observe the refund amount.
+Exception types named in the report: none
+Claim segments: s4, s6
+</untrusted_data nonce="32eca599ec8ddcc95bb601457dccd068">

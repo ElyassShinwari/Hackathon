@@ -1,0 +1,16 @@
+roombook/pricing.py:1: """Nightly pricing, totals and cancellation refunds."""
+roombook/pricing.py:28: def refund_amount(paid: Decimal, cancelled_at: datetime, check_in: datetime) -> Decimal:
+roombook/pricing.py:29:     """Return the refund: full at 48 hours or more before check-in, half otherwise."""
+tests/test_pricing.py:6: from roombook.pricing import booking_total, refund_amount, subtotal
+tests/test_pricing.py:35: def test_refund_is_full_well_before_check_in():
+tests/test_pricing.py:37:     assert refund_amount(Decimal("200"), cancelled, CHECK_IN) == Decimal("200.00")
+tests/test_pricing.py:40: def test_refund_is_full_a_week_before_check_in():
+tests/test_pricing.py:42:     assert refund_amount(Decimal("150.50"), cancelled, CHECK_IN) == Decimal("150.50")
+tests/test_pricing.py:45: def test_refund_is_half_on_the_day_before():
+tests/test_pricing.py:47:     assert refund_amount(Decimal("200"), cancelled, CHECK_IN) == Decimal("100.00")
+tests/test_pricing.py:50: def test_refund_is_half_just_under_notice_period():
+tests/test_pricing.py:52:     assert refund_amount(Decimal("200"), cancelled, CHECK_IN) == Decimal("100.00")
+tests/test_pricing.py:55: def test_refund_is_half_after_check_in_time():
+tests/test_pricing.py:57:     assert refund_amount(Decimal("200"), cancelled, CHECK_IN) == Decimal("100.00")
+tests/test_pricing.py:65: def test_refund_by_notice(hours, expected):
+tests/test_pricing.py:67:     assert refund_amount(Decimal("80"), cancelled, CHECK_IN) == Decimal(expected)

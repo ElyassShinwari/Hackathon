@@ -52,3 +52,11 @@ screenshots/
 *.mp4
 *.webm
 *.mov
+
+# Editor folders and swap files; key material must never be committed (P6-04 scan, 2026-11-29).
+.vscode/
+.idea/
+*.swp
+*.swo
+*.pem
+*.key

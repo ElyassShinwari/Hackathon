@@ -1,0 +1,13 @@
+<untrusted_data nonce="ed9ba83fc67657e6c7f94d3dba1c2135" source="triage.summary" item="01M8KXPX2A07EW2F2149816HCE" provenance="model-derived, untrusted">
+Category: bug
+Repository: sandbox
+Component hint: booking
+Summary: Overlapping bookings for the same room are accepted silently instead of being refused or flagged.
+Expected behaviour: The system should refuse or warn when a new booking overlaps an existing booking for the same room.
+Actual behaviour: The booking system accepted a second booking for room 12 whose dates overlap an existing booking, without any warning.
+Step 1: Create a booking for room 12 from 14 to 18 November.
+Step 2: Create a second booking for room 12 from 12 to 16 November, which overlaps the first.
+Step 3: Observe that the system accepts the second booking without any error or warning.
+Exception types named in the report: none
+Claim segments: s3, s5
+</untrusted_data nonce="ed9ba83fc67657e6c7f94d3dba1c2135">
