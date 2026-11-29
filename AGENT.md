@@ -1,7 +1,7 @@
 # AGENT.md
 
 > **DRAFT (Phase 5); the routing choice is final after the measurement runs (P5-01).**
-> Written from the code under `src/sentinel/` and `sentinel.toml`. Where the plan documents and the code differ, this file follows the code. Every claim has a source line in `docs/reviews/P6-01_claims_source_agent.md`. Measured numbers (cost, latency, rates) are not in this file: they live in the README and in `docs/results/`, with their n.
+> Written from the code under `src/sentinel/` and `sentinel.toml`. Where the plan documents and the code differ, this file follows the code. Every claim has a source line in `docs/reviews/P6-01_claims_source_agent.md`. Measured numbers (cost, latency, rates) are not in this file: they live in the README and in `docs/verification/` (for example `docs/verification/P5-01_baseline_untuned.md`), with their n.
 
 ## 1. What the agent is
 
