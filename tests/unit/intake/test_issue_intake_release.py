@@ -42,6 +42,21 @@ class Transport:
         self.event_pages = event_pages or {}
         self.fail: set[tuple[str, int]] = set()
         self.seen: list[tuple[str, int]] = []
+        self.label_actor = "maya-maintainer"
+        #: (removed at, re-applied at): the label taken off and put back on (a re-label).
+        self.relabel: tuple[str, str] | None = None
+
+    def _events(self) -> list[dict[str, Any]]:
+        actor = {"login": self.label_actor}
+        events = [{**copy.deepcopy(LABELED), "actor": actor}]
+        if self.relabel is not None:
+            removed, added = self.relabel
+            events += [
+                {**copy.deepcopy(LABELED), "id": 1002, "event": "unlabeled",
+                 "created_at": removed, "actor": actor},
+                {**copy.deepcopy(LABELED), "id": 1003, "created_at": added, "actor": actor},
+            ]
+        return events
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -53,7 +68,7 @@ class Transport:
         if path == f"/repos/{REPO}/issues":
             return self._paged(path, page, self.list_pages, self.issues)
         number = int(re.fullmatch(rf"/repos/{REPO}/issues/(\d+)/events", path).group(1))
-        return self._paged(path, page, self.event_pages.get(number, 1), [copy.deepcopy(LABELED)])
+        return self._paged(path, page, self.event_pages.get(number, 1), self._events())
 
     @staticmethod
     def _paged(path: str, page: int, pages: int, last: list[Any]) -> httpx.Response:
@@ -189,6 +204,65 @@ def test_a_handed_back_item_frees_its_sender_cap(tmp_path: Path) -> None:
     intake.mark_done(first.items[0].id, submitted=False)
     second = intake.poll_once()
     assert [i.github.issue_number for i in second.items] == [7]  # one per hour, as before
+
+
+# --- L267: after a rearm only a label applied after it is a trigger ----------------------------
+
+
+def _ns(text: str) -> int:
+    """A cutoff as the manager's `rearmed_at_ns()` gives it: the rearm's millisecond, last ns."""
+    from datetime import datetime
+
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return int(moment.timestamp() * 1000) * 1_000_000 + 999_999
+
+
+def test_a_label_from_before_the_rearm_is_held_once_and_creates_nothing(tmp_path: Path) -> None:
+    refusals: list[Refusal] = []
+    intake = intake_over(tmp_path, Transport([issue(7)]), refusals)  # labelled 10:00:00Z
+    for _ in range(2):
+        result = intake.poll_once(rearmed_at_ns=_ns("2026-11-28T10:30:00Z"))
+        assert result.items == ()
+        assert [(r.rule_id, r.reason, r.issue_number) for r in result.refusals] == [
+            ("INTAKE:held_after_rearm", "labelled_before_rearm", 7)]
+    assert len(refusals) == 1  # recorded once per issue (state)
+    assert rows(tmp_path, "accepted") == [] and rows(tmp_path, "seen") == []  # never lost
+
+
+def test_a_label_in_the_rearms_own_second_counts_as_before(tmp_path: Path) -> None:
+    """GitHub's times are whole seconds: 10:00:00Z may be 10:00:00.9, so a rearm at
+    10:00:00.5 holds it (fail closed)."""
+    intake = intake_over(tmp_path, Transport([issue(7)]), [])
+    held = intake.poll_once(rearmed_at_ns=_ns("2026-11-28T10:00:00.500Z"))
+    assert [r.reason for r in held.refusals] == ["labelled_before_rearm"]
+
+
+def test_a_label_after_the_rearm_or_no_rearm_admits_under_pol26(tmp_path: Path) -> None:
+    intake = intake_over(tmp_path / "after", Transport([issue(7)]), [])
+    assert len(intake.poll_once(rearmed_at_ns=_ns("2026-11-28T09:59:59Z")).items) == 1
+    never = intake_over(tmp_path / "never", Transport([issue(7)]), [])
+    assert len(never.poll_once(rearmed_at_ns=None).items) == 1
+
+
+def test_pol26_still_decides_before_the_rearm_rule(tmp_path: Path) -> None:
+    stranger = Transport([issue(7)])
+    stranger.label_actor = "eve-example"
+    refusals: list[Refusal] = []
+    intake = intake_over(tmp_path, stranger, refusals)
+    result = intake.poll_once(rearmed_at_ns=_ns("2026-11-28T10:30:00Z"))
+    assert [(r.rule_id, r.reason) for r in result.refusals] == [
+        ("POL-26:label", "label_not_applied_by_a_maintainer")]
+
+
+def test_a_re_applied_label_after_the_rearm_is_admitted(tmp_path: Path) -> None:
+    cutoff = _ns("2026-11-28T10:30:00Z")
+    transport = Transport([issue(7)])
+    intake = intake_over(tmp_path, transport, [])
+    assert intake.poll_once(rearmed_at_ns=cutoff).items == ()
+    transport.issues = [issue(7, updated_at="2026-11-28T10:41:00Z")]
+    transport.relabel = ("2026-11-28T10:40:00Z", "2026-11-28T10:41:00Z")
+    (item,) = intake.poll_once(rearmed_at_ns=cutoff).items
+    assert item.github.issue_number == 7
 
 
 def test_a_data_directory_from_before_the_change_is_migrated(tmp_path: Path) -> None:

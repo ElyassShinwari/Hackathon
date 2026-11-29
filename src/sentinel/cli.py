@@ -872,24 +872,34 @@ def serve(
         monitor_serve(settings)
         return
     build_server = _resolve("build_monitor_server")
+    server: Any = None
+    if github:  # review LOW-6: every refusal before anything is armed, polled or admitted
+        _github_preflight(settings, profile)
+        server = _monitor_server(build_server, settings)
     if inbox is None:
         dispatcher: Any = _start_github(settings, profile)
     else:
         dispatcher = _start_inbox(settings, inbox, repo, profile)
     code: int | None = None
     try:
-        try:
-            server = build_server(settings)
-        except Exception as exc:  # the monitor's own refusal (no token, wrong host): exit 3
-            if type(exc).__name__ == "MonitorConfigError":
-                raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None
-            raise
+        if server is None:
+            server = _monitor_server(build_server, settings)
         _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
         code = run_under_kill_switch(server, _resolve("kill_switch")())
     finally:
         dispatcher.stop()
     if code is not None:
         raise typer.Exit(code)
+
+
+def _monitor_server(build_server: Any, settings: Settings) -> Any:
+    """The event page's server, not started. Its own refusal (no token, wrong host): exit 3."""
+    try:
+        return build_server(settings)
+    except Exception as exc:
+        if type(exc).__name__ == "MonitorConfigError":
+            raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None
+        raise
 
 
 #: Exit codes after a signal kill: "kill path, then exit" (04 §7), 128 + the signal number.
@@ -993,19 +1003,33 @@ GITHUB_MIN_POLL_S = 30.0
 GITHUB_MAX_BACKOFF_S = 900.0
 #: How often the poller's wait looks at a stop request; the kill flag wakes it at once.
 _GITHUB_WAIT_SLICE_S = 0.25
+#: The longest retry-after the poller waits out. GitHub asking for more stops the poller, with
+#: a line: it never retries inside GitHub's stated window (review LOW-1; rule 6).
+GITHUB_MAX_RETRY_AFTER_S = 3600.0
 #: The trigger channel of a run the GitHub poller submitted (daemon intake: actor system).
 GITHUB_TRIGGER_CHANNEL = "github_issue"
-#: The two `intake.refused` rules the poller writes; the intake writes POL-26 and its caps.
+#: The `intake.refused` rules the poller writes; the intake writes POL-26, its caps and L267.
 RULE_NOT_ADMITTED = "INTAKE:not_admitted"
 RULE_POLL_FAILED = "INTAKE:poll_failed"
+RULE_HANDBACK_FAILED = "INTAKE:handback_failed"
 _TOKEN_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _SUBMIT_DUPLICATES = frozenset({"duplicate", "duplicate_counted", "duplicate_file"})
+#: Bounds the poller's own memory of what it already announced or logged.
+_SEEN_MAX = 10_000
 
 
 def _error_token(exc: BaseException) -> str:
     """The exception's class as a snake_case token: code-written, never its message."""
     name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", type(exc).__name__).lower()
     return name if _TOKEN_RE.fullmatch(name) else "poll_error"
+
+
+def _retry_after(exc: BaseException | None) -> float | None:
+    """A retry-after GitHub sent with the error (`GithubTransientError.retry_after`), or None."""
+    value = getattr(exc, "retry_after", None)
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
+        return max(0.0, float(value))
+    return None
 
 
 def _github_refusal(settings: Settings) -> str | None:
@@ -1030,6 +1054,17 @@ def _github_refusal(settings: Settings) -> str | None:
     return None
 
 
+def _github_preflight(settings: Settings, profile: str) -> None:
+    """The checks of `serve --github` that need no I/O: the profile (exit 2) and the GitHub
+    configuration (exit 3, naming the setting)."""
+    if profile not in settings.profiles:
+        raise _fail(Exit.USAGE, f"unknown profile {safe_line(profile, max_line=40)!r}; "
+                                f"profiles are: {', '.join(sorted(settings.profiles))}")
+    problem = _github_refusal(settings)
+    if problem is not None:
+        raise _fail(Exit.REFUSED, f"refused: {problem}")
+
+
 class GithubPoller:
     """The GitHub issue trigger of `serve --github`: one daemon thread that calls the issue
     intake's `poll_once()` at most once per `poll_s` and hands every WorkItem it returns to the
@@ -1049,10 +1084,14 @@ class GithubPoller:
     manager's check: process flag, STOP file, persisted record; unreadable counts as engaged),
     and the wait between polls wakes at once when the flag engages, so the thread ends at kill
     step 1. A request already in flight is the kill path's: step 4 aborts it, and `GithubApi`
-    sends nothing once the armed flag is set. A failed poll is logged and retried at the next
-    interval with bounded backoff (never below `poll_s`, at most `max_backoff_s`): never a
-    tight loop. Output is code-written; an error shows its class and status only, never its
-    text, so no token or header can reach it."""
+    sends nothing once the armed flag is set. After a rearm nothing starts by itself (L267):
+    each poll passes the last rearm to the intake. An issue whose qualifying label predates
+    that rearm is held, with one `INTAKE:held_after_rearm` event and one line, until a
+    maintainer re-applies the label. A failed poll is logged and retried at the next interval,
+    with bounded backoff: never below `poll_s`, doubling up to `max_backoff_s`, and never less
+    than GitHub's retry-after; a retry-after above an hour stops the poller. Never a tight
+    loop. Output is code-written: an error shows its class and status only, never its text,
+    so no token or header can reach it."""
 
     def __init__(
         self,
@@ -1090,13 +1129,16 @@ class GithubPoller:
         self._wait = wait if wait is not None else self._sleep
         self._stop = threading.Event()
         self._episode: str | None = None  # the error class of the current failing streak
+        self._held: set[object] = set()  # issues announced as held after the rearm (L267)
+        self._logged: set[tuple[str, str]] = set()  # (key, reason) of not-admitted events
+        self._pending_hand_backs: list[str] = []  # hand-backs that failed, retried (LOW-3)
         self._thread = threading.Thread(target=self._loop, name="sentinel-github-poll",
                                         daemon=True)
         #: Polls started (each `poll_once()` sends at least one GET), items queued, failed polls.
         self.polls = 0
         self.queued = 0
         self.failures = 0
-        #: Why the thread ended: "kill" or "stop"; None while it runs.
+        #: Why the thread ended: "kill", "stop" or "rate_limited"; None while it runs.
         self.ended_by: str | None = None
 
     # -- lifecycle --------------------------------------------------------------------------
@@ -1158,6 +1200,9 @@ class GithubPoller:
                     return self._end("kill")
                 failures += 1
                 delay = self.backoff(failures, exc)
+                if delay > GITHUB_MAX_RETRY_AFTER_S:  # GitHub's window is longer than we wait
+                    self._poll_failed(exc, delay, stopping=True)
+                    return self._end("rate_limited")
                 self._poll_failed(exc, delay)
             else:
                 failures = 0
@@ -1177,37 +1222,81 @@ class GithubPoller:
             (self._err if error else self._say)(text)
 
     def backoff(self, failures: int, exc: BaseException | None = None) -> float:
-        """The wait after the n-th failed poll in a row: `poll_s`, then doubled per further
-        failure, at least a retry-after GitHub sent, at most `max_backoff_s`; never below
-        `poll_s`."""
-        delay = self.poll_s * 2.0 ** min(max(failures, 1) - 1, 16)
-        retry_after = getattr(exc, "retry_after", None)
-        if (isinstance(retry_after, int | float) and not isinstance(retry_after, bool)
-                and math.isfinite(retry_after)):
-            delay = max(delay, float(retry_after))
-        return min(max(delay, self.poll_s), self.max_backoff_s)
+        """The wait after the n-th failed poll in a row: `poll_s`, doubled per further failure
+        up to `max_backoff_s`, and never less than a retry-after GitHub sent (LOW-1: the cap
+        bounds only the poller's own doubling; a retry-after above an hour stops the poller)."""
+        doubled = self.poll_s * 2.0 ** min(max(failures, 1) - 1, 16)
+        delay = min(max(doubled, self.poll_s), self.max_backoff_s)
+        retry_after = _retry_after(exc)
+        return delay if retry_after is None else max(delay, retry_after)
 
     def poll_and_submit(self) -> int:
         """One poll: no request at all while a stop or a kill is engaged; else `poll_once()`,
+        with the last rearm (L267; an unreadable kill record raises here, before any request),
         then each admitted WorkItem to `submit`. Returns the number of items queued. A pass
         that stopped at a failure (`PollResult.error`) still returns what it accepted before
         it; those items are handled first, then the failure is raised for the backoff."""
         if self._halt() is not None:
             return 0
+        self._retry_hand_backs()
+        rearmed_at_ns = self.manager.rearmed_at_ns()
         self.polls += 1
-        result = self.intake.poll_once()
+        result = self.intake.poll_once(rearmed_at_ns=rearmed_at_ns)
         items = tuple(getattr(result, "items", ()) or ())
-        queued = sum(1 for item in items if self._submit(item))
+        queued = 0
+        for item in items:
+            if self._stop.is_set():  # LOW-2: stopping; never admit past the dispatcher's stop
+                self._hand_back(item.id)
+                self._tell("github: stopping: an accepted issue was handed back; it is "
+                           "evaluated again at the next start")
+            elif self._submit(item):
+                queued += 1
         self.queued += queued
-        refused = len(getattr(result, "refusals", ()) or ())
+        refusals = tuple(getattr(result, "refusals", ()) or ())
+        self._announce_held(refusals)
         duplicates = int(getattr(result, "duplicates", 0) or 0)
-        if items or refused or duplicates:
+        if items or refusals or duplicates:
             self._tell(f"github: poll: {queued} queued, {len(items) - queued} not admitted, "
-                       f"{refused} refused, {duplicates} already seen")
+                       f"{len(refusals)} refused, {duplicates} already seen")
         error = getattr(result, "error", None)
         if isinstance(error, Exception):
             raise error
         return queued
+
+    def _announce_held(self, refusals: tuple[Any, ...]) -> None:
+        """One line per issue the intake holds after the rearm (L267); its event is the
+        intake's own `intake.refused`, recorded once per issue state."""
+        from sentinel.intake.github_issues import RULE_REARM
+
+        for refusal in refusals:
+            number = getattr(refusal, "issue_number", None)
+            if getattr(refusal, "rule_id", None) != RULE_REARM or number in self._held:
+                continue
+            if len(self._held) >= _SEEN_MAX:
+                self._held.clear()
+            self._held.add(number)
+            self._tell(f"github: issue {number} was labelled before the last rearm and does "
+                       "not start by itself; a maintainer re-applies the label to run it (L267)")
+
+    def _hand_back(self, item_id: str) -> None:
+        """Give an item back to the intake (`mark_done(submitted=False)`). A failure is
+        reported, with one event, and retried before the next poll (LOW-3): never silent."""
+        try:
+            self.intake.mark_done(item_id, submitted=False)
+        except Exception as exc:
+            if item_id not in self._pending_hand_backs:
+                self._pending_hand_backs.append(item_id)
+                self._refuse(RULE_HANDBACK_FAILED, _error_token(exc), None, None)
+            self._tell(f"github: an item could not be handed back ({type(exc).__name__}); "
+                       "retried before the next poll", error=True)
+
+    def _retry_hand_backs(self) -> None:
+        for item_id in list(self._pending_hand_backs):
+            try:
+                self.intake.mark_done(item_id, submitted=False)
+            except Exception:
+                continue  # still pending; the next poll tries again
+            self._pending_hand_backs.remove(item_id)
 
     def _submit(self, item: Any) -> bool:
         """Hand one admitted item to the manager; True when it was queued. An item the manager
@@ -1234,15 +1323,26 @@ class GithubPoller:
         else:
             recorded = (status in _SUBMIT_DUPLICATES
                         or getattr(result, "run_id", None) is not None)
-        with contextlib.suppress(Exception):
-            self.intake.mark_done(item.id, submitted=recorded)
+        if recorded:
+            with contextlib.suppress(Exception):
+                self.intake.mark_done(item.id)
+        else:
+            self._hand_back(item.id)
         if status in _SUBMIT_DUPLICATES:
             self._tell(f"github: issue {number}: duplicate (NO_ACTION, ST-02)")
             return False
         refused_by = getattr(result, "refused_by", None)
         reason = f"{status}_{refused_by}" if isinstance(refused_by, str) else status
-        self._refuse(RULE_NOT_ADMITTED, reason if _TOKEN_RE.fullmatch(reason) else "error",
-                     number if isinstance(number, int) else None, sender)
+        reason = reason if _TOKEN_RE.fullmatch(reason) else "error"
+        # LOW-4: one event and one line per snapshot and reason, not one per poll.
+        key = (str(getattr(item, "idempotency_key", None) or item.id), reason)
+        if key in self._logged:
+            return False
+        if len(self._logged) >= _SEEN_MAX:
+            self._logged.clear()
+        self._logged.add(key)
+        self._refuse(RULE_NOT_ADMITTED, reason, number if isinstance(number, int) else None,
+                     sender)
         later = "" if recorded else "; it is evaluated again at the next poll"
         self._tell(f"github: issue {number}: not admitted "
                    f"({_SUBMIT_TEXT.get(status, status)}){later}")
@@ -1257,7 +1357,7 @@ class GithubPoller:
         except Exception:
             return False
 
-    def _poll_failed(self, exc: BaseException, delay: float) -> None:
+    def _poll_failed(self, exc: BaseException, delay: float, *, stopping: bool = False) -> None:
         """One failed poll: a code-written line (class and status only) every time, and one
         `intake.refused` SYSTEM event per failing streak and error class. Never raises."""
         self.failures += 1
@@ -1265,7 +1365,12 @@ class GithubPoller:
         shown = type(exc).__name__
         if isinstance(status, int) and not isinstance(status, bool):
             shown += f", status {status}"
-        self._tell(f"github: poll failed ({shown}); next poll in {delay:g} s", error=True)
+        if stopping:
+            self._tell(f"github: poll failed ({shown}); GitHub asks to wait {delay:g} s, more "
+                       f"than {GITHUB_MAX_RETRY_AFTER_S:g} s: the issue poller stopped; start "
+                       "`serve --github` again after that time", error=True)
+        else:
+            self._tell(f"github: poll failed ({shown}); next poll in {delay:g} s", error=True)
         token = _error_token(exc)
         if token != self._episode:
             self._episode = token
@@ -1316,12 +1421,7 @@ def _start_github(settings: Settings, profile: str) -> _GithubServing:
     from sentinel.intake.github_issues import system_event_sink
     from sentinel.orchestrator.manager import AlreadyRunning, Dispatcher
 
-    if profile not in settings.profiles:
-        raise _fail(Exit.USAGE, f"unknown profile {safe_line(profile, max_line=40)!r}; "
-                                f"profiles are: {', '.join(sorted(settings.profiles))}")
-    problem = _github_refusal(settings)
-    if problem is not None:
-        raise _fail(Exit.REFUSED, f"refused: {problem}")
+    _github_preflight(settings, profile)
     create_run = _resolve("create_run")
     start_run = _resolve("start_run")
     arm = _resolve("arm")

@@ -67,7 +67,9 @@ uv run sentinel serve --github --profile judge
 
 - Needs `forge.kind = "github"`, `[github] repo_id` and `owner_repo`, non-empty `[github.intake] maintainers` and `authors`, and `GITHUB_TOKEN` in `.env`. Otherwise it refuses with exit 3 and names the missing setting.
 - Polls the open issues with the intake label at most once per `[github.intake] poll_s` (60 s; never below 30 s). It runs only issues whose label a listed maintainer applied and whose author is allowlisted (POL-26). Refusals are `intake.refused` events in the system trace.
-- After a failed poll it waits longer each time, up to 15 minutes. While the kill switch is engaged it sends no GitHub request and admits nothing.
+- After a failed poll it waits longer each time, up to 15 minutes, and never less than a retry-after that GitHub sends. If GitHub asks for more than an hour, the poller stops and says so.
+- While the kill switch is engaged it sends no GitHub request and admits nothing.
+- After a kill, run `sentinel rearm`, then start `serve --github` again. An issue labelled before the rearm does not start by itself: it is refused once as `labelled_before_rearm` (decision L267). A maintainer re-applies the label to run it.
 - Not together with `--inbox`: one intake per process, one runner per data directory.
 
 ## 4. Results [02 §9, 05]

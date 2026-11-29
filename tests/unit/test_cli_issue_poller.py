@@ -36,17 +36,28 @@ class Partial:
 
 
 @dataclass
+class Held:
+    """A pass whose issues the intake holds after the rearm (L267)."""
+
+    numbers: tuple[int, ...]
+
+
+@dataclass
 class FakeIntake:
-    """`poll_once()` answers from a script: an exception to raise, a `Partial`, or items."""
+    """`poll_once()` answers from a script: an exception to raise, a `Partial`, a `Held`, or
+    items. It records the rearm cutoff each poll was given."""
 
     script: list[Any] = field(default_factory=list)
     done: list[str] = field(default_factory=list)
     released: list[str] = field(default_factory=list)  # handed back: `submitted=False`
+    cutoffs: list[Any] = field(default_factory=list)
+    fail_hand_backs: int = 0  # the next N hand-backs raise
     polls: int = 0
     on_poll: Any = None
 
-    def poll_once(self) -> PollResult:
+    def poll_once(self, *, rearmed_at_ns: int | None = None) -> PollResult:
         self.polls += 1
+        self.cutoffs.append(rearmed_at_ns)
         if self.on_poll is not None:
             self.on_poll()
         step = self.script.pop(0) if self.script else ()
@@ -54,9 +65,17 @@ class FakeIntake:
             raise step
         if isinstance(step, Partial):
             return PollResult(step.items, (), 0, step.error)
+        if isinstance(step, Held):
+            return PollResult((), tuple(Refusal(
+                rule_id="INTAKE:held_after_rearm", reason="labelled_before_rearm",
+                repository=REPO, issue_number=n, updated_at=None, sender="alice-example")
+                for n in step.numbers))
         return PollResult(tuple(step), ())
 
     def mark_done(self, work_item_id: str, *, submitted: bool = True) -> None:
+        if not submitted and self.fail_hand_backs > 0:
+            self.fail_hand_backs -= 1
+            raise OSError("database is locked")
         (self.done if submitted else self.released).append(work_item_id)
 
 
@@ -65,11 +84,17 @@ class FakeManager:
     answers: list[Any] = field(default_factory=list)
     engaged: bool = False
     submitted: list[Any] = field(default_factory=list)
+    rearmed: Any = None  # what `rearmed_at_ns()` answers; an exception is raised
 
     def kill_engaged(self) -> bool:
         if isinstance(self.engaged, BaseException):
             raise self.engaged
         return self.engaged
+
+    def rearmed_at_ns(self) -> int | None:
+        if isinstance(self.rearmed, BaseException):
+            raise self.rearmed
+        return self.rearmed
 
     def submit(self, item: Any, profile: str, trigger: Any) -> SubmitResult:
         self.submitted.append((item.id, profile, trigger.channel))
@@ -137,14 +162,98 @@ def test_no_delay_is_ever_below_poll_s_or_above_the_cap(poll_s: float) -> None:
     assert waits.delays == sorted(waits.delays) and waits.delays[-1] == cap
 
 
-def test_a_retry_after_is_honoured_and_capped() -> None:
+def test_a_retry_after_is_never_cut_short() -> None:
+    """Review LOW-1: the 900 s cap bounds only the poller's own doubling; a stated retry-after
+    is always waited out in full."""
     p = poller(FakeIntake(), FakeManager())
     assert p.backoff(1, GithubTransientError("x", retry_after=600.0)) == 600
-    assert p.backoff(1, GithubTransientError("x", retry_after=10.0**6)) == 900
+    assert p.backoff(1, GithubTransientError("x", retry_after=7200.0)) == 7200  # not cut
     assert p.backoff(1, GithubTransientError("x", retry_after=5.0)) == 60  # never below poll_s
     assert p.backoff(1, GithubTransientError("x", retry_after=math.nan)) == 60
     assert p.backoff(2, SimpleNamespace(retry_after=True)) == 120  # a bool is not a number
+    assert p.backoff(10, GithubTransientError("x", retry_after=60.0)) == 900
     assert p.backoff(10**6) == 900  # no overflow
+
+
+def test_a_retry_after_above_an_hour_stops_the_poller_and_says_so() -> None:
+    intake = FakeIntake([GithubTransientError("rate limited", status=403, retry_after=7200.0)])
+    waits = Waits(stop_after=5)
+    lines: list[str] = []
+    p = poller(intake, FakeManager(), wait=waits, lines=lines)
+    run_loop(p)
+    assert p.ended_by == "rate_limited" and intake.polls == 1 and waits.delays == []
+    assert any("GitHub asks to wait 7200 s, more than 3600 s: the issue poller stopped" in ln
+               for ln in lines)
+
+
+# --- L267: the rearm cutoff ----------------------------------------------------------------------
+
+
+def test_each_poll_passes_the_last_rearm_to_the_intake() -> None:
+    intake = FakeIntake()
+    poller(intake, FakeManager(rearmed=1_764_325_800_000_999_999)).poll_and_submit()
+    assert intake.cutoffs == [1_764_325_800_000_999_999]
+    poller(intake, FakeManager()).poll_and_submit()  # never rearmed
+    assert intake.cutoffs[-1] is None
+
+
+def test_an_unreadable_rearm_record_sends_no_request() -> None:
+    intake = FakeIntake()
+    p = poller(intake, FakeManager(rearmed=OSError("unreadable")))
+    with pytest.raises(OSError):
+        p.poll_and_submit()
+    assert intake.polls == 0  # fail closed: no GET without knowing the cutoff
+
+
+def test_a_held_issue_is_announced_once() -> None:
+    lines: list[str] = []
+    p = poller(FakeIntake([Held((7,)), Held((7, 9))]), FakeManager(), lines=lines)
+    p.poll_and_submit()
+    p.poll_and_submit()
+    announced = [ln for ln in lines if "labelled before the last rearm" in ln]
+    assert [ln.split()[2] for ln in announced] == ["7", "9"]  # one line per issue
+
+
+# --- the review's cheap LOWs ---------------------------------------------------------------------
+
+
+def test_a_stop_during_the_poll_hands_items_back_instead_of_submitting() -> None:
+    """Review LOW-2: nothing is admitted once `serve` is stopping (the dispatcher may be gone)."""
+    manager = FakeManager()
+    intake = FakeIntake([(item(7), item(9))])
+    p = poller(intake, manager)
+    intake.on_poll = p._stop.set  # the stop lands while the poll is on its way
+    assert p.poll_and_submit() == 0
+    assert manager.submitted == [] and intake.released == ["item-7", "item-9"]
+
+
+def test_a_failed_hand_back_is_reported_and_retried_before_the_next_poll() -> None:
+    """Review LOW-3: never silent, and the issue is still evaluated afresh in the end."""
+    manager = FakeManager(answers=[SubmitResult(SubmitStatus.REFUSED_FULL, refused_by="total")])
+    intake = FakeIntake([(item(7),), ()], fail_hand_backs=1)
+    refusals: list[Refusal] = []
+    lines: list[str] = []
+    p = poller(intake, manager, refusals=refusals, lines=lines)
+    p.poll_and_submit()
+    assert intake.released == [] and any("could not be handed back (OSError)" in ln
+                                          for ln in lines)
+    assert ("INTAKE:handback_failed", "oserror") in {(r.rule_id, r.reason) for r in refusals}
+    p.poll_and_submit()  # retried first
+    assert intake.released == ["item-7"]
+
+
+def test_a_repeated_refusal_is_logged_once_per_snapshot_and_reason() -> None:
+    """Review LOW-4: a refusal that repeats every poll is one event, not one per poll."""
+    same = item(7)
+    manager = FakeManager(answers=[SubmitResult(SubmitStatus.REFUSED_FULL, refused_by="total")
+                                   for _ in range(3)])
+    refusals: list[Refusal] = []
+    p = poller(FakeIntake([(same,), (same,), (same,)]), manager, refusals=refusals)
+    for _ in range(3):
+        p.poll_and_submit()
+    assert len(manager.submitted) == 3  # still tried each poll
+    assert [(r.rule_id, r.reason) for r in refusals] == [("INTAKE:not_admitted",
+                                                          "refused_full_total")]
 
 
 def test_a_failing_streak_is_one_event_and_the_error_text_is_never_shown() -> None:

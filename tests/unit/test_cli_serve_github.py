@@ -259,6 +259,26 @@ KILLED_AT = datetime(2026, 11, 28, 9, 30, tzinfo=UTC)
 REARMED_AT = datetime(2026, 11, 28, 10, 30, tzinfo=UTC)
 
 
+#: A maintainer re-applies the label after the rearm (remove, then add): a new trigger (L267).
+RELABELLED_AT = "2026-11-28T10:41:00Z"
+
+
+def _relabel(r: Rig, number: int = 7) -> None:
+    r.gh.issues = [{**copy.deepcopy(ISSUE), "number": number, "updated_at": RELABELLED_AT}]
+    r.gh.events = {number: [
+        copy.deepcopy(LABELED),
+        {**copy.deepcopy(LABELED), "id": 1002, "event": "unlabeled",
+         "created_at": "2026-11-28T10:40:00Z"},
+        {**copy.deepcopy(LABELED), "id": 1003, "created_at": RELABELLED_AT},
+    ]}
+
+
+def _held(r: Rig) -> list[tuple[str, str, int]]:
+    return [(d.data["rule_id"], d.data["reason"], d.data["issue_number"])
+            for d in r.sink.drafts if d.type is EventType.INTAKE_REFUSED
+            and d.data["rule_id"] == "INTAKE:held_after_rearm"]
+
+
 def _engage(state: FakeState) -> None:
     state.kill = engaged_kill().model_copy(update={"engaged_at": KILLED_AT})
 
@@ -419,12 +439,13 @@ def test_a_kill_during_a_poll_sends_no_further_get_and_ends_the_poller(project, 
     assert "github: the kill switch is engaged; the issue poller stopped" in result.output
 
 
-def test_an_issue_caught_by_the_kill_is_considered_at_the_first_poll_after_the_rearm(
+def test_an_issue_caught_by_the_kill_is_held_after_the_rearm_until_a_new_label(
     project, monkeypatch
 ):
-    """The gate closes while the last answer is on its way: the intake still returns the item,
-    but `submit` refuses it under the kill and nothing is created (KS-I1). The item is handed
-    back, not lost: the first poll after the rearm evaluates the issue again (POL-26) and it
+    """The gate closes while the last answer is on its way. The intake still returns the item,
+    but `submit` refuses it under the kill, so nothing is created (KS-I1). The item is handed
+    back, not lost. After the rearm it does not start by itself: its label predates the rearm
+    (L267). It is held with one event until a maintainer re-applies the label, and then it
     runs once."""
     r = _rig(project, monkeypatch)
     r.gh.on_events = lambda: (r.switch.flag.engage(), _engage(r.state))
@@ -446,24 +467,33 @@ def test_an_issue_caught_by_the_kill_is_considered_at_the_first_poll_after_the_r
     assert len(r.gh.seen) == 2
     _rearm(r.state)
     _restart(r, monkeypatch)
-    fake(monkeypatch, "build_monitor_server", _server(lambda: "start_run" in r.rec.calls))
+    fake(monkeypatch, "build_monitor_server", _server(_polled))
     after = _serve()
     assert after.exit_code == 0, after.output
+    assert r.rec.calls == []  # nothing starts by itself after the rearm (L267)
+    assert _held(r) == [("INTAKE:held_after_rearm", "labelled_before_rearm", 7)]
+    assert "issue 7 was labelled before the last rearm" in after.output
+
+    _relabel(r)  # the maintainer re-applies the label after the rearm
+    fake(monkeypatch, "build_monitor_server", _server(lambda: "start_run" in r.rec.calls))
+    relabelled = _serve()
+    assert relabelled.exit_code == 0, relabelled.output
     assert r.rec.calls == ["create_run", "start_run"]  # exactly one run
     assert r.rec.items[0].github.issue_number == 7 and _intake_rows(project) == [(7, 1)]
 
 
-@pytest.mark.parametrize(("during_the_kill", "runs", "refused"), [
-    ("labelled_by_a_maintainer", 1, None),
-    ("labelled_by_someone_else", 0, "POL-26:label"),
-    ("label_removed", 0, None),
+@pytest.mark.parametrize(("during_the_kill", "refused"), [
+    ("labelled_by_a_maintainer", "INTAKE:held_after_rearm"),
+    ("labelled_by_someone_else", "POL-26:label"),
+    ("label_removed", None),
 ])
-def test_a_label_during_the_kill_is_considered_at_the_first_poll_after_the_rearm(
-    project, monkeypatch, during_the_kill, runs, refused
+def test_a_label_during_the_kill_does_not_start_after_the_rearm_until_re_applied(
+    project, monkeypatch, during_the_kill, refused
 ):
-    """A kill, a label while it is engaged, a rearm, then a poll: nothing is read during the
-    kill, and the first poll after the rearm evaluates the issue under POL-26. Held means not
-    lost, never admitted without POL-26."""
+    """The lead's sequence (L267): a kill, a label while it is engaged, a rearm, a poll. That
+    gives the refusal event and no run. Nothing is read during the kill. A re-label by the
+    maintainer, then a poll, gives one run. POL-26 still decides first: a stranger's label is
+    POL-26's refusal, and a removed label lists nothing."""
     state = FakeState()
     _engage(state)
     r = _rig(project, monkeypatch, state=state)
@@ -476,13 +506,22 @@ def test_a_label_during_the_kill_is_considered_at_the_first_poll_after_the_rearm
     assert killed.exit_code == int(cli.Exit.REFUSED) and r.gh.seen == [] and r.order == []
     _rearm(state)
     _restart(r, monkeypatch)
-    fake(monkeypatch, "build_monitor_server", _server(
-        lambda: _polled() and (runs == 0 or "start_run" in r.rec.calls)))
-    result = _serve()
-    assert result.exit_code == 0, result.output
-    assert r.rec.calls.count("start_run") == runs
+    fake(monkeypatch, "build_monitor_server", _server(_polled))
+    first = _serve()
+    assert first.exit_code == 0, first.output
+    assert r.rec.calls == []  # no run
     rules = [d.data["rule_id"] for d in r.sink.drafts if d.type is EventType.INTAKE_REFUSED]
     assert rules == ([refused] if refused else [])
+    again = _serve()  # recorded once per issue: a later poll adds no second event
+    assert again.exit_code == 0 and r.rec.calls == []
+    assert [d.data["rule_id"] for d in r.sink.drafts
+            if d.type is EventType.INTAKE_REFUSED] == rules
+
+    _relabel(r)  # the maintainer re-applies the label after the rearm
+    fake(monkeypatch, "build_monitor_server", _server(lambda: "start_run" in r.rec.calls))
+    relabelled = _serve()
+    assert relabelled.exit_code == 0, relabelled.output
+    assert r.rec.calls == ["create_run", "start_run"]  # one run, admitted under POL-26
 
 
 def test_a_failed_second_page_loses_nothing_and_the_next_poll_recovers(project, monkeypatch):
@@ -611,6 +650,39 @@ def test_no_token_refuses_and_names_the_setting(project, monkeypatch):
     result = _serve()
     assert result.exit_code == int(cli.Exit.REFUSED), result.output
     assert "GITHUB_TOKEN" in result.output and r.order == [] and r.gh.seen == []
+
+
+def test_the_event_pages_refusal_comes_before_anything_is_armed_or_sent(project, monkeypatch):
+    """Review LOW-6: the page is built before `arm()`, the first poll and the first admission,
+    so its refusal (no token, wrong host) can never follow a GitHub request or a run."""
+    from sentinel.monitor.app import MonitorConfigError
+
+    r = _rig(project, monkeypatch)
+
+    def refuse(settings):
+        raise MonitorConfigError("no dashboard token; run `sentinel doctor`")
+
+    fake(monkeypatch, "build_monitor_server", refuse)
+    result = _serve()
+    assert result.exit_code == int(cli.Exit.REFUSED), result.output
+    assert "no dashboard token" in result.output
+    assert r.order == [] and r.gh.seen == [] and r.managers == [] and Probe.instances == []
+
+
+def test_a_missing_audit_key_refuses_before_anything(project, monkeypatch):
+    from sentinel.audit.chain import ChainKeyError
+
+    r = _rig(project, monkeypatch)
+
+    def no_key(settings):
+        raise ChainKeyError("no audit key")
+
+    fake(monkeypatch, "make_event_sink", no_key)
+    fake(monkeypatch, "build_monitor_server", _server(lambda: True))
+    result = _serve()
+    assert result.exit_code == int(cli.Exit.REFUSED), result.output
+    assert "sentinel doctor" in result.output
+    assert r.order == [] and r.gh.seen == [] and Probe.instances == []
 
 
 def test_a_poll_interval_below_30_s_is_refused_even_past_the_loader(project, monkeypatch):

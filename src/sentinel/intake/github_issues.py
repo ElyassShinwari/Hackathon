@@ -36,6 +36,12 @@ Sources: 04 POL-26; REG T-11, ID-01; 15 L-H5, L-H6, L-H7, L-H8, L-H20, L-G1, L-G
   acceptance and its seen row, so the issue is evaluated afresh at the next poll (after a
   rearm, the first one), and POL-26 decides again. Only an item the caller never submitted is
   handed back, so no item is submitted twice; a duplicate stays NO_ACTION (ST-02).
+* After a rearm nothing starts by itself (L267; L-G22, L-G35, KS-I5). The caller passes the
+  last rearm to `poll_once(rearmed_at_ns=...)`. An issue that POL-26 would admit, but whose
+  qualifying `labeled` event is at or before that rearm, is refused
+  `INTAKE:held_after_rearm` / `labelled_before_rearm`. That is recorded once per issue state,
+  and nothing is created, so the issue is never lost and never auto-started. A maintainer
+  re-applies the label after the rearm, and the issue is admitted normally under POL-26.
 """
 
 from __future__ import annotations
@@ -86,7 +92,15 @@ RULE_SNAPSHOT = "INTAKE:snapshot_conflict"
 RULE_EMPTY = "INTAKE:empty"
 RULE_LISTING = "INTAKE:listing_incomplete"
 RULE_INGEST = "INTAKE:ingest_failed"
+RULE_REARM = "INTAKE:held_after_rearm"
 MAX_TEXT_BYTES = 256 * 1024
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _epoch_ns(value: datetime) -> int:
+    """Nanoseconds since the epoch, exact (no float), for the comparison with a rearm."""
+    delta = value - _EPOCH
+    return ((delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1_000
 
 
 class _EventsUnread(Exception):  # noqa: N818 - names the state, raised from its cause
@@ -361,11 +375,15 @@ class GithubIssueIntake:
 
     # ------------------------------------------------------------------ the poll
 
-    def poll_once(self) -> PollResult:
+    def poll_once(self, *, rearmed_at_ns: int | None = None) -> PollResult:
         """One pass over the open issues with the intake label. A failure stops the pass and
         loses nothing (P5-02a). The items accepted before it are returned. The failed part is a
         refusal that creates nothing: `issue_list_read_failed`, `events_read_failed` or
-        `ingest_failed`. The issues after it wait for the next poll. `error` is the failure."""
+        `ingest_failed`. The issues after it wait for the next poll. `error` is the failure.
+
+        `rearmed_at_ns` is the last rearm, in nanoseconds since the epoch (the manager's
+        `rearmed_at_ns()`), or None if there never was one. When it is given, an issue whose
+        qualifying label is at or before it is held: refused `labelled_before_rearm` (L267)."""
         policy = self._policy
         refusals: list[Refusal] = []
         try:
@@ -387,7 +405,7 @@ class GithubIssueIntake:
             if not isinstance(issue, dict) or "pull_request" in issue:
                 continue  # pull requests come through this endpoint too: skipped
             try:
-                outcome = self._evaluate(issue)
+                outcome = self._evaluate(issue, rearmed_at_ns)
             except Exception as exc:  # this issue: nothing created; the next poll re-reads it
                 unread = isinstance(exc, _EventsUnread)
                 cause = exc.__cause__ if unread else exc
@@ -405,7 +423,9 @@ class GithubIssueIntake:
                 duplicates += 1
         return PollResult(tuple(items), tuple(refusals), duplicates, error)
 
-    def _evaluate(self, issue: dict[str, Any]) -> WorkItem | Refusal | str | None:
+    def _evaluate(
+        self, issue: dict[str, Any], rearmed_at_ns: int | None = None
+    ) -> WorkItem | Refusal | str | None:
         number = issue.get("number")
         updated_raw = issue.get("updated_at")
         updated = _parse_ts(updated_raw)
@@ -441,6 +461,10 @@ class GithubIssueIntake:
             return self._refuse(issue, RULE_LABEL, "label_not_applied_by_a_maintainer")
         if labeled_at is None or updated > labeled_at:
             return self._refuse(issue, RULE_EDITED, "updated_after_the_authorising_label")
+        # L267: after a rearm only a label applied after it is a new trigger. GitHub's times
+        # are whole seconds, so a label in the rearm's own second counts as before (fail closed).
+        if rearmed_at_ns is not None and _epoch_ns(labeled_at) <= rearmed_at_ns:
+            return self._refuse(issue, RULE_REARM, "labelled_before_rearm")
         return self._accept(issue, number, str(updated_raw), author, str(association))
 
     def _label_state(self, events: list[Any]) -> tuple[str | None, datetime | None] | None:
