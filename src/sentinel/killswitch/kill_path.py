@@ -43,7 +43,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -134,8 +134,13 @@ _DETAIL_MAX = 300
 _MEASURED_HOW_MAX = 300
 _SUMMARY_MAX = 300
 
-#: How a kill names the containers another kill path removed first (RT-AUD-03; KS-I6).
-ALREADY_GONE: Final = "already gone (removed by another kill path)"
+#: How a kill names a container it listed that someone else removed (RT-AUD-03; KS-I6). The
+#: cause is not known here (another kill path, the daemon's auto-remove, a person), so the
+#: wording claims none (review H1, the lead's round 2).
+ALREADY_GONE: Final = "already gone when this path swept"
+#: Step 4 waits at most this long for an `rm` of the runs' own sandbox that is still returning:
+#: its container is already gone, so the call ends at once (RT-AUD-03 round 2).
+SANDBOX_STOP_WAIT_S: Final = 0.5
 
 T = TypeVar("T")
 
@@ -163,10 +168,10 @@ def datetime_to_ns(value: datetime) -> int:
 
 
 def container_counts(containers: LabelKillReport | None, *, short: bool = False) -> str:
-    """The KS-I6 count: "N container(s) killed", plus "; M already gone (removed by another
-    kill path)" when another kill path removed M of the containers this one listed (RT-AUD-03).
-    Each container is counted once across the kill paths, by the path whose `rm` removed it.
-    `short` drops the parenthesis, for a line that must keep room for its failed steps."""
+    """The KS-I6 count: "N container(s) killed", plus "; M already gone when this path swept"
+    when someone else removed M of the containers this path listed (RT-AUD-03). Each container
+    is counted once, by the kill whose `rm`, or whose cancel of the run's token, removed it.
+    `short` keeps only "M already gone", for a line that must keep room for its failed steps."""
     killed = len(containers.killed) if containers is not None else 0
     gone = len(containers.already_gone) if containers is not None else 0
     text = f"{killed} container(s) killed"
@@ -177,7 +182,7 @@ def container_counts(containers: LabelKillReport | None, *, short: bool = False)
 
 def merge_sweeps(earlier: LabelKillReport | None, later: LabelKillReport) -> LabelKillReport:
     """One kill's retried label sweeps as one report (RT-AUD-03): what any of its sweeps
-    killed, what another kill path removed first, and what the last sweep still lists (the
+    killed, what someone else removed first, and what the last sweep still lists (the
     remaining-containers check reads the last sweep, as before). A container that one sweep of
     this kill removed is never `already_gone`. A non-report answer still crashes the caller."""
     if earlier is None:
@@ -189,6 +194,38 @@ def merge_sweeps(earlier: LabelKillReport | None, later: LabelKillReport) -> Lab
         remaining=later.remaining,
         duration_seconds=earlier.duration_seconds + later.duration_seconds,
         already_gone=tuple(sorted((set(earlier.already_gone) | set(later.already_gone)) - killed)),
+    )
+
+
+def with_sandbox_stops(
+    report: LabelKillReport,
+    run_ids: Collection[str],
+    since_mono_ns: int,
+    *,
+    wait_s: float = SANDBOX_STOP_WAIT_S,
+) -> LabelKillReport:
+    """This kill's step 1 cancelled these runs' tokens; each run's own sandbox then stops its
+    command and removes the container (the supervisor's stop-on-cancel), often before step 4
+    gets to it (review H1). Those removals, logged by `sandbox.labels.REMOVALS` for these runs
+    with an `rm` begun at or after the gate closed, are this kill's kills: added to `killed` and
+    taken out of `already_gone`. A container still listed stays `remaining` (KS-I2). Only an
+    in-process kill that cancelled the tokens calls this; a stop from another process cannot see
+    the log and keeps its own `rm` output."""
+    if not run_ids:
+        return report
+    from sentinel.sandbox.labels import REMOVALS  # the sandbox's process-wide log, no I/O
+
+    names = set(REMOVALS.removed_since(run_ids, since_mono_ns, wait_s=wait_s))
+    names -= set(report.remaining)
+    if names <= set(report.killed):
+        return report
+    killed = set(report.killed) | names
+    return LabelKillReport(
+        scope=report.scope,
+        killed=tuple(sorted(killed)),
+        remaining=report.remaining,
+        duration_seconds=report.duration_seconds,
+        already_gone=tuple(sorted(set(report.already_gone) - killed)),
     )
 
 
@@ -302,6 +339,10 @@ class KillOutcome:
     detected_wall_ns: int
     detected_mono_ns: int
     gate_closed_mono_ns: int
+    #: Monotonic time just before step 1 cancelled the first token or engaged the flag; None
+    #: when not known. A removal by the runs' own sandbox begun after it is this kill's
+    #: (RT-AUD-03 round 2). `gate_closed_mono_ns` is taken after step 1 and keeps its meaning.
+    gate_closing_mono_ns: int | None = None
     step2_started_mono_ns: int = 0
     step3_started_mono_ns: int = 0
     steps: dict[str, StepResult] = field(default_factory=dict)
@@ -653,7 +694,7 @@ def kill_completed_draft(
     # KS-I6: channel, scope, instance and the number killed, in the one line the contract has
     # room for until `KillCompletedData` carries them as fields (requested from the lead).
     # RT-AUD-03: only this path's kills are counted (and named in `containers_killed`); the
-    # containers another kill path removed first are counted as already gone.
+    # containers someone else removed first are counted as already gone.
     def line(short: bool) -> str:
         facts = ""
         if request is not None:
@@ -813,19 +854,24 @@ class KillPath:
         detected_wall_ns: int,
         detected_mono_ns: int,
         gate_closed_mono_ns: int | None = None,
+        gate_closing_mono_ns: int | None = None,
     ) -> KillOutcome:
         if request.is_run_kill:
             # A run kill acts on its own run only, whatever else is registered (L-I28).
             runs = tuple(r for r in runs if r.run_id == request.run_id)
         if gate_closed_mono_ns is None:
+            closing = time.monotonic_ns()
             gate_closed_mono_ns = self.close_gate(
                 runs, f"kill switch: {request.channel.value}", scope=request.scope
             )
+            if gate_closing_mono_ns is None or closing < gate_closing_mono_ns:
+                gate_closing_mono_ns = closing
         outcome = KillOutcome(
             request=request,
             detected_wall_ns=detected_wall_ns,
             detected_mono_ns=detected_mono_ns,
             gate_closed_mono_ns=gate_closed_mono_ns,
+            gate_closing_mono_ns=gate_closing_mono_ns,
             instance_id=self._instance_id,
         )
         if self._inflight is not None:  # no I/O: a copy under the registry's lock
@@ -1070,6 +1116,15 @@ class KillPath:
                 break
             time.sleep(delay)
             delay = min(delay * 2, 0.5)
+        if report is not None:
+            # Review H1: what the runs' own sandbox removed because step 1 cancelled their
+            # tokens is this kill's kill, never "already gone".
+            since = outcome.gate_closing_mono_ns
+            report = with_sandbox_stops(
+                report,
+                [r.run_id for r in runs],
+                outcome.gate_closed_mono_ns if since is None else since,
+            )
         outcome.containers = report
         ok = report is not None and not report.remaining and not error and not host_error
         if ok and report is not None:

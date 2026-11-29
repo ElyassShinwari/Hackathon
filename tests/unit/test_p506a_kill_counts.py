@@ -5,28 +5,46 @@
 Live evidence (run 01M8HRXZ72JAGES39M2XWDAJFE; the G8 `stop --all-instances` window): the
 route's cross-process stop and the run's kill thread each wrote `kill.completed` with
 "1 container(s) killed" for one container. A sweep now counts only what its own
-`docker rm --force` printed; a container another path removed first is "already gone".
-Scripted, with a runner double of the Docker CLI: never a G4 figure (05 §1 rule 3).
+`docker rm --force` printed; a container someone else removed first is "already gone when
+this path swept", a wording that names no cause.
+
+Round 2 (review P5-06a-killr H1): with one kill path, the run's own sandbox supervisor wakes on
+the token that step 1 cancelled and removes the container before step 4 does. That removal is
+this kill's kill (`sandbox.labels.REMOVALS`), never "already gone".
+Scripted, with runner doubles of the Docker CLI: never a G4 figure (05 §1 rule 3).
 """
 
 from __future__ import annotations
 
 import secrets
+import sys
 import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
-import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parent / "sandbox"))
 
-from sentinel.domain.common import Actor
-from sentinel.domain.events import EventType, KillCompletedData, KillStepTiming
-from sentinel.domain.policy import RefuseAllPermitRegistry
-from sentinel.domain.run import KillChannel, KillFlag, KillScope
-from sentinel.domain.sandbox import ContainerScope, LabelKillReport
-from sentinel.domain.seams import StopReport
-from sentinel.killswitch.channels import _took_effect
-from sentinel.killswitch.kill_path import (
+import pytest  # noqa: E402
+from sandbox_fakes import IMAGE_ID, Behaviour, FakeDocker, FakeWorktrees, run_request  # noqa: E402
+from sandbox_fakes import RUN_ID as SANDBOX_RUN  # noqa: E402
+
+from sentinel.domain.actions import ToolName  # noqa: E402
+from sentinel.domain.common import Actor, Provenance, new_ulid  # noqa: E402
+from sentinel.domain.events import EventType, KillCompletedData, KillStepTiming  # noqa: E402
+from sentinel.domain.policy import RefuseAllPermitRegistry  # noqa: E402
+from sentinel.domain.run import (  # noqa: E402
+    CancellationToken,
+    KillChannel,
+    KillFlag,
+    KillScope,
+    RunState,
+)
+from sentinel.domain.sandbox import ContainerScope, LabelKillReport  # noqa: E402
+from sentinel.domain.seams import StopReport  # noqa: E402
+from sentinel.killswitch import RunRegistration  # noqa: E402
+from sentinel.killswitch.channels import _took_effect  # noqa: E402
+from sentinel.killswitch.kill_path import (  # noqa: E402
     ALREADY_GONE,
     STEP_NAMES,
     Dependencies,
@@ -34,12 +52,13 @@ from sentinel.killswitch.kill_path import (
     container_counts,
     kill_completed_draft,
     merge_sweeps,
+    with_sandbox_stops,
 )
-from sentinel.killswitch.stop_request import execute_run_stop, execute_stop
-from sentinel.sandbox.collaborators import DockerCallResult
-from sentinel.sandbox.docker_sandbox import DockerSandbox
-from sentinel.sandbox.labels import LabelSweeper
-from support.faults.kill_fakes import KillRig
+from sentinel.killswitch.stop_request import execute_run_stop, execute_stop  # noqa: E402
+from sentinel.sandbox.collaborators import DockerCallResult  # noqa: E402
+from sentinel.sandbox.docker_sandbox import DockerSandbox  # noqa: E402
+from sentinel.sandbox.labels import REMOVALS, LabelSweeper, RemovalLog  # noqa: E402
+from support.faults.kill_fakes import KillRig  # noqa: E402
 
 DONE_S = 10.0
 INSTANCE = "0123456789abcdef0123456789abcdef"  # the KillRig's instance
@@ -92,6 +111,7 @@ class View:
       Docker's CLI does: "in_progress" (409 "removal ... already in progress", exit 1) or
       "no_such" ("No such container" on stderr only; exit 0 under --force).
     - `no_answer`: its `rm` removes what it names but gives no answer (the runner's timeout).
+    - `never_ran`: its `rm` CLI never starts (no CLI, a failed start): nothing is removed.
     - `extra_stdout`: lines added to the `rm` output (a foreign ID, an omission marker).
     """
 
@@ -102,12 +122,14 @@ class View:
         stale: dict[str, tuple[str, dict[str, str]]] | None = None,
         failure: str = "in_progress",
         no_answer: bool = False,
+        never_ran: bool = False,
         extra_stdout: bytes = b"",
     ) -> None:
         self.daemon = daemon
         self.stale = stale
         self.failure = failure
         self.no_answer = no_answer
+        self.never_ran = never_ran
         self.extra_stdout = extra_stdout
         self.rm_calls: list[list[str]] = []
 
@@ -129,6 +151,8 @@ class View:
 
     def _rm(self, ids: list[str]) -> DockerCallResult:
         self.rm_calls.append(ids)
+        if self.never_ran:  # the CLI never started: `CliRunner` answers None, not timed out
+            return DockerCallResult(None, b"", b"DockerNotFound")
         removed, missing = [], []
         with self.daemon.lock:
             for cid in ids:
@@ -304,12 +328,29 @@ def test_a_batch_splits_into_this_paths_kills_and_another_paths(failure: str) ->
 
 
 def test_an_rm_that_gave_no_answer_counts_what_it_named_as_killed_here() -> None:
-    """A timed-out `rm` may have removed what it named: never "another kill path" without
-    evidence, so no container is left unclaimed by every path."""
+    """A timed-out `rm` may have removed what it named; if the container is gone by the end it
+    counts here, so no container is left unclaimed by every path."""
     daemon = Daemon()
     daemon.add("slow", {"sentinel.run": LONG_RUN})
     report = _sweep(View(daemon, no_answer=True))
     assert report.killed == ("slow",) and report.already_gone == () and report.remaining == ()
+
+
+def test_an_rm_whose_cli_never_ran_claims_nothing() -> None:
+    """Review L2: `returncode` None without a timeout means the CLI never ran, so it removed
+    nothing; a container someone else removed meanwhile is already gone, not killed here."""
+    daemon = Daemon()
+    labels = {"sentinel.run": LONG_RUN}
+    gone = daemon.add("elsewhere", labels)
+    race_start = daemon.snapshot()
+    with daemon.lock:
+        del daemon.containers[gone]
+    report = _sweep(View(daemon, stale=race_start, never_ran=True))
+    assert report.killed == () and report.already_gone == ("elsewhere",)
+    stays = Daemon()
+    stays.add("stays", labels)
+    report = _sweep(View(stays, never_ran=True))
+    assert report.killed == () and report.remaining == ("stays",)  # KS-I2 still fails it
 
 
 @pytest.mark.parametrize(
@@ -470,3 +511,195 @@ def test_took_effect_says_what_this_stop_killed_and_what_was_already_gone() -> N
     )
     assert _took_effect(stop_report(("a",), ())).endswith("; 1 container(s) killed")
     assert _took_effect(stop_report((), ())) == "the STOP file or per-run request was written"
+
+
+# --- Round 2, review H1: one kill path; the run's own sandbox removes the container first -------
+
+
+class HeldRemoval(FakeDocker):
+    """The sandbox's fake daemon with Docker's "removal in progress": the first `rm` of a
+    container keeps it listed until another `rm` meets it ("already in progress"), then
+    removes it and prints its ID, as review H1 measured on real Docker."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.removing: set[str] = set()
+        self.first_rm = threading.Event()
+        self.met_busy = threading.Event()
+        self._held = False
+
+    def _rm(self, ids: list[str]) -> DockerCallResult:
+        with self._lock:
+            busy = [i for i in ids if i in self.removing]
+            mine = [i for i in ids if i in self.containers and i not in self.removing]
+            self.removing.update(mine)
+            hold = bool(mine) and not self._held
+            self._held = self._held or hold
+        if busy:
+            self.met_busy.set()
+        if hold:
+            self.first_rm.set()
+            self.met_busy.wait(DONE_S)
+        with self._lock:
+            victims = [self.containers.pop(i) for i in mine if i in self.containers]
+            self.removing.difference_update(mine)
+        for victim in victims:
+            if victim.process is not None:
+                victim.process.container_killed()
+        err = "".join(
+            f"Error response from daemon: removal of container {i} is already in progress\n"
+            for i in busy
+        )
+        out = "".join(f"{v.container_id}\n" for v in victims)
+        return DockerCallResult(1 if busy else 0, out.encode(), err.encode())
+
+
+class AfterTheSandbox:
+    """The kill path's real `kill_by_label`, entered once the run's sandbox has begun removing
+    its container: the order H1 measured (the supervisor wakes on the token at once; step 4
+    comes milliseconds later)."""
+
+    def __init__(self, sandbox: DockerSandbox, docker: HeldRemoval) -> None:
+        self.sandbox, self.docker = sandbox, docker
+
+    def kill_by_label(self, scope: ContainerScope, run_id: str | None = None) -> LabelKillReport:
+        assert self.docker.first_rm.wait(DONE_S), "the sandbox never began its stop"
+        return self.sandbox.kill_by_label(scope, run_id)
+
+
+def _sandbox_rig(
+    tmp_path: Path, permit_registry: object
+) -> tuple[KillRig, HeldRemoval, DockerSandbox]:
+    from conftest import make_sandbox_settings, write_instance_id
+
+    settings = make_sandbox_settings(
+        tmp_path / "s", targeted_timeout_s=30.0, docker_call_timeout_s=1.0
+    )
+    write_instance_id(settings, INSTANCE)
+    settings.sandbox_image_id_file.parent.mkdir(parents=True, exist_ok=True)
+    settings.sandbox_image_id_file.write_text(IMAGE_ID + "\n")
+    rig = KillRig(tmp_path / "kill")
+    docker = HeldRemoval()
+    docker.behaviour = Behaviour(hang=True)  # `run_tests` runs until its container is killed
+    sandbox = DockerSandbox(
+        settings, permits=permit_registry, kill_flag=rig.switch.flag, runner=docker,  # type: ignore[arg-type]
+        worktrees=FakeWorktrees(settings),
+    )  # fmt: skip
+    rig.switch._path._label_killer = AfterTheSandbox(sandbox, docker)  # type: ignore[assignment]
+    return rig, docker, sandbox
+
+
+@pytest.mark.parametrize("scope", ["run", "global"])
+def test_one_kill_path_counts_the_container_its_cancel_had_the_sandbox_remove(
+    tmp_path: Path, permit_registry, scope: str
+) -> None:
+    """Review H1: a dashboard kill during `run_tests`, one kill path. Step 1 cancels the token,
+    the sandbox's supervisor removes the container, and step 4's own `rm` meets the removal in
+    progress. The one `kill.completed` says "1 container(s) killed" and names the container."""
+    rig, docker, sandbox = _sandbox_rig(tmp_path, permit_registry)
+    token = CancellationToken()
+    rig.switch.register_run(
+        RunRegistration(
+            run_id=SANDBOX_RUN, token=token, current_state=lambda: RunState.REPRODUCING,
+            cancel_tasks=None, provenance=Provenance.SCRIPTED,
+        )
+    )  # fmt: skip
+    request = run_request(FakeWorktrees(sandbox._settings).handle())
+    permit = permit_registry.issue_for(ToolName.RUN_TESTS, request)
+    results = []
+    worker = threading.Thread(
+        target=lambda: results.append(sandbox.run(request, permit=permit, cancel=token))
+    )
+    rig.switch.start()
+    try:
+        worker.start()
+        deadline = time.monotonic() + DONE_S
+        while not docker.started and time.monotonic() < deadline:
+            time.sleep(0.01)
+        (name,) = docker.names()
+        if scope == "run":
+            rig.switch.request_kill(
+                KillScope.RUN, SANDBOX_RUN, KillChannel.DASHBOARD, Actor.OPERATOR,
+                time.time_ns(), "k",
+            )  # fmt: skip
+            outcome = rig.switch.wait_run_done(SANDBOX_RUN, DONE_S)
+        else:
+            rig.switch.request(KillChannel.DASHBOARD, Actor.OPERATOR, "k")
+            outcome = rig.switch.wait_done(DONE_S)
+        worker.join(DONE_S)
+    finally:
+        rig.switch.shutdown()
+    assert outcome is not None and outcome.ok, outcome and outcome.failures
+    # The interleaving happened: the kill path's own rm met the sandbox's removal in progress.
+    assert docker.met_busy.is_set() and docker.names() == set()
+    assert results and results[0].cancelled and results[0].killed and results[0].reaped
+    assert outcome.containers is not None
+    assert outcome.containers.killed == (name,) and outcome.containers.already_gone == ()
+    records = _completed(rig)
+    assert set(records) == {"kill thread"}
+    summary, data = records["kill thread"]
+    assert "1 container(s) killed" in summary and "already gone" not in summary
+    assert data.containers_killed == (name,) and data.containers_remaining == ()
+    assert f"containers killed: {name}" in outcome.report_text
+    assert f"containers {ALREADY_GONE}: none" in outcome.report_text
+
+
+def test_a_sandbox_removal_from_before_the_kill_is_not_this_kills() -> None:
+    """The bound is the kill's step 1: a removal the run's sandbox began earlier (its own
+    timeout, a reaping) did not come from this kill's cancel, so it stays "already gone"."""
+    log_run = new_ulid()
+    before = time.monotonic_ns()
+    call = REMOVALS.begin(log_run)
+    REMOVALS.end(call, log_run, {"c" * 64: "earlier"}, before)
+    step1 = time.monotonic_ns()
+    report = LabelKillReport(
+        scope=ContainerScope.RUN, already_gone=("earlier",), duration_seconds=0
+    )
+    assert with_sandbox_stops(report, [log_run], step1) == report
+    call = REMOVALS.begin(log_run)
+    REMOVALS.end(call, log_run, {"d" * 64: "later"}, time.monotonic_ns())
+    later = LabelKillReport(
+        scope=ContainerScope.RUN, already_gone=("earlier", "later"), duration_seconds=0
+    )
+    claimed = with_sandbox_stops(later, [log_run], step1)
+    assert claimed.killed == ("later",) and claimed.already_gone == ("earlier",)
+    # Another run's removals and a container still listed are never claimed.
+    assert with_sandbox_stops(later, [new_ulid()], step1) == later
+    stuck = LabelKillReport(scope=ContainerScope.RUN, remaining=("later",), duration_seconds=0)
+    assert with_sandbox_stops(stuck, [log_run], step1).killed == ()
+
+
+def test_the_log_waits_for_an_rm_still_returning_and_is_bounded() -> None:
+    log = RemovalLog()
+    run = new_ulid()
+    began = time.monotonic_ns()
+    call = log.begin(run)
+    ender = threading.Timer(0.1, log.end, args=(call, run, {"e" * 64: "late"}, began))
+    ender.start()
+    assert log.removed_since([run], began, wait_s=DONE_S) == ("late",)
+    stuck = log.begin(run)  # an rm that never returns: the wait is bounded
+    started = time.monotonic()
+    assert log.removed_since([run], began, wait_s=0.1) == ("late",)
+    assert time.monotonic() - started < 2.0
+    log.end(stuck, run, {}, began)
+    runs = [new_ulid() for _ in range(300)]
+    for index, each in enumerate(runs):
+        log.end(log.begin(each), each, {f"{index:064x}": f"n{index}"}, began)
+    assert log.removed_since(runs[:44], began) == ()  # the oldest runs are dropped first
+    assert log.removed_since(runs[-1:], began) == ("n299",)
+
+
+def test_a_run_scoped_sweep_logs_what_it_removed_for_its_run() -> None:
+    daemon = Daemon()
+    daemon.add("logged", {"sentinel.run": LONG_RUN})
+    began = time.monotonic_ns()
+    _sweep(View(daemon))
+    assert "logged" in REMOVALS.removed_since([LONG_RUN], began)
+    other = Daemon()
+    other.add("instance-scope", {"sentinel.run": LONG_RUN, "sentinel.instance": INSTANCE})
+    LabelSweeper(View(other), call_timeout_s=1.0).sweep(  # type: ignore[arg-type]
+        ContainerScope.INSTANCE,
+        ["label=sentinel.run", f"label=sentinel.instance={INSTANCE}"],
+        deadline_s=0.5,
+    )
+    assert "instance-scope" not in REMOVALS.removed_since([LONG_RUN], began)

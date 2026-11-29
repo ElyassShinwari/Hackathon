@@ -272,14 +272,20 @@ def reconcile_startup(
 
     reaped: tuple[str, ...] = ()
     remaining: tuple[str, ...] = ()
+    gone: tuple[str, ...] = ()
     reap_ok = False
     try:
         report = reaper.reap_startup()
         reaped, remaining = report.killed, report.remaining
+        # RT-AUD-03 (review L4): listed, but removed by someone else before this sweep's rm.
+        gone = tuple(getattr(report, "already_gone", ()))
         reap_ok = not remaining
     except Exception as exc:
         errors.append(f"startup reaping failed: {type(exc).__name__}")
     reaped_mono = time.monotonic_ns()
+    from sentinel.killswitch.kill_path import ALREADY_GONE  # loaded by now; no import cycle
+
+    gone_note = f"; {len(gone)} {ALREADY_GONE}" if gone else ""
 
     in_doubt: tuple[LedgerEntry, ...] = ()
     ledger_ok = False
@@ -333,7 +339,12 @@ def reconcile_startup(
             marker,
             content,
             marks=(
-                ("containers_killed", reaped_mono, reap_ok, f"reaped {len(reaped)} at startup"),
+                (
+                    "containers_killed",
+                    reaped_mono,
+                    reap_ok,
+                    f"reaped {len(reaped)} at startup{gone_note}",
+                ),
                 ("in_doubt_reported", in_doubt_mono, ledger_ok, f"{len(in_doubt)} IN_DOUBT"),
                 (
                     "runs_cancelled",
@@ -358,7 +369,7 @@ def reconcile_startup(
             type=EventType.STARTUP_RECONCILED,
             actor=Actor.SYSTEM,
             summary=(
-                f"startup reconciled: {len(reaped)} container(s) reaped, "
+                f"startup reconciled: {len(reaped)} container(s) reaped{gone_note}, "
                 f"{len(in_doubt)} ledger entr(ies) IN_DOUBT, {len(interrupted)} run(s) "
                 f"INTERRUPTED, {len(cancelled)} queued run(s) CANCELLED, kill engaged: "
                 f"{kill_engaged}" + ("; an unfinished kill was finished" if finished else "")

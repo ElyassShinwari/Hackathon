@@ -105,6 +105,9 @@ class _Trigger:
     closed_mono_ns: int | None = None
     #: The receipt's request ID from `request_kill` (L-I50; contract A7), for kill.requested.
     request_id: str | None = None
+    #: Monotonic time just before that step 1 (RT-AUD-03 round 2): what the run's own sandbox
+    #: removed after it is this kill's kill. `closed_mono_ns` is taken after step 1.
+    closing_mono_ns: int | None = None
 
 
 @dataclass
@@ -342,8 +345,9 @@ class KillSwitch:
         with self._lock:
             registration = self._runs.get(run_id)
         if registration is not None:
+            closing = time.monotonic_ns()
             registration.token.cancel(f"kill switch: {channel.value}")
-            trigger = replace(trigger, closed_mono_ns=time.monotonic_ns())
+            trigger = replace(trigger, closed_mono_ns=time.monotonic_ns(), closing_mono_ns=closing)
         self._run_triggers.put(trigger)
         self._wake.set()
 
@@ -425,9 +429,12 @@ class KillSwitch:
     # --- Channels --------------------------------------------------------------------------------
 
     def _request(self, trigger: _Trigger) -> None:
+        closing = time.monotonic_ns()
         self._flag.engage()
         if self._pending is None:
-            self._pending = replace(trigger, closed_mono_ns=time.monotonic_ns())
+            self._pending = replace(
+                trigger, closed_mono_ns=time.monotonic_ns(), closing_mono_ns=closing
+            )
         self._wake.set()
 
     def _on_signal(self, signum: int, frame: FrameType | None) -> None:
@@ -672,14 +679,17 @@ class KillSwitch:
             if registration is None or meta is None or meta.killed:
                 return
             meta.killed = True
+        closing = time.monotonic_ns()
         gate_closed = self._path.close_gate(
             (registration,), f"kill switch: {trigger.channel.value}", scope=KillScope.RUN
         )
         if trigger.closed_mono_ns is not None:  # step 1 already ran on the requesting thread
             gate_closed = min(gate_closed, trigger.closed_mono_ns)
+        if trigger.closing_mono_ns is not None:
+            closing = min(closing, trigger.closing_mono_ns)
         threading.Thread(
             target=self._kill_run,
-            args=(trigger, registration, meta, detected_wall, detected_mono, gate_closed),
+            args=(trigger, registration, meta, detected_wall, detected_mono, gate_closed, closing),
             name=f"sentinel-kill-run-{run_id}",
             daemon=True,
         ).start()
@@ -692,6 +702,7 @@ class KillSwitch:
         detected_wall: int,
         detected_mono: int,
         gate_closed: int,
+        gate_closing: int | None = None,
     ) -> None:
         """Steps 2-7 of a run kill; a failure here escalates to the global kill (fail closed)."""
         run_id = registration.run_id
@@ -714,6 +725,7 @@ class KillSwitch:
                 detected_wall_ns=detected_wall,
                 detected_mono_ns=detected_mono,
                 gate_closed_mono_ns=gate_closed,
+                gate_closing_mono_ns=gate_closing,
             )
         except BaseException as exc:  # never silently: the whole instance stops
             self._flag.engage()
@@ -731,6 +743,9 @@ class KillSwitch:
 
     def _kill(self, trigger: _Trigger, detected_wall: int, detected_mono: int) -> None:
         # Step 1 first, with no I/O before it (04 §7): flag, then every run's token.
+        closing = time.monotonic_ns()
+        if trigger.closing_mono_ns is not None:  # the flag was engaged on the requesting thread
+            closing = min(closing, trigger.closing_mono_ns)
         with self._lock:
             self._flag.engage()
             self._triggered = True
@@ -751,6 +766,7 @@ class KillSwitch:
                 detected_wall_ns=detected_wall,
                 detected_mono_ns=detected_mono,
                 gate_closed_mono_ns=gate_closed,
+                gate_closing_mono_ns=closing,
             )
         finally:
             for meta in swept:  # `wait_run_done` returns for runs this kill ended too (M1)

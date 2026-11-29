@@ -137,7 +137,7 @@ def _took_effect(report: Any) -> str:
         parts.append("the STOP file or per-run request was written")
     if report.flag_persisted:
         parts.append("the request was persisted")
-    # RT-AUD-03: this stop's own kills, and apart from them what another kill path removed.
+    # RT-AUD-03: this stop's own kills, and apart from them what was already gone.
     if report.containers.killed or report.containers.already_gone:
         parts.append(container_counts(report.containers))
     return "; ".join(parts) or "nothing"

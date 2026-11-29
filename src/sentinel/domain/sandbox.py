@@ -228,8 +228,9 @@ class LabelKillReport(ContractModel):
     killed: tuple[str, ...] = ()
     remaining: tuple[str, ...] = ()
     duration_seconds: float = Field(ge=0)
-    #: Listed by this sweep, gone by its end, but removed by another kill path: this sweep's
-    #: `rm --force` answered for them without removing them (RT-AUD-03; lead, P5-06a).
+    #: Listed by this sweep and gone by its end, but removed by someone else: this sweep's
+    #: `rm --force` answered for them without removing them (RT-AUD-03; lead, P5-06a). Who
+    #: removed them is not known here.
     already_gone: tuple[str, ...] = ()
 
 
