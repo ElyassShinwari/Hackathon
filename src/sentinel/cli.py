@@ -2649,6 +2649,46 @@ def export_cmd(
         _say("  " + safe_line(str(path), max_line=400))
 
 
+def _demo_build_image(
+    build: Callable[[Settings], Any], *, named_dir: bool = False
+) -> Callable[[Settings], Any]:
+    """F-14 (P5-06): without a working Docker sandbox `demo` refuses as `ingest` does, with exit
+    3, instead of ending with an internal error and a traceback. Two cases:
+
+    - The read-only health check says the daemon does not answer (`doctor`'s own check, P5-06e).
+      A host with no Docker CLI at all is this case (POL-23), and there the builder would raise
+      before its own error handling. No build is tried.
+    - The build fails: the refusal carries the builder's own step text.
+
+    Any other error of the build is not caught. The demo directory holds the seeded project by
+    then, so the same `--dir` is refused the next time (L-G1): with `named_dir` the refusal says
+    that the next attempt needs a new or empty directory."""
+    from sentinel import demo as demo_module
+    from sentinel.sandbox.builder import ImageBuildError
+
+    again = "then try again"
+    if named_dir:
+        again += " with a new or empty `--dir` directory (this one is no longer empty)"
+
+    def build_or_refuse(target: Settings) -> Any:
+        if _docker_daemon_unreachable(target):
+            raise demo_module.DemoError(
+                "no working Docker sandbox (POL-23): the Docker daemon is not reachable, or no "
+                "Docker CLI is installed. Start Docker (or let this user use its socket), run "
+                f"`uv run sentinel doctor`, {again}; no run was started"
+            )
+        try:
+            return build(target)
+        except ImageBuildError as exc:
+            raise demo_module.DemoError(
+                "no working Docker sandbox (POL-23): the sandbox image could not be built ("
+                f"{safe_line(exc, max_line=120)}). Run `uv run sentinel doctor`, which builds "
+                f"the image and prints the sandbox level, {again}; no run was started"
+            ) from None
+
+    return build_or_refuse
+
+
 @app.command()
 @guarded
 def demo(
@@ -2668,7 +2708,9 @@ def demo(
         raise typer.Exit(int(demo_module.replay_demo(replay_path, settings)))
     try:
         result = demo_module.run_demo(
-            settings, profile=profile, demo_dir=directory, build_image=_resolve("build_image")
+            settings, profile=profile, demo_dir=directory,
+            build_image=_demo_build_image(_resolve("build_image"),
+                                          named_dir=directory is not None),
         )
     except demo_module.DemoError as exc:
         raise _fail(Exit.REFUSED, str(exc)) from None

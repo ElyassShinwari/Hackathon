@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from p211_kit import V6_PASS, build_env, cli_invoke, s01_turns
+from p211_kit import V6_PASS, build_env, cli_invoke, s01_triage_turn, s01_turns
 
 from sentinel.audit.writer import EventWriter
 from sentinel.domain.common import Actor, Provenance, new_instance_id, new_ulid
@@ -45,7 +45,7 @@ from sentinel.killswitch.drill import (
     read_events,
 )
 from sentinel.killswitch.stop_request import KillEngaged, refuse_if_stopped
-from sentinel.llm.scripted import ScriptedHang, ScriptedModel
+from sentinel.llm.scripted import ScriptedHang, ScriptedModel, ScriptedTurn
 from sentinel.storage.layout import StorageLayout
 from support.faults.kill_fakes import FakeLabelKiller
 
@@ -339,7 +339,16 @@ def test_scripted_drill_at_each_point(
 
     env = build_env(tmp_path / "main")
     build_image(env.settings)  # what `doctor` does: the main health check needs an image ID
-    steps = [ScriptedHang()] if point is DrillPoint.MODEL else [*s01_turns(), V6_PASS, V6_PASS]
+    if point is DrillPoint.MODEL:
+        steps = [ScriptedHang()]
+    else:
+        # F-01: the drill ingests the .eml through the full intake, as `demo` does; the .eml has
+        # other segment IDs than report.txt (the claim is in s6 and the quoted s8).
+        answer = json.loads(s01_triage_turn().content[0]["text"])
+        answer["claim_segments"] = ["s6", "s8"]
+        triage = ScriptedTurn(content=({"type": "text", "text": json.dumps(answer)},),
+                              stop_reason="end_turn")
+        steps = [triage, *s01_turns()[1:], V6_PASS, V6_PASS]
     other_instance, other_run = new_instance_id(), new_ulid()
     started = _docker("run", "-d", "--rm", "--pull=never", "--network", "none",
                       "--label", f"sentinel.run={other_run}",
