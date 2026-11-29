@@ -654,7 +654,10 @@ def doctor() -> None:
     _say("doctor: ok")
 
 
-_NO_DAEMON_ADVICE: Final = "Docker daemon not reachable: start Docker, then run doctor again"
+_NO_DAEMON_ADVICE: Final = (
+    "Docker daemon not reachable: start Docker (or let this user use its socket), "
+    "then run doctor again"
+)
 
 
 def _docker_daemon_unreachable(settings: Settings) -> bool:
@@ -804,8 +807,8 @@ def _reap_cause(error: str) -> str:
     """Name the cause of an unconfirmed startup reaping: the Docker daemon did not answer
     (P5-06e, README bug 6). The refusal itself is unchanged."""
     if _REAP_FAILED in error:
-        return ("no working Docker sandbox: the Docker daemon did not answer; start Docker, "
-                "then try again (" + error + ")")
+        return ("no working Docker sandbox: the Docker daemon did not answer; start Docker "
+                "(or let this user use its socket), then try again (" + error + ")")
     return error
 
 

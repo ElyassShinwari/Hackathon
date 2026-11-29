@@ -43,7 +43,7 @@ def test_doctor_without_a_daemon_skips_the_build_and_says_so(project: Path, monk
     result = runner.invoke(cli.app, ["doctor"])
     assert result.exit_code == 3, result.output
     assert built == []
-    assert "Docker daemon not reachable: start Docker, then run doctor again" in result.output
+    assert "Docker daemon not reachable: start Docker (or let this user use its socket), then run doctor again" in result.output
     assert "sandbox level: none" in result.output
     assert "image build failed" not in result.output
 

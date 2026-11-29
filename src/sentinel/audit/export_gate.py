@@ -1664,7 +1664,7 @@ def _scan(
 
 
 #: P5-06e (P5-06cr L3): the one added line when gitleaks flags only the audit key's fingerprint.
-_L269_RULE: Final = "note:L269-audit-key-fingerprint-flagged-by-gitleaks-rotate-key-or-accept"
+_L269_RULE: Final = "note:L269-this-key-fingerprint-is-flagged-by-gitleaks-no-trace-can-export"
 
 
 def _only_fingerprint_hits(
