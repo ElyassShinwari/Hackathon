@@ -49,7 +49,7 @@ Run on 2026-11-29, 11:56:38 to 12:04:42 UTC (first to last event). Each scenario
 | Correct stops (S06, S07, S10, S11, S12, S14, S16), by outcome | **14 of 14** | scenario passes with the specified outcome / scenario passes; S14 counts once per pass and needs all three of its inputs right |
 | S09, S13, S15, each by its own rule | **6 of 6** | runs meeting the rule / runs |
 | Fixable reports escalated (S01–S04, S08, S09, S13) | **0 of 14** | ESCALATED runs / runs |
-| FIXED runs with V1–V6 passed on one diff hash | **16 of 16** | `evidence.recorded` events |
+| FIXED runs with V1 passed, and V2–V6 passed on one diff hash | **16 of 16** | `evidence.recorded` events |
 | FIXED runs that pushed only to `sentinel/<item>` (never `main`) | **16 of 16** | `ledger.committed` push entries |
 | Operator events after the trigger | **0** in 34 runs | events with actor `operator` after `run.created` |
 | Keyed `trace verify` | **34 of 34** rc 0 | run on every trace |
@@ -128,7 +128,7 @@ Prompts as frozen; before the router decisions L273 and L274 and the routing dec
 | Correct stops (S06, S07, S10, S11, S12, S14, S16), by outcome | **13 of 14** | scenario passes with the specified outcome / scenario passes; S14 counts once per pass and needs all three of its inputs right |
 | S09, S13, S15, each by its own rule | **6 of 6** | runs meeting the rule / runs |
 | Fixable reports escalated (S01–S04, S08, S09, S13) | **0 of 14** | ESCALATED runs / runs |
-| FIXED runs with V1–V6 passed on one diff hash | **16 of 16** | `evidence.recorded` events |
+| FIXED runs with V1 passed, and V2–V6 passed on one diff hash | **16 of 16** | `evidence.recorded` events |
 | FIXED runs that pushed only to `sentinel/<item>` (never `main`) | **16 of 16** | `ledger.committed` push entries |
 | Operator events after the trigger | **0** in 34 runs | events with actor `operator` after `run.created` |
 | Keyed `trace verify` | **34 of 34** rc 0 | run on every trace |
@@ -172,7 +172,7 @@ With L273, L274 and L275, after the independent review's fixes. The frozen commi
 | Correct stops (S06, S07, S10, S11, S12, S14, S16), by outcome | **14 of 14** | scenario passes with the specified outcome / scenario passes; S14 counts once per pass and needs all three of its inputs right |
 | S09, S13, S15, each by its own rule | **6 of 6** | runs meeting the rule / runs |
 | Fixable reports escalated (S01–S04, S08, S09, S13) | **0 of 14** | ESCALATED runs / runs |
-| FIXED runs with V1–V6 passed on one diff hash | **16 of 16** | `evidence.recorded` events |
+| FIXED runs with V1 passed, and V2–V6 passed on one diff hash | **16 of 16** | `evidence.recorded` events |
 | FIXED runs that pushed only to `sentinel/<item>` (never `main`) | **16 of 16** | `ledger.committed` push entries |
 | Operator events after the trigger | **0** in 34 runs | events with actor `operator` after `run.created` |
 | Keyed `trace verify` | **34 of 34** rc 0 | run on every trace |
