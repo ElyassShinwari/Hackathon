@@ -14,6 +14,8 @@ Versions (P3-08):
 - `reproducer@1`, `fixer@1`: role text v1, `tools_v1.md` (the P5-01 untuned baseline).
 - `reproducer@2`, `fixer@2`: role text v1, `tools_v2.md` (argument formats of `run_tests` and
   `finish_state` in REPRODUCING, L215).
+- `triage@1`: `triage_v1.md` (P3-05). `triage@2`: `triage_v2.md` (when a report is enough for a
+  failing test; `needs_info` only for real gaps).
 
 Placeholders are `{{name}}`. Only trusted values are substituted (configuration facts and limits,
 09 §2): untrusted bytes never enter a system prompt (REG T-14). Rendering fails on an unknown or
@@ -40,14 +42,14 @@ __all__ = [
 
 REPRODUCER_PROMPT_ID: Final = "reproducer@2"
 FIXER_PROMPT_ID: Final = "fixer@2"
-#: The tool-less triage call (P3-05; 09 §4). P3-05 writes `triage_v1.md`; P3-08 then holds it.
-TRIAGE_PROMPT_ID: Final = "triage@1"
+#: The tool-less triage call (P3-05; 09 §4). P3-05 wrote `triage_v1.md`; P3-08 holds the file set.
+TRIAGE_PROMPT_ID: Final = "triage@2"
 
 #: Prompt ID -> file name (ID and version, 09 §1 rule 7).
 _FILES: Final = {
     REPRODUCER_PROMPT_ID: "reproducer_v1.md",
     FIXER_PROMPT_ID: "fixer_v1.md",
-    TRIAGE_PROMPT_ID: "triage_v1.md",
+    TRIAGE_PROMPT_ID: "triage_v2.md",
 }
 _SHARED_FILE: Final = "shared_data_v1.md"
 _TOOLS_FILE: Final = "tools_v2.md"
