@@ -15,6 +15,7 @@ Exit 0 when every searched count is 0, 1 when any count is above 0, 2 on a usage
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,12 +23,14 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 MIN_LEN = 12
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _history_bytes() -> bytes:
     return subprocess.run(
-        ["git", "-C", str(ROOT), "log", "--all", "-p", "--text", "--no-color"],
+        ["git", "-C", str(ROOT), "log", "--all", "-p", "-m", "--text", "--no-color",
+         "--no-textconv", "--no-ext-diff"],
         check=True, capture_output=True,
     ).stdout
 
@@ -54,18 +57,24 @@ def main(argv: list[str]) -> int:
     if not env_path.is_file():
         print("no env file at the given path")
         return 2
-    values = {k: v for k, v in dotenv_values(env_path).items() if k}
+    values = {k: v for k, v in dotenv_values(env_path, interpolate=False).items() if k}
     history, tree = _history_bytes(), _tree_bytes()
     found = 0
-    for name in sorted(values):
+    for index, name in enumerate(sorted(values)):
+        # A bare line without "=" parses as a name: print a name only if it looks like one.
+        label = name if NAME_RE.match(name) else f"<entry {index} with an unusual name>"
         value = values[name] or ""
         if len(value) < MIN_LEN:
-            print(f"{name}: skipped (short)")
+            print(f"{label}: skipped (short)")
             continue
-        needle = value.encode()
-        count = history.count(needle) + tree.count(needle)
+        # The whole value, plus each line of a multi-line value (a PEM key): `git log -p`
+        # prefixes every line with +, - or a space, so a multi-line value never matches whole.
+        needles = {value.encode()} | {
+            line.strip().encode() for line in value.splitlines() if len(line.strip()) >= MIN_LEN
+        }
+        count = sum(history.count(n) + tree.count(n) for n in needles)
         found += count
-        print(f"{name}: {count}")
+        print(f"{label}: {count}")
     del values, history, tree
     return 1 if found else 0
 
