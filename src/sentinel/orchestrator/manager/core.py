@@ -59,6 +59,7 @@ from sentinel.domain.events import (
     ManagerRecoveredData,
     ManagerSkippedData,
 )
+from sentinel.domain.grammars import REPO_ID_RE, matches
 from sentinel.domain.run import Outcome, ReasonCode
 from sentinel.domain.seams import DEFAULT_TRIGGER, RunHandle, Trigger
 from sentinel.domain.workitem import WorkItem
@@ -562,7 +563,15 @@ class RunManager:
             if record < 1:  # recovery: the record number is the key's count so far
                 row = self.store.key_row(dup.idem_key)
                 record = row[1] if row is not None else 1
+            # F-21: the repository of the duplicate's OWN item row (`submit` wrote it from this
+            # delivery's `work_item.repo_id`), never the first item's: the key holds no
+            # repository, so the two can differ. A row without a valid ID gives None, so the
+            # event is still written and nothing is guessed.
+            own_repo = dup.repo_id
+            if not isinstance(own_repo, str) or not matches(REPO_ID_RE, own_repo):
+                own_repo = None
             self.run_event(run_id, EventType.MANAGER_DUPLICATE, ManagerDuplicateData,
+                           repo_id=own_repo,
                            first_work_item_id=first_item, first_run_id=first_run,
                            dedupe_sha256=dup.idem_key, duplicate_record=max(1, record))
         notes = (f"duplicate of work item {first_item}",)

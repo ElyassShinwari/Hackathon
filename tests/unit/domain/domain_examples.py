@@ -618,6 +618,7 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
     events.ManagerQueuedData: {"repo_id": "roombook", "channel": "eml", "dedupe_sha256": SHA},
     events.ManagerAdmittedData: {"repo_id": "roombook", "active_runs": 1, "concurrency_limit": 1},
     events.ManagerDuplicateData: {
+        "repo_id": "roombook",
         "first_work_item_id": ITEM_ID,
         "first_run_id": RUN_ID,
         "dedupe_sha256": SHA,

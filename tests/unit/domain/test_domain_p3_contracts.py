@@ -294,6 +294,30 @@ def test_manager_payload_rules() -> None:
             {**example(events.ManagerQueuedData), "dedupe_sha256": "message-id@host"})
 
 
+def test_manager_duplicate_repo_id_is_optional_and_old_events_still_validate() -> None:
+    """F-21: `manager.duplicate` names the repository of the duplicate's own delivery. The
+    field is optional, so an event written before it existed (four fields) validates as
+    before; a value is a repository ID, never free text."""
+    model = events.ManagerDuplicateData
+    new = example(model)
+    assert model.model_validate(new).repo_id == "roombook"
+    assert not model.model_fields["repo_id"].is_required()
+    old = {name: value for name, value in new.items() if name != "repo_id"}
+    assert set(old) == {"first_work_item_id", "first_run_id", "dedupe_sha256", "duplicate_record"}
+    assert model.model_validate(old).repo_id is None
+    assert model.model_validate({**old, "repo_id": None}).repo_id is None
+    # The digest's name of before P5-06c still reads, with or without the new field.
+    legacy = {("idempotency_key" if k == "dedupe_sha256" else k): v for k, v in old.items()}
+    assert model.model_validate(legacy).repo_id is None
+    for data in (old, legacy, new, {**legacy, "repo_id": "roombook"}):
+        EventDraft.model_validate({"scope": "run", "run_id": RUN_ID, "type": "manager.duplicate",
+                                   "state": "QUEUED", "actor": "system",
+                                   "summary": "manager: duplicate", "data": data})
+    for bad in ("Not A Repo", "", "roombook/../x", "R" * 80, 7, ["roombook"]):
+        with pytest.raises(ValidationError):
+            model.model_validate({**old, "repo_id": bad})
+
+
 @pytest.mark.parametrize("rule_id", ["POL-26", "POL-26:label", "POL-26:edited_after_label",
                                      "INTAKE:too_large", "INTAKE-CAP:sender_rate", "INTAKE"])
 def test_intake_refused_rule_ids(rule_id) -> None:

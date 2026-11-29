@@ -486,6 +486,13 @@ class ManagerDuplicateData(ContractModel):
     """`manager.duplicate` (run scope, in the duplicate's own run): the same bytes on the same
     channel arrived before (15 L-G1, L-G2, L-G4; S16). The run ends NO_ACTION ST-02."""
 
+    #: F-21: the repository THIS delivery was bound to (its own item's trusted binding, 15
+    #: L-G28), never the first delivery's: the idempotency key holds the bytes and the channel
+    #: only, so a duplicate can be bound to another repository than the first item. A duplicate
+    #: gets no `manager.queued`, so this is the one event of its trace that names its
+    #: repository. None in a trace written before the field existed (its bytes, and so its
+    #: chain, are never rewritten), and when the manager's store holds no valid ID for the item.
+    repo_id: RepoId | None = None
     first_work_item_id: Ulid
     #: None while the first item has no run yet.
     first_run_id: Ulid | None = None
