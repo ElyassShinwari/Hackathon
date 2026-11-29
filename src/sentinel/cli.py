@@ -52,7 +52,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from enum import IntEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import click
 import typer
@@ -673,6 +673,30 @@ def _markers_listable(settings: Settings) -> bool:
     return True
 
 
+_STOP_REASONS: Final = ("the STOP file exists", "the host-level STOP file exists")
+
+
+def _kill_hint(kill: Any) -> str:
+    """The next step for an operator whose start was refused (P5-06br M1): the start-first
+    advice only when a dead process's marker is the ONLY source, since that start is exactly
+    what this function lets through and what finishes the kill (L-I15). With a STOP file, the
+    file comes first (L29); with an engaged record, `rearm` first (a dead runner's marker does
+    not block it), and the next start then finishes that kill."""
+    reasons = tuple(kill.reasons)
+    if any(r.startswith(_STOP_REASONS) for r in reasons):
+        return ("remove the STOP file once the cause is cleared (L29), then run `sentinel rearm`"
+                + ("; the next start then finishes the kill a dead process left (L-I15)"
+                   if kill.marker_pending else ""))
+    if kill.marker_pending and len(reasons) == 1:
+        return ("the next `sentinel ingest` or `sentinel serve --inbox/--github` start finishes "
+                "a kill a dead process left (L-I15); then `sentinel rearm`")
+    if kill.marker_pending:
+        return ("run `sentinel rearm` (a dead runner's marker does not block it); the next "
+                "`sentinel ingest` or `sentinel serve --inbox/--github` start then finishes that "
+                "kill (L-I15)")
+    return "run `sentinel rearm` after clearing the cause"
+
+
 def _kill_refusal(
     settings: Settings, state: Any, *, startup_follows: bool = False
 ) -> str | None:
@@ -692,13 +716,7 @@ def _kill_refusal(
         and _markers_listable(settings)
     )
     if kill.engaged and not leave_to_startup:
-        hint = (
-            "the next `sentinel ingest` or `sentinel serve --inbox/--github` start finishes a "
-            "kill a dead process left (L-I15); then `sentinel rearm`"
-            if kill.marker_pending
-            else "run `sentinel rearm` after clearing the cause"
-        )
-        return "the kill flag is engaged: " + "; ".join(kill.reasons) + "; " + hint
+        return "the kill flag is engaged: " + "; ".join(kill.reasons) + "; " + _kill_hint(kill)
     try:
         budget = state.read_budget_stop()
     except Exception as exc:

@@ -464,3 +464,34 @@ def test_kill_markers_helper_matches_the_marker_layout(tmp_path) -> None:
     path = _marker(tmp_path)
     ((found, content),) = kill_markers(tmp_path)
     assert found == path and content is not None and content.scope is KillScope.GLOBAL
+
+
+# --- P5-06br M1: the hint always names a step that can work ----------------------------------
+
+
+def test_a_marker_with_an_engaged_record_says_rearm_first(project, monkeypatch) -> None:
+    """A runner that died mid-kill after its SQLite record landed leaves a marker AND an engaged
+    record. The start the old hint named is refused here, so the hint says rearm first."""
+    settings = cli._settings()
+    _marker(settings.data_dir)
+    text = cli._kill_refusal(settings, FakeState(kill=engaged_kill()), startup_follows=True)
+    assert text is not None
+    hint = text.rsplit("; ", 2)[-2:]
+    assert "run `sentinel rearm` (a dead runner's marker does not block it)" in text
+    assert "then `sentinel rearm`" not in text, hint  # never "start, then rearm" here
+
+
+def test_a_marker_with_a_stop_file_says_remove_the_file_first(project, monkeypatch) -> None:
+    settings = cli._settings()
+    _marker(settings.data_dir)
+    settings.stop_file.write_text("")
+    text = cli._kill_refusal(settings, FakeState(), startup_follows=True)
+    assert text is not None and "remove the STOP file" in text
+    assert text.index("remove the STOP file") < text.index("sentinel rearm")
+
+
+def test_a_lone_marker_where_no_start_follows_still_says_start_first(project, monkeypatch) -> None:
+    settings = cli._settings()
+    _marker(settings.data_dir)
+    text = cli._kill_refusal(settings, FakeState())
+    assert text is not None and "start finishes a kill a dead process left (L-I15); then `sentinel rearm`" in text
