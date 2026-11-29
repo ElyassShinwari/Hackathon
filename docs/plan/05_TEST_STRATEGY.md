@@ -1,5 +1,7 @@
 # 05 — Test Strategy
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 ## 1. Principles
 1. Evidence over claims — every checklist tick links to a test result, trace or command output.
 2. Live tests use the real model, real git, the real sandbox and a real forge (local or GitHub).

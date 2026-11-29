@@ -1,5 +1,7 @@
 # 04 — Safety Design
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 Covers the four safety-bonus capabilities — **guardrails, live monitoring, kill switch, audit trail** — and the threat model behind them. Every control listed here is enforced in code; the model is never asked whether a rule applies. Test IDs (K…, GATE-…, ESC-…, ADV-…, GH-…, SEC-…, AUD-… and others) are defined in `05_TEST_STRATEGY.md`.
 
 ## 1. Safety goals

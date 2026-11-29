@@ -1,5 +1,7 @@
 # 06 — Phase Plans
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 Conventions: task IDs `P<phase>-<nn>`; model tiers per [`07_SWARM_PLAN.md`](07_SWARM_PLAN.md); "Lead" = the main Claude Code session (Opus 5.5). Every phase **starts** with a re-check of https://agentwarehack.com/llms.txt and **ends** with checklist reconciliation → `PHASE_REPORTS.md` entry → commit and push to `main` → tag `phase-N-pass`. **Gate paperwork is time-boxed to ≤ 30 min** (J-16): checklist, report, push, tag; anything bigger becomes a task.
 
 **Owner column.** "Person 1" = Elyass Shinwari (engine and safety); "Person 2" = Ruthler (inputs, outputs, proof). Directory ownership is in [`11_TEAM_SPLIT.md`](11_TEAM_SPLIT.md).

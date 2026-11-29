@@ -1,5 +1,7 @@
 # 09 — Runtime Prompt Sketches
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Status: planning text (P1-05, written 2026-11-25; revised in P1-07 the same day, before kickoff).** These are prompt *sketches* for the runtime agent, which the official FAQ allows before kickoff ("sketching prompts"). Nothing here is code. The real prompts are written into `src/sentinel/prompts/` after 2026-11-27 18:00 UTC (P2-04, P2-08) and tuned live in P3-08 (§10). Nothing in this file is measured: every number is a planning limit or a target.
 
 **Authority.** The binding decisions are D1–D19 (00 §3) and the lead's decisions in register §1 and §7a (`docs/reviews/P1-07_resolutions.md`); the rest of the register is the historical record (00 §3, "Authority"). API facts come from `12_LLM_API_FACTS.md` (retrieved 2026-11-25). This file must stay consistent with:

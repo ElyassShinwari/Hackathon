@@ -1,5 +1,7 @@
 # 02 — Product Specification
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 ## 1. Problem
 Maintainers and support engineers in small teams and open-source projects receive bug reports through many channels — support email, issue pages, attached documents, call or meeting transcripts — plus failing CI builds. Every report needs the same expensive chain: understand a messy description, reproduce it, find the cause, fix it, prove the fix and write it up. Reports are often incomplete or contradictory, and some contain hostile content: spam, social engineering, prompt injection aimed at AI tools.
 
