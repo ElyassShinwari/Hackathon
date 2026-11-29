@@ -81,7 +81,7 @@ def _fixed_headers_ok(r) -> bool:  # noqa: ANN001
         and "form-action 'self'" in CSP
         and "frame-ancestors 'none'" in CSP
         and h.get("x-content-type-options") == "nosniff"
-        and h.get("referrer-policy") == "no-referrer"
+        and h.get("referrer-policy") == "same-origin"  # P6-08: was no-referrer
         and h.get("cache-control") == "no-store"
     )
 
