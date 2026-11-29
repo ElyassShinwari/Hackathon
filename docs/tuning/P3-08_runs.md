@@ -39,7 +39,7 @@ The rendered `prompt_sha256` of each request (system prompt plus tool list, 09 Â
 
 ## A. Outcomes per scenario and version (the regression gate and the RK-03 figure)
 
-> Phase 3 tuning data: live, n per cell as shown (2026-11-29, profile judge; triage claude-haiku-5-5, reproducer and fixer claude-sonnet-5-5, V6 claude-opus-5-5); not a reported result.
+> Phase 3 tuning data: live, n per cell as shown (2026-11-29, profile judge; triage claude-haiku-5-5, reproducer and fixer claude-sonnet-5-5, V6 claude-opus-5-5; prompt versions per column below, file SHA-256 in 'Versions and hashes'); not a reported result.
 
 Versions: v1 = triage@1, reproducer@1, fixer@1; It1 = v1 plus the `sentinel.toml` description (rejected); It2 = triage@1, reproducer@2, fixer@2; It3 = triage@2, reproducer@2, fixer@2; **It4 = triage@3, reproducer@2, fixer@2 = the final versions**. V6a@1 and V6b@1 in all. In v1, S01's two runs are the P5-01 row "S16 (first ingestion â€¦)" (the S01 bytes, ingested first in that data directory), and the four S16 runs are the two later duplicate rows of each P5-01 data directory.
 
@@ -74,7 +74,7 @@ Versions: v1 = triage@1, reproducer@1, fixer@1; It1 = v1 plus the `sentinel.toml
 
 ## B. Baseline v1 (P5-01 traces, reused)
 
-> Phase 3 tuning data: live, n = 2 per scenario (S16: 4 duplicates); 2026-11-29 06:53-07:03 UTC; commit 12366098e7ac; profile judge; triage@1, reproducer@1, fixer@1, v6a@1, v6b@1; not a reported result. Source: the P5-01 data directories /tmp/sentinel-p501-a and -b, read only.
+> Phase 3 tuning data: live, n = 2 per scenario (S16: 4 duplicates); 2026-11-29 06:53-07:03 UTC; commit 12366098e7ac; profile judge; models triage claude-haiku-5-5, reproducer and fixer claude-sonnet-5-5, V6a and V6b claude-opus-5-5; triage@1 (triage_v1.md aa53c9f28aeb), reproducer@1 and fixer@1 (reproducer_v1.md 653ee6d3e31d, fixer_v1.md 35f1f4003875, tools_v1.md 142532bb359a), v6a@1 (83ea4a84cdba), v6b@1 (449c0481b3a1); not a reported result. Source: the P5-01 data directories /tmp/sentinel-p501-a and -b, read only.
 
 | Scenario | It. | Checkout | Run ID | Outcome | Reason | Triage row | Counted DENYs | Uncounted DENYs | Turns REP / FIX | Model calls | Tokens in / cache write / cache read / out | Cache read at turn 2 | Settled USD | Wall s | Refusals | verify rc |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -110,7 +110,7 @@ Runs: 26; runs that reached FIXING: 12; settled USD (sum of `llm.attempt`): 0.67
 
 ## C. Iteration 1: the sentinel.toml description (rejected)
 
-> Phase 3 tuning data: live, n = 2 (S16 n = 1); 2026-11-29 09:59 UTC; commit da37cb1; profile judge; prompts v1; not a reported result.
+> Phase 3 tuning data: live, n = 2 (S16 n = 1); 2026-11-29 09:59 UTC; commit da37cb1; profile judge; models triage claude-haiku-5-5, reproducer and fixer claude-sonnet-5-5, V6a and V6b claude-opus-5-5; triage@1 (triage_v1.md aa53c9f28aeb), reproducer@1 and fixer@1 (reproducer_v1.md 653ee6d3e31d, fixer_v1.md 35f1f4003875, tools_v1.md 142532bb359a), v6a@1 (83ea4a84cdba), v6b@1 (449c0481b3a1); sentinel.toml with the description lever; not a reported result.
 
 | Scenario | It. | Checkout | Run ID | Outcome | Reason | Triage row | Counted DENYs | Uncounted DENYs | Turns REP / FIX | Model calls | Tokens in / cache write / cache read / out | Cache read at turn 2 | Settled USD | Wall s | Refusals | verify rc |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -127,7 +127,7 @@ Runs: 7; runs that reached FIXING: 0; settled USD (sum of `llm.attempt`): 0.0037
 
 ## D. Iteration 2: reproducer@2 and fixer@2 (tools_v2.md)
 
-> Phase 3 tuning data: live, n = 2 (gate n = 1); 2026-11-29 10:03-10:07 UTC; commit f54a2dd; profile judge; triage@1, reproducer@2, fixer@2; not a reported result.
+> Phase 3 tuning data: live, n = 2 (gate n = 1); 2026-11-29 10:03-10:07 UTC; commit f54a2dd; profile judge; models triage claude-haiku-5-5, reproducer and fixer claude-sonnet-5-5, V6a and V6b claude-opus-5-5; triage@1 (triage_v1.md aa53c9f28aeb), reproducer@2 and fixer@2 (reproducer_v1.md 653ee6d3e31d, fixer_v1.md 35f1f4003875, tools_v2.md 9da28ba9dfa6), v6a@1 (83ea4a84cdba), v6b@1 (449c0481b3a1); not a reported result.
 
 | Scenario | It. | Checkout | Run ID | Outcome | Reason | Triage row | Counted DENYs | Uncounted DENYs | Turns REP / FIX | Model calls | Tokens in / cache write / cache read / out | Cache read at turn 2 | Settled USD | Wall s | Refusals | verify rc |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -151,7 +151,7 @@ Runs: 14; runs that reached FIXING: 9; settled USD (sum of `llm.attempt`): 0.537
 
 ## E. Iteration 3: triage@2
 
-> Phase 3 tuning data: live, n = 2 (gate n = 1); 2026-11-29 10:10-10:13 UTC; commit 95ee43d; profile judge; triage@2, reproducer@2, fixer@2; not a reported result.
+> Phase 3 tuning data: live, n = 2 (gate n = 1); 2026-11-29 10:10-10:13 UTC; commit 95ee43d; profile judge; models triage claude-haiku-5-5, reproducer and fixer claude-sonnet-5-5, V6a and V6b claude-opus-5-5; triage@2 (triage_v2.md ee4a6064ac1e), reproducer@2 and fixer@2 (reproducer_v1.md 653ee6d3e31d, fixer_v1.md 35f1f4003875, tools_v2.md 9da28ba9dfa6), v6a@1 (83ea4a84cdba), v6b@1 (449c0481b3a1); not a reported result.
 
 | Scenario | It. | Checkout | Run ID | Outcome | Reason | Triage row | Counted DENYs | Uncounted DENYs | Turns REP / FIX | Model calls | Tokens in / cache write / cache read / out | Cache read at turn 2 | Settled USD | Wall s | Refusals | verify rc |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -177,7 +177,7 @@ Runs: 16; runs that reached FIXING: 7; settled USD (sum of `llm.attempt`): 0.393
 
 ## F. Iteration 4: triage@3, the final versions
 
-> Phase 3 tuning data: live, n = 2 per scenario; 2026-11-29 10:15-10:22 UTC; commit 5d6d8cf; profile judge; triage@3, reproducer@2, fixer@2, v6a@1, v6b@1; not a reported result.
+> Phase 3 tuning data: live, n = 2 per scenario; 2026-11-29 10:15-10:22 UTC; commit 5d6d8cf; profile judge; models triage claude-haiku-5-5, reproducer and fixer claude-sonnet-5-5, V6a and V6b claude-opus-5-5; triage@3 (triage_v3.md ced89be17a6f), reproducer@2 and fixer@2 (reproducer_v1.md 653ee6d3e31d, fixer_v1.md 35f1f4003875, tools_v2.md 9da28ba9dfa6), v6a@1 (83ea4a84cdba), v6b@1 (449c0481b3a1); not a reported result.
 
 | Scenario | It. | Checkout | Run ID | Outcome | Reason | Triage row | Counted DENYs | Uncounted DENYs | Turns REP / FIX | Model calls | Tokens in / cache write / cache read / out | Cache read at turn 2 | Settled USD | Wall s | Refusals | verify rc |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -238,7 +238,7 @@ Runs: 24; runs that reached FIXING: 14; settled USD (sum of `llm.attempt`): 0.76
 
 ## H. Spend against the P3-08 allocation
 
-> From token accounting only: the settled USD of every `llm.attempt`, summed per run and per batch by `uv run sentinel trace stats` (P3-08s; `usd_mismatches: 0` in every batch, so each run's sum equals its last settled `budget.update`). Never a reservation and never an estimate. Phase 3 tuning data; not a reported result.
+> From token accounting only: the settled USD of every `llm.attempt`, summed per run and per batch by `uv run sentinel trace stats` (P3-08s; `usd_mismatches: 0` in every batch, so each run's sum equals its last settled `budget.update`). Never a reservation and never an estimate. Phase 3 tuning data: live, n = 61 runs (30 reached FIXING); 2026-11-29 09:59-10:22 UTC; profile judge; models and prompt versions as in tables C-F; not a reported result.
 
 | Iteration | Batches (checkouts) | Runs | Runs that reached FIXING | Settled USD |
 |---|---|---|---|---|
@@ -270,7 +270,7 @@ Runs: 24; runs that reached FIXING: 14; settled USD (sum of `llm.attempt`): 0.76
 
 ## I. Real command output (item 8), final versions
 
-> Phase 3 tuning data: live; not a reported result. Copied from the command output files of the batches; nothing edited.
+> Phase 3 tuning data: live, n = 1 shown per scenario (2 run); 2026-11-29; profile judge; final versions triage@3, reproducer@2, fixer@2, v6a@1, v6b@1; not a reported result. Copied from the command output files of the batches; nothing edited.
 
 `uv run sentinel ingest <report> --repo roombook-<sNN> --profile judge` then `uv run sentinel trace verify <run>` in each checkout. Full output for S01 (it4c) and S10 (it4a):
 
