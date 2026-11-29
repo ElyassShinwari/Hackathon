@@ -140,8 +140,8 @@ Four live kill-drill reports, each with KS-I1 to KS-I6 all PASS:
 
 ## Not here, and why
 
-- **Trap Pack items:** not committed; the pack file is with the team (G4 item 6).
+- **19 of the 20 Trap Pack traces:** refused by the export gate (section "The official Trap Pack run" above; findings F-20 and F-21). The pack itself is not committed; it is referenced by its checksum in `trap_pack/CATALOGUE.md`.
 - **A handled transient API error:** none occurred in these runs, so none is shown.
-- **GitHub mode:** every run here used the local forge. No live GitHub run exists yet (H3).
+- **The two duplicate deliveries of the GitHub runs** and the two of the local record set (S16): the export gate refuses the trace of a duplicate (`trace:no-repo-id`).
 
-Total size of `traces/`: about 15 MB.
+Total size of `traces/`: about 22 MB.
