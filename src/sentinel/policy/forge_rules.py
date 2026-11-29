@@ -147,16 +147,24 @@ def pr_facts_from_ledger(
     - Check 7: the existing PR is ONLY a COMMITTED `open_pr` entry of this work item's key that
       no later COMPENSATED entry closed (fail closed, whatever came after it). An INTENT or
       IN_DOUBT entry under that key (a same-key retry after IN_DOUBT) is never an existing PR.
-    - Check 8: the other `open_pr` keys with an entry in the window whose latest status is not
-      FAILED: each counts once, an in-flight or in-doubt attempt included (it may have opened a
-      PR). This work item's own key never counts against itself.
+    - Check 8: the other `open_pr` keys with an entry in the window, each counted once when a
+      COMMITTED entry of it lies in the window (a PR was opened, fail closed, whatever came
+      after it: a later INTENT, IN_DOUBT or FAILED retry) or when its latest status is not
+      FAILED (an in-flight or in-doubt attempt may have opened a PR). This work item's own key
+      never counts against itself.
 
     Entries of other actions are ignored. Pure; the caller (the run table, lead) passes the
-    entries of this key and of the window."""
+    entries of this key and of the window. For this key it passes the latest entry and the
+    newest entry of each status the key carried (the index's `latest_by_status`): a later
+    INTENT never hides a COMMITTED entry, and the newest COMMITTED and COMPENSATED entries
+    decide check 7 exactly (RT-ACT-20). For the window it also passes the newest entry of each
+    status of every `open_pr` key updated in the window (`facts_since`), so a COMMITTED entry
+    in the window is seen whatever came after it. Duplicates change nothing."""
     key = open_pr_key(work_item_id)
     since = now - window
     latest: dict[str, LedgerEntry] = {}
     recent: set[str] = set()
+    opened_in_window: set[str] = set()
     own_entries: list[LedgerEntry] = []
     for entry in entries:
         if entry.action is not LedgerAction.OPEN_PR:
@@ -171,6 +179,8 @@ def pr_facts_from_ledger(
             latest[entry.idempotency_key] = entry
         if entry.created_at >= since or entry.updated_at >= since:
             recent.add(entry.idempotency_key)
+            if entry.status is LedgerStatus.COMMITTED:
+                opened_in_window.add(entry.idempotency_key)
     # P4-01r L5 (b), fail closed: any COMMITTED entry of this key that no later COMPENSATED
     # entry closed is an existing PR, whatever came after it.
     committed = [e for e in own_entries if e.status is LedgerStatus.COMMITTED]
@@ -183,10 +193,13 @@ def pr_facts_from_ledger(
         )
         if not closed:
             existing = last.external_ref or last.target
+    # Check 8, fail closed (RT-ACT-20): a PR opened in the window counts whatever came after
+    # its COMMITTED entry; an attempt still open or in doubt counts too.
     opened = sum(
         1
         for other in recent
-        if other != key and latest[other].status is not LedgerStatus.FAILED
+        if other != key
+        and (other in opened_in_window or latest[other].status is not LedgerStatus.FAILED)
     )
     return PrFacts(existing_open_pr=existing, opened_last_hour=opened)
 
