@@ -1,6 +1,6 @@
 # Person 2 status and coordination note
 
-> **Last updated: 2026-11-29 10:52 UTC**, by Person 2's session, on base `origin/main` `77d575a`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
+> **Last updated: 2026-11-29 11:49 UTC**, by Person 2's session, on base `origin/main` `77d575a`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
 >
 > **Roles:**
 > - This file is Person 2's coordination note for Person 1. It reports Person 2's work, findings and questions.
@@ -24,6 +24,14 @@
 | 7 | not started (needs the user's go and G5) | P7-01, P7-02, P7-04 | P7-01 storyboard **draft, integrated** (`73dc766`). P7-02 **blocked** on OBS (sudo). Nothing recorded |
 
 **Submission readiness: NO-GO today.** No real GitHub PR yet (H3), S01 (the demo spine) ends NEEDS_INFO until P3-08 tuning, the Trap Pack is not evaluated (P2-00), G3, G4 and G5 are not passed, and CI cannot start (F8). None of these is a Person 2 task that a session can do alone; each waits on a person or on Person 1 (§2, §6).
+
+## D. Docker-enabled validation (11:49 UTC; locally validated, never CI)
+
+- **Docker access without `sudo`:** the session's user is in the `docker` group; client and server 29.1.3; `docker run --rm hello-world` pulled and ran (the earlier DNS failure is gone).
+- **Sandbox image:** `uv run sentinel doctor` built `sentinel-sandbox:86090e42833dec66` (id `1f08fc536b21`, 246 MB) in 34 s, `sandbox level: docker`. The tag equals the image in Person 1's frozen P5-01 baseline configuration. `doctor` ends `blocked: API key missing` (no key on this machine; no live run is made here).
+- **Full suite on `main` `77d575a` with Docker:** **10505 passed, 0 failed**, 17 skipped, 13 deselected, 20 xfailed, 1383 s.
+- **The 17 skips, closed:** with the sandbox base `python:3.12-slim` pulled by the Dockerfile's pinned digest (`sha256:191083cd…`) and tagged locally, and `SENTINEL_TEST_HOST_WIDE=1` (this host runs no other SENTINEL instance: 0 labelled containers), the five modules `test_k03_harness`, `test_drill`, `test_kill_instances`, `test_stop_latency` and `sandbox/test_sandbox_kill_docker` gave **39 passed, 0 skipped**, 0 SENTINEL containers left.
+- **Result: of the 82 tests skipped without Docker, 79 now run and pass.** The other 3 skip by design and look obsolete ("P3-01 has merged; the default normaliser is the real one", "Channel.CI exists now", "the seam is registered"); Person 1 may delete them.
 
 ## C. H3, Docker and OBS (10:52 UTC)
 
