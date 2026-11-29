@@ -15,7 +15,7 @@ module routes a validated answer:
 | R6 | category feature_request, question, spam, not_our_software | NO_ACTION ST-01 (ST-08 if given) |
 | R7 | category unreadable | NEEDS_INFO ST-03 |
 | R8 | bug, claim empty or only meta and unflagged | NEEDS_INFO ST-03 |
-| R9 | bug, recommendation needs_info | NEEDS_INFO ST-03 |
+| R9 | bug, recommendation needs_info (one consistency re-prompt first when the answer itself gives the steps, the expected and the actual behaviour, L274) | NEEDS_INFO ST-03 |
 | R10 | bug, recommendation no_action with ST-01 | NO_ACTION ST-01 |
 | R10a | bug, `repo_id` null | NO_ACTION ST-01 |
 | R11 | bug, fix, `repo_id` is the bound repository, the 03 §4 guard passes | REPRODUCING |
@@ -222,6 +222,18 @@ def route(result: TriageResult, item: WorkItem, flags: Sequence[Flag], bound_rep
     # R9, R10: honoured as rows (L-F1, L-F38): R4 and R8 ruled out a claim on hidden, flagged
     # or only meta text, so these rest on visible, unflagged text.
     if result.recommendation is Recommendation.NEEDS_INFO:
+        # L274: an answer that gives the steps, the expected and the actual behaviour and still
+        # says `needs_info` contradicts itself. One consistency re-prompt, as for R12 (L-F1);
+        # after it the answer stands and R9 is honoured. Never when a security weakening is
+        # recorded: that stop is R5a's, and the model is not asked to think again about it.
+        if (not weakening and can_reprompt and "R9" not in reprompted and result.repro_steps
+                and result.expected_behaviour is not None
+                and result.actual_behaviour is not None):
+            return Consistency(
+                "R9", "recommendation, missing_information: needs_info contradicts the "
+                "repro_steps, expected_behaviour and actual_behaviour you filled; give the "
+                "recommendation that the segments you cite support, and list in "
+                "missing_information only what is absent")
         return stop("R9", Outcome.NEEDS_INFO, ReasonCode.ST_03,
                     "triage needs_info on a visible, unflagged claim")
     if (result.recommendation is Recommendation.NO_ACTION
