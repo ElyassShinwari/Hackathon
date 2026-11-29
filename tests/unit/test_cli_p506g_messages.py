@@ -214,17 +214,16 @@ def _doctor_ok(project: Path, monkeypatch):
 
 
 def test_doctor_warning_keeps_the_exit_code(project: Path, monkeypatch) -> None:
+    monkeypatch.setattr(cli, "_memfd_problem", lambda: None)  # a GitHub-forge run never blocks here
     plain = _doctor_ok(project, monkeypatch)
     assert plain.exit_code == 0 and "doctor: ok" in plain.output, plain.output
     assert "warning: repos." not in plain.output
     _github_project(project)
     warned = _doctor_ok(project, monkeypatch)
     assert "warning: repos.roombook-s01" in warned.output
-    # Only the memfd line may be absent on a Python without it; the warning adds no blocker.
-    if "doctor: blocked" not in warned.output:
-        assert warned.exit_code == 0 and "doctor: ok" in warned.output, warned.output
-    assert "warning" not in "".join(
-        ln for ln in warned.output.splitlines() if ln.startswith("doctor:"))
+    # The warning adds no blocker: exit 0 and the last line is `doctor: ok`, unconditionally.
+    assert warned.exit_code == 0, warned.output
+    assert warned.output.strip().splitlines()[-1] == "doctor: ok", warned.output
 
 
 # --- F-16 follow-ups: the PR lines per forge, hostile references, a source that raises ---------
