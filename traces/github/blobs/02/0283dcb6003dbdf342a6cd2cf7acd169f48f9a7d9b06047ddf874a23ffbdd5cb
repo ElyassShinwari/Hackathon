@@ -1,0 +1,5 @@
+roombook/pricing.py:12: def nights_between(check_in: date, check_out: date) -> int:
+tests/test_sentinel_nights.py:3: from roombook.pricing import nights_between
+tests/test_sentinel_nights.py:6: def test_nights_between_counts_nights_not_days_inclusive():
+tests/test_sentinel_nights.py:7:     assert nights_between(date(2025, 1, 10), date(2025, 1, 13)) == 3
+tests/test_sentinel_nights.py:8:     assert nights_between(date(2025, 1, 20), date(2025, 1, 22)) == 2

@@ -1,0 +1,23 @@
+exit code 1
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_overlap.py F                                         [100%]
+
+=================================== FAILURES ===================================
+_____________ test_overlapping_booking_starting_earlier_is_refused _____________
+
+    def test_overlapping_booking_starting_earlier_is_refused():
+        cal = Calendar()
+        cal.add_booking("a", 1, date(2024, 11, 14), date(2024, 11, 18))
+>       with pytest.raises(BookingConflictError):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE BookingConflictError
+
+tests/test_sentinel_overlap.py:11: Failed
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_overlap.py::test_overlapping_booking_starting_earlier_is_refused
+============================== 1 failed in 0.02s ===============================

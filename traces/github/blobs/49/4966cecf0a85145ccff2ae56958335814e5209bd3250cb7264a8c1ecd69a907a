@@ -1,0 +1,4 @@
+roombook/pricing.py:9: FULL_REFUND_NOTICE = timedelta(hours=48)
+roombook/pricing.py:29:     """Return the refund: full at 48 hours or more before check-in, half otherwise."""
+tests/test_sentinel_refund_boundary.py:7: def test_refund_is_full_at_exactly_48_hours():
+tests/test_sentinel_refund_boundary.py:9:     cancelled = check_in - timedelta(hours=48)
