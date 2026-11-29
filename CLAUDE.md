@@ -42,7 +42,6 @@ Ruthler (Person 2), and any session working for Person 2: start with `NOTE_FOR_R
 - `opus` — Opus 5.5: hard or safety-critical work (orchestrator, LLM loop, sandbox and kill switch, policy engine, prompts, red team, reviews of critical code, judge simulations).
 - `fable` — Fable 5.2: only the Phase 6 final independent evaluation, or a critical blocker that Opus failed twice.
 - A task that fails review twice moves up one tier. Safety-critical code is reviewed by a different agent at Opus tier.
-- **Person 1's sessions (D20, the user's instruction of 2026-11-29, applied from 11:02 UTC):** `fable` replaces `opus` for every hard or safety-critical task and for every review; `sonnet` and `haiku` stay as above. Person 2's sessions keep the tiers above. Where a plan file or brief says "a fresh Opus reviewer", Person 1's session uses a fresh Fable agent. SENTINEL's runtime models in `sentinel.toml` are not affected.
 
 ## Engineering conventions (from kickoff)
 - Python ≥ 3.11 (develop on 3.12), managed with `uv`; `ruff`; `pytest`; `src/sentinel/` layout.

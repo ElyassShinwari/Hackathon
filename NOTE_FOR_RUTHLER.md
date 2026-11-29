@@ -41,7 +41,6 @@
   - **R3 (merges):** done (above).
   - **R4 (README R6, R7):** fixed in `README.md` on 2026-11-29. R6: `demo --replay` is listed in the no-key section, with its refusal text. R7: the Quickstart now says to add the key line to the `.env` that `doctor` created, and not to copy the template over it after `doctor`. Both checked on a fresh clone without a key.
   - **A note on held-out independence:** `docs/PERSON2_STATUS.md` §0 names the held-out intake channels ("channels `.srt`, `.pdf`, `.eml`"). The lead read that line before tuning. P3-08 changes only what the model is shown (prompts, tool descriptions, the L215 schema and POL-11 wording) and the L238 `sentinel.toml` lines. It never changes an intake parser, and P5-01 will say so. Please keep further notes to names, hashes and counts.
-- **Model tiers in Person 1's session (D20, 2026-11-29 11:02 UTC):** on the user's instruction, Fable 5.2 replaces Opus 5.5 for hard tasks and reviews (weekly usage). Nothing changes for Ruthler's session or for SENTINEL's runtime models. The P3-08 review, started on Opus, was stopped and restarted on Fable.
 - **Phase 4 status:** G4 NOT PASSED, no tag. It waits on the Trap Pack file (M2), H3 (M1) and P2-20 (M6). No critical or high finding is open (`PHASE_REPORTS.md`, "Phase 4 — Gate G4 status").
 
 ## 1. What changed since the handoff (2026-11-25)
