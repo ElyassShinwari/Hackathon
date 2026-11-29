@@ -115,7 +115,8 @@ def test_github_refuses_a_push_to_main_and_a_workflow_change(tmp_path: Path) -> 
         # (2) A workflow-file change on a throwaway branch.
         assert _git(work, env, "reset", "-q", "--hard", main_before)[0] == 0
         workflow = work / ".github" / "workflows" / "gh01-inert.yml"
-        workflow.parent.mkdir(parents=True)
+        # The sandbox may already hold a workflow of its own (H3's CI file), so the folder can exist.
+        workflow.parent.mkdir(parents=True, exist_ok=True)
         workflow.write_text(_INERT_WORKFLOW)
         assert _git(work, env, "add", "--", ".github/workflows/gh01-inert.yml")[0] == 0
         assert (
