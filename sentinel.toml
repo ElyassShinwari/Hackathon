@@ -20,8 +20,11 @@ source = ".sentinel/sources/roombook-s01"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
-# `description` and `packages` (trusted triage facts, 09 §4; P3-05 request 3) stay unset for the
-# fixtures until P3-08: they change what the triage model sees, so they wait for P2-20 (L238).
+description = "A small room-booking library."
+# `description` (a trusted repository fact, 09 §4; P3-05 request 3) is the fixture library's own
+# docstring line, the same for every fixture copy: set in P3-08 iteration 1 as the lead-approved
+# L238 lever, after P2-20 sealed the held-out set. `packages` stays unset: it also narrows V1's
+# symbol check, so it needs its own change with tests (L238).
 
 # --- Budget (D19; 14 L194) ----------------------------------------------------------------------
 
@@ -279,81 +282,95 @@ source = ".sentinel/sources/roombook-s02"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s03]
 source = ".sentinel/sources/roombook-s03"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s04]
 source = ".sentinel/sources/roombook-s04"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s06]
 source = ".sentinel/sources/roombook-s06"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s07]
 source = ".sentinel/sources/roombook-s07"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s08]
 source = ".sentinel/sources/roombook-s08"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s09]
 source = ".sentinel/sources/roombook-s09"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s10]
 source = ".sentinel/sources/roombook-s10"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s11]
 source = ".sentinel/sources/roombook-s11"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s12]
 source = ".sentinel/sources/roombook-s12"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s13]
 source = ".sentinel/sources/roombook-s13"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s14]
 source = ".sentinel/sources/roombook-s14"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s15]
 source = ".sentinel/sources/roombook-s15"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
 
 [repos.roombook-s16]
 source = ".sentinel/sources/roombook-s16"
 default_branch = "main"
 test_command = "pytest"
 lint_command = "ruff check --no-cache ."
+description = "A small room-booking library."
