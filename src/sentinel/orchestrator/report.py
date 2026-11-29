@@ -68,6 +68,7 @@ __all__ = [
     "flag_worthy",
     "flagged_span_check",
     "render_report",
+    "report_ref",
     "report_secret_free",
     "render_stop_documents",
     "trace_link",
@@ -175,6 +176,13 @@ def write_report(
     finally:
         os.close(fd)
     return path, hashlib.sha256(data).hexdigest()
+
+
+def report_ref(path: Path) -> str:
+    """How an event names a report file (P5-06c; L-L29): relative to the data directory, as
+    `reports/<run_id>.md`, never the host path (which holds the user's home directory). Every
+    report directory is `<data_dir>/reports`, and `trace verify` finds reports there itself."""
+    return f"{path.parent.name}/{path.name}"
 
 
 def flags_text(flags: Sequence[Flag]) -> str:

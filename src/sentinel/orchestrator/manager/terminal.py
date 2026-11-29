@@ -51,7 +51,7 @@ from sentinel.domain.policy import (
     pol24_counts,
 )
 from sentinel.domain.run import Outcome, ReasonCode, Run, RunState
-from sentinel.orchestrator.report import ReportFacts, render_report, write_report
+from sentinel.orchestrator.report import ReportFacts, render_report, report_ref, write_report
 
 #: The only outcomes this writer may write.
 ALLOWED = frozenset({Outcome.NO_ACTION, Outcome.INTERRUPTED, Outcome.ERROR})
@@ -123,7 +123,7 @@ class TerminalWriter:
             path, digest = write_report(self._report_dir, run_id, text)
             ok = self._write(run_id, RunState.ENDED, EventType.REPORT_WRITTEN,
                              f"report written ({outcome.value})",
-                             {"path": str(path), "sha256": digest,
+                             {"path": report_ref(path), "sha256": digest,
                               "outcome": outcome.value}) and ok
         except FileExistsError:
             pass  # a report from an earlier attempt of this same recovery
@@ -156,7 +156,7 @@ class TerminalWriter:
         # The trace is closed; the event is best effort and the file is the record.
         self._write(run.id, RunState.ENDED, EventType.REPORT_WRITTEN,
                     f"report written ({run.outcome.value if run.outcome else 'unknown'})",
-                    {"path": str(written), "sha256": digest,
+                    {"path": report_ref(written), "sha256": digest,
                      "outcome": run.outcome.value if run.outcome else ""})
         return True
 

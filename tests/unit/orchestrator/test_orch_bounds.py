@@ -91,7 +91,7 @@ def test_b_n_attempts_used_needs_info_with_combined_missing_information(tmp_path
     run_id, outcome = h.run(script)
     assert outcome is Outcome.NEEDS_INFO
     assert h.outcome_event(run_id)["reason"] == "ST-04"
-    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(run_id).read_text()
     assert "missing information (combined): steps, version, error_output" in report
     # Attempt 2 is seeded only by the code-written previous_attempt (09 §5).
     finished = [e for e in h.of_type(run_id, "tool.finished")
@@ -220,5 +220,5 @@ def test_f_budget_runs_out_mid_run_partial_report_keeps_the_evidence(tmp_path):
         script.turn(("repo_read", {"path": SOURCE_PATH}))
     run_id, outcome = h.run(script)
     assert outcome is Outcome.BUDGET_EXHAUSTED
-    text = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    text = h.report_file(run_id).read_text()
     assert "V1 repro_failed: passed" in text  # the partial report lists what was done

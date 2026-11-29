@@ -103,8 +103,7 @@ def test_run_created_carries_trigger_and_scripted_marker_and_no_operator_event_f
     assert window and all(e["actor"] != "operator" for e in window)
     # Every model call is labelled scripted (05 §1 rule 3).
     assert all(e["data"]["provenance"] == "scripted" for e in h.of_type(run_id, "llm.request"))
-    report = h.of_type(run_id, "report.written")[0]["data"]["path"]
-    text = open(report, encoding="utf-8").read()
+    text = h.report_file(run_id).read_text(encoding="utf-8")
     assert text.startswith("> SCRIPTED RUN")
     assert "verified against a regression test" in text and "proven" not in text
 

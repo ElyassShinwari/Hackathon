@@ -29,7 +29,11 @@ Scans, both over the FULL content, both always (L242 C1):
   stdin (so no path allowlist applies), an explicit default-only config, an empty ignore path
   and an empty working directory (a `.gitleaks.toml` there would be read). A neutral first line
   keeps gitleaks' file-type sniffing from skipping the content (it skips a "%PDF" start or
-  "ustar" at byte 257). The report goes to a temporary directory outside the repository.
+  "ustar" at byte 257). The report goes to a temporary directory outside the repository. The
+  default-only config is the repository's own: it has no `.gitleaks.toml`, and its CI runs
+  plain `gitleaks git` and `gitleaks dir` (a test pins both). gitleaks reads every file raw as
+  well, unmasked, so the gate never allows a file whose committed bytes CI's scan flags
+  (P5-06c); the placeholders below spare only SENTINEL's own checks and the derived views.
 - SENTINEL's own checks: every registered value (settings: `.env` values, the audit key and the
   dashboard token) in plain, URL- and JSON-escaped, base64 (standard and URL-safe at the three
   offsets) and hex form; the redactor's provider patterns and private-key armour; and an entropy
@@ -53,8 +57,9 @@ Proven-derived values only (L242 H2). Before scanning, a trace's values that the
 are derived get a same-shape placeholder: the top-level `hash` and `prev_hash` of each event
 after the keyed verify PASSED; `data.key_fingerprint` of `run.created` when it equals this key's
 fingerprint; a blob reference at its schema position when it is the sha256 of an exported blob;
-and, after the keyed verify PASSED, `data.idempotency_key` of a `manager.*` event (a sha256 by
-construction, L247). Before any value is masked it is checked against every registered value: a
+and, after the keyed verify PASSED, `data.dedupe_sha256` of a `manager.*` event
+(`data.idempotency_key` in a trace written before P5-06c; a sha256 by construction, L247).
+Before any value is masked it is checked against every registered value: a
 value that equals or contains one is never masked, and the export refuses
 (`value:registered-at-masked-position`, RT-REC-22). For that key the gate also reads the run's own work-item record from the
 source's `manager.db` (by `run.created`'s `work_item_id`): when the record is there, only the
@@ -113,8 +118,13 @@ Known limits:
 
 - A hex-only or letters-only secret that is not registered and has no provider shape is caught
   only by gitleaks' generic rule, which misses about 2 % of random generic values (stopwords,
-  letters-only values). gitleaks flags a 64-hex value named `idempotency_key` 299 of 300 times;
-  outside the masked `manager.*` position such a value refuses the export.
+  letters-only values).
+- gitleaks' generic rule flags a proven-derived value under a name that holds `key` (measured on
+  8.30.1 with random values: a 64-hex `idempotency_key` 299 of 300 times, a 16-hex
+  `key_fingerprint` 10 of 300), and the raw pass refuses it like any other finding, masked or
+  not: that is what CI would flag in the committed file. So the run manager names its digest
+  `dedupe_sha256` (0 of 300, P5-06c), a trace written before that is refused, and an audit key
+  whose fingerprint gitleaks flags cannot export a trace until the key or the field changes.
 - gitleaks reads stdin in chunks and can miss a generic key that a chunk boundary cuts (P4-08r
   N4: about 1 to 3 per 3,000 such keys, varying with the position). gitleaks therefore reads the
   payload twice, the second time with a blank line after every line, which gives its reader a
@@ -183,7 +193,9 @@ from sentinel.domain.common import (
     utc_now,
 )
 from sentinel.domain.events import (
+    DEDUPE_FIELD,
     EVENT_PAYLOADS,
+    LEGACY_DEDUPE_FIELD,
     EventDraft,
     EventScope,
     EventType,
@@ -282,6 +294,8 @@ _FREE_FORM_BLOB_SUFFIX: Final = "_blob"
 #: A key that names a blob reference; one off a schema position refuses the trace.
 _REFLIKE_KEY_RE: Final = re.compile(r"(?i)blob|(?:^|_)ref$|(?:^|_)refs$")
 _PROVENANCE_TYPES: Final = frozenset({"run.created", "llm.request", "llm.attempt", "llm.response"})
+#: The top-level `data` names of a `manager.*` event's idempotency key (L247; P5-06c).
+_DEDUPE_FIELDS: Final = (DEDUPE_FIELD, LEGACY_DEDUPE_FIELD)
 #: The keyed verify's verdicts other than PASS, each with its rule (L244; the verdict is the rule).
 _VERDICT_RULES: Final = {
     "DEFECT": "trace:keyed-verify-failed",
@@ -804,17 +818,20 @@ def _placeholder_text(item: _Item, proofs: _Proofs, flagged: list[int] | None = 
                         _set_at(data, where, "0" * 64)
                 # L247: our code computes a `manager.*` event's idempotency key as a sha256, so
                 # after the keyed verify passed it is proven derived. Top-level `data` only; when
-                # the run's work-item record is available, only its own key (N5).
-                key = data.get("idempotency_key")
-                if (
-                    proofs.chain_ok
-                    and kind.startswith("manager.")
-                    and isinstance(key, str)
-                    and _HEX64.fullmatch(key)
-                    and proofs.idempotency_proven(key)
-                    and mask(key, number)
-                ):
-                    data["idempotency_key"] = "0" * 64
+                # the run's work-item record is available, only its own key (N5). Its name is
+                # `dedupe_sha256` since P5-06c, `idempotency_key` in an older trace; the raw
+                # pass (`_scan`) still reads it unmasked, as CI does.
+                for name in _DEDUPE_FIELDS:
+                    key = data.get(name)
+                    if (
+                        proofs.chain_ok
+                        and kind.startswith("manager.")
+                        and isinstance(key, str)
+                        and _HEX64.fullmatch(key)
+                        and proofs.idempotency_proven(key)
+                        and mask(key, number)
+                    ):
+                        data[name] = "0" * 64
                 new["data"] = data
             out.append(canonical_json_bytes(new).decode("utf-8"))
         except (ValueError, TypeError, KeyError, IndexError):
@@ -1346,12 +1363,17 @@ def _scan(
     line_no = 2  # line 1 of the payload is the pad line
 
     def add_part(
-        text: str, line_map: list[int | None] | None, make: Callable[..., ExportFinding]
+        text: str,
+        line_map: list[int | None] | None,
+        make: Callable[..., ExportFinding],
+        *,
+        own: bool = True,
     ) -> None:
         nonlocal line_no
         build = _part_maker(make, line_map)
-        for rule, line in _own_scan(text, _Lines(text), needles):
-            findings.append(build(rule, line))
+        if own:
+            for rule, line in _own_scan(text, _Lines(text), needles):
+                findings.append(build(rule, line))
         owners.append((line_no, text.count("\n") + 1, build))
         payload_parts.append(text)
         payload_parts.append(_SEPARATOR)
@@ -1360,6 +1382,12 @@ def _scan(
     for item in items:
         text = item.scan_text if item.scan_text else item.text
         add_part(text, None, item.finding)
+        if text != item.text:
+            # P5-06c: gitleaks also reads the file raw, unmasked, as the repository's CI scans
+            # (`gitleaks git`, `gitleaks dir`) read the committed bytes, so a masked value that
+            # gitleaks flags refuses the export (fail closed). SENTINEL's own checks read the
+            # masked text only (L242 H2); the raw part is in both gitleaks passes (N4).
+            add_part(item.text, None, item.finding, own=False)
         view, view_map = _decoded_view(item)
         if view:
             add_part(view, view_map, item.finding)

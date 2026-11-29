@@ -615,12 +615,12 @@ _EXAMPLES: dict[type, dict[str, Any]] = {
     },
     # P3-LC: intake refusal and run-manager payloads
     events.IntakeRefusedData: INTAKE_REFUSED,
-    events.ManagerQueuedData: {"repo_id": "roombook", "channel": "eml", "idempotency_key": SHA},
+    events.ManagerQueuedData: {"repo_id": "roombook", "channel": "eml", "dedupe_sha256": SHA},
     events.ManagerAdmittedData: {"repo_id": "roombook", "active_runs": 1, "concurrency_limit": 1},
     events.ManagerDuplicateData: {
         "first_work_item_id": ITEM_ID,
         "first_run_id": RUN_ID,
-        "idempotency_key": SHA,
+        "dedupe_sha256": SHA,
         "duplicate_record": 1,
     },
     events.ManagerRejectedData: {"code": "hard_link"},

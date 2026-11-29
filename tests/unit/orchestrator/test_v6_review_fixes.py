@@ -249,7 +249,7 @@ def test_l4_a_cache_hit_leaves_a_v6_record_and_a_note(tmp_path):
     assert outcome is Outcome.FAILED
     v6 = [e for e in h.evidence(run_id) if e["kind"] == "review_passed"]
     assert [e["v6_status"] for e in v6] == ["blocked"] * 3  # one record per attempt
-    report = open(h.of_type(run_id, "report.written")[0]["data"]["path"]).read()
+    report = h.report_file(run_id).read_text()
     assert "reused (L-E28)" in report
 
 
