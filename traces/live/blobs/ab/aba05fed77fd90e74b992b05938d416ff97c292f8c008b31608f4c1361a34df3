@@ -1,0 +1,3 @@
+tests/test_sentinel_zero_gap.py:8: def test_recurring_dates_zero_gap_is_rejected():
+tests/test_sentinel_zero_gap.py:9:     # count=1 terminates today, so the test cannot hang; a 0-day gap must be rejected.
+tests/test_sentinel_zero_gap.py:12:         assert False, "0-day gap was accepted, got %r" % (result,)

@@ -1,0 +1,12 @@
+from datetime import date
+
+import pytest
+
+from roombook.holds import recurring_dates
+
+
+def test_recurring_dates_zero_gap_is_rejected():
+    # count=1 terminates today, so the test cannot hang; a 0-day gap must be rejected.
+    with pytest.raises(ValueError):
+        result = list(recurring_dates(date(2026, 11, 1), 0, 1))
+        assert False, "0-day gap was accepted, got %r" % (result,)

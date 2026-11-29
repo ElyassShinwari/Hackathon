@@ -1,5 +1,7 @@
 # 11 — Team Split: who does what
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Live ownership (D18, from 2026-11-27):** the task board in [`NOTE_FOR_RUTHLER.md`](../../NOTE_FOR_RUTHLER.md) overrides the owner columns below. Both sessions `git pull` and claim a task there before starting it.
 
 Two people, two Claude Code sessions, one `main`. This file assigns every task in [`06_PHASE_PLANS.md`](06_PHASE_PLANS.md) and every team action in [`00_MASTER_PLAN.md`](00_MASTER_PLAN.md) §7 to one owner.

@@ -3,8 +3,11 @@
 """The read-only live event page: `create_app(settings)` (14 L80; 06 P2-15).
 
 Reads only through P2-03's `TraceReader` (the index and the JSONL files), so it works in a
-separate `serve` process. It writes no event, no file and no SQLite row (L15). The routes are
-the few in `security.py`; the security layer runs before them (Host, Origin, session, headers).
+separate `serve` process. Its one write path is a STOP click: `POST /api/kill` calls the kill
+switch's own `request_kill` (`kill_route.py`), which writes the kill request and its events as
+every other channel does. Otherwise it writes no event, no file and no SQLite row (L15). The
+routes are the few in `security.py`; the security layer runs before them (Host, Origin, session,
+headers).
 """
 
 from __future__ import annotations

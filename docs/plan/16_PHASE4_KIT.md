@@ -1,5 +1,7 @@
 # 16 — Phase 4 kit (T+27 → T+43): briefs and lead decisions
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Planning text only, no code.** Prepared on 2026-11-26/27 (UTC), before kickoff, by Person 1's session, so Phase 4 can be dispatched the moment gate G3 closes. Contract and module names in the briefs come from the planned Phase 2 and 3 briefs and are marked "re-check against the merged code at dispatch". Every latency is a target until measured, per backend. Nothing here is built or tested.
 
 **Authority** as in 13 §1, 14 and 15: D1–D19, the P1-07 register §1 and §7a, the lead decisions in 13 (L1–L68), 14 (L69–L188) and 15, then the decisions below. Where a brief and §2 differ, §2 wins. **Owners** are set on the board (`NOTE_FOR_RUTHLER.md`, D18) at the Phase 4 start.

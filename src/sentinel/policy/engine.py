@@ -308,9 +308,9 @@ class PolicyEngine:
 
     def _pr_facts(self, hooks: Any, run_id: str) -> tuple[forge_rules.PrFacts | None, bool]:
         """POL-12 checks 7 and 8 read the PR facts of the run (L-I44) through the run table's
-        `pr_facts(run_id)` hook once the lead adds it: (facts, wired). Wired but raising or
-        giving another type is (None, True), which POL-12 refuses (fail closed); no hook is
-        (None, False), "not checked" until the lead wires it."""
+        `pr_facts(run_id)` hook (`RunTable.pr_facts`, L239): (facts, wired). Wired but raising
+        or giving another type is (None, True), which POL-12 refuses (fail closed); no hook
+        (test doubles only) is (None, False), "not checked"."""
         source = getattr(hooks, "pr_facts", None)
         if not callable(source):
             return None, False

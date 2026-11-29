@@ -1,0 +1,13 @@
+roombook/holds.py:1: """Temporary room holds and recurring stay dates."""
+roombook/holds.py:46: def recurring_dates(start: date, every_days: int, count: int) -> Iterator[date]:
+tests/test_holds.py:3: from roombook.holds import HoldBoard, recurring_dates
+tests/test_holds.py:66: def test_recurring_dates_daily():
+tests/test_holds.py:67:     result = list(recurring_dates(date(2026, 11, 1), 1, 3))
+tests/test_holds.py:71: def test_recurring_dates_weekly():
+tests/test_holds.py:72:     result = list(recurring_dates(date(2026, 11, 1), 7, 3))
+tests/test_holds.py:76: def test_recurring_dates_count_zero_is_empty():
+tests/test_holds.py:77:     assert list(recurring_dates(date(2026, 11, 1), 3, 0)) == []
+tests/test_holds.py:80: def test_recurring_dates_single_date():
+tests/test_holds.py:81:     assert list(recurring_dates(date(2026, 11, 1), 2, 1)) == [date(2026, 11, 1)]
+tests/test_holds.py:84: def test_recurring_dates_cross_month_end():
+tests/test_holds.py:85:     result = list(recurring_dates(date(2026, 11, 29), 2, 3))

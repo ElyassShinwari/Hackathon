@@ -1,5 +1,7 @@
 # 17 — Phase 5 and Phase 6 kit (T+43 → T+60): briefs and lead decisions
 
+> **Planning record.** This file was written before or during the build to plan the work, and it is kept for transparency (decision L-L17). Where it differs from the shipped project, the README, `AGENT.md`, `SAFETY.md`, the code and the committed traces are authoritative.
+
 > **Planning text only, no code.** Prepared on 2026-11-26/27 (UTC), before kickoff, by Person 1's session. At dispatch the lead refreshes the briefs against the real code and the board. Nothing here is built or measured.
 
 **Authority** as in 13 §1, 14 and 15: D1–D19, the P1-07 register §1 and §7a, the lead decisions in 13–16, then the decisions below. Where a brief and §2 differ, §2 wins. **Owners** are set on the board (`NOTE_FOR_RUTHLER.md`, D18) at each phase start.

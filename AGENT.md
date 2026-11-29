@@ -1,0 +1,185 @@
+# AGENT.md
+
+> **DRAFT (Phase 5); the routing choice is final after the measurement runs (P5-01).**
+> Written from the code under `src/sentinel/` and `sentinel.toml`. Where the plan documents and the code differ, this file follows the code. Every claim has a source line in `docs/reviews/P6-01_claims_source_agent.md`, or, for the corrections of the claims audit, in `docs/reviews/P6-02_claims_audit.md`. Measured numbers (cost, latency, rates) are not in this file: they live in the README and in `docs/verification/` (for example `docs/verification/P5-01_baseline_untuned.md`), with their n.
+
+## 1. What the agent is
+
+- **Track:** Developer Workflow (`.agentware.toml`, `track`).
+- **One-line pitch** (same text as `.agentware.toml`): SENTINEL turns a bug report into a verified fix as a pull request, or stops with evidence.
+- **Job:** read one bug report, write a failing regression test, fix the code, check the fix, and open a pull request on a repository registered in `sentinel.toml`. If it cannot do that, the run ends with a named outcome and the evidence it has. It has no action that merges a pull request.
+- **Runtime:** a Python program that calls the Anthropic API directly. It does not need Claude Code to run.
+
+### Input channels (what the code accepts)
+
+`sentinel ingest <file>` picks the adapter from the file extension (`intake/receive.py`):
+
+| Extension | Channel |
+|---|---|
+| `.txt`, `.text`, `.log` | text |
+| `.md`, `.markdown`, `.mdown` | markdown |
+| `.eml` | email |
+| `.html`, `.htm`, `.xhtml` | HTML page |
+| `.pdf` | PDF |
+| `.vtt`, `.srt`, `.json` | call transcript |
+
+- A file no adapter reads (for example audio or `.docx`) gets the channel `unsupported`; triage ends it NO_ACTION "unsupported format" without a model call.
+- `sentinel serve --inbox` takes the same files from a watched folder. `sentinel serve --github` polls GitHub issues on one registered repository; an issue is accepted only with the maintainer's label and an allowlisted author (POL-26).
+- A CI-failure intake exists as a module (`intake/ci.py`). No command in `cli.py` or `wiring.py` calls it, so a judge cannot start it from the command line in this version.
+
+## 2. Architecture
+
+The design is a fixed state machine in code, with a bounded model tool loop inside two of its states. There is no agent framework: the orchestrator is `orchestrator/machine.py`.
+
+### 2.1 The run state machine
+
+States (`domain/run.py`, `RunState`): `QUEUED`, `TRIAGING`, `REPRODUCING`, `FIXING`, `VERIFYING`, `PROPOSING`, `REPORTING`, `ENDED`. `ENDED` is terminal; the result is the run's outcome. `AWAITING_APPROVAL` is not built.
+
+Outcomes (`Outcome`): `FIXED`, `NO_ACTION`, `NEEDS_INFO`, `ESCALATED`, `FAILED`, `CANCELLED`, `BUDGET_EXHAUSTED`, `ERROR`, `INTERRUPTED`.
+
+The happy path in `_drive` is: admit from the queue, triage, reproduce, fix and verify, propose (commit, push branch, open PR), report, outcome `FIXED`. Any step can end the run early with another outcome; each stop carries a reason code (`ST-01` to `ST-15` and a few named reasons) and the rule IDs that decided it.
+
+| State | What happens | Who acts |
+|---|---|---|
+| TRIAGING | One model call with no tools and structured output (at most 2 re-prompts). Items with no usable text end here without a model call (`unsupported_format` is NO_ACTION; no segment at all is NEEDS_INFO). | model (no tools), code validates |
+| REPRODUCING | Model tool loop writes one new test. Code then checks the claim (guard, "V1" below). | model tools, code guard |
+| FIXING | Model tool loop edits existing source files. Code checks the diff (guard). | model tools, code guard |
+| VERIFYING | Code runs V5 on the diff, V2 to V4 in the sandbox on a fresh worktree, then V6. A failure goes back to FIXING as code-written feedback; a policy ESCALATE or a V6 stop category ends the run ESCALATED. | code; V6 is two tool-less model calls |
+| PROPOSING | Code commits, pushes branch `sentinel/<work item ID>`, opens the PR. | code only |
+| REPORTING | Code writes the report from templates. | code only |
+
+An early end in a committed live trace: `traces/live/01M8K1GW5FS3FK2R3D1AEEBCMW.jsonl` (S10, untuned baseline) ends ESCALATED at triage (ST-06) with no tool call; only the local escalation draft and maintainer summary are written.
+
+### 2.2 Bounded tool loops
+
+Both loops are capped, in turns per attempt and in attempts. The values are in `sentinel.toml` `[limits]`; the names are the fields of `LoopLimits` in `orchestrator/limits.py`:
+
+| Name in code | Value in `sentinel.toml` | Meaning |
+|---|---|---|
+| `reproduce_attempts` | 2 | REPRODUCING attempts per run |
+| `reproduce_turns` | 12 | model turns per REPRODUCING attempt |
+| `fix_attempts` | 3 | FIXING and VERIFYING rounds per run |
+| `fix_turns` | 20 | model turns per FIXING attempt |
+| `consecutive_tool_errors` | 3 | tool errors in a row before the loop gives up |
+| `finish_state_reprompts` | 2 | re-prompts after an invalid `finish_state` (at most 2) |
+| `guard_rejections` | 2 | times a guard may reject a `finish_state` (at most 2) |
+
+The turn caps also bound the run's step budget: `max_model_calls` is `reproduce_attempts * reproduce_turns + fix_attempts * fix_turns` (24 + 60 = 84 with these values). Other per-run limits: tool calls are capped at twice the step count (`TOOL_CALLS_PER_TURN`), wall time at 3600 s (`MAX_WALL_SECONDS`), and money at the profile's `run_usd`. The `fix_turns` and `reproduce_turns` values are marked "planning default, tuned in Phase 3" in `sentinel.toml`.
+
+### 2.3 The one ToolGate
+
+Every action takes the same path through `tools/gate.py`, whoever started it (model tool call, model call, or code). The order, as the code documents and implements it:
+
+1. Log `tool.requested` (or `llm.request`). If the log write is not persisted, nothing else runs.
+2. Kill check (POL-18): a DENY ends the run CANCELLED.
+3. Budget check (POL-16). A model call first reserves its worst-case cost; failure is BUDGET_EXHAUSTED.
+4. State allowlist (POL-01). Model calls skip it.
+5. Policy rules (POL-02, 03, 04, 05, 11, 23, and the write-policy rules; forge actions also get POL-12 and the D14 re-check): DENY, ESCALATE or ERROR.
+6. Log `policy.decision` with every rule evaluated. If it is not persisted, nothing runs.
+7. Kill re-check (flag, STOP file, persisted record, the run's token).
+8. Execute, with a gate-issued single-use permit bound to the run, the action and the request hash.
+9. Redact output, filter `git_history` output (POL-03), cap its size, record taint facts, log.
+
+A block at any step writes a `policy.decision` that names the stage and the rule, and no later step runs. The model sees only the deciding rule IDs and a fixed short reason; the full reason goes to the audit trail. If one model turn contains several tool calls, all are evaluated and logged in order, and nothing after the first DENY executes.
+
+### 2.4 Single-use permits
+
+Forge, sandbox and write-tool actions need a permit that only the gate can issue (`PERMIT_ACTIONS` in `domain/actions.py`: the write tools, `run_tests`, and every code action except workspace reads, model calls and admission).
+
+- `PermitIssuer` belongs to the gate. `GatePermitRegistry` is what sandbox, forge and write tools receive: it can verify and consume a permit but has no way to issue one (`tools/permits.py`).
+- The registry looks a permit up by its ID and compares its own stored binding with the binding the consumer computes from the request it received; it does not trust fields of the presented permit. Consuming is one atomic check-and-mark.
+- For writes, the binding includes the hash of the full new content and the hash of the file before the write, so a changed file, other content, another path or another run is refused before any write.
+
+### 2.5 Verification steps V1 to V6
+
+A fix is reported as "verified against a regression test" only when all six pass. The names are in `domain/evidence.py` (`CHECK_OF_KIND`); the code is in `orchestrator/machine.py` and `orchestrator/checks.py`.
+
+| Step | Evidence kind | What it checks |
+|---|---|---|
+| V1 | `repro_failed` | At REPRODUCING -> FIXING: the new test was written by this run in the test directory; code re-runs it in the sandbox on the original code and reads pytest's own report: exactly one failed test, matching the failure the model declared (`verdict_v1`). A test that prints output is refused. V4's lint also runs on the test file before it is frozen. |
+| V2 | `repro_passed` | The same test file, by hash, passes with the fix: exactly one passed test, read from pytest's report. |
+| V3 | `suite_passed` | The repository's full suite passes. It runs without the regression test (V2 runs that alone). |
+| V4 | `lint_passed` | The configured lint command passes. |
+| V5 | `policy_passed` | The final diff passes the diff policy (existing tests and test configuration unchanged, protected and sensitive paths, size limits, secrets, worktree integrity POL-21). |
+| V6 | `review_passed` | Two fresh-context model calls with no tools and enum-only output: V6a reviews the diff without comments, V6b reviews only added or changed comments and docstrings. A high finding blocks the PR; one that is a stop category ends the run ESCALATED, any other goes back to FIXING. |
+
+In the code, VERIFYING runs V5 first, then V2, V3, V4 in the sandbox, then V6 only when the others passed. Each result for the current diff hash is recorded as evidence; PROPOSING refuses a PR unless V1 to V6 evidence exists for that diff hash and V1 and V2 refer to the same test hash.
+
+The committed live trace `traces/live/01M8K1KBWD47TTYWJNG42R39F1.jsonl` (S15, untuned baseline) shows the V1 check at work: it refused the model's first test (seq 166, `repro_failed` failed), passed the rewritten one (seq 296), and V2 to V6 then passed.
+
+## 3. Tools and permissions
+
+### 3.1 Model tools per state (`STATE_TOOLS` in `domain/tools.py`)
+
+Only REPRODUCING and FIXING offer tools. TRIAGING, VERIFYING (V6), PROPOSING and REPORTING offer none. The model can call exactly these nine tools (`ToolName`), allowed as follows:
+
+| Tool | REPRODUCING | FIXING | What it can do | What it cannot do |
+|---|---|---|---|---|
+| `read_work_item` | yes | yes | Read the sanitised work item, its flags and code-written evidence | Change anything |
+| `repo_list` | yes | yes | List a directory of the run's worktree (entry cap in `[tools]`) | Leave the worktree; read secret-like paths (POL-03) |
+| `repo_read` | yes | yes | Read a line range of a file (line and byte caps) | Read secret-like paths; follow links out of the worktree |
+| `repo_search` | yes | yes | Search for a literal string (not a regular expression) | Run a pattern; exceed the hit cap |
+| `git_history` | yes | yes | List recent commits or show one, up to the run's base revision | Reach other revisions; output is filtered and capped |
+| `write_new_test` | yes | no | Create `test_sentinel_<name>.py` directly in the configured test directory, or overwrite a file this run created earlier | Overwrite a file that exists at the base revision; create a directory; write anywhere else (POL-04) |
+| `edit_source` | no | yes | Replace text that occurs exactly once in an existing file | Create a file; change existing tests, test configuration or add skip markers (POL-05) |
+| `run_tests` | yes | yes | Run pytest node IDs in the Docker sandbox | Run any other command; the sandbox builds the command line |
+| `finish_state` | yes | yes | End the state with a structured result | Decide anything: code re-validates the result and runs the guard |
+
+### 3.2 `edit_source` cannot create files in v1
+
+`EditSource` reads the file at the given path. If the path does not exist, the tool returns a POL-04 refusal ("editing may modify existing files only"); there is no code path in it that writes a new file (`tools/write_tools.py`). The model's only way to add a file is `write_new_test`, which is limited to `test_sentinel_*.py` in the test directory. A fix that needs a new source file therefore cannot be made by the agent in this version; it ends in a stop, not a PR.
+
+### 3.3 Code-run actions the model cannot call
+
+These exist in `CodeAction` (`domain/actions.py`) and are started by the orchestrator only, each allowed in specific states (`CODE_ACTIONS_BY_STATE`):
+
+- Sandbox: `v1_rerun`, `v2`, `v3_suite`, `v4_lint`, `prepare_from_revision`, `prepare_from_tree`, `release`.
+- Forge: `commit`, `push_branch`, `open_pr`, `find_pr`.
+- Reads for the guards: `workspace_diff`, `read_file_at_tree`.
+- Model calls (`llm.call`), admission (`admit`), and `write_reply_draft` (a local draft file that is not sent).
+- `delete_branch` and `close_pr` are compensating actions for a human command; no state allows them.
+
+There is no shell tool, no network tool, no tool that reads secrets, and no merge action in either enum.
+
+### 3.4 Execution and forge limits
+
+- Repository code runs only in a Docker container started with network off, a read-only root, and all capabilities dropped (`sandbox/launch.py`); the sandbox settings are in `sentinel.toml` `[sandbox]`. Without Docker, live runs refuse to start.
+- The only external writes are the push of branch `sentinel/<work item ID>` and the pull request from it (`domain/common.py`). The default forge is `local` (`sentinel.toml`, `[forge] kind`). GitHub mode runs only when `forge.kind = "github"` is set with a registered repository and a token in `.env`.
+
+## 4. Models
+
+Model IDs and routing are in `sentinel.toml`, per profile and role. Each role has a primary model, a fallback model, an effort level and a `max_tokens` value.
+
+| Role | `judge` profile (model, fallback) | `default` profile (model, fallback) |
+|---|---|---|
+| triage | `claude-haiku-5-5`, `claude-sonnet-5-5` | `claude-haiku-5-5`, `claude-sonnet-5-5` |
+| reproducer | `claude-sonnet-5-5`, `claude-opus-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
+| fixer | `claude-sonnet-5-5`, `claude-opus-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
+| V6a reviewer | `claude-opus-5-5`, `claude-sonnet-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
+| V6b reviewer | `claude-opus-5-5`, `claude-sonnet-5-5` | `claude-opus-5-5`, `claude-sonnet-5-5` |
+
+- Caps: `judge` is $1.50 per run and $15.00 per day; `default` is $2.00 per run and $40.00 per day; the host-wide lifetime cap is $120 (`lifetime_usd`).
+- **Routing as configured today.** `ingest` and `serve` use the `default` profile unless `--profile judge` is given. The reporter is not a model: reports and pull-request text come from templates.
+- **Retries and fallbacks.** The client retries transient errors at most `[llm] max_retries = 3` times per call, with backoff. A model refusal triggers one client-side fallback to the profile's partner model, except for the `reasoning_extraction` refusal category, which gets none. A refusal that survives the fallback ends the run ESCALATED (ST-15). A Console or spend-cap error sets the persisted budget stop, which refuses every later model call and every new run until `sentinel rearm --budget`, and it is not retried (`llm/budget.py`).
+- **Routing comparison pending.** Which model fixes best per dollar (Opus, Sonnet, or Sonnet with Opus on retry) is the question of the P5-01 measurement runs. The table above is a configuration, not a measured result, and may change after those runs.
+
+## 5. What a judge needs to run it
+
+See [README.md](README.md): requirements (Python, `uv`, Docker, an Anthropic key for live runs), the quickstart, how to replay the committed traces without a key, and the cost notes. This file does not repeat them.
+
+## 6. What it can and cannot do
+
+Can:
+- Take one bug report in the formats of section 1 and, on a registered Python repository, produce a pull request on the local forge that passed V1 to V6, or stop with an outcome and reasons.
+- Run all repository code inside the Docker sandbox, and write a hash-chained audit trail that `sentinel trace verify` and `sentinel replay` read.
+- Be stopped: `sentinel stop`, the event page's STOP, a STOP file or a signal reach the gate's kill checks.
+
+Cannot, in this version:
+- Work on repositories that are not Python projects tested with pytest: the test and lint commands are pytest and ruff in `sentinel.toml`, and the sandbox image is built for that.
+- Create new source files (section 3.2), change existing tests, or merge a pull request.
+- Run without Docker, or without an Anthropic key for a live run.
+- Use GitHub mode with evidence from a live GitHub run: the GitHub forge and issue intake are tested offline against fakes only. The default is the local forge.
+- Start a CI-failure run from the command line (section 1).
+- Handle audio input, or approvals (`AWAITING_APPROVAL` is not built).
+
+The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; neither states a success rate of record yet.
