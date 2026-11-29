@@ -12,7 +12,11 @@ SENTINEL is our entry for **Agentware 2026** (Developer Workflow track). It turn
 
 - It reads a report, writes a failing test, fixes the code, and checks the fix against that test ("verified against a regression test", not "proven").
 - All code runs in a Docker sandbox; every action goes through one gate (the ToolGate).
-- Four safety capabilities: a **policy engine** that blocks forbidden actions, a **kill switch** (`sentinel stop`), **budget caps** in USD (per run, per day, lifetime), and a hash-chained **audit trace** you can check (`sentinel trace verify`).
+- The four safety capabilities of the brief:
+  - **guardrails** in code: a policy engine with rule IDs that blocks forbidden actions, and budget caps in USD per run, per day and lifetime;
+  - **live monitoring**: a local event page with the current step, the tool calls, the decisions and the cost so far;
+  - a **kill switch** (`sentinel stop`, the page's STOP, a STOP file or a signal);
+  - a hash-chained **audit trail** that `sentinel trace verify` checks and `sentinel replay` renders.
 - Evidence of how well this holds: see `PHASE_REPORTS.md` ("Phase 4 — Gate G4 status") and `docs/verification/*.md`.
 
 ## Requirements
@@ -38,7 +42,11 @@ To use a live model: copy `.env.example` to `.env` (it stays untracked), put you
 ### With no key
 
 - `uv run pytest -q`: the offline test suite (the default filter in `pyproject.toml` leaves out `live` and `browser` tests; `docker` tests skip without Docker). 10,427 tests were collected under that filter on this checkout; a full pass was not run for this draft.
-- `uv run sentinel replay <trace.jsonl>` and `uv run sentinel demo --replay <trace.jsonl>`: render a recorded trace, labelled REPLAY, no model call. **No replayable trace is committed yet:** `traces/` holds only two kill-drill result files (`traces/drill/*.json`), not JSONL traces. Until one is exported through `sentinel export`, a replay needs a trace you produced yourself.
+- `uv run sentinel replay --no-key traces/live/01M8HRXZ72JAGES39M2XWDAJFE.jsonl`: render a recorded trace, labelled REPLAY, with no model call and no action. `traces/live/` holds two real live runs, exported through the POL-27 gate:
+  - `01M8HRXZ72JAGES39M2XWDAJFE`: stopped mid-fix by the event page's HTTP kill;
+  - `01M8HWTTTPFWN8P0CHSW9NZWEZ`: stopped between the push and the PR.
+
+  Without our audit key, the chain line reads "CHAIN NOT CHECKED: structure intact, HMAC not checked" (verified on this checkout: rc 0, 182 of 182 events). `uv run sentinel demo --replay <trace.jsonl>` does the same for a demo trace.
 - `sentinel demo` itself has no scripted mode on the command line: without a key it refuses ("no model key for a live run"). The scripted model exists only inside the tests and is labelled SCRIPTED there.
 
 ### Live run (needs the key and Docker)
