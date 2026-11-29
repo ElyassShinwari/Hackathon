@@ -1,0 +1,13 @@
+<untrusted_data nonce="935ead5fd89119b1120eeefcebdaa295" source="triage.summary" item="01M8KJYAMYW7YAFC1SD8A3T33P" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s13
+Component hint: loyalty_discount
+Summary: The loyalty discount threshold appears to exclude guests with exactly five stays, while guests with more stays receive it.}
+Expected behaviour: Guests with exactly five stays should receive the 10 percent loyalty discount, as guests with six or more stays do.
+Actual behaviour: Guest with exactly five stays received no loyalty discount on a booking; the discount was shown as zero.
+Step 1: Create a guest profile with exactly five prior stays
+Step 2: Book a stay with a subtotal of 200
+Step 3: Observe that no 10 percent loyalty discount is applied
+Exception types named in the report: none
+Claim segments: s3
+</untrusted_data nonce="935ead5fd89119b1120eeefcebdaa295">

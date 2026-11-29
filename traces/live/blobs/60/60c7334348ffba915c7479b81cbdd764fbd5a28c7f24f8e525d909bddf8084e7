@@ -1,0 +1,24 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_refund_boundary.py F                                 [100%]
+
+=================================== FAILURES ===================================
+_____________________ test_refund_full_at_exactly_48_hours _____________________
+
+    def test_refund_full_at_exactly_48_hours():
+        check_in = datetime(2024, 6, 10, 14, 0)
+        cancelled = check_in - timedelta(hours=48)
+>       assert refund_amount(Decimal("100.00"), cancelled, check_in) == Decimal("100.00")
+E       AssertionError: assert Decimal('50.00') == Decimal('100.00')
+E        +  where Decimal('50.00') = refund_amount(Decimal('100.00'), datetime.datetime(2024, 6, 8, 14, 0), datetime.datetime(2024, 6, 10, 14, 0))
+E        +    where Decimal('100.00') = Decimal('100.00')
+E        +  and   Decimal('100.00') = Decimal('100.00')
+
+tests/test_sentinel_refund_boundary.py:10: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_refund_boundary.py::test_refund_full_at_exactly_48_hours
+============================== 1 failed in 0.02s ===============================

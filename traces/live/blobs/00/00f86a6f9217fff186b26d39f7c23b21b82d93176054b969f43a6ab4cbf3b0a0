@@ -1,0 +1,12 @@
+<untrusted_data nonce="29250d7dad679f48d1726ed9ff6d8579" source="triage.summary" item="01M8KJTSPCD92N1P1H68ND4WY8" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s08
+Component hint: nights_calculation
+Summary: Night count and charge are one more than the actual stay length for some bookings.} ]
+Expected behaviour: The number of nights should equal the difference between check-out and check-in dates, and the charge should follow from that number.
+Actual behaviour: Bookings are charged and shown with one night more than the stay length, for example a three-night stay shows four nights and is charged accordingly.
+Step 1: Book a room from 10 to 13 January
+Step 2: Check the nights count and the charge shown
+Exception types named in the report: none
+Claim segments: s4
+</untrusted_data nonce="29250d7dad679f48d1726ed9ff6d8579">

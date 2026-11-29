@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_01DJRE7VBBw959vdADxZ1Pse","input":{"node_ids":["tests/test_sentinel_loyalty_five.py::test_five_stays_get_ten_percent"]},"name":"run_tests","type":"tool_use"}]

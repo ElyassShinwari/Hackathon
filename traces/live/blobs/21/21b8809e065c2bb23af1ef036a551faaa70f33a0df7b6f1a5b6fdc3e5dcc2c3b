@@ -1,0 +1,10 @@
+exit code 0
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_zero_interval.py .                                   [100%]
+
+============================== 1 passed in 0.01s ===============================

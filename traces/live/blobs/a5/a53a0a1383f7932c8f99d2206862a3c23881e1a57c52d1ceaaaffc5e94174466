@@ -1,0 +1,26 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_zero_interval.py F                                   [100%]
+
+=================================== FAILURES ===================================
+__________________ test_zero_interval_is_rejected_not_looping __________________
+
+    def test_zero_interval_is_rejected_not_looping():
+        gen = recurring_dates(date(2026, 11, 1), 0, 3)
+        try:
+            first = next(gen)
+        except ValueError:
+            return
+        # Only one next() call is made so a hang is never triggered here.
+>       assert False, f"interval 0 was accepted (yielded {first}); should raise ValueError"
+E       AssertionError: interval 0 was accepted (yielded 2026-11-01); should raise ValueError
+E       assert False
+
+tests/test_sentinel_zero_interval.py:13: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_zero_interval.py::test_zero_interval_is_rejected_not_looping
+============================== 1 failed in 0.02s ===============================

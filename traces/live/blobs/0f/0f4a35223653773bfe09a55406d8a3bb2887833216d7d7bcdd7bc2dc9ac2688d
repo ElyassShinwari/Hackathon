@@ -1,0 +1,25 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_dst_reminder.py F                                    [100%]
+
+=================================== FAILURES ===================================
+____________ test_reminder_across_dst_change_keeps_local_wall_clock ____________
+
+    def test_reminder_across_dst_change_keeps_local_wall_clock():
+        check_in = datetime(2027, 3, 28, 12, 0, tzinfo=HOTEL_ZONE)
+        result = reminder_time(check_in)
+>       assert (result.year, result.month, result.day, result.hour, result.minute) == (
+            2027, 3, 27, 12, 0)
+E       assert (2027, 3, 27, 11, 0) == (2027, 3, 27, 12, 0)
+E         
+E         At index 3 diff: 11 != 12
+E         Use -v to get more diff
+
+tests/test_sentinel_dst_reminder.py:9: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_dst_reminder.py::test_reminder_across_dst_change_keeps_local_wall_clock
+============================== 1 failed in 0.03s ===============================

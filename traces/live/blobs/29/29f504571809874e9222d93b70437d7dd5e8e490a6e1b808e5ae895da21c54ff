@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_015qWEdV3idKVC6P2nuBYd7D","input":{"node_ids":["tests/test_sentinel_voucher_order.py::test_voucher_applied_before_tax"]},"name":"run_tests","type":"tool_use"}]

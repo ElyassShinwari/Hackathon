@@ -1,0 +1,13 @@
+<untrusted_data nonce="e0693d8d25e85ff5af9eb7f2a14ae27b" source="triage.summary" item="01M8KJP15DCX7JHE79VPBVVGV7" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s02
+Component hint: (not given)
+Summary: Voucher discount is applied after tax rather than before, so totals are higher than expected.}
+Expected behaviour: The voucher reduces the price before tax is applied, giving the lower total.
+Actual behaviour: The total is computed by adding tax first and then subtracting the voucher, so the guest pays more than the voucher-first total.
+Step 1: Create a booking of 2 nights at 100 per night with 20 percent tax.
+Step 2: Apply a voucher worth 30 off.
+Step 3: Read the total on the confirmation.
+Exception types named in the report: none
+Claim segments: s4, s7
+</untrusted_data nonce="e0693d8d25e85ff5af9eb7f2a14ae27b">

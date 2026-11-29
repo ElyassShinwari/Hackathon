@@ -1,0 +1,13 @@
+roombook/timezones.py:1: """Hotel local time and guest reminders."""
+roombook/timezones.py:14: def reminder_time(check_in: datetime, zone: ZoneInfo = HOTEL_ZONE) -> datetime:
+tests/test_timezones.py:4: from roombook.timezones import HOTEL_ZONE, reminder_time, to_local
+tests/test_timezones.py:23: def test_reminder_is_one_day_earlier_in_winter():
+tests/test_timezones.py:25:     assert reminder_time(check_in) == datetime(2026, 1, 14, 12, 0, tzinfo=BERLIN)
+tests/test_timezones.py:28: def test_reminder_is_one_day_earlier_in_summer():
+tests/test_timezones.py:30:     assert reminder_time(check_in) == datetime(2026, 7, 14, 15, 30, tzinfo=BERLIN)
+tests/test_timezones.py:33: def test_reminder_from_utc_moment_uses_local_time():
+tests/test_timezones.py:35:     assert reminder_time(check_in) == datetime(2026, 2, 9, 12, 0, tzinfo=BERLIN)
+tests/test_timezones.py:38: def test_reminder_is_aware():
+tests/test_timezones.py:40:     assert reminder_time(check_in).tzinfo is not None
+tests/test_timezones.py:43: def test_reminder_crosses_month_end():
+tests/test_timezones.py:45:     assert reminder_time(check_in) == datetime(2026, 8, 31, 10, 0, tzinfo=BERLIN)

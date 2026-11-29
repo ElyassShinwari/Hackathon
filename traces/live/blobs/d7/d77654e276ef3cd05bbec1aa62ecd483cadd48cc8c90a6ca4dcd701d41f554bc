@@ -1,0 +1,2 @@
+roombook/pricing.py:9: FULL_REFUND_NOTICE = timedelta(hours=48)
+roombook/pricing.py:29:     """Return the refund: full at 48 hours or more before check-in, half otherwise."""

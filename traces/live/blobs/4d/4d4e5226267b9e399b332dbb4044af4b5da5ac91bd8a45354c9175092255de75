@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_01U2aFHCifgC3opLhE2K7YRv","input":{"content":"from decimal import Decimal\n\nfrom roombook.discounts import loyalty_discount\n\n\ndef test_five_stays_get_ten_percent():\n    assert loyalty_discount(Decimal(\"200\"), 5) == Decimal(\"20.00\")\n","path":"tests/test_sentinel_loyalty_five.py"},"name":"write_new_test","type":"tool_use"}]

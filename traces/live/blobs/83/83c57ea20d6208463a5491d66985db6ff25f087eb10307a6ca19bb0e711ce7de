@@ -1,0 +1,12 @@
+<untrusted_data nonce="87c066b54d00499aa1065ecc64e7b89f" source="triage.summary" item="01M8KJQG3NNE0JTF1P09EY0XBT" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s03
+Component hint: notifications.reminder_scheduling
+Summary: Arrival reminder time is off by one hour for a booking after the daylight saving change, scheduled before the hotel's local time.}
+Expected behaviour: The reminder should be scheduled at 12:00 hotel local time on the Saturday before check-in, matching the booking email.
+Actual behaviour: The arrival reminder is scheduled one hour early, at 11:00 on the Saturday before a booking that falls after a daylight saving clock change.
+Step 1: Create a booking in the Berlin hotel with check-in on 28 March 2027 at 12:00.
+Step 2: Check the scheduled arrival reminder time for the Saturday before check-in.
+Exception types named in the report: none
+Claim segments: s9, s10, s11, s12, s13, s15, s16
+</untrusted_data nonce="87c066b54d00499aa1065ecc64e7b89f">
