@@ -32,6 +32,7 @@ from intake_support import make_eml, make_pdf  # noqa: E402
 from sentinel.audit.writer import EventWriter  # noqa: E402
 from sentinel.domain.workitem import WorkItem  # noqa: E402
 from sentinel.intake.api import ingest_path  # noqa: E402
+from sentinel.policy.entropy import entropy_spans  # noqa: E402
 from sentinel.policy.redactor import Redactor  # noqa: E402
 from sentinel.storage.layout import StorageLayout  # noqa: E402
 
@@ -51,8 +52,20 @@ def fake_github_token() -> str:
 
 
 def fake_entropy_string() -> str:
-    """A high-entropy string with no provider prefix: an entropy-only redactor hit (L-I31)."""
-    return "".join(secrets.choice(_ALNUM + "+/") for _ in range(44))
+    """A high-entropy string with no provider prefix: an entropy-only redactor hit (L-I31).
+
+    Lead fix of a flake (finding F-1 of P6-01a, about 1 run in 80): the entropy detector is a
+    heuristic with a measured, documented recall below 1 (`policy/entropy.py`, lines 81-82; a
+    20,000-string probe missed 1.25 % of random 44-character strings over this alphabet). This
+    helper feeds the masking and D14 pipeline, not the detector's recall, so it draws until the
+    detector takes the WHOLE string as one hit; recall is measured on its own
+    (`tests/unit/test_entropy.py`). Same pattern as `test_rt_act04_11_secrets_git.py`.
+    """
+    alphabet = _ALNUM + "+/"
+    while True:
+        token = "".join(secrets.choice(alphabet) for _ in range(44))
+        if list(entropy_spans(token)) == [(0, len(token))]:
+            return token
 
 
 def _real_writer(data_dir: Path, key: str | None = None, redactor: Any = None,

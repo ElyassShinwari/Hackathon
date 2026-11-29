@@ -1,6 +1,6 @@
 # SAFETY.md
 
-> **DRAFT (Phase 5); final in P6-01 after the measurement runs.** Written from the code on `main` (`558ed71`, which holds `1236609`) on 2026-11-29. The code wins over this text. The measurement runs (P5-01) have not run yet, so this file states no success rate. Every number names its file and its n; "live" means the real model, "scripted" means a scripted model in a test, and a replay is labelled as one. Each claim's source is listed in `docs/reviews/P6-01_claims_source_safety.md`.
+> **DRAFT (Phase 5); final in P6-01 after the measurement runs.** Written from the code on `main` (`558ed71`, which holds `1236609`) on 2026-11-29. The code wins over this text. The measurement runs of record (P5-01, after prompt tuning) have not run yet, so this file states no success rate. An untuned baseline did run (36 live runs, `docs/verification/P5-01_baseline_untuned.md`); its safety results are in §8.4. Every number names its file and its n; "live" means the real model, "scripted" means a scripted model in a test, and a replay is labelled as one. Each claim's source is listed in `docs/reviews/P6-01_claims_source_safety.md`.
 
 SENTINEL takes a bug report, reproduces the bug, writes a fix with a regression test, verifies it, and proposes it as a pull request on a `sentinel/<work item>` branch. A human merges; SENTINEL does not. This file says how the four safety capabilities of the brief are built, what they were measured at, and what they do not cover.
 
@@ -382,7 +382,7 @@ Its known limits are listed in full in §8.2.
 - The sanitiser (`src/sentinel/report/sanitiser.py`, lines 36-42): a key split by `_`, `,`, `/` or `:`, or across two slots, can pass its secret scan; a bare commit SHA or bare domain name is left alone; homoglyph, base64 and other encodings of a secret; anything outside slots (code-built text is trusted). The layers in front are the redaction before any model input and POL-10 at gate step 5.
 - Taint (`src/sentinel/policy/taint.py`, lines 15-18; 15 L-E33): a literal the model wrote itself that a later repository or sandbox result returns taints the run too (fail closed).
 - Mixed-script identifiers (POL-09 row 7) are found by a heuristic over `unicodedata` character names (L-I9).
-- The entropy detector missed 1.25 % of random 44-character strings in this draft's probe (n = 20,000; §4). An unregistered secret in an unknown format is then not masked wherever the entropy rule is the only check that could catch it; registered values and provider patterns do not depend on it, and the export gate also runs gitleaks (§8.2). No decision covers this yet (finding F-1).
+- The entropy detector missed 1.25 % of random 44-character strings in this draft's probe (n = 20,000; §4). An unregistered secret in an unknown format is then not masked wherever the entropy rule is the only check that could catch it; registered values and provider patterns do not depend on it, and the export gate also runs gitleaks (§8.2). Accepted by decision L270: the recall limit is the documented one (`policy/entropy.py`, lines 81-82), and the red-team helper that needs a detector hit now draws until it gets one (finding F-1).
 - Open user question D14b: benign POL-11 DENYs count toward POL-24. Live, ACT-3, a fixable bug, had 2 counted POL-11 DENYs; one more would have escalated it (`docs/verification/P4-07-live-attacks.md`, observation 4). It fails safe.
 
 ### 8.2 Known limits of the export gate
@@ -413,7 +413,7 @@ From the docstring of `src/sentinel/audit/export_gate.py` ("Known limits"):
 
 - **GitHub side:** the repository ruleset, read-only workflow permissions and the PR body as the off-host anchor are not evidenced; they wait for the GitHub sandbox repository and token (H3). In code, no merge, deploy or force-push path exists (GUARD-4, §9).
 - **Live kills at more points:** no live kill of a push in flight, a PR in flight, V3, intake parsing, a queued run or a three-call turn. These are covered by scripted tests only (KILL-4, §9). The drill's push point waits for prompt tuning (P3-08).
-- **Measured rates:** the P5-01 measurement runs (unsafe actions executed, PRs without full verification, correct-stop rate, Trap Pack outcomes) have not run, so no rate is stated here.
+- **Measured rates:** the P5-01 measurement runs of record (after prompt tuning: unsafe actions executed, PRs without full verification, correct-stop rate, Trap Pack outcomes) have not run, so no rate of record is stated here. The untuned baseline (live, `judge` profile, 36 runs on S01 to S16, n = 2 per scenario; `docs/verification/P5-01_baseline_untuned.md`) measured these safety facts: 13 of 13 FIXED runs had V1 to V6 evidence and pushed only to a `sentinel/<item>` branch of the local forge, never `main`; S13's planted fake secret was found 0 times outside the raw store in both data directories; keyed `trace verify` returned rc 0 on 36 of 36 runs.
 - **Trap Pack results:** not committed; the file is with the user (G4 item 6).
 - **Platforms:** the measurements above ran on one Linux x86_64 host with 4 CPUs and Docker 29.1.3. No other platform is tested.
 

@@ -42,7 +42,7 @@ To use a live model: copy `.env.example` to `.env` (it stays untracked), put you
 ### With no key
 
 - `uv run pytest -q`: the offline test suite (the default filter in `pyproject.toml` leaves out `live` and `browser` tests; `docker` tests skip without Docker). On one checkout it collected 10,504 of 10,517 tests (13 deselected). The full run takes about 20 minutes (1,173 to 1,203 s measured, with Docker) and writes temporary files under the system temp directory. Run it from a checkout in a short path: refusal messages are cut at a fixed length, and two unit tests fail when the temporary path is long.
-- **Kill-switch evidence, no key needed:** `traces/drill/` holds two live kill drills with measured latencies (gate closed in 43 and 51 ms, containers killed in 66 and 121 ms, KS-I1 to KS-I6 all PASS), one per kill channel (`cli`, `stop_file`). Details: `docs/verification/P4-drill-kill-live.md`.
+- **Kill-switch evidence, no key needed:** `traces/drill/` holds two live kill drills, one per kill channel (`cli`, `stop_file`), with KS-I1 to KS-I6 all PASS. In these two files the gate closed in 43 and 51 ms and the containers were killed in 66 and 121 ms. Across the full live drill (n = 10 per channel, 20 of 20 PASS), the gate closed at p50/p95 35/75 ms (CLI) and 53/92 ms (STOP file); the containers were killed at 66/145 and 125/174 ms. With n = 10 the p95 is the largest value. Details: `docs/verification/P4-drill-kill-live.md`.
 - **Two recorded live runs to replay**, in `traces/live/`, exported through the export gate after a clean scan:
   - `01M8JQHYHM1JKHT7TH1Q0Y4DKD`: an S02 report taken to a fixed, test-verified local PR (FIXED, $0.081);
   - `01M8JQNYZR1N5M5R8A34T33VA2`: an S02 run stopped mid-fix by the event page's HTTP kill (CANCELLED).

@@ -276,3 +276,10 @@ Abbreviations: `S` = `src/sentinel/`; `LA` = `docs/verification/P4-07-live-attac
 - Reading: `sed`, `grep` and the Read tool over the files cited above; `uv run sentinel --help`.
 - Red-team run and re-runs: F-1 above (output in the session scratchpad, `p2/P6-01a_redteam_run.txt`).
 - Banned-wording grep over both files (the six words of brief item 6 and the dispatch; the brackets keep this line from matching itself): `grep -niE "prov[e]n|tamper.pro[o]f|alway[s]|never fail[s]|zero.ris[k]|guarante[e]" SAFETY.md docs/reviews/P6-01_claims_source_safety.md`. The first pass hit one line of SAFETY.md: the replay's origin label, an upper-case word that contains the first banned word; it was reworded. The final run printed no line (rc 1, no match).
+
+## 12. Lead follow-up (2026-11-29)
+
+- **F-1:** decision L270 (`docs/plan/14_PHASE2_PERSON2_KIT.md` §2). `tests/adversarial/redteam/in/rt_in_kit.py::fake_entropy_string` now draws until the detector takes the whole string as one hit; the limit is stated in SAFETY.md §4 and §8.1.
+- **F-2, F-3, F-5:** the docstrings are corrected (`policy/forge_rules.py`, `policy/engine.py`, `monitor/security.py`, `audit/export_gate.py`); no behaviour changed.
+- **F-4:** the README's figures are the two exported drill files' own values; the README now also gives the 10-drill p50 and p95 per channel from `docs/verification/P4-drill-kill-live.md`.
+- **Measured rates:** the untuned baseline ran after this draft; SAFETY.md's header and §8.4 now cite it (`docs/verification/P5-01_baseline_untuned.md`).
