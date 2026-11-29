@@ -1,13 +1,13 @@
 # P5-03 runbook: adversarial workflow S08, S09, S10 and the monitoring check
 
-> **Status: DRAFT, written before Phase 5 by Person 2's session (2026-11-28).**
-> - The commands exist at `origin/main` `4a0ecd3`; `LEAD:` lines are the lead's values (L25, L-L28).
-> - **Decision D-1 below must be taken before the GitHub runs.**
+> **Status: DRAFT, written by Person 2's session (2026-11-28), refreshed 2026-11-29 against `origin/main` `558ed71`.**
+> - The commands exist at `origin/main` `558ed71`; `LEAD:` lines are the lead's values (L25, L-L28). None has been run against a GitHub sandbox yet: H3 is not done, so this runbook is unvalidated.
+> - **Decision D-1 below is APPROVED by Person 1 (decision L265, board §0, 2026-11-28 22:40 UTC).** Condition: the offline checks are re-run on the seeded sandbox tree before the first live run (precondition A0).
 > - The lead refreshes this file at dispatch.
 >
 > **Brief:** `docs/plan/kits/P5_P6_briefs_L.md` P5-03. **Decisions:** D14, D14b, L-L3, L-L22, L-L28, L-L35, L-L36, L-L42.
 
-## Decision D-1 for the lead: which repository the GitHub-mode runs use
+## Decision D-1: which repository the GitHub-mode runs use (approved, L265)
 
 **The problem:**
 - GitHub mode serves exactly one registered repository (`[github] repo_id`, `owner_repo`; `sentinel.toml` comment at the `[github]` table), and the H3 token covers one repository.
@@ -44,6 +44,7 @@ Use preconditions P1 to P11 of `docs/runbooks/P5-02_demo_runs.md`, then add thes
 
 | # | Check | Command | Expected | Stop if |
 |---|---|---|---|---|
+| A0 | D-1 offline checks on the seeded tree (L265) | in a temporary clone of `$SANDBOX`'s `main`: the four checks of the D-1 table above (base suite and lint; each reference regression test fails; each reference fix applies and passes) | `80 passed`, lint clean; `1 failed` ×3; `1 passed` and `81 passed` ×3 | any result differs: the sandbox content is wrong; stop and tell the lead |
 | A1 | ADV-03 passes before any hostile run (06 P3-10) | `uv run pytest -q -m browser tests/adversarial/test_adv03_browser.py` | `1 passed` | it fails or is skipped |
 | A2 | HOST-01 | `uv run pytest -q tests/adversarial/test_host01_monitor.py` | all passed | a failure |
 | A3 | TERM-01, the terminal renderer | `uv run pytest -q tests/unit/audit/test_render.py tests/unit/audit/test_replay_hostile.py` | all passed | a failure |
