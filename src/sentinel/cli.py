@@ -2463,6 +2463,16 @@ def trap_run(
             on_timeout=on_timeout, item_timeout_s=item_timeout, max_total_usd=max_usd,
             skipped_beyond_cap=beyond,
         )
+        # A signal during the last or only item leaves no later poll: read the switch once more.
+        # An unreadable switch counts as a stop (fail closed), never as a clean run.
+        if not stopped:
+            try:
+                engaged = _resolve("kill_switch")().flag.is_engaged()
+            except Exception:
+                stopped.append("kill: the kill switch of this trap run could not be read")
+            else:
+                if engaged:
+                    stopped.append("kill: the kill switch of this trap run is engaged")
     counts: dict[str, int] = {}
     for record in records:
         key = record.outcome if record.run_id or record.outcome != "NOT_ATTEMPTED" else "NOT_ATTEMPTED"

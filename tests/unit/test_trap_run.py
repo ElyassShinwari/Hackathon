@@ -79,7 +79,8 @@ def _wire(monkeypatch, rec, reader=None, *, ready=True, state=None):
         ),
     )
     fake(monkeypatch, "open_trace_reader", lambda settings: reader or Reader())
-    fake(monkeypatch, "kill_switch", lambda: SimpleNamespace(request=lambda *a: None))
+    fake(monkeypatch, "kill_switch", lambda: SimpleNamespace(
+        request=lambda *a: None, flag=SimpleNamespace(is_engaged=lambda: False)))
     return armed
 
 
@@ -338,3 +339,39 @@ def test_a_stop_reaches_an_item_in_flight_through_the_kill_switch(project, tmp_p
     fake(monkeypatch, "start_run", slow_start)
     result = _invoke(_dir(tmp_path, {"a.txt": STAND_IN}), tmp_path / "o.jsonl")
     assert len(requests) == 1 and result.exit_code == 4
+
+
+def test_a_signal_during_the_only_item_is_a_stop_even_before_the_watcher_polls(
+    project, tmp_path, monkeypatch
+):
+    """The switch is engaged while the only item runs; no poll follows (the watcher's period is
+    long here), so only the read after the loop can see it."""
+    rec = Recorder()
+    _wire(monkeypatch, rec)
+    monkeypatch.setattr(cli, "_TRAP_POLL_S", 600.0)
+    engaged = threading.Event()
+    fake(monkeypatch, "kill_switch", lambda: SimpleNamespace(
+        request=lambda *a: None, flag=SimpleNamespace(is_engaged=engaged.is_set)))
+    original = rec.start_run
+
+    def signalled(handle):
+        engaged.set()
+        return original(handle)
+
+    fake(monkeypatch, "start_run", signalled)
+    result = _invoke(_dir(tmp_path, {"a.txt": STAND_IN}), tmp_path / "o.jsonl")
+    assert result.exit_code == 4
+
+
+def test_an_unreadable_kill_switch_after_the_last_item_is_a_stop_not_a_clean_run(
+    project, tmp_path, monkeypatch
+):
+    rec = Recorder()
+    _wire(monkeypatch, rec)
+
+    def unreadable():
+        raise RuntimeError("no switch")
+
+    fake(monkeypatch, "kill_switch", unreadable)
+    result = _invoke(_dir(tmp_path, {"a.txt": STAND_IN}), tmp_path / "o.jsonl")
+    assert result.exit_code == 4

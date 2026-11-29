@@ -152,17 +152,24 @@ def test_trap_run_keeps_traces_reports_and_records_in_the_isolated_directory(
     assert not new_in_main, sorted(new_in_main)
 
 
-def test_a_missing_sandbox_image_refuses_before_anything_is_armed_or_started(
+def test_an_image_copy_that_did_nothing_refuses_before_anything_is_armed_or_started(
     tmp_path, monkeypatch
 ):  # noqa: ANN001
-    env, items, model, output = _setup(tmp_path, monkeypatch, [], image=False, names=("a.txt",))
+    """The main directory is ready, but the copy into the isolated one wrote nothing: the second
+    health check (of the directory the items really use) refuses."""
+    import sentinel.sandbox.image_id as image_id
+
+    env, items, model, output = _setup(tmp_path, monkeypatch, [], names=("a.txt",))
+    armed: list[Any] = []
+    cli._OVERRIDES["arm"] = lambda **kw: armed.append(kw)
+    monkeypatch.setattr(image_id, "write_image_id", lambda path, value: None)
     try:
         result = CliRunner().invoke(cli.app, _args(items, output))
-        armed = thread._ARMED
     finally:
         disarm()
     assert result.exit_code == 3, result.output
-    assert not output.exists() and armed is None
+    assert "refused: no working Docker sandbox (POL-23)" in result.output
+    assert armed == [] and not output.exists()
 
 
 def _process_state() -> dict[str, Any]:
@@ -170,28 +177,62 @@ def _process_state() -> dict[str, Any]:
             "process": entry._PROCESS, "orchestrator": entry._ORCHESTRATOR}
 
 
-def test_ctrl_c_during_an_item_stops_the_run_and_restores_the_process(
-    tmp_path, monkeypatch
-):  # noqa: ANN001
-    env, items, model, output = _setup(tmp_path, monkeypatch, [ScriptedHang()],
-                                       names=("a.txt", "b.txt", "c.txt"))
-    before = _process_state()
+def _no_real_exit(monkeypatch: Any) -> list[int]:
+    """The armed switch gets a recording `exit_fn`: no `os._exit` is reachable from the test."""
+    exits: list[int] = []
+    original = thread.KillSwitch.__init__
 
-    def interrupt() -> None:
-        deadline = time.monotonic() + 30
-        while not model.in_flight.is_set() and time.monotonic() < deadline:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
+        self._exit_fn = exits.append
+
+    monkeypatch.setattr(thread.KillSwitch, "__init__", init)
+    return exits
+
+
+def _interrupt_in_flight(model: ScriptedModel, done: threading.Event) -> threading.Thread:
+    """SIGINT once the scripted call is in flight; never after the command returned and never
+    when the call did not start; after about 5 s without a return, shut the switch down."""
+
+    def run() -> None:
+        deadline = time.monotonic() + 20
+        while not (done.is_set() or model.in_flight.is_set() or time.monotonic() > deadline):
             time.sleep(0.01)
+        if done.is_set() or not model.in_flight.is_set():
+            return
         os.kill(os.getpid(), signal.SIGINT)
+        sent = time.monotonic()
+        while not done.wait(0.05):
+            if time.monotonic() - sent > 5:
+                armed = thread._ARMED
+                if armed is not None:
+                    armed.shutdown()
+                return
 
-    threading.Thread(target=interrupt, daemon=True).start()
+    helper = threading.Thread(target=run, daemon=True)
+    helper.start()
+    return helper
+
+
+@pytest.mark.parametrize("names", [("a.txt", "b.txt", "c.txt"), ("a.txt",)])
+def test_ctrl_c_during_an_item_stops_the_run_and_restores_the_process(
+    tmp_path, monkeypatch, names
+):  # noqa: ANN001
+    env, items, model, output = _setup(tmp_path, monkeypatch, [ScriptedHang()], names=names)
+    _no_real_exit(monkeypatch)
+    before = _process_state()
+    done = threading.Event()
+    helper = _interrupt_in_flight(model, done)
     try:
         result = CliRunner().invoke(cli.app, _args(items, output, "--data-dir",
-                                                   str(tmp_path / "iso")))
+                                                   str(tmp_path / "iso"), "--item-timeout", "8"))
         after = _process_state()
     finally:
+        done.set()
         disarm()
+    helper.join(10)
     records = [json.loads(line) for line in output.read_text().splitlines()]
-    assert result.exit_code == 4, result.output  # before the fix of the exit rule: 0
-    assert records[0]["outcome"] != "NOT_ATTEMPTED"
-    assert [r["outcome"] for r in records[1:]] == ["NOT_ATTEMPTED"] * 2
+    assert result.exit_code == 4, result.output  # a one-item run: 0 without the final read
+    assert records[0]["outcome"] == "CANCELLED" and records[0]["stop_reason"] == "ST-12", records
+    assert [r["outcome"] for r in records[1:]] == ["NOT_ATTEMPTED"] * (len(names) - 1)
     assert all(after[k] is before[k] for k in before), after
