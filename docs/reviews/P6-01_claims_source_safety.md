@@ -1,7 +1,7 @@
 # P6-01a: claims source list for the DRAFT `SAFETY.md`
 
 - **Task:** P6-01a (brief `docs/plan/kits/P5_P6_briefs_L.md`, P6-01 items 5, 6 and 9), for P6-02's claims audit.
-- **Written:** 2026-11-29, 06:58-07:40 UTC (`date -u`), on branch `p1/P6-01a` from the local `main` `558ed71` (which holds `1236609` plus one board commit).
+- **Written:** 2026-11-29, 06:58-07:26 UTC (`date -u`), on branch `p1/P6-01a` from the local `main` `558ed71` (which holds `1236609` plus one board commit).
 - **Method:** every non-trivial claim of `SAFETY.md` is one row, with the code (file:line), test, trace or document (file:line) it rests on. Where code and a document differ, the code was used. Numbers come from the measurement documents with their n; no number was re-measured, except finding F-1's probe, which is labelled.
 - **No code change.** No live model call, no GitHub call, no `.env` read, no Docker test.
 
