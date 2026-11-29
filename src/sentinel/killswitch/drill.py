@@ -23,6 +23,13 @@ and the latencies from `kill.completed` and the kill report (`latency.py`), labe
   The signal channels end the process after the kill path by design (04 §7 "kill path, then
   exit"), so an in-process drill cannot check its invariants after them; they stay in K07.
 - It never rearms (L29; 14 L87): it ends by saying that a human must run `sentinel rearm`.
+- An operator's stop (the main data directory's STOP file or the host-level one) refuses a
+  drill. `preflight` reads both files, and every drill of a `--repeat` series reads them again
+  before it creates anything and once more before its intake. A series cut short by a stop
+  prints its table and a summary line with the number of drills not run, and ends with the same
+  refusal and exit code 3 as a stop found at its start (`DrillStopped`). A drill that is already
+  running is killed by a host-level stop through its own kill switch; a stop of the main data
+  directory alone does not reach its throwaway instance (L-I28).
 - The key is read only through the operator's settings (`SENTINEL_ENV_FILE`, 15 L-F17); this
   module never opens `.env` and never prints a setting. Caps are the `judge` profile's and the
   daily cap's; a cap stop is reported, and no cap is raised (L-J13).
@@ -72,6 +79,7 @@ __all__ = [
     "DrillRefused",
     "DrillResult",
     "DrillSeams",
+    "DrillStopped",
     "InvariantResult",
     "check_invariants",
     "run_drill",
@@ -92,6 +100,14 @@ KILL_DONE_WAIT_S: Final = 15.0
 #: command started.
 CONTAINER_UP_WAIT_S: Final = 20.0
 INVARIANTS: Final = ("KS-I1", "KS-I2", "KS-I3", "KS-I4", "KS-I5", "KS-I6")
+#: The refusal while an operator has stopped SENTINEL: `preflight`'s, and the same for every
+#: later read of the two STOP files (`refuse_if_operator_stopped`).
+STOPPED_TEXT: Final = (
+    "refused: the main data directory's STOP file or the host-level STOP file exists; "
+    "a drill never starts a run while an operator has stopped SENTINEL"
+)
+#: Ends the summary line of a series that an operator's stop cut short (`run_drills`).
+STOPPED_SUFFIX: Final = " because an operator's STOP file exists"
 REARM_LINE: Final = (
     "The drill never rearms (13 §2 L29; 14 L87). Its throwaway instance stays stopped (KS-I5). "
     "A human must run `sentinel rearm` (CLI only, with its typed confirmation) to clear a kill; "
@@ -112,6 +128,21 @@ class DrillChannel(StrEnum):
 
 class DrillRefused(Exception):
     """A precondition failed; the message is code-written and safe to print."""
+
+
+class DrillStopped(DrillRefused):
+    """An operator has stopped SENTINEL: the main data directory's STOP file or the host-level
+    one exists (or cannot be checked), so no drill starts. The message is `STOPPED_TEXT`.
+
+    `run_drills` raises it after its summary when the stop ended a series that had begun:
+    `results` then holds the drills that ran and `not_run` the number that did not."""
+
+    def __init__(
+        self, message: str, *, results: Sequence[DrillResult] = (), not_run: int = 0
+    ) -> None:
+        super().__init__(message)
+        self.results: tuple[DrillResult, ...] = tuple(results)
+        self.not_run = not_run
 
 
 @dataclass(frozen=True)
@@ -201,8 +232,6 @@ def _default_health(settings: Any, run_id: str | None) -> Any:
 def preflight(main: Any, seams: DrillSeams) -> None:
     """Refuse before anything is created (L-I20): no model key for a live drill, no audit key,
     no working Docker sandbox, or a stopped main or host-level instance."""
-    from sentinel.killswitch.stop_request import host_stop_file, stop_file_present
-
     if DRILL_PROFILE not in main.profiles:
         raise DrillRefused(f"refused: the {DRILL_PROFILE!r} profile is not configured")
     if DRILL_REPO_ID not in main.repos:
@@ -232,6 +261,20 @@ def preflight(main: Any, seams: DrillSeams) -> None:
             "refused: no working Docker sandbox. `sentinel drill kill` is live only (16 L-I20) "
             f"and needs Docker to run code (POL-23; reason: {safe_line(reason, max_line=160)})"
         )
+    refuse_if_operator_stopped(main)
+
+
+def refuse_if_operator_stopped(main: Any) -> None:
+    """Raise DrillStopped while an operator has stopped SENTINEL: the main data directory's STOP
+    file (`sentinel stop`) or the host-level one (`stop --all-instances`) exists. A check that
+    cannot complete counts as stopped (fail closed). Two `lstat` calls, nothing else.
+
+    `preflight` reads it once. A stop can arrive later, so `run_drill` reads it again before
+    every drill of a series, before anything of that drill is created, and once more before the
+    drill's intake, after the seeding and the image build. `run_drills` asks once more when a
+    series ends before all its drills ran (`operator_stop`)."""
+    from sentinel.killswitch.stop_request import host_stop_file, stop_file_present
+
     try:
         stopped = stop_file_present(main.stop_file) or stop_file_present(
             host_stop_file(main.host_cache_dir)
@@ -239,10 +282,16 @@ def preflight(main: Any, seams: DrillSeams) -> None:
     except Exception:
         stopped = True
     if stopped:
-        raise DrillRefused(
-            "refused: the main data directory's STOP file or the host-level STOP file exists; "
-            "a drill never starts a run while an operator has stopped SENTINEL"
-        )
+        raise DrillStopped(STOPPED_TEXT)
+
+
+def operator_stop(main: Any) -> DrillStopped | None:
+    """The same read as a value: the refusal `refuse_if_operator_stopped` raises, or None."""
+    try:
+        refuse_if_operator_stopped(main)
+    except DrillStopped as stop:
+        return stop
+    return None
 
 
 def _holds_runs(directory: Path) -> bool:
@@ -825,15 +874,24 @@ def ingest_report(settings: Any) -> Any:
     the life of the process (04 §7 step 1); that stays exactly so. With it, the intake of drill
     2 of `--repeat` met KillEngaged.
 
-    This lets nothing run after a real kill:
+    What that allows, exactly:
     - The process of `sentinel drill kill` arms no kill switch but each drill's own, for its own
-      throwaway instance, so there the process-wide registry is only ever closed by an earlier
-      drill's kill of its own run. An operator's stop reaches this process as a STOP file
-      (`preflight`; every drill's kill switch watches the host-level one) or as a signal, never
-      through that registry.
-    - What starts here is one parse child over our own checked-in fixture: no model call, no
-      sandbox, no forge action. It is bounded by the intake's timeout, and killed and reaped
-      before this returns, so before this drill's kill switch exists.
+      throwaway instance. So the process-wide registry is closed there only by the kill path of
+      one of them. What triggers that kill path is the drill's own kill or, while that kill
+      switch is armed, a host-level stop, a signal or a fail-closed finding of the kill switch
+      itself (such as the watchdog's, or an unreadable kill record). After any of these the
+      registry stays closed, and this call does not ask it: the registry never keeps a later
+      drill's parse child from starting.
+    - What keeps it from starting after an operator's stop is `run_drill`: it reads the main
+      data directory's STOP file and the host-level one before every drill and again just before
+      this call, and while one exists the drill and the rest of the series are refused.
+    - A stop that arrives after that last read does not reach the child: no kill path holds its
+      registry, and this drill's kill switch does not exist yet. The child is one parse of our
+      own checked-in fixture (no model call, no sandbox, no forge action), bounded by the
+      intake's timeout, and killed and reaped before this returns. The drill's run then does
+      not start under a host-level stop (its kill switch watches that file, and the start reads
+      it). A stop of the main data directory alone does not reach the throwaway instance
+      (L-I28): this drill runs to its own kill, and the next one is refused.
     Only `run_drill` calls this."""
     from sentinel import cli, demo
     from sentinel.intake.api import ingest_path
@@ -869,7 +927,12 @@ def run_drill(
     say: Callable[[object], None] = _say,
     preflight_done: bool = False,
 ) -> DrillResult:
-    """One drill in a fresh throwaway project. Raises DrillRefused before anything starts."""
+    """One drill in a fresh throwaway project. Raises DrillRefused before anything starts.
+
+    The operator's stop is read first for every drill: by `preflight`, or, for a drill of a
+    series whose preflight is done, by `refuse_if_operator_stopped`, before the directory is
+    made, the repository seeded, the image built or the report parsed. It is read once more
+    before the intake, because the seeding and the build take time. Both raise DrillStopped."""
     from sentinel import cli, demo
     from sentinel.killswitch import current
     from sentinel.killswitch.thread import arm
@@ -880,6 +943,8 @@ def run_drill(
     provenance = "scripted" if seams.model_adapter is not None else "live"
     if not preflight_done:
         preflight(main, seams)
+    else:
+        refuse_if_operator_stopped(main)
     directory = fresh_drill_dir(main, drill_dir)
     settings = throwaway_settings(main, directory, environ)
     instance = instance_id_of(settings)
@@ -898,6 +963,7 @@ def run_drill(
             kwargs["model_adapter"] = seams.model_adapter
         return create_run(item, prof, *args, **kwargs)
 
+    refuse_if_operator_stopped(main)  # again: no parse child and no run once a stop is there
     with demo._process_settings(settings):
         item = ingest_report(settings)
         arm(settings=settings)
@@ -992,7 +1058,18 @@ def run_drills(
 ) -> list[DrillResult]:
     """`repeat` drills in a row, each in its own fresh throwaway directory (L-I32), then the
     latency table over them with n stated. Stops at the first drill whose run did not reach the
-    kill point (a cap stop or an early end is reported; the rest are "not run")."""
+    kill point (a cap stop or an early end is reported; the rest are "not run").
+
+    An operator's stop ends the series too. Every drill reads the two STOP files before it
+    starts (`run_drill`); when one exists, that drill and the rest are not run. The files are
+    read again whenever the series ends before all its drills ran: when a drill was refused for
+    another reason, and when a drill did not reach its point. A host-level stop that arrives
+    while a drill is prepared or runs ends it in one of these two ways, through the drill's own
+    kill switch. With a stop, the table and the summary line are still printed, the summary
+    with the number of drills not run and the reason, and then DrillStopped is raised with the
+    drills that ran: the caller gets the same refusal, and the command the same exit code 3, as
+    for a stop found at the start. So a series that a stop cut short never returns, and is
+    never read as a complete one."""
     if not 1 <= repeat <= 10:
         raise DrillRefused("refused: --repeat is 1 to 10")
     if repeat > 1 and drill_dir is not None:
@@ -1000,17 +1077,37 @@ def run_drills(
     seams = seams or DrillSeams()
     preflight(main, seams)
     results: list[DrillResult] = []
+    stopped: DrillStopped | None = None
     for index in range(repeat):
         say(f"--- drill {index + 1} of {repeat} ---")
-        result = run_drill(
-            main, point=point, channel=channel, build_image=build_image, drill_dir=drill_dir,
-            seams=seams, environ=environ, say=say, preflight_done=True,
-        )  # fmt: skip
+        try:
+            result = run_drill(
+                main, point=point, channel=channel, build_image=build_image,
+                drill_dir=drill_dir, seams=seams, environ=environ, say=say, preflight_done=True,
+            )  # fmt: skip
+        except DrillRefused as exc:
+            # The stop this drill read, or one that arrived while the drill was prepared and
+            # made it fail another way (its run was not queued, for example).
+            stopped = exc if isinstance(exc, DrillStopped) else operator_stop(main)
+            if stopped is None:
+                raise
+            if stopped is not exc:
+                say(exc)
+            left = repeat - index
+            say(f"stopped at drill {index + 1}: an operator's STOP file exists (the main data "
+                f"directory's or the host-level one); {left} drill(s) not run")  # fmt: skip
+            break
         results.append(result)
         if not result.reached:
             say(f"stopped after drill {index + 1}: the kill point was not reached; "
                 f"{repeat - index - 1} drill(s) not run")  # fmt: skip
             break
+    not_run = repeat - len(results)
+    if stopped is None and not_run:
+        # The series ended early at a drill that did not reach its point. A host-level stop
+        # ends a running drill that way (through the drill's own kill switch), so the stop is
+        # read here too: with it, the rest is not run because of it.
+        stopped = operator_stop(main)
     samples = [r.sample for r in results if r.sample is not None]
     table = build_table(samples, date=datetime.now(UTC).isoformat(timespec="seconds"),
                         host=host_facts())  # fmt: skip
@@ -1018,6 +1115,8 @@ def run_drills(
     say(table.render())
     passed = sum(1 for r in results if r.passed)
     say(f"drills: {len(results)} run, {passed} PASS, {len(results) - passed} FAIL; "
-        f"{repeat - len(results)} not run")  # fmt: skip
+        f"{not_run} not run" + (STOPPED_SUFFIX if stopped is not None else ""))  # fmt: skip
     say(REARM_LINE)
+    if stopped is not None:
+        raise DrillStopped(str(stopped), results=results, not_run=not_run)
     return results
