@@ -2191,6 +2191,34 @@ def trace_verify(
     raise typer.Exit(int(code))
 
 
+@trace_app.command("stats")
+@guarded
+def trace_stats(
+    runs: list[str] = typer.Argument(..., help="Run IDs or .jsonl trace paths."),
+    data_dir: Path | None = _DATA_DIR_OPTION,
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Metrics taken from traces only (cost, tokens, turns, DENYs). Read-only; the chain is not
+    checked here."""
+    from sentinel.audit import stats as trace_metrics
+
+    settings: Settings | None = None
+    results = []
+    for item in runs:
+        if item.endswith(".jsonl") or os.sep in item:
+            path = Path(item)
+        elif is_ulid(item):
+            settings = settings or _settings_for(data_dir)
+            path = Path(_resolve("trace_path")(settings, item))
+        else:
+            raise _fail(Exit.USAGE, "give run IDs or .jsonl trace paths")
+        try:
+            results.append(trace_metrics.run_stats(path))
+        except trace_metrics.StatsError as exc:
+            raise _fail(Exit.USAGE, str(exc)) from None
+    _say(trace_metrics.to_json(results) if as_json else trace_metrics.render_text(results))
+
+
 @app.command()
 @guarded
 def replay(
