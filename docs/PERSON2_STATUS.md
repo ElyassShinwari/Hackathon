@@ -9,7 +9,7 @@
 >
 > **What it never contains:** credentials, tokens, P2-20 sealed content, prompt material, or Trap Pack content.
 >
-> **Status words:** "pushed" means on a remote `p2/` branch, not merged. "Merged" means on `origin/main`. "Local" means committed but not pushed. Local test runs are never reported as CI.
+> **Status words:** *implemented* (written and committed), *locally validated* (local tests or checks passed; never CI), *published* (on a remote `p2/` branch), *integrated* (merged into `origin/main` by Person 1), *independently evaluated* (checked by someone other than its author, such as P5-01 for P2-20), *blocked* (waits on a named input), *draft* (not a deliverable).
 
 ## 0. Since the 07:49 UTC checkpoint
 
@@ -19,6 +19,8 @@
   - Backup archive `sentinel-heldout-20261129T075537Z.tar.gz` (sha256 `40b4ef491bc7457105946cf4e65449f621f48ca5656e2369a62cd148de4df22e`), mode 0400, on another disk than the sealed root and outside every repository; its extracted copy matches `SHA256SUMS`.
   - **Commit `e855a6f` on `p2/P2-20`:** only `fixtures/heldout/SHA256SUMS` (file sha256 `51a1b320735383e750191405440ebd313d4bd916cc5b56c85a4017504cfdfc8c`), `cmp` equal to the sealed copy. The commit message states "host Python 3.12; L183 deviation approved by Person 1 on 2026-11-28 (L264)". Tests on that branch: the scenario suite 74 passed (it already excludes `fixtures/heldout/`), header and licence tests 66 passed.
   - Note for the lead: the writer's own Claude Code transcripts sit in its separate agent home, outside every repository. Treat them as sealed.
+  - **Status:** implemented, locally validated, published (this checkpoint); not yet integrated; **not independently evaluated**. The writer's 24 of 24 is its own claim. P5-01 (Person 1) re-checks every scenario in the real sandbox; P5-01 is not passed.
+  - **Incident, 2026-11-29 07:55 UTC (dispatcher's backup step):** the finalization script extracted the backup archive into a temporary directory under `/tmp` to check it against `SHA256SUMS`, then could not delete that copy, because the extracted sealed folders were read-only. The copy was readable only by Ruthler's user, was never opened, and was removed at once with `chmod -R u+w` and `rm -rf`. The script now does exactly that and fails if the copy survives; the fix was reproduced and confirmed on a synthetic read-only tree. A search of both disks afterwards (by path pattern and by the hash list's fingerprint, opening no file) found the sealed files only in the sealed root, the hash list only there and in the repository, and the backup archive only in its approved folder. No other copy exists.
 - **H3 content ready (L265).** A builder script outside the repository makes the combined sandbox `main` (base + S01, S08, S09 bug commits; fixture identity; deterministic tip `988fe2e`). **A0 passed on it: 21 of 21 checks** (base 80 passed and lint clean; each reference test `1 failed`; each fix applies, `1 passed`, `81 passed`, lint clean; no answer leak; neutral messages). Person 1 can rebuild the identical source for the `[repos.<id>]` registration; the builder goes to Person 1 with the H3 hand-over.
 - **README cold-reader review (P6-01 pre-review)**, branch `p2/P6-01-review` (local): the DRAFT README followed on a fresh clone without Docker or a key. Re-checked on `e689deb`: P6-02 already resolved R1–R5; R6 (mention `demo --replay` in the no-key list) and R7 (copying the template after `doctor` replaces the generated audit key) stay open.
 - **P7-01 DRAFT storyboard**, branch `p2/P7-01-draft` (local): 2:50 timeline, shot list with exact commands, dependencies, real-runs-only backup plan. Nothing recorded (Phase 7 waits for the user's go and G5).
@@ -104,7 +106,7 @@ None open. Q1–Q4 are answered (§0). Merging the four pushed branches is Perso
 | `p2/P7-01-draft` | `docs/drafts/P7-01_storyboard_draft.md` | Pushed, for Person 1 to merge |
 | `p2/HANDOFF-signoff`, `p2/P5-02`, `p2/P5-03` | Last night's work | Merged by Person 1 |
 
-Every branch merged `origin/main` `e689deb` before its push (no rebase). No force-push, no PR, no merge into `main` by Person 2. Full suite before the push (all five merged on `37e0eb4`): 10440 passed, 0 failed; `e689deb` adds 31 changed lines in five source files and one test helper, all from Person 1.
+Every branch merged `origin/main` `e689deb` before its push (no rebase). No force-push, no PR, no merge into `main` by Person 2. Full suite before the push, on the pushed snapshot (`origin/main` `e689deb` merged with all five branches): **10440 passed, 0 failed**, 82 skipped (no Docker), 13 deselected, 20 xfailed, 1154 s (locally validated; GitHub Actions does not start, F8). The only later change is this docs-only note commit.
 
 ## 6. Manual actions required from Person 2 (Ruthler)
 
