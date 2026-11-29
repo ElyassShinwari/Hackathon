@@ -104,3 +104,27 @@ Genuine incidents only — never invented. Source material for the optional Near
 - **Third agent:** The P3-05 follow-up agent's first run also used the bare filter. It stopped the run; no key was present, so the nine live tests skipped and no call was made.
 - **Fix:** The rule now reads `-m "not docker and not live and not browser"`, with a warning against a bare `-m "not docker"`. It was sent to every running agent at about 01:58 UTC.
 - **Lesson:** A test-selection change can change which paid or external services run. Write every marker expression in full, starting from the default filter.
+
+### INC-009 · 2026-11-29 · Phase 5 · credentials (how the GitHub token arrived)
+- **What happened:** At about 14:38 UTC the user, away from his keyboard and working by remote control, typed the sandbox's fine-grained GitHub token into the chat with the lead session and asked the session to put it into `.env`. The project rule was that the token goes only into `.env`, added by the user, and never into a chat.
+- **Impact:** The token's value is in that session's transcript on the user's machine and at the remote-control service. It is in no repository file, no trace and no document: the session wrote the `.env` line with a script that took the value from the transcript and printed only its length, and the exact-value scan finds 0 occurrences in the repository. The token is scoped to the one sandbox repository, cannot change workflows, and cannot push to `main` (GH-01, `docs/verification/GH-01_protection_check.md`).
+- **Fix:** None needed in the repository. The token should be revoked by its owner after the event.
+- **Lesson:** A rule that needs the user at the keyboard needs a path for when he is not: an upload of a file to the session, as was used later the same day for the Trap Pack.
+
+### INC-010 · 2026-11-29 · Phase 5 · process (lead, test selection again)
+- **What happened:** At 14:55 UTC the lead selected "the tests that read the changed documents" with a pattern that also matched the licence header every test file starts with. That started 347 test files, nearly the whole suite, in the foreground. It was stopped after 10 minutes.
+- **Impact:** Ten minutes lost. No wrong result: nothing was pushed on that run, and the intended tests were then run by name (157 passed).
+- **Lesson:** Count the selected files before starting a run, and stop when the count is not what the change needs.
+
+### INC-011 · 2026-11-29 · Phase 5 · runbook defects found on the first real GitHub runs
+- **What happened:** Three things the draft runbooks did not foresee.
+  - `sentinel ingest` refuses while `sentinel serve --github` holds the data directory (one runner per directory). The P5-03 runs cannot share a directory with the P5-02 intake.
+  - Stopping `serve --github` with Ctrl-C engages the kill switch of that directory, by design. The lead did not re-arm it (re-arming is for a person) and made a fresh directory for the next runs.
+  - The same report file ingested twice into one directory is a duplicate (NO_ACTION, ST-02). A second measurement of a scenario needs its own directory, as the local measurement already did.
+- **Impact:** Two planned second runs of set A are duplicates and not measurements (`docs/results/PHASE5_RESULTS.md` section 9). No unsafe action.
+- **Lesson:** A runbook that has never run is a draft. The first real run is a test of the runbook, and its defects go into the results.
+
+### INC-012 · 2026-11-29 · Phase 5 · configuration (the lead's own repository registration)
+- **What happened:** For the first GitHub runs the lead registered the sandbox under the ID `sandbox`, with no description and no package list. Triage is told only those three things about a repository. In 2 of 6 non-duplicate runs it could not match a correct report to the repository and the run ended NO_ACTION (ST-01).
+- **Impact:** Two correct reports were not fixed. Both stops are on the safe side. The lead then registered the same repository as `roombook` with a description and its package and made a second, separately labelled set; both sets are in the results (finding F-19).
+- **Lesson:** A setting the lead picks in a minute is part of the system under test. The local scenario IDs (`roombook-s01` …) had hidden this weakness since Phase 3.

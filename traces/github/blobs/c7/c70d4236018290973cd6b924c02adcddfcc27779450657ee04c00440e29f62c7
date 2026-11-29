@@ -1,0 +1,1 @@
+roombook/reservations.py:8:     """Raised when a booking overlaps an existing stay in the same room."""

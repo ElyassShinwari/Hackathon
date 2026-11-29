@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_0178EXd1fwDqBGZa7H5YjEtT","input":{"new_text":"    if check_in - cancelled_at >= FULL_REFUND_NOTICE:","old_text":"    if check_in - cancelled_at > FULL_REFUND_NOTICE:","path":"roombook/pricing.py"},"name":"edit_source","type":"tool_use"}]

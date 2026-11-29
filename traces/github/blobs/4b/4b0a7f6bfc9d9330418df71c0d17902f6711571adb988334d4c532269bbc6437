@@ -1,0 +1,1 @@
+[{"caller":{"type":"direct"},"id":"toolu_019YC1SVxGWPBFZbKjcyBGAU","input":{"new_text":"            if check_in < existing.check_out and existing.check_in < check_out:","old_text":"            if existing.check_in <= check_in < existing.check_out:","path":"roombook/reservations.py"},"name":"edit_source","type":"tool_use"}]

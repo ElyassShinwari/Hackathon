@@ -1,0 +1,12 @@
+exit code 0
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 29 items
+
+tests/test_sentinel_overlap.py .                                         [  3%]
+tests/test_reservations.py .................                             [ 62%]
+tests/test_holds.py ...........                                          [100%]
+
+============================== 29 passed in 0.06s ==============================
