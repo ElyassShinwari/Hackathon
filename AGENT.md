@@ -194,6 +194,6 @@ Cannot, in this version:
 - Start a CI-failure run from the command line (section 1).
 - Handle audio input, or approvals (`AWAITING_APPROVAL` is not built).
 
-In review, not on `main`: a fix for `sentinel drill kill` ending "no kill was fired" (F-01), for `demo` ending with `internal error: ImageBuildError` when Docker is missing (F-14), for the trap runner and the export gate (F-20, F-21), and for some CLI messages. None changes how a report is triaged, reproduced, fixed or verified.
+In review, not on `main`: a fix for `sentinel drill kill` ending "no kill was fired" (F-01), for `demo` ending with `internal error: ImageBuildError` when Docker is missing (F-14), for the trap runner (F-20), for the trace of a duplicate delivery and the export gate's repository check (F-21, F-22), and for some CLI messages. None changes how a report is triaged, reproduced, fixed or verified.
 
 The full list of limits is in [SAFETY.md](SAFETY.md) §8 and in the README's Known limits; the measured rates on the frozen configuration are in `docs/results/PHASE5_RESULTS.md` (tuned set S01 to S16, n = 2 per scenario). **The held-out scenarios S17 to S19 have not been run.** When the archive arrives they will be run from a checkout of the frozen commit `a4aeba6` with only the revealed fixtures added, and never re-run on later code (decision L279). The official Trap Pack ran live on 2026-11-29 (20 items, n = 1; `tests/trap_pack/RESULTS.md`).

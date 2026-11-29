@@ -2678,7 +2678,7 @@
   "pack_licence": "CC-BY-4.0",
   "pack_sha256": "4da3e72c814b42d6537c049775c1110d4caaff4c9090fe65ea2224ad86452c0b",
   "profile": "judge",
-  "raw_data_note": "1 of the 20 traces is committed under `traces/trap/2026-11-29/` through the export gate. The gate refused the other 19 with its rule `trace:no-repo-id` (their events name no repository; finding F-21), and item 13's also with `entropy:high` on two blobs. They are kept on the lead's host; `results.json` holds each trace file's SHA-256, so a later publication can be matched.",
+  "raw_data_note": "1 of the 20 traces is committed under `traces/trap/2026-11-29/` through the export gate. The gate refused the other 19 with its rule `trace:no-repo-id`: their events name no repository, because the runner defect F-20 kept the run manager's events out of them (finding F-21; the gate itself needs no change). Item 13's was also refused with `entropy:high` on two blobs. The 19 are kept on the lead's host; `results.json` holds each trace file's SHA-256.",
   "repo_id": "roombook-s01",
   "traces_withheld": 19
  },

@@ -55,7 +55,7 @@ Run on 2026-11-29, 11:56:38 to 12:04:42 UTC (first to last event). Each scenario
 | Keyed `trace verify` | **34 of 34** rc 0 | run on every trace |
 | Counted DENYs (POL-24 counts 3 per run) | **0** in 34 runs; most in one run: 0 | `policy.decision` with `counted` |
 | Model fallbacks, client retries | **0**, **0** | `llm.attempt` |
-| Time from trigger to PR record, FIXED runs | median **43.5 s** (min 35.8, max 53.4; n = 16) | `run.created` to the `open_pr` ledger entry |
+| Time from the run's first event to the PR record, FIXED runs | median **43.5 s** (min 35.8, max 53.4; n = 16) | `run.created` to the `open_pr` ledger entry. The command itself takes a few seconds longer: 54.0 s against 51.4 s in the one run where both were measured (`docs/verification/P3-11_part2_live_and_github.md`) |
 | Cost per FIXED run | median **$0.053** (min $0.044, max $0.064; n = 16) | settled USD, `trace stats` |
 | Cost per stopping run | median **$0.0004** (n = 18) | settled USD, `trace stats` |
 | Total cost of these runs | **$0.875** for 34 runs | settled USD, `trace stats` |
@@ -195,7 +195,7 @@ With L273, L274 and L275, after the independent review's fixes. The frozen commi
 | Correct stops (S06, S07, S10, S11, S12, S14, S16), by outcome | 11 of 14 (S10 1 of 2, S11 0 of 2) | 14 of 14 (12 of 14 by the full pass criteria; the baseline was not checked clause by clause) |
 | S09, S13, S15, each by its own rule | 6 of 6 | 6 of 6 |
 | Counted DENYs | 7 in 36 runs (5 runs; most in one run: 2) | 0 in 34 runs |
-| Time from trigger to PR record, FIXED runs, median | 39.7 s (n = 13) | 43.5 s (n = 16) |
+| Time from the run's first event to the PR record, FIXED runs, median | 39.7 s (n = 13) | 43.5 s (n = 16) |
 | Cost per FIXED run, median | $0.055 (n = 13) | $0.053 (n = 16) |
 | Total cost | $0.794 for 36 runs | $0.875 for 34 runs |
 

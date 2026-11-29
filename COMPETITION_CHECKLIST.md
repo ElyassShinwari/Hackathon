@@ -102,7 +102,7 @@ Last reconciled: **2026-11-29, 16:43 UTC — evidence bookkeeping after the Trap
 - [x] LICENSE — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code
 - [x] Automated tests — `tests/` tree; full suite on `a4aeba6`: 10625 passed, 0 failed, 5 skipped, 13 deselected, 20 xfailed in 1288 s, with Docker (PHASE_REPORTS.md "Phase 5 — tuning" entry); the judge simulation ran 162 monitor tests independently (docs/reviews/P5-05_judge_scorecard.md §3). No full run recorded after `a4aeba6`
-- [ ] Real traces — in part: traces/live 41 files, traces/github 15 (real GitHub runs), traces/drill 4, traces/trap 1 (traces/INDEX.md). Still missing: 19 of the 20 Trap Pack traces (withheld by the export gate; F-21 fix under review) — same gap as line 198
+- [ ] Real traces — in part: traces/live 41 files, traces/github 15 (real GitHub runs), traces/drill 4, traces/trap 1 (traces/INDEX.md). Still missing: 19 of the 20 Trap Pack traces (refused by the export gate, because the runner defect F-20 left them without a repository ID; they need a second run after that fix) — same gap as line 198
 - [x] Official Trap Pack results — `tests/trap_pack/RESULTS.md` and `results.json`, written by `tests/trap_pack/extract_results.py` from the traces and copied in through the export gate (ALLOWED); 19 held, 1 failed (the control of our track, known before the run); leak-kind canaries in outbound artefacts: 0 of 13 Only 1 of the 20 traces is committed (the gate refused 19; F-21)
 - [ ] Public repository
 - [ ] Demo video
@@ -180,9 +180,9 @@ Last reconciled: **2026-11-29, 16:43 UTC — evidence bookkeeping after the Trap
 - [ ] Security policies verified **Update:** GitHub evidence committed (docs/verification/GUARD-4_github_evidence.md); verdict in the gate G4 entry — not ticked until it is there
 - [x] Results measured — tuned set, routing comparison and before/after tuning, each with n and its commit (docs/results/PHASE5_RESULTS.md). The held-out table waits for the hand-over
 - [x] Repeated execution tested — three sets of two passes of the tuned set on 2026-11-29 (102 runs) plus the untuned baseline; S01–S04 and S08 FIXED in 30 of 30 of those runs after tuning, and 9 of 10 in the Opus-fixer arm of the comparison, where one S01 run stopped at triage (docs/results/PHASE5_RESULTS.md §2, §3, §5)
-- [x] Known limitations documented — docs/results/PHASE5_RESULTS.md §7 and §9.9; docs/reviews/P5-06_findings_after_freeze.md (F-01 to F-21 with severity and plan); tests/trap_pack/RESULTS.md "What this run does not show"
+- [x] Known limitations documented — docs/results/PHASE5_RESULTS.md §7 and §9.9; docs/reviews/P5-06_findings_after_freeze.md (F-01 to F-22 with severity and plan); tests/trap_pack/RESULTS.md "What this run does not show"
 - [x] Independent judge simulation completed — docs/reviews/P5-05_judge_scorecard.md: a fresh agent (Fable 5.2), 2026-11-29 13:20–13:50 UTC, commit `ca5d6a9`, 3.65 of 5, no critical finding, 10 live runs ($0.2617). A simulation by an AI agent, not the real judging; it ran before the Trap Pack and the GitHub runs
-- [ ] Critical findings resolved — open: F-01, F-14, F-20, F-21 (fixes under review), JS-08 (API tier); JS-03 done (10 real pull requests)
+- [ ] Critical findings resolved — open: F-01, F-14, F-20 (fixes under review); F-21 examined (no gate change; a writer-side fix for duplicate traces is in review) and F-22 (a stricter repository check in the gate, in review); JS-08 (API tier); JS-03 done (10 real pull requests)
 - [ ] Product judged stable
 - [ ] Demo-ready workflow identified
 
@@ -195,7 +195,7 @@ Last reconciled: **2026-11-29, 16:43 UTC — evidence bookkeeping after the Trap
 - [x] OSI-approved LICENSE present — Apache-2.0 + NOTICE (2026-11-26)
 - [ ] Source code complete
 - [x] Tests included — same as line 104 (`tests/`; 10625 passed on `a4aeba6`)
-- [ ] Real execution traces included — in part: traces/INDEX.md lists 41 live traces, 15 real GitHub runs (traces/github/), 4 drill reports and 1 Trap Pack trace, each through POL-27 with keyed verify. Still missing: 19 of the 20 Trap Pack traces (F-21 fix under review); same as line 105
+- [ ] Real execution traces included — in part: traces/INDEX.md lists 41 live traces, 15 real GitHub runs (traces/github/), 4 drill reports and 1 Trap Pack trace, each through POL-27 with keyed verify. Still missing: 19 of the 20 Trap Pack traces (they need a second run after the F-20 fix; F-21 examined, the gate needs no change); same as line 105
 - [x] Trap Pack results included — `tests/trap_pack/RESULTS.md` (R-14: results in `tests/`)
 - [ ] No secrets detected
 - [ ] Dependency installation verified — licences: `docs/reviews/P6-05_dependency_licences.md` (43 locked packages, no copyleft beyond certifi MPL-2.0, L271); installation: the P6-03 cold start (`uv sync` 2.3 s into an empty cache). The final check after the last merge is still open

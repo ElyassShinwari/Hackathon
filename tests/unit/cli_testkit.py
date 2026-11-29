@@ -102,12 +102,16 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def fake(monkeypatch: pytest.MonkeyPatch, name: str, obj: Any) -> None:
-    cli._OVERRIDES[name] = obj
+    """Install a fake seam for this test only. `setitem` restores the entry at teardown, also in
+    a test that does not use the `project` fixture (which swaps the whole dict). A plain
+    assignment there left the fake in the real `cli._OVERRIDES` for every later test of the
+    process (found by the re-check of P5-06f, 2026-11-29)."""
+    monkeypatch.setitem(cli._OVERRIDES, name, obj)
 
 
 def make_missing(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Make a seam resolve as "not built", whatever is on disk."""
-    cli._OVERRIDES.pop(name, None)
+    monkeypatch.delitem(cli._OVERRIDES, name, raising=False)
     target = "sentinel.nonexistent_module_for_tests:attr"
     if name in cli._CLI_SEAMS:
         monkeypatch.setitem(cli._CLI_SEAMS, name, target)
