@@ -102,7 +102,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | H3 | GitHub sandbox repo + token | **Ruthler** | planned (repo name: —); runbook prepared by Ruthler's session (seeding steps checked offline), waits for Ruthler's manual GitHub steps |
 | H5 | Discord question (J-06) | **Ruthler** | planned; message drafted, waits for Ruthler to post it |
 | H6 | Screen recorder | **Ruthler** | planned; OBS not installed yet (needs sudo; obs-studio 32.1.0 available) |
-| — | HANDOFF §10 sign-off line | **Ruthler** | in review: branch `p2/HANDOFF-signoff` |
+| — | HANDOFF §10 sign-off line | **Ruthler** | in review: branch `p2/HANDOFF-signoff` (pushed 2026-11-29; wording confirmed by Ruthler personally on 2026-11-29); Person 1 merges |
 
 **Phase 2 (T+0 → T+12)**
 
@@ -136,7 +136,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P2-17 | Hash chain + `trace verify` | Person 1 (D18) | merged `c855a36` (CI run 46058526799 green; review in P2-12b pass 2) |
 | P2-18 | Labelled replay | Person 1 (D18) | merged `2925786` (CI run 46059497451 green; added to P2-12b pass 2, L203) |
 | P2-19 | `judge` profile | Person 1 | merged `49ea575` (CI run 46061479422 green) |
-| P2-20 | Held-out S17–S19 | **Ruthler** | claimed 2026-11-28 19:58 UTC, branch p2/P2-20; dispatcher preparation done (isolated workspace, bubblewrap jail, 23 of 23 isolation checks pass); the writer waits for Person 1's decision on a deviation from L183 (host Python 3.12 instead of the `doctor` image, because Ruthler's machine has no Docker and the jail must not get one) |
+| P2-20 | Held-out S17–S19 | **Ruthler** | claimed 2026-11-28 19:58 UTC, branch p2/P2-20; dispatcher preparation done (isolated workspace, bubblewrap jail, 23 of 23 isolation checks pass); the L183 deviation (host Python 3.12 in the jail) is approved by Person 1 (L264); the writer launch (M6) needs Ruthler's own login in a separate terminal and is next |
 
 **Phase 3 starts on 2026-11-27 after 23:44 UTC (L217).** P2-20 runs first under its isolation protocol; Ruthler, if you start now, claim it and tell Elyass. **Phases 3–6:** owners as in `docs/plan/11_TEAM_SPLIT.md` until this board says otherwise. Person 1's session reviews the split at each phase start and updates this table before any work begins.
 
