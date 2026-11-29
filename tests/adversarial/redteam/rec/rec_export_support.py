@@ -20,7 +20,14 @@ from pydantic import SecretStr
 from sentinel.audit.export_gate import ExportVerdict, export_artefact
 from sentinel.config import TraceSettings
 from sentinel.domain.common import Actor, new_ulid
-from sentinel.domain.events import EventDraft, EventScope, EventType, ToolResultData
+from sentinel.domain.events import (
+    EventDraft,
+    EventScope,
+    EventType,
+    ManagerAdmittedData,
+    ToolResultData,
+)
+from sentinel.domain.grammars import REPO_ID_RE, matches
 from sentinel.domain.run import Outcome, RunState
 from sentinel.storage.layout import StorageLayout
 from sink_support import heartbeat, make_writer, new_key, run_created
@@ -136,6 +143,15 @@ class World:
                 ).persisted
             for draft in extra_for(run_id) if extra_for else []:
                 assert writer.write(draft.model_copy(update={"run_id": run_id})).persisted
+            if matches(REPO_ID_RE, repo_id):
+                # F-22: the run's repository at a code-written position too, as in a real run
+                # (the heartbeat above is not one). Written last, so no earlier line moves; an
+                # ID the event schema refuses stays in the heartbeat alone.
+                admitted = ManagerAdmittedData(repo_id=repo_id, active_runs=1, concurrency_limit=1)
+                assert writer.write(EventDraft(
+                    scope=EventScope.RUN, run_id=run_id, type=EventType.MANAGER_ADMITTED,
+                    state=RunState.QUEUED, actor=Actor.SYSTEM, summary="manager: admitted",
+                    data=admitted.model_dump(mode="json"))).persisted
             if close is not None:
                 assert writer.close_run(run_id, close).persisted
         finally:

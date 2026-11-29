@@ -10,8 +10,10 @@ other, and the gate exports it when that repository is on the allowlist.
 A run trace that names no repository at all is refused (`trace:no-repo-id`). Two kinds of real
 trace are like that: one that no manager event reached (F-20: `sentinel trap run` built its run
 manager over another data directory than its runs, so the Trap Pack traces of 2026-11-29 hold
-no `manager.*` event), and a duplicate delivery (its `manager.duplicate` event carries no
-`repo_id`, and the manager writes no `manager.queued` for it).
+no `manager.*` event), and a duplicate delivery recorded before F-21 (the manager writes no
+`manager.queued` for a duplicate, and its `manager.duplicate` event carried no `repo_id`).
+Since F-21 that event names the repository of the duplicate's own delivery, and the gate reads
+it there.
 
 Every trace here is written by the real EventWriter under a throwaway key, in a throwaway data
 directory and repository root (the helpers of `test_export_gate.py`). No credential-shaped
@@ -241,18 +243,70 @@ def test_a_run_trace_that_names_no_repository_is_refused(world: World) -> None:
     assert nothing_new(world)
 
 
-def test_a_duplicate_delivery_names_no_repository_and_is_refused(world: World) -> None:
-    """S16: a duplicate ends NO_ACTION ST-02 before it is queued. The manager writes
-    `manager.duplicate` for it, which carries no `repo_id`, and no `manager.queued`."""
-    duplicate = ManagerDuplicateData(first_work_item_id=new_ulid(), first_run_id=new_ulid(),
-                                     dedupe_sha256=IDEMPOTENCY, duplicate_record=1)
+def duplicate_delivery(world: World, data: dict[str, Any]) -> tuple[Path, str]:
+    """A duplicate delivery (S16): it ends NO_ACTION ST-02 before it is queued, so the manager
+    writes `manager.duplicate` with `data` for it and no `manager.queued`."""
     drafts = [
-        event(EventType.MANAGER_DUPLICATE, RunState.QUEUED, duplicate.model_dump(mode="json")),
+        event(EventType.MANAGER_DUPLICATE, RunState.QUEUED, data),
         transition(RunState.QUEUED, RunState.ENDED),
         outcome(Outcome.NO_ACTION, ReasonCode.ST_02),
     ]
-    path, run_id = write_run(world, drafts, Outcome.NO_ACTION)
+    return write_run(world, drafts, Outcome.NO_ACTION)
+
+
+def duplicate_data(repo: str | None) -> dict[str, Any]:
+    """The payload of `manager.duplicate` as the manager writes it since F-21, with the
+    repository of the duplicate's own delivery."""
+    data = ManagerDuplicateData(repo_id=repo, first_work_item_id=new_ulid(),
+                                first_run_id=new_ulid(), dedupe_sha256=IDEMPOTENCY,
+                                duplicate_record=1)
+    return data.model_dump(mode="json")
+
+
+def test_an_old_shaped_duplicate_trace_names_no_repository_and_is_refused(world: World) -> None:
+    """A duplicate's trace written before F-21: `manager.duplicate` has four fields and no
+    `repo_id`. Nothing in the trace names a repository, and the gate refuses it as before."""
+    old = {name: value for name, value in duplicate_data(None).items() if name != "repo_id"}
+    assert set(old) == {"first_work_item_id", "first_run_id", "dedupe_sha256", "duplicate_record"}
+    path, run_id = duplicate_delivery(world, old)
     assert '"repo_id"' not in path.read_text("utf-8")
+    verdict = export(world, path, run_id)
+    assert not verdict.allowed and rules(verdict) == {"trace:no-repo-id"}
+    assert nothing_new(world)
+
+
+def test_a_new_shaped_duplicate_trace_is_exported_when_its_repository_is_allowlisted(
+    tmp_path: Path,
+) -> None:
+    """Since F-21 the manager writes the duplicate's own repository into `manager.duplicate`.
+    The gate reads it there: a fixture, and the configured H3 repository."""
+    world = World(tmp_path / "fixture")
+    path, run_id = duplicate_delivery(world, duplicate_data(REPO))
+    assert path.read_text("utf-8").count('"repo_id":"roombook-s01"') == 1
+    verdict = export(world, path, run_id)
+    assert verdict.allowed, verdict.findings
+    assert (world.repo / f"traces/{run_id}.jsonl").read_bytes() == path.read_bytes()
+    h3 = World(tmp_path / "h3", h3="sandbox")
+    path, run_id = duplicate_delivery(h3, duplicate_data("sandbox"))
+    verdict = export(h3, path, run_id)
+    assert verdict.allowed, verdict.findings
+
+
+@pytest.mark.parametrize("repo", [FOREIGN, "sandbox", "roombook-s1"])
+def test_a_new_shaped_duplicate_trace_on_another_repository_is_refused(
+    world: World, repo: str
+) -> None:
+    path, run_id = duplicate_delivery(world, duplicate_data(repo))
+    verdict = export(world, path, run_id)
+    assert not verdict.allowed and rules(verdict) == {"trace:repo-not-allowlisted"}
+    assert nothing_new(world)
+
+
+def test_a_duplicate_event_with_a_null_repository_is_refused(world: World) -> None:
+    """The manager writes null when its store holds no valid repository ID for the duplicate's
+    own item. Null names no repository."""
+    path, run_id = duplicate_delivery(world, duplicate_data(None))
+    assert '"repo_id":null' in path.read_text("utf-8")
     verdict = export(world, path, run_id)
     assert not verdict.allowed and rules(verdict) == {"trace:no-repo-id"}
     assert nothing_new(world)

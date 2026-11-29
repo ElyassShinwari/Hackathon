@@ -89,6 +89,25 @@ def test_a_duplicate_gets_the_summary_and_a_gated_reply_draft(tmp_path, monkeypa
     assert manager.state_of(dup.item_id) == "DUPLICATE"
 
 
+def test_a_duplicate_names_its_own_repository_in_its_trace(tmp_path, monkeypatch):
+    """F-21, through the production wiring (`make_run_manager`, the orchestrator's end path):
+    `manager.duplicate` carries the repository this delivery's own work item was bound to. It
+    is the only event of the duplicate's trace that names a repository; there is no
+    `manager.queued`."""
+    h, manager = _rig(tmp_path, monkeypatch)
+    first = manager.submit(h.work_item(REPORT), "judge")
+    item = h.work_item(REPORT)
+    dup = manager.submit(item, "judge")
+    assert dup.status is SubmitStatus.DUPLICATE and dup.run_id is not None
+    (event,) = h.of_type(dup.run_id, "manager.duplicate")
+    assert event["actor"] == "system" and event["seq"] == 2
+    assert event["data"]["repo_id"] == item.repo_id == "roombook-s01"
+    assert event["data"]["first_work_item_id"] == first.item_id
+    assert h.of_type(dup.run_id, "manager.queued") == []
+    text = h.writer.layout.trace_path(dup.run_id).read_text()
+    assert text.count('"repo_id"') == 1 and h.types(dup.run_id)[-1] == "trace.closed"
+
+
 def test_without_a_kill_switch_the_draft_is_not_written_and_says_why(tmp_path, monkeypatch):
     h, manager = _rig(tmp_path, monkeypatch, armed=False)
     manager.submit(h.work_item(REPORT), "judge")
