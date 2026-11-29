@@ -3,7 +3,7 @@
 **Label:**
 - These are LIVE runs on the `judge` profile, made **before** prompt tuning (P3-08) and before the held-out set exists (P2-20). They are **not** the P5-01 measurement of record.
 - L-L21 orders P5-01 as follows: the tuned suite, then the routing comparison, then the frozen configuration, then the held-out reveal. These runs measure the configuration **as shipped today**, untuned.
-- They are re-run after tuning, and the results document reports those runs separately. Run by the lead, 2026-11-29, 06:55–07:25 UTC.
+- They are re-run after tuning, and the results document reports those runs separately. Run by the lead on 2026-11-29: the 36 runs span 06:53–07:03 UTC, from the first event to the last.
 
 - **Frozen configuration:** commit 12366098e7ac6cc73aa2353b4c490cab0b6b4fa1 prompts(src/sentinel/prompts) da318ad9f089 sentinel.toml 0ad30451e2c7 image sentinel-sandbox:86090e42833dec66 id d56df5b668a9 profile judge models triage=claude-haiku-5-5 reproducer/fixer=claude-sonnet-5-5 v6a/v6b=claude-opus-5-5 data dirs /tmp/sentinel-p501-a/.sentinel /tmp/sentinel-p501-b/.sentinel date 2026-11-29T06:53:34Z
 - **Setup:** two fresh throwaway checkouts (`/tmp/sentinel-p501-a`, `-b`) at that commit, each with its own data directory and instance ID, and every scenario's fixture seeded by `scripts/seed_fixtures.py`.

@@ -715,12 +715,12 @@ The total is 18.8 M tokens. A re-check round reuses its reviewer, so it is count
 
 When the user answers, the next steps are P3-08, then S01, then the drill's push point (KILL-4), then the GitHub checks with H3 (GUARD-4), then the Trap Pack run (item 6). After those, the G4 re-check and the tag.
 
-## Phases 5 and 6 — progress · 2026-11-29, 08:45 UTC (Person 1's session)
+## Phases 5 and 6 — progress · 2026-11-29, 07:41 UTC, updated 08:25 UTC (Person 1's session)
 
 **STATUS:**
 - G4 is still NOT PASSED, so no tag. G5 has not been checked.
-- The user's instruction (07:00 UTC) was to wait for Ruthler on P2-20 and run meanwhile whatever does not depend on P2-20, H3 or the Trap Pack. This entry covers that work.
-- Ruthler's last push was the status note at 21:57 UTC yesterday. His pull request #3, merged on GitHub at 07:33 UTC, changes no files. His runbook drafts are still on his machine (M8).
+- The user's instruction this morning (on the board at 06:58 UTC) was to wait for Ruthler on P2-20 and run meanwhile whatever does not depend on P2-20, H3 or the Trap Pack. This entry covers that work.
+- Ruthler pushed five docs-only branches this morning, with commits from 07:24 to 07:49 UTC. They hold his board rows, his HANDOFF sign-off, the P5-02 and P5-03 runbooks, and an updated status note. All five merged at 08:23 UTC with no conflict. His pull request #3, merged on GitHub at 07:33 UTC, changes no files. P2-20 still waits for his M6.
 
 **Done, each with its evidence:**
 - **P5-01 untuned baseline** (`docs/verification/P5-01_baseline_untuned.md`): 36 live runs, judge profile, n = 2 per scenario, $0.794 in total, keyed `trace verify` 36 of 36 rc 0. It is labelled "untuned, before P2-20" and is not the measurement of record.
@@ -743,11 +743,15 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 - **P6-05** (`docs/reviews/P6-05_dependency_licences.md`):
   - Licences: 43 locked packages. No GPL, AGPL, LGPL, SSPL, proprietary or unknown licence. certifi is MPL-2.0, accepted under **L271**.
   - Headers: the SPDX test passes, with 0 headers in test inputs.
-- **llms.txt** re-checked at 08:35 UTC: unchanged.
+- **llms.txt** re-checked at 07:40 UTC: unchanged.
 
-**Running:** the P6-02 claims audit of README, AGENT.md and SAFETY.md (Opus, fresh context), and the full suite before the push.
+- **P6-02 claims audit: done** (`docs/reviews/P6-02_claims_audit.md`).
+  - It checked 76 README claims and 58 rows of the two claim lists. It found 32 problems (3 High, 7 Medium, 22 Low), all fixed in the three documents.
+  - The lead's follow-up (§7 of that file): the monitor docstring, two `traces/INDEX.md` lines, the cold-start times in the quickstart, and the L-L17 planning-record banner.
+- **Full suite at `421ac92`:** 10517 passed, 0 failed, 5 skipped, 20 xfailed, 1332 s, with Docker. Every later commit changes only documentation or a docstring. Ruff, the SPDX and monitor tests, gitleaks over all history, and the exact-value scan all passed after the last merge.
+- **Correction:** this entry's first version, the board, the tracker row and four commit messages (`fda32e0`, `eecf3f6`, `7297f28`, `bdc2c3a`) carried clock times I had not read from `date -u`. They ran 40 to 60 minutes late. The files now give the times from `date -u` and the commit times; the commit messages are left as they are.
 
 **NEXT ACTION:**
-1. Merge P6-02 after reading it, run the full suite, the secret scans and ruff, then push.
+1. Push (done right after this entry).
 2. Then wait for P2-20 (Ruthler's M6) or the user's decision on tuning before P2-20.
 3. After P2-20: P3-08 tuning (S01, S11, S10), then the P5-01 measurement of record (held-out first), then the KILL-4 push point, then G4. H3 and the Trap Pack follow when the user provides them.
