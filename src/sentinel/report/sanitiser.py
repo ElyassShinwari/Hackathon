@@ -18,7 +18,8 @@ removal can join two harmless halves into a forbidden pattern; a final residue c
 slot if anything is left. Step 1b runs once, before them: one forward pass, whose output is
 less than seven times its input (`> `, two characters, becomes the 13 of `greater than `). A
 slot whose signs it writes is cleaned and checked once more for each reading of them: at most
-27 readings (three states for each of at most `MAX_SIGNS` signs), a fixed factor.
+27 readings (three states for each of at most `MAX_SIGNS` signs) of at most 600 characters
+(`MAX_SIGNED_CHARS`), so this work has a fixed bound.
 
 Steps and the findings they emit (rule ID, action):
 
@@ -50,7 +51,7 @@ text:
 | `<=`, `>=` | wherever it stands (`<=` opens no tag or comment in HTML or in Markdown) | U+2264, U+2265, with a space on each side |
 | `->`, `=>` | a space stands before it, and a space or a line break after it | U+2192, U+21D2 (arrows) |
 
-and, for all six, only when all three of these hold:
+and, for all six, only when all of these hold:
 - It is outside what step 2 removes: a comment, a tag (from a `<` that is not a sign to the
   next `>`, or to the end of the slot), an image. So in `<b > x` the `>` closes the tag.
 - Text stands before it on its line. A line that so far holds only what step 6 strips from a
@@ -60,6 +61,15 @@ and, for all six, only when all three of these hold:
   in that text with its guard. A slot with more is handled as before P6-08, all of it: no sign
   of it is written. Three, because every reading of the signs is checked (below), which is 3^k
   readings for k signs; no model-written field of the committed traces holds more than two.
+- The slot's text, with its guard, is at most 600 characters long (`MAX_SIGNED_CHARS`), and
+  the caller has not switched step 1b off (`signs=False`: the renderers do so for a
+  test-output excerpt). A longer slot and an excerpt are handled as before P6-08. 600 is one
+  and a half times the largest cap of a prose slot (400), so a text that runs over its cap
+  still has its signs written before it is cut; the readings of a long text cost too much on
+  the event loop (0.9 s for 6,000 characters), and the longest model-written field with a
+  `<` or `>` in the committed traces has 191 characters. An excerpt is not prose, and its
+  lines are cleaned one by one, so a reading of one line would not see a text that runs over
+  two lines.
 
 Everything else is as before: `a<b`, `<b>`, `< b` at a line start, `<-`, `<<`, `<>`, a `<` at
 the end and `<!--` open a tag or a comment for step 2 (removed up to the next `>`, or to the
@@ -113,17 +123,19 @@ instruction. A model's own words stay in every reading, and whatever cleaning re
 two halves (a mention, a link, a reference, a tag) is gone from the cleaned ones. A reading
 that cannot be had (no fixpoint, a mark out of place, a marked text that differs from the
 published one) omits the slot.
-(3) A slot without a sign, or with more than three, goes through the steps of before P6-08 and
-no others, but for the word boundary of the cap and for `_unsigned` (last row), which runs
-on every slot and can only omit: it also drops a "less than" that the model wrote itself.
+(3) A slot without a sign, with more than three, longer than 600 characters, or with step 1b
+switched off (a test-output excerpt) goes through the steps of before P6-08 and no others,
+but for the word boundary of the cap and for `_unsigned` (last row), which runs on every
+slot and can only omit: it also drops a "less than" that the model wrote itself.
 
 What does not follow from this: the checks themselves are as blind as before to words that a
 model inserts into a flagged text. The text after a sign, which the old cut removed by
 accident, is now published when it passes them.
 
 Known limits of step 1b:
-- More than three signs in a slot: none is written, and the slot is cut and flagged as
-  before P6-08.
+- More than three signs in a slot, a slot of more than 600 characters, a test-output excerpt:
+  no sign is written, and the text is cut and flagged as before P6-08 (`E assert 3 < 2` in an
+  excerpt still reads `E assert 3`).
 - The words say what a sign most often means, not what it means everywhere: `cmd > file` reads
   `cmd greater than file`.
 - A slot or line that starts with `>=`, `=>` or `->` loses the sign as a block marker, and one
@@ -360,6 +372,10 @@ _SIGN_CLOSE: Final = "\ue004"
 #: committed live and GitHub traces holds more than two (1,305 distinct fields, measured for
 #: P6-08).
 MAX_SIGNS: Final = 3
+#: The longest text (normalised, with its guard) whose signs step 1b writes: one and a half
+#: times the largest cap of a prose slot (400, `renderers.EXPLANATION_CAP`). A longer text is
+#: handled as before P6-08; so the 27 readings are never read of more than this.
+MAX_SIGNED_CHARS: Final = 600
 #: The three states of a sign in a reading: read as nothing (its neighbours join), read as one
 #: space, or written as its fixed text.
 _JOINED: Final = 0
@@ -807,12 +823,14 @@ def sanitise(
     model_derived: bool = False,
     checks: Checks | None = None,
     raw_cap: int | None = None,
+    signs: bool = True,
 ) -> SanitiseResult:
     """Clean one slot. `slot` is the slot name (a Python identifier: it becomes the flag
     location). `model_derived` turns on step 8b. A null or empty slot gives empty text and no
     finding. Never raises on hostile text. Character references are decoded first, so every
     check sees what a reader sees (C1); the checks run on the text before and after cleaning
-    (H3), and on a compacted copy for the secret scan (H1)."""
+    (H3), and on a compacted copy for the secret scan (H1). `signs=False` switches step 1b
+    off: the slot is handled as before P6-08 (for text that is not prose: test output)."""
     if not text:
         return SanitiseResult("", False, ())
     hooks = merged(checks)
@@ -862,11 +880,14 @@ def sanitise(
         if space > limit // 2:
             normalised = normalised[:space]
 
-    # Step 1b writes the signs of a slot only if it holds few enough to check every reading of
-    # them, in the text that is cleaned and in the text with its guard. Else: as before P6-08.
-    signs = _sign_count(normalised)
-    signs_full = signs if normalised is full else _sign_count(full)
-    written = 0 < signs <= MAX_SIGNS and signs_full <= MAX_SIGNS
+    # Step 1b writes the signs of a slot only if the text is short enough and holds few enough
+    # of them to check every reading, in the text that is cleaned and in the text with its
+    # guard, and the caller has not switched it off. Else: as before P6-08.
+    written = False
+    if signs and len(full) <= MAX_SIGNED_CHARS:
+        count = _sign_count(normalised)
+        signs_full = count if normalised is full else _sign_count(full)
+        written = 0 < count <= MAX_SIGNS and signs_full <= MAX_SIGNS
     if written:  # every reading before cleaning: each sign nothing, a space, or written
         for states in _readings(signs_full):
             hit = checked(_write_signs(full, states=states))
@@ -911,7 +932,7 @@ def sanitise(
         hit = checked(as_before)
         if hit is not None:
             return hit
-        for states in _readings(signs):  # every reading after cleaning
+        for states in _readings(count):  # every reading after cleaning
             reading = _cleaned(_write_signs(normalised, states=states))
             if reading is None:
                 return omit(RULE_STRIP, "residue")

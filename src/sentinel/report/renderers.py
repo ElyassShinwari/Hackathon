@@ -203,7 +203,9 @@ class _Slots:
         )
 
     def excerpt(self, name: str, text: str | None) -> list[str]:
-        """A fence-safe excerpt: each line goes through the sanitiser on its own."""
+        """A fence-safe excerpt: each line goes through the sanitiser on its own. Test output
+        is not prose and is cleaned line by line, so the sanitiser's step 1b (comparison signs
+        as words, P6-08) is off for it: an excerpt is handled as before P6-08."""
         if self._code_only or not text:
             return []
         if self._omitted_by_verifier(name):
@@ -213,6 +215,7 @@ class _Slots:
             slot=name,
             cap=EXCERPT_CAP,
             checks=self._checks,
+            signs=False,
         )
         if whole.omitted:  # a secret or flagged text split over lines: drop the excerpt
             self.findings.extend(whole.findings)
@@ -222,7 +225,9 @@ class _Slots:
         for raw in text[:EXCERPT_CAP].splitlines()[:40]:
             if not raw.strip():
                 continue
-            result = sanitise(raw, slot=name, cap=EXCERPT_LINE_CAP, checks=self._checks)
+            result = sanitise(
+                raw, slot=name, cap=EXCERPT_LINE_CAP, checks=self._checks, signs=False
+            )
             for finding in result.findings:
                 key = (finding.rule_id, finding.action, finding.step)
                 if key not in seen:

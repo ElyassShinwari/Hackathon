@@ -126,7 +126,7 @@ def test_the_pull_request_body_explains_a_comparison_whole_and_without_a_flag() 
             risk_notes="Only the case check_in >= other.check_out changes; n -> n + 1 is not "
             "touched.",
         ),
-        test_output_before="FAILED tests/test_total.py::test_total\nE   assert 3 < 2",
+        test_output_before="FAILED tests/test_total.py::test_total\nE   assert 90 == 100",
     )
     body = render_pr_body(f)
     lines = body.text.splitlines()
@@ -139,7 +139,7 @@ def test_the_pull_request_body_explains_a_comparison_whole_and_without_a_flag() 
         f"- Agent's risk notes ({T.NOT_VERIFIED}): Only the case check_in {GE} other.check_out "
         f"changes; n {RIGHT} n + 1 is not touched." in lines
     )
-    assert "E assert 3 less than 2" in lines  # the fenced test-output excerpt
+    assert "E assert 90 == 100" in lines  # the fenced test-output excerpt
     assert "[cut]" not in body.text and OMITTED not in body.text
     title = render_pr_title(f)
     # no flag: only the excerpt's whitespace flattening (step 6) is a finding, and it raises none
@@ -710,36 +710,84 @@ def test_time_grows_linearly_with_signs() -> None:
     assert large < max(small, 0.01) * 30  # 8x the input; quadratic would be about 64x
 
 
-def _three_signs(words: int) -> str:
-    third = "word " * (words // 3)
-    return f"a {third}< b {third}<= c {third}-> d"
-
-
 def test_three_signs_cost_a_fixed_number_of_readings() -> None:
     """A slot whose three signs are written is cleaned and checked once for each of its 27
-    readings, before and after cleaning: a fixed factor, linear in the text. Twice the largest
-    raw cap here (the checks are the fallback secret scan only)."""
-    payload = _three_signs(4_000)  # about 20,000 characters
-    start = time.perf_counter()
-    result = sanitise(payload, slot="summary", cap=300, raw_cap=1_000_000)
-    elapsed = time.perf_counter() - start
-    assert elapsed < 5.0, elapsed
-    assert result.text.startswith("a word") and result.text.endswith(CUT_MARKER)
+    readings, before and after cleaning, and never on more than `MAX_SIGNED_CHARS`
+    characters: a fixed bound (the checks here are the fallback secret scan only)."""
     calls = []
     counting = Checks(secret_scan=lambda t: calls.append(len(t)) or False)
     assert not sanitise("a < b <= c -> d.", slot="s", cap=300, checks=counting).omitted
     # four forms of the secret scan for each distinct reading: the text as written, 27 readings
     # (cleaning changes none of them here, so each is read once), and the output of before
     assert len(calls) == 4 * (1 + 27 + 1), len(calls)
+    assert max(calls) <= S.MAX_SIGNED_CHARS
+    longest = _sized(S.MAX_SIGNED_CHARS)
+    start = time.perf_counter()
+    result = sanitise(longest, slot="summary", cap=400, model_derived=True)
+    assert time.perf_counter() - start < 2.0
+    assert "less than" in result.text
 
-    def timed(words: int) -> float:
-        text = _three_signs(words)
-        begin = time.perf_counter()
-        sanitise(text, slot="summary", cap=300, raw_cap=10_000_000)
-        return time.perf_counter() - begin
 
-    small, large = timed(500), timed(4_000)
-    assert large < max(small, 0.01) * 30  # 8x the input; quadratic would be about 64x
+def _sized(length: int) -> str:
+    """A text of exactly `length` characters with three signs at its start."""
+    text = "check_in < other.check_out when nights >= 1 and a late start -> no clash. "
+    return (text + "word " * (length // 5 + 1))[: length - 1] + "x"
+
+
+def test_a_slot_over_the_length_bound_is_handled_as_before_p608(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signs are written in a text of at most `MAX_SIGNED_CHARS` (600) characters; a longer one
+    takes the path of before P6-08, as a slot with more than three signs does."""
+    assert S.MAX_SIGNED_CHARS == 600
+    at, over = _sized(600), _sized(601)
+    assert (len(at), len(over)) == (600, 601) and S._sign_count(over) == 3
+    written = run(at)
+    assert written.text.startswith(
+        f"check_in less than other.check_out when nights {GE} 1 and a late start {RIGHT} no clash."
+    )
+    assert written.text.endswith(CUT_MARKER) and steps(written) == ["9"]
+    cut = run(over)
+    # as before P6-08: `< other.check_out when nights >` is a tag, the other `>` becomes a space
+    assert cut.text.startswith("check_in = 1 and a late start - no clash. word")
+    assert steps(cut) == ["2", "6", "9"] and flag_worthy(cut.findings) == ["change_summary"]
+    with monkeypatch.context() as context:
+        _without_step_1b(context)
+        assert _key(run(over)) == _key(cut)
+        assert _key(run(at)) != _key(written)
+    # the length is that of the text with its guard: a long tail beyond the raw cut counts
+    small_cap = sanitise(_sized(601), slot="s", cap=60, model_derived=True)  # raw cut at 240
+    assert small_cap.text.startswith("check_in = 1 and a late start")
+    # and the same sentence is still checked in every reading while it is short enough
+    hidden = Checks(flagged_span=lambda t: "check_inother.check_out" in t)
+    assert run(at, checks=hidden).omitted and not run(over, checks=hidden).omitted
+
+
+def test_a_test_output_excerpt_is_handled_as_before_p608(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test output is not prose and is cleaned line by line: the renderers switch step 1b off
+    for it (`signs=False`), so an excerpt reads as it did before P6-08."""
+    output = (
+        "FAILED tests/test_total.py::test_total\n>       assert total(2) < 3\nE   assert 3 < 2 -> x"
+    )
+    f = facts(test_output_before=output, test_output_after="1 passed in 0.02s")
+    body = render_pr_body(f)
+    lines = body.text.splitlines()
+    assert "assert total(2)" in lines and "E assert 3 x" in lines
+    assert "less than" not in body.text and RIGHT not in body.text
+    with monkeypatch.context() as context:
+        _without_step_1b(context)
+        assert render_pr_body(f).text == body.text
+    # the switch itself: the same line with and without it
+    assert sanitise("E   assert 3 < 2", slot="s", cap=160).text == "E assert 3 less than 2"
+    assert sanitise("E   assert 3 < 2", slot="s", cap=160, signs=False).text == "E assert 3"
+    # a contradiction quote is prose from the report: its signs are still written
+    quote = ContradictionQuote("the limit is < 5 guests", "the limit is >= 5 guests")
+    report = render_escalation_report(
+        facts(outcome=Outcome.FAILED, reason=ReasonCode.ST_10, contradiction=quote)
+    )
+    assert "- Statement A: the limit is less than 5 guests" in report.text.splitlines()
 
 
 # --- 7. review of a36599a (H-1, H-2): what the checks read ---------------------------------------
