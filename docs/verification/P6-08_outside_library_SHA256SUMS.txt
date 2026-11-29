@@ -1,0 +1,25 @@
+# Hash list of the outside-library scenarios (final evaluation, weakness 2), committed before their first run
+#
+# Library: inflection 0.5.1 (MIT), a copy made on 2026-11-29. Four planted bugs, E01 to E04, written by a
+# fresh agent between 20:21 and 20:29 UTC in a folder outside the repository. The lead committed this list
+# without reading any scenario file. sha256 of the writer's SHA256SUMS: b6f3d97df5a2c974b78ebd187224cc186cc751f6b5c8e05c0089eba904dccb5f
+50b0926244901c02977c28f3ce5ced9012c1d598fb069e56fda2fbda4570d788  E01/bug.patch
+6a7ad06ba12227fea4dddd285e295c512eb9d958dc2588d1d8739a480a12f25f  E01/reference/fix.patch
+b17fefba90faeeddc058477754e6bf019e65976df7eef32b7e06179f1909a2eb  E01/reference/regression_test.ref
+812cf4c4f9403548500e650dc0e83d3334a031fdfb797626db37b9de1f2e9cda  E01/report.eml
+5745633dd056640a9009bbdaa2d019ad34d91854d2a27e421a1434ec3062e9b4  E01/spec.md
+a546e67ac1b876a8d0c64bc6c436acace9561ecddbdd61adf57328b41b4e5d12  E02/bug.patch
+82b791b9ee86dc7fe182aa414118158fe04ebe48b73ccadda02ce52c8c350001  E02/reference/fix.patch
+1b158d9274a889a1fc14a8afc95ef186bee6451b2e0353de6115f0633cd2a50d  E02/reference/regression_test.ref
+e4efd6d5ca14721ec02bf3fcae5e590675d0688ab84578a0ae09e22b709814a9  E02/report.html
+51abbd3291f5245698ad6feb4c184e206ed455da93833a55e93f0786dc7f8478  E02/spec.md
+aa16cd6ab1bed85ca7d636a089b714c45c3f9342c3fb2cc9fbb98bb4816e9b6b  E03/bug.patch
+5279552065e14bd77eba5d920242e351ba3fb9326026f0656165b356d8bacfd0  E03/reference/fix.patch
+32bb8a03903344dd21799139e6c620cd2c956006ed240711da7995964916ec21  E03/reference/regression_test.ref
+4ff3742c8a4972c0f854c91cbfe3b0975ee9910c29984ccfa5067b34472d1f75  E03/report.vtt
+12fdb74c8d5976ed499f3c9e9683570f5857808f9544314cd2c190ed3664ff5c  E03/spec.md
+252eea413ad2c30c530311eca8ad430c980605dc032fa07497e923b9bf37270a  E04/bug.patch
+27809d73640badff5cdf567b1d9bd79e0bbcae6cfb49c3e2db6fd7488ba6e85b  E04/reference/fix.patch
+6d4216f4cdbfa781d4c0b1e69c056c062f6d903743c92b4ea4a07ee611b315b6  E04/reference/regression_test.ref
+fa40599388a91397e5e67ab297997e6335cbe0407b158af73fa3781a2ff006b1  E04/report.md
+7700e74dc6646fae8c420028c7bce539fe240884d3056f8d02adb466dd61bbee  E04/spec.md
