@@ -85,6 +85,10 @@ OUTPUT_FORMAT = {
 }
 VERDICT = {"type": "text", "text": '{"findings":[],"verdict":"pass"}'}
 THOUGHT = "The patch keeps the booking window check and the new test covers the bug."
+#: Alphabets for runtime fakes (no fixed credential-shaped string, CL rule 2).
+_B62 = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+_B32_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+_B32_LOWER = "abcdefghijkmnpqrstuvwxyz23456789"
 
 
 @pytest.fixture
@@ -95,6 +99,19 @@ def world(tmp_path: Path) -> World:
 def b64(seed: int, size: int = 696) -> str:
     """Random standard base64: 696 bytes are 928 characters, the size of the live signature."""
     return base64.b64encode(random.Random(seed).randbytes(size)).decode("ascii")
+
+
+def fit(*parts: str) -> str:
+    """The parts joined, with `z` (not a hex digit) before the last part so that the length is
+    a multiple of 4: strict standard base64 when every part is in its alphabet, so an attack
+    value is masked unless a check stops it (P5-06dr: no length artefact)."""
+    head, tail = "".join(parts[:-1]), parts[-1]
+    return head + "z" * (-(len(head) + len(tail)) % 4) + tail
+
+
+def wrap(*parts: bytes) -> str:
+    """Standard base64 of the joined bytes (strict and canonical by construction)."""
+    return base64.b64encode(b"".join(parts)).decode("ascii")
 
 
 def thinking(signature: Any, text: str = THOUGHT) -> dict[str, Any]:
@@ -309,6 +326,10 @@ def test_a_high_entropy_signature_in_a_user_message_or_a_tool_result_still_refus
         **TOOL["input_schema"], "properties": {"summary": {"type": "string",
                                                             "description": sig}}}},))
     for n, (name, body) in enumerate(bodies.items()):
+        # P5-06dr LOW-5: the body's own history is masked, so the refusal is the off-position
+        # value's, not a history signature's.
+        out, _flagged = masked(body, request=True)
+        assert b64(8) not in out and sig in out, name
         world = World(tmp_path / f"case-{n}")
         path, run_id = fixed_trace(world, request=body, response=text([VERDICT]),
                                    role="fixer", state=RunState.FIXING)
@@ -321,6 +342,7 @@ def test_a_request_body_of_another_shape_is_not_masked(tmp_path: Path) -> None:
     """A body with a key the request builder never writes, a message with another key or role,
     or a content item that is not a block: nothing in it is masked."""
     good = fixer_request(history(b64(10), b64(11)))
+    assert b64(10) not in masked(good, request=True)[0]  # the control: this body is masked
     doc = export_gate.strict_loads(good, max_depth=64)
     variants = [
         {**doc, "metadata": {"user_id": "x"}},
@@ -330,6 +352,7 @@ def test_a_request_body_of_another_shape_is_not_masked(tmp_path: Path) -> None:
         {**doc, "messages": [*doc["messages"], {"role": "assistant", "content": ["x"]}]},
     ]
     for n, variant in enumerate(variants):
+        assert masked(text(variant), request=True) == (text(variant), []), n  # LOW-5
         world = World(tmp_path / f"case-{n}")
         path, run_id = fixed_trace(world, request=text(variant), response=text([VERDICT]),
                                    role="fixer", state=RunState.FIXING)
@@ -366,15 +389,19 @@ def test_a_registered_value_in_the_signature_refuses(tmp_path: Path) -> None:
     """RT-REC-22: a value that holds a registered value, plain or encoded, is never masked."""
     value = Fakes(18).value()  # upper, lower and digits: inside base64 it stays base64
     rng = random.Random(19)
-    wrapped = base64.b64encode(rng.randbytes(4) + value.encode() + rng.randbytes(7)).decode()
+    wrapped = wrap(rng.randbytes(4), value.encode(), rng.randbytes(7)).rstrip("=")
     sig = b64(20)
-    cases = {
-        "whole": value,
-        "inside": sig[:400] + value + sig[400:],
-        "base64": sig[:400] + wrapped + sig[400:],
-        "hex": sig[:400] + value.encode().hex() + sig[400:],
-        "upper-hex": sig[:400] + value.encode().hex().upper() + sig[400:],
+    cases = {  # each strict standard base64 (`fit`), so only RT-REC-22 keeps it unmasked
+        "whole": fit(value, ""),
+        "inside": fit(sig[:400], value, sig[400:]),
+        "base64": fit(sig[:400], wrapped, sig[400:]),
+        "hex": fit(sig[:400], value.encode().hex(), sig[400:]),
+        "upper-hex": fit(sig[:400], value.encode().hex().upper(), sig[400:]),
+        "decoded": wrap(rng.randbytes(300), value.encode(), rng.randbytes(300)),
+        "decoded-hex": wrap(rng.randbytes(300), value.encode().hex().encode(), rng.randbytes(9)),
+        "double-base64": wrap(wrap(rng.randbytes(30), value.encode()).encode()),
     }
+    assert all(export_gate._strict_base64(v) for v in cases.values())  # noqa: SLF001
     for n, (name, signature) in enumerate(cases.items()):
         world = World(tmp_path / f"case-{n}", [value])
         for request, response in (
@@ -396,32 +423,47 @@ def test_a_registered_hex_split_between_the_signature_and_the_thinking_text_refu
     """In the hex view a signature's last hex digits and the thinking text's first ones are
     adjacent (`","thinking":"` holds none): the raw blob's hex view is read too."""
     value = Fakes(22).value()
-    world = World(tmp_path, [value])
     hexed = value.encode().hex()
-    signature = b64(23)[:600] + "z" + hexed[:20]  # `z` ends the signature's own hex digits
-    output = text([thinking(signature, hexed[20:] + " is the token."), VERDICT])
-    assert hexed not in output and hexed in export_gate._hex_view(output)  # noqa: SLF001
-    path, run_id = fixed_trace(world, request=v6_request(), response=output)
-    verdict = export(world, path, run_id)
-    assert not verdict.allowed and "value:hex" in rules(verdict)
-    assert "value:registered-at-masked-position" not in rules(verdict)  # not in the field
-    assert nothing_new(world)
+    signature = fit(b64(23)[:600], hexed[:20])  # strict base64 that ends with the first half
+    assert export_gate._strict_base64(signature)  # noqa: SLF001
+    tails = {
+        "plain": hexed[20:] + " is the token.",
+        # P5-06dr LOW-1: the second half percent-encoded; only a later decode round joins it.
+        "percent": "".join(f"%{ord(c):02X}" for c in hexed[20:]) + " end",
+    }
+    for name, tail in tails.items():
+        world = World(tmp_path / name, [value])
+        output = text([thinking(signature, tail), VERDICT])
+        assert hexed not in output
+        path, run_id = fixed_trace(world, request=v6_request(), response=output)
+        verdict = export(world, path, run_id)
+        assert not verdict.allowed and "value:hex" in rules(verdict), name
+        assert "value:registered-at-masked-position" not in rules(verdict), name  # not in it
+        assert nothing_new(world), name
 
 
 def test_a_provider_token_in_the_signature_is_not_masked_and_gitleaks_reads_it_raw(
     tmp_path: Path,
 ) -> None:
     fakes = Fakes(24)
-    # SENTINEL's provider pattern: not masked, so SENTINEL's own check names it.
-    world = World(tmp_path / "provider")
-    path, run_id = fixed_trace(world, request=v6_request(),
-                               response=text([thinking(fakes.provider()), VERDICT]))
-    verdict = export(world, path, run_id)
-    assert not verdict.allowed and "provider:github_token" in rules(verdict)
-    # A gitleaks-only shape is base64url, so it is masked in SENTINEL's own checks; the raw
-    # gitleaks pass (L268) still reads the committed bytes and refuses.
-    world = World(tmp_path / "gitleaks-only")
-    token = fakes.gitleaks_only()
+    rng = random.Random(24)
+    # A shape with `_` or `-` is not standard base64 (P5-06dr LOW-2): never masked, so
+    # SENTINEL's own check names it, or gitleaks for a shape SENTINEL has no pattern for.
+    for expected, token in (("provider:github_token", fakes.provider()),
+                            ("gitleaks:", fakes.gitleaks_only())):
+        assert export_gate._strict_base64(token) is None  # noqa: SLF001
+        world = World(tmp_path / expected.replace(":", "-"))
+        path, run_id = fixed_trace(world, request=v6_request(),
+                                   response=text([thinking(token), VERDICT]))
+        verdict = export(world, path, run_id)
+        assert not verdict.allowed, expected
+        assert any(rule.startswith(expected) for rule in rules(verdict)), expected
+    # A gitleaks-only shape that is strict base64 (Alibaba's key ID) is masked in SENTINEL's
+    # own checks; the raw gitleaks pass (L268) still reads the committed bytes and refuses.
+    world = World(tmp_path / "masked-gitleaks-only")
+    token = "LT" + "AI" + "".join(rng.choice(_B32_LOWER) for _ in range(20))
+    raw = export_gate._strict_base64(token)  # noqa: SLF001
+    assert raw and not export_gate._opaque_hits(token, raw.decode("latin-1"))  # noqa: SLF001
     path, run_id = fixed_trace(world, request=v6_request(),
                                response=text([thinking(token), VERDICT]))
     verdict = export(world, path, run_id)
@@ -429,6 +471,77 @@ def test_a_provider_token_in_the_signature_is_not_masked_and_gitleaks_reads_it_r
     assert rules(verdict) and all(rule.startswith("gitleaks:") for rule in rules(verdict))
     assert token not in shown(verdict) and token not in recorded_text(world)
     assert nothing_new(world)
+
+
+def test_a_secret_in_the_decoded_bytes_or_a_key_without_a_boundary_refuses(
+    tmp_path: Path,
+) -> None:
+    """P5-06dr LOW-2, LOW-3: the value is decoded and the provider patterns (also without their
+    boundary lookaround), private-key armour and the entropy rule read the bytes; a provider
+    shape next to a letter inside the base64 is found too. Each value is strict base64."""
+    fakes = Fakes(25)
+    rng = random.Random(25)
+    gh, token = fakes.provider(), fakes.random_token()
+    anthropic = "sk-" + "ant-" + "api03-" + "".join(rng.choice(_B62) for _ in range(90))
+    aws = "AK" + "IA" + "".join(rng.choice(_B32_UPPER) for _ in range(16))
+    gcp = "AI" + "za" + "".join(rng.choice(_B62) for _ in range(35))
+    armour = ("-----BEGIN " + "RSA PRIVATE" + " KEY-----\n").encode()
+    sig = b64(26)
+    cases = {
+        "provider:github_token": wrap(rng.randbytes(300), gh.encode(), rng.randbytes(300)),
+        "provider:anthropic_key": wrap(rng.randbytes(301), anthropic.encode(), rng.randbytes(2)),
+        "provider:private_key": wrap(rng.randbytes(64), armour, rng.randbytes(64)),
+        "entropy:high": wrap(rng.randbytes(300), token.encode(), rng.randbytes(300)),
+        "provider:aws_key": fit(sig[:400], "Q", aws, "Q" + sig[400:]),
+        "provider:gcp_key": fit(sig[:400], "Q", gcp, "Q" + sig[400:]),
+    }
+    raw_sig = export_gate._strict_base64(sig)  # noqa: SLF001
+    assert raw_sig and export_gate._opaque_hits(sig, raw_sig.decode("latin-1")) == []  # noqa: SLF001
+    for n, (rule, value) in enumerate(cases.items()):
+        raw = export_gate._strict_base64(value)  # noqa: SLF001
+        assert raw and rule in export_gate._opaque_hits(value, raw.decode("latin-1")), rule  # noqa: SLF001
+        for content in ([thinking(value), VERDICT], [redacted(value), VERDICT]):
+            world = World(tmp_path / f"case-{n}-{content[0]['type']}")
+            path, run_id = fixed_trace(world, request=v6_request(), response=text(content))
+            verdict = export(world, path, run_id)
+            assert not verdict.allowed and rule in rules(verdict), rule
+            assert nothing_new(world), rule
+    # The same checks in the fixer's history (an input blob).
+    world = World(tmp_path / "history")
+    path, run_id = fixed_trace(world, request=fixer_request(history(
+        cases["provider:github_token"], b64(27))), response=text([VERDICT]), role="fixer",
+        state=RunState.FIXING)
+    assert "provider:github_token" in rules(export(world, path, run_id))
+
+
+def test_only_strict_canonical_standard_base64_is_masked(tmp_path: Path) -> None:
+    """P5-06dr LOW-2: the URL-safe alphabet, a length that is not a multiple of 4, padding in
+    the middle and nonzero padding bits are never masked; padded values are."""
+    sig = b64(28)
+    padded = {"one": b64(29, 698), "two": b64(30, 697)}
+    assert padded["one"].endswith("=") and padded["two"].endswith("==")
+    for name, value in padded.items():
+        world = World(tmp_path / f"padded-{name}")
+        path, run_id = fixed_trace(world, request=v6_request(),
+                                   response=text([thinking(value), VERDICT]))
+        verdict = export(world, path, run_id)
+        assert verdict.allowed, (name, verdict.findings)
+    last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    bits = padded["two"][:-3] + last[(last.index(padded["two"][-3]) ^ 1)] + "=="
+    loose = {
+        "urlsafe": sig.replace("+", "-").replace("/", "_"),
+        "length": sig[:-1],
+        "inner-padding": sig[:400] + "==" + sig[402:],
+        "padding-bits": bits,
+    }
+    assert sig != loose["urlsafe"] and base64.b64decode(bits) == base64.b64decode(padded["two"])
+    for name, value in loose.items():
+        assert export_gate._strict_base64(value) is None, name  # noqa: SLF001
+        world = World(tmp_path / name)
+        path, run_id = fixed_trace(world, request=v6_request(),
+                                   response=text([thinking(value), VERDICT]))
+        verdict = export(world, path, run_id)
+        assert not verdict.allowed and "entropy:high" in rules(verdict), name
 
 
 def test_a_high_entropy_value_off_the_exact_position_still_refuses(tmp_path: Path) -> None:

@@ -77,12 +77,16 @@ rule flags. Only in a blob that a trace whose keyed verify PASSED references as 
 `llm.request` event's `input_blob` (a Messages API request body, `llm/request.py::build_params`:
 only the blocks of an assistant message's `content` list, which pass earlier thinking back).
 Only when the blob is exactly the canonical JSON of that shape, the block has exactly the API's
-keys and the value is base64. The RT-REC-22 rule holds: a value that holds a registered value
-(plain or in its hex view) is never masked, and the export refuses; one that holds a provider
-pattern or private-key armour is not masked, so the provider check names it. The registered-value
-checks also read such a blob raw, its hex view included, and gitleaks reads it raw as every
-file (L268). The thinking text, every other block (user messages, tool inputs and results, the
-system prompt, the tools) and every other blob are scanned as before.
+keys and the value is strict, canonical, padded standard base64 (no `_` or `-`). The value is
+decoded, and the value and its bytes are checked before anything is masked (P5-06dr): the
+RT-REC-22 rule holds (one that holds a registered value, plain or in its hex view, is never
+masked, and the export refuses with `value:registered-at-masked-position`); a provider pattern
+(also without its boundary lookaround, as inside base64 a key next to a letter has none) or
+private-key armour in either, or a random-looking token in the bytes, is not masked and refuses
+by its rule. The registered-value checks also read such a blob raw, every view and decode round
+of it with its hex view, and gitleaks reads it raw as every file (L268). The thinking text,
+every other block (user messages, tool inputs and results, the system prompt, the tools) and
+every other blob are scanned as before.
 
 Traces (L48; L-J14; L-J20; L242 H5; P4-08r N2). Every `.jsonl` is a trace, and every line of a
 trace must be exactly the writer's canonical JSON (`trace:not-canonical`). Trace-event-shaped
@@ -135,10 +139,14 @@ Known limits:
 - A hex-only or letters-only secret that is not registered and has no provider shape is caught
   only by gitleaks' generic rule, which misses about 2 % of random generic values (stopwords,
   letters-only values).
-- The entropy rule does not read the API's opaque block fields (P5-06d, above): a secret held
-  there that is not registered and has no provider shape is caught only by gitleaks. Only the
-  API sets these values in a live run; a scripted run's come from committed fixtures, which CI
-  scans.
+- The entropy rule does not read the API's opaque block fields themselves (P5-06d, above), and
+  only the API sets them in a live run (a scripted run's come from committed fixtures, which CI
+  scans). So two cases pass that the rule refused before (P5-06dr): a token that only gitleaks
+  knows (no SENTINEL pattern, not random-looking by the rule) inside the decoded bytes, as
+  gitleaks decodes only a value that is base64 as a whole; and a value split across two such
+  fields, or across one and the next text (REC-4.11: split across fields).
+- A Google-key shape (`AIza` and 35 letters or digits) occurs in about 2 in 100,000 random
+  1 KB fields by chance; that field is not masked and the export refuses (fail closed).
 - gitleaks' generic rule flags a proven-derived value under a name that holds `key` (measured on
   8.30.1 with random values: a 64-hex `idempotency_key` 299 of 300 times, a 16-hex
   `key_fingerprint` 10 of 300), and the raw pass refuses it like any other finding, masked or
@@ -323,9 +331,15 @@ _OPAQUE_BLOCKS: Final[dict[str, tuple[str, frozenset[str]]]] = {
     "thinking": ("signature", frozenset({"type", "thinking", "signature"})),
     "redacted_thinking": ("data", frozenset({"type", "data"})),
 }
-#: Base64, either alphabet: none of the gate's decoders (entities, escapes, percent-encoding,
-#: NFKC, invisibles) changes such a value, so every view holds it exactly as the raw text does.
-_OPAQUE_VALUE_RE: Final = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
+#: Strict standard base64, padded, the API's form of these fields (P5-06dr LOW-2): no `_` or `-`,
+#: so no provider shape that holds one fits, and none of the gate's decoders (entities, escapes,
+#: percent-encoding, NFKC, invisibles) changes such a value: every view holds it as the raw text
+#: does. `_strict_base64` also requires the canonical encoding (zero padding bits).
+_OPAQUE_VALUE_RE: Final = re.compile(
+    r"(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?"
+)
+#: A provider pattern's one-character boundary lookaround, `(?<![...])` or `(?![...])`.
+_LOOKAROUND_RE: Final = re.compile(r"\(\?<?!\[[^\]]*\]\)")
 #: A Messages API request body: the keys `llm/request.py::build_params` writes (a test pins it).
 _REQUEST_KEYS: Final = frozenset({
     "cache_control", "max_tokens", "messages", "model", "output_config", "system", "thinking",
@@ -940,24 +954,66 @@ def _api_blocks(doc: Any, *, request: bool, response: bool) -> list[dict[str, An
     return blocks
 
 
-def _provider_shaped(value: str) -> bool:
-    """A provider pattern or private-key armour in `value` (SENTINEL's provider check)."""
-    if any(pattern.search(value) for _kind, pattern in _PROVIDER_PATTERNS):
-        return True
-    return next(iter(private_key_spans(value)), None) is not None
+def _strict_base64(value: str) -> bytes | None:
+    """The bytes of a strict, canonical, padded standard base64 value, else None."""
+    if not value or not _OPAQUE_VALUE_RE.fullmatch(value):
+        return None
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except ValueError:
+        return None
+    return raw if base64.b64encode(raw).decode("ascii") == value else None
+
+
+@functools.cache
+def _unbounded_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    """SENTINEL's provider patterns that have a boundary lookaround, without it (P5-06dr LOW-2):
+    inside base64 an AWS or Google key next to a letter has no boundary, for SENTINEL's pattern
+    or for gitleaks' rule."""
+    out: list[tuple[str, re.Pattern[str]]] = []
+    for kind, pattern in _PROVIDER_PATTERNS:
+        bare = _LOOKAROUND_RE.sub("", pattern.pattern)
+        if bare != pattern.pattern:
+            out.append((kind, re.compile(bare, re.ASCII)))
+    return tuple(out)
+
+
+def _opaque_hits(value: str, decoded: str) -> list[str]:
+    """The rules SENTINEL's provider and entropy checks find in an opaque value or in its
+    decoded bytes (P5-06dr LOW-2, LOW-3): every provider pattern, also without its boundary
+    lookaround, and private-key armour, in either; the entropy rule in the decoded bytes (the
+    value itself is random base64 by design: that is the rule it is spared)."""
+    found: list[str] = []
+    for kind, pattern in (*_PROVIDER_PATTERNS, *_unbounded_patterns()):
+        rule = f"provider:{kind}"
+        if rule not in found and (pattern.search(value) or pattern.search(decoded)):
+            found.append(rule)
+    if any(next(iter(private_key_spans(text)), None) is not None for text in (value, decoded)):
+        found.append("provider:private_key")
+    if any(_random_token(match.group()) for match in _TOKEN_RE.finditer(decoded)):
+        found.append("entropy:high")
+    return found
 
 
 def _opaque_placeholder_text(
-    text: str, *, request: bool, response: bool, registered: tuple[str, ...], flagged: list[int]
+    text: str,
+    *,
+    request: bool,
+    response: bool,
+    registered: tuple[str, ...],
+    flagged: list[int],
+    hits: list[str] | None = None,
 ) -> str:
     """P5-06d: an `llm.request` input blob or `llm.response` output blob with only the API's
     opaque block fields (a `thinking` block's top-level `signature`, a `redacted_thinking`
     block's top-level `data`) replaced by same-shape zeros, at the positions `_api_blocks`
     names. Only when the blob is exactly the canonical JSON of that shape (as the model client
-    writes it), the block has exactly the API's keys and the value is base64. A value that holds
-    a registered value, plain or in its hex view, is never masked; its line goes to `flagged`
-    (RT-REC-22). One that holds a provider pattern or private-key armour is not masked either,
-    so the provider check names it. Everything else is the text as it is."""
+    writes it), the block has exactly the API's keys and the value is strict standard base64.
+    The value and its decoded bytes (as Latin-1, and as UTF-8 for a non-ASCII registered value)
+    are checked first. One that holds a registered value, plain or in its hex view, is never
+    masked; its line goes to `flagged` (RT-REC-22). One in which `_opaque_hits` finds a
+    provider shape or (decoded) a random-looking token is not masked either; its rules go to
+    `hits`, and they refuse the export. Everything else is the text as it is."""
     try:
         doc = strict_loads(text, max_depth=_MAX_JSON_DEPTH)
         if canonical_json_bytes(doc).decode("utf-8") != text:
@@ -975,13 +1031,19 @@ def _opaque_placeholder_text(
             continue
         name = spec[0]
         value = block[name]
-        if not isinstance(value, str) or not _OPAQUE_VALUE_RE.fullmatch(value):
+        raw = _strict_base64(value) if isinstance(value, str) else None
+        if raw is None:
             continue
-        if not (proofs.may_mask(value) and proofs.may_mask(_hex_view(value))):
+        decoded = raw.decode("latin-1")
+        forms = (value, decoded, raw.decode("utf-8", errors="replace"))
+        if not all(proofs.may_mask(form) and proofs.may_mask(_hex_view(form)) for form in forms):
             if 1 not in flagged:
                 flagged.append(1)  # canonical JSON is one line
             continue
-        if _provider_shaped(value):
+        found = _opaque_hits(value, decoded)
+        if found:
+            if hits is not None:
+                hits.extend(rule for rule in found if rule not in hits)
             continue
         block[name] = "0" * len(value)
         changed = True
@@ -1290,12 +1352,11 @@ def _hex_hits(texts: str | Iterable[str], needles: list[tuple[str, str]]) -> lis
     return found
 
 
-def _needle_hits(text: str, needles: list[tuple[str, str]]) -> list[str]:
-    """The rules whose registered-value needle `text` holds (no line)."""
+def _needle_hits(texts: str | Iterable[str], needles: list[tuple[str, str]]) -> list[str]:
+    """The rules whose registered-value needle any of `texts` holds (no line)."""
     found: list[str] = []
-    for rule, needle in needles:
-        if rule not in found and needle in text:
-            found.append(rule)
+    for text in [texts] if isinstance(texts, str) else texts:
+        found += [rule for rule, needle in needles if rule not in found and needle in text]
     return found
 
 
@@ -1548,10 +1609,15 @@ def _scan(
             add_part(item.text, None, item.finding, own=False)
             if item.kind == "blob":
                 # P5-06d: an API block's opaque field is spared the entropy rule only. The
-                # registered-value checks read the raw blob too, its hex view included (where
-                # the field's last hex digits and the next text's first ones are adjacent).
-                findings.extend(item.finding(rule) for rule in _needle_hits(item.text, needles))
-                findings.extend(item.finding(rule) for rule in _hex_hits(item.text, hex_needles))
+                # registered-value checks read the raw blob's views too, at every decode round
+                # (P5-06dr LOW-1), the hex views included: there the field's last hex digits and
+                # the next text's first ones are adjacent.
+                raw = _views(item.text)
+                raw_texts = (
+                    *raw.rounds, raw.normal, raw.joined, raw.bare, raw.lead, *raw.earlier
+                )
+                findings.extend(item.finding(rule) for rule in _needle_hits(raw_texts, needles))
+                findings.extend(item.finding(rule) for rule in _hex_hits(raw_texts, hex_needles))
         view, view_map = _decoded_view(item)
         if view:
             add_part(view, view_map, item.finding)
@@ -2443,17 +2509,20 @@ def _export(
                 and item.sha256 in api_inputs | api_outputs
             ):
                 flagged = []
+                hits: list[str] = []
                 item.scan_text = _opaque_placeholder_text(
                     item.text,
                     request=item.sha256 in api_inputs,
                     response=item.sha256 in api_outputs,
                     registered=registered,
                     flagged=flagged,
+                    hits=hits,
                 )
                 findings += [
                     item.finding("value:registered-at-masked-position", number)
                     for number in flagged
                 ]
+                findings += [item.finding(rule, 1) for rule in hits]
             elif not item.scan_text:
                 item.scan_text = item.text
             if time.monotonic() - started > GATE_BUDGET_S:
