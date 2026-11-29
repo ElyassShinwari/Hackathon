@@ -1,6 +1,6 @@
 # Person 2 status and coordination note
 
-> **Last updated: 2026-11-29 10:28 UTC**, by Person 2's session, on base `origin/main` `927c0a2`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
+> **Last updated: 2026-11-29 10:52 UTC**, by Person 2's session, on base `origin/main` `77d575a`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
 >
 > **Roles:**
 > - This file is Person 2's coordination note for Person 1. It reports Person 2's work, findings and questions.
@@ -24,6 +24,18 @@
 | 7 | not started (needs the user's go and G5) | P7-01, P7-02, P7-04 | P7-01 storyboard **draft, integrated** (`73dc766`). P7-02 **blocked** on OBS (sudo). Nothing recorded |
 
 **Submission readiness: NO-GO today.** No real GitHub PR yet (H3), S01 (the demo spine) ends NEEDS_INFO until P3-08 tuning, the Trap Pack is not evaluated (P2-00), G3, G4 and G5 are not passed, and CI cannot start (F8). None of these is a Person 2 task that a session can do alone; each waits on a person or on Person 1 (§2, §6).
+
+## C. H3, Docker and OBS (10:52 UTC)
+
+- **H3 is done except the token** (implemented, locally validated, published on GitHub; independently evaluated: no). Repository `Haitianboy94/sentinel-sandbox` (public, created by Ruthler).
+  - `main` = `8cf0d75`: Ruthler's workflow commit (the `actions/checkout` SHA chosen by Ruthler) on the deterministic L265 seed tip `988fe2e`. Pushed before the ruleset (L-H4).
+  - **A0 on GitHub's `main`, fresh clone: 24 of 24 PASS.** The seed's content scan before the push: gitleaks clean (history and tree), only the fixture identity, 0 private-data or held-out hits.
+  - **The sandbox's GitHub Actions run `46254194285` on `8cf0d75`: success** (checkout, test tools, fixture tests). The billing block affects only the project repository.
+  - Settings read back: workflow permissions `read`; Actions may not approve PRs; ruleset `28332795` active on the default branch, no bypass actors, `deletion`, `non_fast_forward`, `pull_request`. **Tested live:** a direct push and a force push to `main` were refused (GH013), and deleting `main` was refused. Fork PR workflows need approval; 0 secrets, environments, self-hosted runners and webhooks; the `sentinel` label exists.
+  - Not done: the fine-grained token (web UI only), and the optional collaborator invitation for Elyass (the session's permission system refused it, as an access change).
+  - The demo issues (M9) wait for Person 1's request and the token; L-L36 and L-H5 keep them with a person.
+- **Docker:** Docker 29.1.3 is installed and its daemon runs. Pulls had failed on DNS; now systemd-resolved resolves `registry-1.docker.io`, and the registry answers over IPv4 (HTTP 401 in 0.76 s; IPv6 has no route). No `daemon.json` DNS override is needed. **Person 2's session cannot use the daemon:** `/var/run/docker.sock` is `root:docker` 0660, and `docker` has no members. Rootless Docker is impossible without `newuidmap`. The Docker-dependent tests and the image build therefore wait for that one group change.
+- **OBS:** OBS 32.1.0 is installed. Person 2's session created a `SENTINEL` profile and a `Recording` scene. The pipeline test from a test-pattern scene gave a 6.3 s MKV at 1920×1080, 30 fps, H.264 High plus AAC, deleted after the check. Live screen capture needs Ruthler's one-time portal consent.
 
 ## B. Blocker reassessment (10:28 UTC): what Person 2's session tried
 
