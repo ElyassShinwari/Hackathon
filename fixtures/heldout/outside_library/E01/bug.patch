@@ -1,0 +1,17 @@
+diff --git a/inflection/__init__.py b/inflection/__init__.py
+index c18a0b6..09d39a3 100644
+--- a/inflection/__init__.py
++++ b/inflection/__init__.py
+@@ -273,10 +273,10 @@ def parameterize(string: str, separator: str = '-') -> str:
+     string = re.sub(r"(?i)[^a-z0-9\-_]+", separator, string)
+     if separator:
+         re_sep = re.escape(separator)
+-        # No more than one of the separator in a row.
+-        string = re.sub(r'%s{2,}' % re_sep, separator, string)
+         # Remove leading/trailing separator.
+         string = re.sub(r"(?i)^{sep}|{sep}$".format(sep=re_sep), '', string)
++        # No more than one of the separator in a row.
++        string = re.sub(r'%s{2,}' % re_sep, separator, string)
+ 
+     return string.lower()
+ 

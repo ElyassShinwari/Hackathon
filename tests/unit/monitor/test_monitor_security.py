@@ -55,7 +55,7 @@ def assert_headers(response) -> None:
         assert directive in csp.split("; "), (directive, csp)
     assert "unsafe" not in csp and "*" not in csp and "data:" not in csp
     assert response.headers["x-content-type-options"] == "nosniff"
-    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["referrer-policy"] == "same-origin"  # P6-08: was no-referrer
     assert response.headers["cache-control"] == "no-store"
     assert not [h for h in response.headers if h.lower().startswith("access-control-")]
 

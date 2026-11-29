@@ -1,0 +1,25 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_purge_all.py F                                       [100%]
+
+=================================== FAILURES ===================================
+__________________ test_purge_removes_all_expired_in_one_run ___________________
+
+    def test_purge_removes_all_expired_in_one_run():
+        later = datetime(2024, 1, 1, 12, 30)
+        board = HoldBoard(lambda: later)
+        for i in range(4):
+            board.place(f"g{i}", 1, timedelta(minutes=-10))
+>       assert board.purge() == 4
+E       assert 2 == 4
+E        +  where 2 = purge()
+E        +    where purge = <roombook.holds.HoldBoard object at 0x710ce0e394c0>.purge
+
+tests/test_sentinel_purge_all.py:11: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_purge_all.py::test_purge_removes_all_expired_in_one_run
+============================== 1 failed in 0.03s ===============================

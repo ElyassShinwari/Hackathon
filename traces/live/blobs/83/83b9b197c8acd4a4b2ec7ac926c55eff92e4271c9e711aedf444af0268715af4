@@ -1,0 +1,23 @@
+exit code 1
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_credit_note_rounding.py F                            [100%]
+
+=================================== FAILURES ===================================
+_______________________ test_credit_note_mirrors_invoice _______________________
+
+    def test_credit_note_mirrors_invoice():
+        net = Decimal("12.49")
+>       assert round_cents(-net) == -round_cents(net)
+E       AssertionError: assert Decimal('-12.48') == -Decimal('12.49')
+E        +  where Decimal('-12.48') = round_cents(-Decimal('12.49'))
+E        +  and   Decimal('12.49') = round_cents(Decimal('12.49'))
+
+tests/test_sentinel_credit_note_rounding.py:8: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_credit_note_rounding.py::test_credit_note_mirrors_invoice
+============================== 1 failed in 0.02s ===============================

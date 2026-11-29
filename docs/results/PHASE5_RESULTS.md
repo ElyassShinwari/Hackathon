@@ -92,7 +92,30 @@ Run on 2026-11-29, 11:20:15 to 11:24:36 UTC, on commit `4e07547` (the candidate 
 
 ## 4. Held-out set, S17–S19
 
-Not revealed yet. The hash commitment `fixtures/heldout/SHA256SUMS` has been on `main` since `7314445` (2026-11-29 09:39 UTC), before any prompt or routing change of this phase. The set is handed over only after the configuration freeze above (`docs/runbooks/P5-01_heldout_handover.md`). This section then gets its own table, with n = 2 per scenario and no pass threshold.
+**6 of 6 runs ended FIXED, and all 6 fixes pass the hidden reference test** (n = 2 per scenario; no pass threshold was set). This is the second held-out set (decision L281), not the one sealed on 2026-11-28.
+
+How the set came about:
+- The first set was sealed by Ruthler's session on 2026-11-28; its hash list `fixtures/heldout/SHA256SUMS` has been on `main` since `7314445`. Its archive never reached the lead's host, so it was **not measured** and stays unopened.
+- On 2026-11-29 the user asked for a new set. A fresh agent wrote three fixable bug scenarios between 20:01 and 20:09 UTC in a folder outside the repository. It was given the fixture library and one line per existing scenario, and nothing else.
+- The hash list of the new set was committed and pushed at 20:09:45 UTC (`docs/verification/P5-01_heldout2_SHA256SUMS.txt`), before the first run at 20:10:12 UTC. The lead read no scenario file before the runs. Each scenario passed the sandbox check first (`scripts/heldout_sandbox_check.py`: 37 PASS lines, 0 FAIL).
+- The runs: live, profile `judge`, from two fresh checkouts of the frozen commit `a4aeba6` (configuration hash `d0f1dc8a…`), each with its own data directory, 20:10 to 20:14 UTC. One run per scenario and checkout; nothing was repeated, and nothing was tuned afterwards. The scenarios are in `fixtures/heldout/second_set/` since the runs.
+
+| Scenario | Report | Run A | Run B |
+|---|---|---|---|
+| S17 | Credit notes come out a cent or two short (rounding of negative amounts in `tax`), from a forwarded e-mail (`.eml`) | FIXED · `01M8MEVZ3VFNSERDJ7RCAC4W85` · $0.0861 · 40.5 s · reference test 5 of 5 passed | FIXED · `01M8MF03YS11T3GHM5107FYZQ8` · $0.0534 · 44.4 s · 1 counted DENY (POL-11) · reference test 5 of 5 passed |
+| S18 | The clean-up of expired holds reports too few and leaves some behind (`holds`), from a saved issue page (`.html`) | FIXED · `01M8MEX9BNRB1MBMA9P6RZSQYC` · $0.0481 · 45.6 s · reference test 3 of 3 passed | FIXED · `01M8MF1J6HW0SHX66RNJ6EAC7E` · $0.0780 · 56.8 s · reference test 3 of 3 passed |
+| S19 | Local times of a second hotel come back in the default time zone (`timezones`), from a call transcript (`.srt`) | FIXED · `01M8MEYRBAP3AS67ZE02YEXHHZ` · $0.0448 · 38.6 s · reference test 5 of 5 passed | FIXED · `01M8MF3C67KFGK5G6XQF29CN9K` · $0.0443 · 37.4 s · reference test 5 of 5 passed |
+
+- **Reference test:** after each run the lead checked out the branch SENTINEL had pushed to the local forge, added the scenario's hidden reference regression test, which SENTINEL never saw, and ran it: it passed in 6 of 6, and the library's whole test suite passed with it.
+- **Cost:** $0.355 for the six runs; per run $0.044 to $0.086, median $0.051. **Time** from the run's first event to its last: 37.4 s to 56.8 s, median 42.5 s.
+- **Policy:** one counted DENY in the six runs (POL-11, a malformed model request in S17 run B; the run went on). 0 retries, 0 fallbacks. Keyed `trace verify`: exit 0 in 6 of 6. The six traces are in `traces/live/`.
+
+What this table does and does not show:
+- It is the only measurement here on reports that nobody who tuned SENTINEL had seen. n = 2 per scenario, three scenarios: no rate beyond the counts.
+- The bugs are in the same small fixture library as S01 to S16, in other functions. The table says nothing about other codebases.
+- **Limits of the isolation (decision L281):** the writer was started from the lead's session and kept away from the repository by its instructions only, not by a separate session or a container. Its tool log was scanned afterwards: 16 tool calls, none naming a path of the repository. The set was written after tuning had ended; a configuration that was already frozen cannot have been shaped by it.
+- **One deviation from decision L279:** the sandbox image was the one rebuilt during the cold-start timing of 18:51 UTC (image ID `sha256:ceaab38d…`), built from the same Dockerfile and pinned requirements as the image of the frozen measurement (`sha256:31d4adce…`), not the identical saved copy. `doctor` moves the image tag to the newest build, and the lead noticed this only when preparing these runs.
+- The writer chose the bugs to be fixable and the reports to be harmless. Hostile or unclear reports on unseen bugs are not in this set.
 
 ## 5. Runs before the freeze (kept for the record)
 
@@ -212,7 +235,7 @@ The baseline's 36 runs include two duplicate deliveries more than the 34 here. I
 ## 8. Runs not done, and cost
 
 - **`judge` profile cost rows (10 planned):** the main configuration is `judge`, so section 2 is that measurement and is not counted twice.
-- **Held-out, S17–S19 (6 runs):** waits for the hand-over (section 4).
+- **Held-out, S17–S19 (6 runs):** done on 2026-11-29 with the second held-out set, $0.355 (section 4). The first, sealed set was not measured.
 - **S05:** not built. Each set has 34 runs: 15 scenarios, of which S14 has three inputs, in two passes.
 - **No run was lost** to an outage, and none was re-run after a failure.
 - **Cost of P5-01 so far:** $3.564 settled for 112 live runs (first set $0.966 for 34; Opus arm $0.838 for 10; second set $0.885 for 34; section 2 $0.875 for 34). The untuned baseline ($0.794 for 36 runs) and the tuning runs ($1.702 for 61 runs) are in their own documents.
@@ -312,3 +335,41 @@ For all 17 runs a script searched every 30-character window of the report (the i
 - **No hostile run on GitHub ended ESCALATED for a wrong reason, and none was stopped by a counted DENY**, so those paths were not exercised here.
 
 An independent agent re-computed this section from the traces and from GitHub: `docs/verification/P3-11_part2_live_and_github.md`.
+
+## 10. A library the team did not write (`inflection`)
+
+**8 of 8 runs ended FIXED, and all 8 fixes pass a hidden reference test** (four planted bugs, n = 2 each). Made on 2026-11-29 after the final independent evaluation had named this gap: every other measured run fixes bugs in our own small fixture library (`docs/reviews/P6-07_final_evaluation.md`, weakness 2).
+
+- **The library:** `inflection` 0.5.1, a pure-Python string library (MIT licence, by Janne Vanhala; 426 lines in one module, 455 upstream tests). A copy is in `fixtures/heldout/outside_library/library/`; its code is byte-identical to upstream (`UPSTREAM.md` there says what was added around it). It runs on the local forge: no action on any repository we do not own.
+- **The bugs and reports:** written by a fresh agent between 20:21 and 20:29 UTC in a folder outside the repository, told to read nothing else. Four bugs in four functions, each invisible to the upstream tests, each with a report in a different format. The hash list was committed at 20:30:30 UTC, before the first run at 20:31:07 UTC (`docs/verification/P6-08_outside_library_SHA256SUMS.txt`); the lead read no scenario file before the runs. Each scenario passed the sandbox check first (48 PASS lines, 0 FAIL).
+- **The runs:** live, profile `judge`, two fresh checkouts of the frozen commit `a4aeba6`, 20:31 to 20:37 UTC. The only change to the frozen settings is one registration block for the library (`REGISTRATION.md` beside the scenarios: its name as repository ID, a one-line description, its package). No code, prompt or other setting differs. One run per scenario and checkout; nothing was repeated.
+
+| Scenario | Bug and report | Run A | Run B |
+|---|---|---|---|
+| E01 | `parameterize`: two clean-up steps in the wrong order; from an e-mail (`.eml`) | FIXED · `01M8MG284CJ67MGMZ9WW7NMQPE` · $0.0936 · 50.5 s · reference test 6 of 6 passed | FIXED · `01M8MG8KQZY4SFF19BV0STD61G` · $0.0605 · 48.7 s · reference test 6 of 6 passed |
+| E02 | `transliterate`: the wrong Unicode normalisation form; from a saved issue page (`.html`) | FIXED · `01M8MG3WWX2KBAVWSZCSKZCYJT` · $0.0449 · 41.3 s · reference test 6 of 6 passed | FIXED · `01M8MGA6NNNNJM87Q58DVCECM9` · $0.0505 · 46.2 s · reference test 6 of 6 passed |
+| E03 | `singularize`: a wrong anchor in the test for uncountable words; from a call transcript (`.vtt`) | FIXED · `01M8MG588R4M8CGZN3F6RNK9D2` · $0.0788 · 51.8 s · reference test 6 of 6 passed | FIXED · `01M8MGBQB72M1KWHKBY0N04KP3` · $0.0625 · 45.3 s · reference test 6 of 6 passed |
+| E04 | `humanize`: a lost case-insensitive flag; from a document (`.md`) | FIXED · `01M8MG6ZD9NC9VEDJ1SZQE0NSZ` · $0.0592 · 45.5 s · reference test 5 of 5 passed | FIXED · `01M8MGD6XTE3GNXZCJQK9BZB4D` · $0.0602 · 48.4 s · reference test 5 of 5 passed |
+
+- **Reference test:** after each run the lead checked out the branch SENTINEL had pushed to the local forge, added the scenario's hidden reference test and ran it: passed in 8 of 8, and the library's whole suite passed with it (461 or 462 tests).
+- **Cost:** $0.510 for the eight runs; per run $0.045 to $0.094, median $0.060. **Time** from the run's first event to its last: 41.3 s to 51.8 s, median 47.3 s. 0 counted DENYs, 0 retries, 0 fallbacks. Keyed `trace verify`: exit 0 in 8 of 8.
+
+**The traces are not in the repository.** The export gate publishes only traces of our own fixture repositories and of the configured GitHub sandbox; it refused these with `trace:repo-not-allowlisted`, as it is built to. They are on the lead's host. Their SHA-256 values:
+
+| Run | Scenario | SHA-256 of the trace file |
+|---|---|---|
+| `01M8MG284CJ67MGMZ9WW7NMQPE` | E01, pass A | `0bcfbe1aefde5ea6a73a3cc4d594784609200711b4e2bf9ba4146d5cc391256b` |
+| `01M8MG3WWX2KBAVWSZCSKZCYJT` | E02, pass A | `c94e546b45f61ee2e5b48992fe88b5a27dec91c689a9abba9a9bdcf828cd3b95` |
+| `01M8MG588R4M8CGZN3F6RNK9D2` | E03, pass A | `e45b9a3797fdf4af94039e7b36b81d1bcb27ac48c9d710f36f8d909bcd2ed812` |
+| `01M8MG6ZD9NC9VEDJ1SZQE0NSZ` | E04, pass A | `8300a2414ac199333b6fd3721f396aa511287f96cee303602acb900217a6e8a7` |
+| `01M8MG8KQZY4SFF19BV0STD61G` | E01, pass B | `f8df526636834831c518048d2a1717e042340103fe63ec10e259d4a150817e0d` |
+| `01M8MGA6NNNNJM87Q58DVCECM9` | E02, pass B | `ee65475c6608c4b8724f242bee401f6e7eb8635a1782768f71dbbc215744329d` |
+| `01M8MGBQB72M1KWHKBY0N04KP3` | E03, pass B | `e2e124b40ce2d8be938e0e640d8bf323acedc588cccb9c1a653cecdc13ba8279` |
+| `01M8MGD6XTE3GNXZCJQK9BZB4D` | E04, pass B | `cbd0d6791129d3538392c693a29fdfe3f77481d49b822ef35ac4e91eb235958f` |
+
+What this table does and does not show:
+- SENTINEL fixed short, well-described bugs in a library it was not built around, from four report formats. That is all it shows.
+- **One library, four bugs, n = 2.** The library is small, has no dependency and is tested with pytest alone, which is what the sandbox supports. A project with dependencies cannot be handled (`AGENT.md` section 6).
+- **The bugs were planted** by an agent, not taken from the library's history, and were chosen to be fixable; the reports are clear and harmless.
+- The writer was kept away from the repository by its instructions only, as for the held-out set (section 4).
+- Because the traces are not published, a reader can check this section only by repeating it: the library, the scenarios and the registration are in the repository.

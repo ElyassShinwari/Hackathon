@@ -1,0 +1,13 @@
+diff --git a/inflection/__init__.py b/inflection/__init__.py
+index 608712f..c18a0b6 100644
+--- a/inflection/__init__.py
++++ b/inflection/__init__.py
+@@ -196,7 +196,7 @@ def humanize(word: str) -> str:
+     """
+     word = re.sub(r"_id$", "", word)
+     word = word.replace('_', ' ')
+-    word = re.sub(r"([a-z\d]*)", lambda m: m.group(1).lower(), word)
++    word = re.sub(r"(?i)([a-z\d]*)", lambda m: m.group(1).lower(), word)
+     word = re.sub(r"^\w", lambda m: m.group(0).upper(), word)
+     return word
+ 

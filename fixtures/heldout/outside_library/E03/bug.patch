@@ -1,0 +1,13 @@
+diff --git a/inflection/__init__.py b/inflection/__init__.py
+index c18a0b6..dfcc60f 100644
+--- a/inflection/__init__.py
++++ b/inflection/__init__.py
+@@ -325,7 +325,7 @@ def singularize(word: str) -> str:
+ 
+     """
+     for inflection in UNCOUNTABLES:
+-        if re.search(r'(?i)\b(%s)\Z' % inflection, word):
++        if re.search(r'(?i)\b(%s)\b' % inflection, word):
+             return word
+ 
+     for rule, replacement in SINGULARS:

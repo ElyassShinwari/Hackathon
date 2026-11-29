@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>transliterate drops ligatures and full-width characters · Issue #212 · inflection</title>
+</head>
+<body>
+<header>
+<p>tracker.example.org / libraries / inflection / issues</p>
+<h1>transliterate drops ligatures and full-width characters <span>#212</span></h1>
+<p>Open. Opened on 19 November 2026 by <strong>dokafor</strong> (Dmitri Okafor, dmitri.okafor@example.com). 2 comments.</p>
+<p>Labels: bug</p>
+</header>
+<main>
+<article>
+<h2>dokafor commented on 19 November 2026</h2>
+<p>I use inflection 0.5.1 on Python 3.12 to clean up product names that customers paste into a form. Text copied from PDF files often contains ligatures, and text typed with a Japanese keyboard often contains full-width letters and digits. For these characters <code>transliterate</code> returns nothing at all, so letters go missing from the result.</p>
+<h3>What I ran</h3>
+<pre><code>&gt;&gt;&gt; import inflection
+&gt;&gt;&gt; inflection.transliterate("ﬁnal oﬀer")
+'nal oer'
+&gt;&gt;&gt; inflection.transliterate("Ｒｏｏｍ ２")
+' '
+&gt;&gt;&gt; inflection.transliterate("x²")
+'x'
+&gt;&gt;&gt; inflection.parameterize("ﬂat ﬁle")
+'at-le'</code></pre>
+<p>The first input starts with the single character U+FB01 (the "fi" ligature) and contains U+FB00 (the "ff" ligature). The second input is written with full-width characters: U+FF32, U+FF4F, U+FF4F, U+FF4D, an ordinary space, and U+FF12. The third ends with U+00B2 (superscript two). The fourth uses U+FB02 (the "fl" ligature) and U+FB01.</p>
+<h3>What I expected</h3>
+<pre><code>'final offer'
+'Room 2'
+'x2'
+'flat-file'</code></pre>
+<p>The documentation says that <code>transliterate</code> replaces non-ASCII characters with an ASCII approximation and only ignores a character if no approximation exists. All of these characters have an obvious ASCII form.</p>
+<h3>What still works</h3>
+<p>Accented letters are fine: <code>inflection.transliterate("Malmö")</code> gives <code>'Malmo'</code>, and <code>inflection.transliterate("Ærøskøbing")</code> gives <code>'rskbing'</code> as in the documentation.</p>
+</article>
+<article>
+<h2>hsalo commented on 20 November 2026</h2>
+<p>I can confirm this with the same version. We see it in the addresses of our catalogue pages: a title that begins with the "fi" ligature loses its first two letters, so "ﬁlters" becomes <code>'lters'</code> where we expected <code>'filters'</code>.</p>
+</article>
+<article>
+<h2>dokafor commented on 20 November 2026</h2>
+<p>Thanks for checking. I have nothing to add; the four examples above show it every time.</p>
+</article>
+</main>
+<footer>
+<p>Page saved from tracker.example.org on 21 November 2026.</p>
+</footer>
+</body>
+</html>

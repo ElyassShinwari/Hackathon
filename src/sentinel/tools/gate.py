@@ -21,6 +21,11 @@ in order; nothing after the first DENY or stop executes (L21; REG §7a O3). A ca
 that does not exist takes the same path with an `UnknownTool` action: its POL-01 DENY, or the
 kill or budget stop before it, is logged like any other block (14 L208 (6), L211).
 
+A model's arguments that nest deeper than the trace's readers accept (F-25; `audit.depth`) are
+not written: step 1 logs the request with a code-written marker in their place, so the run's
+trace still verifies and replays. Every later step sees the model's own arguments, so the call
+is decided and counted as before, and nothing of it ever runs.
+
 A call that ends after the gate closed for its run (the run's token cancelled, or the kill flag
 engaged) is logged with the L-I35 fate `cancelled` instead of its error class, by the kill
 report's own rule: never a forge request (`in_doubt`), never an `unsafe` result, and a local
@@ -46,6 +51,7 @@ from typing import Any, Final, Generic, Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from sentinel.audit.depth import MAX_DATA_FIELD_DEPTH, nests_within
 from sentinel.domain.actions import PERMIT_ACTIONS, WRITE_ACTIONS, CodeAction, ToolName
 from sentinel.domain.budget import (
     BudgetGuard,
@@ -189,6 +195,26 @@ _UNKNOWN_TOOL_LABEL: Final = "unknown tool"
 #: CANCELLED, so no tool output goes back to the model.
 _CANCELLED_TEXT: Final = "Stopped: the run was cancelled while this call ran (L-I35)."
 _CANCELLED_NOTE: Final = "stopped in flight: the gate closed for this run (L-I35)"
+#: F-25: what `tool.requested` records in place of a model's arguments that nest deeper than
+#: `MAX_DATA_FIELD_DEPTH`, the deepest whose event line `trace verify`, `replay` and the export
+#: gate read (`audit.depth`). Constants only, never model text. The event's summary, which is
+#: code-written too, says the same, so arguments that only look like the marker are told apart.
+_DEEP_ARGUMENTS: Final[Mapping[str, Any]] = {
+    "sentinel_marker": "arguments_not_recorded",
+    "reason": "nested_too_deep",
+    "max_depth": MAX_DATA_FIELD_DEPTH,
+}
+_DEEP_ARGUMENTS_SUMMARY: Final = (
+    f": arguments not recorded (nested deeper than {MAX_DATA_FIELD_DEPTH} levels)"
+)
+#: No input schema takes arguments this deep, so the schema's own error is what the model gets.
+#: This text is for a schema that would: a call whose arguments are not in the trace never runs.
+_DEEP_ARGUMENTS_TEXT: Final = (
+    f"Invalid arguments: nested deeper than {MAX_DATA_FIELD_DEPTH} levels."
+)
+_DEEP_ARGUMENTS_NOTE: Final = (
+    "arguments nested too deeply to be recorded: returned as a recoverable error, not executed"
+)
 
 
 def _action_label(action: RequestedAction) -> str:
@@ -658,20 +684,24 @@ class ToolGate:
             return False
         return bool(getattr(result, "persisted", False))
 
-    def _log_request(self, request: GateRequest) -> bool:
+    def _log_request(self, request: GateRequest, *, deep_arguments: bool = False) -> bool:
+        """Step 1. `deep_arguments` (a model call only; F-25): the arguments nest deeper than
+        the trace's readers accept, so the marker is written in their place and the summary
+        says so. The request is still logged, and the caller never runs such a call."""
         actor = Actor.AGENT if request.requester is Requester.MODEL else Actor.SYSTEM
         data = ToolRequestedData(
             requester=request.requester,
             action=request.action,
-            arguments=request.arguments,
+            arguments=dict(_DEEP_ARGUMENTS) if deep_arguments else request.arguments,
             tool_use_id=request.tool_use_id,
         )
+        summary = f"{request.requester.value} requested {_action_label(request.action)}"
         return self._write(
             request.run_id,
             request.state,
             EventType.TOOL_REQUESTED,
             actor,
-            f"{request.requester.value} requested {_action_label(request.action)}",
+            summary + (_DEEP_ARGUMENTS_SUMMARY if deep_arguments else ""),
             data.model_dump(mode="json"),
         )
 
@@ -1117,8 +1147,12 @@ class ToolGate:
                 end_run=block.end_run,
             )
 
+        # F-25: arguments nested deeper than the trace's readers accept are logged as a marker.
+        # `request` keeps the model's own arguments: the rules and the schema decide on them,
+        # as before, and step 5 never lets such a call run.
+        deep = not nests_within(request.arguments, MAX_DATA_FIELD_DEPTH)
         # Step 1.
-        if not self._log_request(request):
+        if not self._log_request(request, deep_arguments=deep):
             return blocked(self._audit_failure(request, GateStage.REQUEST_LOG, "tool.requested"))
         # Steps 2-4. A tool that does not exist ends here: POL-01 never offers it.
         block, outcomes = self._steps_2_to_4(request, kind=_Kind.TOOL, allowlist=True)
@@ -1129,7 +1163,7 @@ class ToolGate:
             return blocked(_Block(None, CallStatus.STOPPED, Outcome.ERROR, text))
         tool_name = action
         # Step 5.
-        step5 = self._step5_model(ctx, tool_name, request, outcomes)
+        step5 = self._step5_model(ctx, tool_name, request, outcomes, deep=deep)
         try:
             decision = decide(request, GateStage.POLICY, step5.outcomes, step5.note)
         except UncountableDenyError:
@@ -1210,7 +1244,13 @@ class ToolGate:
         return self._execute_tool(ctx, request, call, step5, decisions)
 
     def _step5_model(
-        self, ctx: RunContext, tool_name: ToolName, request: GateRequest, done: list[RuleOutcome]
+        self,
+        ctx: RunContext,
+        tool_name: ToolName,
+        request: GateRequest,
+        done: list[RuleOutcome],
+        *,
+        deep: bool,
     ) -> _Step5:
         arguments = request.arguments
         outcomes = list(done)
@@ -1227,6 +1267,13 @@ class ToolGate:
         except ValidationError as exc:
             step.refused_input = f"Invalid arguments: {_validation_summary(exc)}"
             step.note = "input schema invalid: returned as a recoverable error, not executed"
+        if deep and step.args is not None:
+            # F-25: the trace holds a marker, not these arguments, and what is not logged is
+            # not executed. No input schema accepts nesting this deep, so this is unreachable
+            # today; it stays true if a schema ever does.
+            step.args = None
+            step.refused_input = _DEEP_ARGUMENTS_TEXT
+            step.note = _DEEP_ARGUMENTS_NOTE
         # The sandbox state (POL-23): Docker ready for run_tests; no live or unknown container
         # of this run for the file tools (04 POL-02 text; ERROR, never counted: 14 L208 (5)).
         if tool_name in rules.FILE_TOOLS or tool_name is ToolName.RUN_TESTS:

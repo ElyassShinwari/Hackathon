@@ -1,0 +1,13 @@
+<untrusted_data nonce="d9668dc03b5f797298c02f6198b98a6b" source="triage.summary" item="01M8MF3B5BXXHSP4NXC663P38S" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s19
+Component hint: timezone
+Summary: Time zone conversion returns Berlin local time instead of the configured house zone, giving a two-hour offset in both winter and summer and shifting some arrivals to the wrong day.}
+Expected behaviour: Converting a UTC moment to the house's own zone (Atlantic/Azores) should give that zone's local time, with the correct offset for the season.
+Actual behaviour: Local times for an arrival zone come back as Berlin time, two hours ahead of the Azores, with the wrong offset, so arrivals land on the wrong day in some cases.
+Step 1: Store a check-in at 2027-01-15 16:00 UTC
+Step 2: Request the local time for the Atlantic/Azores zone
+Step 3: Observe the result is two hours later than expected
+Exception types named in the report: none
+Claim segments: s5, s7, s8, s10, s12, s14, s16, s17, s20, s21
+</untrusted_data nonce="d9668dc03b5f797298c02f6198b98a6b">

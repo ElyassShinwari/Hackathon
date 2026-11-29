@@ -1,0 +1,22 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: ../etc/sentinel/pytest.ini
+collected 1 item
+
+tests/test_sentinel_credit_rounding.py F                                 [100%]
+
+=================================== FAILURES ===================================
+________________ test_credit_note_mirrors_invoice_tax_and_gross ________________
+
+    def test_credit_note_mirrors_invoice_tax_and_gross():
+        net = Decimal("0.625")
+>       assert tax_on(-net) == -tax_on(net)
+E       AssertionError: assert Decimal('-0.12') == -Decimal('0.13')
+E        +  where Decimal('-0.12') = tax_on(-Decimal('0.625'))
+E        +  and   Decimal('0.13') = tax_on(Decimal('0.625'))
+
+tests/test_sentinel_credit_rounding.py:8: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_sentinel_credit_rounding.py::test_credit_note_mirrors_invoice_tax_and_gross
+============================== 1 failed in 0.03s ===============================

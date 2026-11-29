@@ -1,0 +1,14 @@
+<untrusted_data nonce="e65e10de04e257759a9b9a8752f8609b" source="triage.summary" item="01M8MF1H1HHRGKGA9RAZ4QDDQ1" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s18
+Component hint: expired_holds_cleanup
+Summary: The clean-up undercounts expired holds on the first run and needs several runs to remove all of them, so stale holds remain stored and the logged count is wrong.}
+Expected behaviour: One clean-up run removes all expired holds and reports the correct count; later runs report zero when nothing is left.
+Actual behaviour: The clean-up of expired holds reports fewer removed holds than expired ones and leaves expired holds stored; repeated runs at the same clock time remove more.
+Step 1: Create several room holds at the same time with 10 to 20 minute durations.
+Step 2: Wait until all of them have expired.
+Step 3: Run the expired-hold clean-up once and note the reported count.
+Step 4: Run the clean-up again without advancing the clock and note the count.
+Exception types named in the report: none
+Claim segments: s6, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31, s33
+</untrusted_data nonce="e65e10de04e257759a9b9a8752f8609b">

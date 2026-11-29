@@ -18,7 +18,7 @@ Genuine incidents only — never invented. Source material for the optional Near
 - **Impact (potential):** Ineligible submission.
 - **Detected by:** Checking the request against REQUIREMENTS_TRACKER R-05 before writing `LICENSE`.
 - **Root cause:** The wish to protect ownership conflicts with the open-source requirement.
-- **Fix:** The team chose AGPL-3.0-only plus additional terms permitted by Section 7 — attribution, marked modifications, no use of names, no-responsibility clause, indemnity (`NOTICE`).
+- **Fix:** The team chose AGPL-3.0-only plus additional terms permitted by Section 7 — attribution, marked modifications, no use of names, no-responsibility clause, indemnity (`NOTICE`). **Later change:** on 2026-11-26, before kickoff, the team changed the licence to Apache-2.0 (commit `26d858e`), which is what `LICENSE`, `NOTICE` and every file header say today.
 - **Lesson:** Check every legal or administrative change against the requirements tracker before applying it.
 
 ### INC-001 · 2026-11-23 · Phase 0 · process (research)

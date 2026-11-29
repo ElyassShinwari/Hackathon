@@ -1,0 +1,1 @@
+Remove private attribute; also lists/lambda mutation may be OK (lambda? maybe not). Use a helper function instead.

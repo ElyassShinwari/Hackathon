@@ -10,7 +10,7 @@ One pure-ASGI layer in front of every route. In this order, for every HTTP reque
    There is no rearm, approve or write endpoint (P9); the only POST routes are `/login` and
    `/api/kill`, guarded by steps 3 to 5.
 3. Every POST (`/login`, `/api/kill`) needs an Origin of `http://127.0.0.1:<port>` or
-   `http://localhost:<port>`; a missing Origin is refused.
+   `http://localhost:<port>`; a missing Origin and `Origin: null` are refused.
 4. Every route except the login page, the stylesheet and `POST /login` needs a valid session
    cookie (a random ID kept in server memory; never the token).
 5. `POST /api/kill` also needs the custom header `X-Sentinel-Client` (`dashboard` or `http`)
@@ -18,6 +18,14 @@ One pure-ASGI layer in front of every route. In this order, for every HTTP reque
 
 Every response, errors included, gets the CSP and the other fixed headers (P8). The query string
 is never read, so a token sent in a URL is ignored; nothing here logs a path or a query.
+
+The referrer policy is `same-origin`, not `no-referrer` (P6-08). Step 3 needs the browser to name
+its origin. For a form post (a navigation, not a `fetch`) the Fetch standard makes a browser send
+`Origin: null` when the posting document's policy is `no-referrer`; under that policy the login
+form was answered 403 (seen in Chromium 159 and Chrome 152). `same-origin` is the strictest
+policy under which a browser names the origin of a same-origin form post. A request to another
+origin gets what it got before: no Referer, and `Origin: null` with a form post. The page's own
+address now goes, as Referer, to this server only, which reads no Referer and logs no request.
 """
 
 from __future__ import annotations
@@ -55,7 +63,7 @@ CSP = (
 FIXED_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"content-security-policy", CSP.encode("ascii")),
     (b"x-content-type-options", b"nosniff"),
-    (b"referrer-policy", b"no-referrer"),
+    (b"referrer-policy", b"same-origin"),  # not no-referrer: see the module docstring
     (b"cache-control", b"no-store"),
 )
 _FIXED_NAMES = frozenset(name for name, _ in FIXED_HEADERS)

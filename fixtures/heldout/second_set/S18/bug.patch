@@ -1,0 +1,19 @@
+diff --git a/roombook/holds.py b/roombook/holds.py
+index aa270f9..7fdd7fa 100644
+--- a/roombook/holds.py
++++ b/roombook/holds.py
+@@ -37,9 +37,11 @@ class HoldBoard:
+ 
+     def purge(self) -> int:
+         """Drop expired holds and return how many were dropped."""
+-        kept = [h for h in self._holds if self.is_active(h)]
+-        dropped = len(self._holds) - len(kept)
+-        self._holds = kept
++        dropped = 0
++        for hold in self._holds:
++            if not self.is_active(hold):
++                self._holds.remove(hold)
++                dropped += 1
+         return dropped
+ 
+ 

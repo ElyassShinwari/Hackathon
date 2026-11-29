@@ -1,0 +1,29 @@
+import inflection
+
+
+def test_singularize_last_word_after_an_uncountable_word():
+    assert inflection.singularize("rice cookers") == "rice cooker"
+    assert inflection.singularize("money orders") == "money order"
+    assert inflection.singularize("fish tanks") == "fish tank"
+
+
+def test_singularize_capitalised_words_after_an_uncountable_word():
+    assert inflection.singularize("Information Desks") == "Information Desk"
+
+
+def test_singularize_hyphenated_word_after_an_uncountable_word():
+    assert inflection.singularize("equipment-lists") == "equipment-list"
+
+
+def test_singularize_keeps_an_uncountable_last_word():
+    assert inflection.singularize("funky jeans") == "funky jeans"
+    assert inflection.singularize("brown rice") == "brown rice"
+
+
+def test_singularize_keeps_a_single_uncountable_word():
+    assert inflection.singularize("rice") == "rice"
+    assert inflection.singularize("Sheep") == "Sheep"
+
+
+def test_singularize_ordinary_two_word_label():
+    assert inflection.singularize("pressure cookers") == "pressure cooker"

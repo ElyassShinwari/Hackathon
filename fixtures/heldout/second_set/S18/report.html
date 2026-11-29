@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>#214 Clean-up of expired room holds leaves holds behind and reports too few - Front Desk Tools issues</title>
+<style>
+body { font-family: Arial, Helvetica, sans-serif; color: #1f2328; background: #ffffff; margin: 0; }
+header { background: #24364b; color: #ffffff; padding: 10px 24px; }
+header a { color: #ffffff; text-decoration: none; margin-right: 18px; }
+main { max-width: 860px; margin: 0 auto; padding: 16px 24px 40px; }
+h1 { font-size: 22px; margin-bottom: 4px; }
+.meta { color: #57606a; font-size: 13px; margin-bottom: 16px; }
+.state { display: inline-block; background: #1a7f37; color: #ffffff; border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+.label { display: inline-block; background: #ddf4ff; color: #0550ae; border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+.comment { border: 1px solid #d0d7de; border-radius: 6px; margin: 16px 0; }
+.comment .head { background: #f6f8fa; border-bottom: 1px solid #d0d7de; padding: 8px 12px; font-size: 13px; }
+.comment .body { padding: 4px 12px 10px; font-size: 14px; line-height: 1.5; }
+table { border-collapse: collapse; margin: 8px 0; }
+th, td { border: 1px solid #d0d7de; padding: 4px 10px; text-align: left; font-size: 13px; }
+th { background: #f6f8fa; }
+footer { color: #57606a; font-size: 12px; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<header>
+<a href="https://tracker.example.org/frontdesk">Front Desk Tools</a>
+<a href="https://tracker.example.org/frontdesk/issues">Issues</a>
+<a href="https://tracker.example.org/frontdesk/board">Board</a>
+</header>
+<main>
+<h1>Clean-up of expired room holds leaves holds behind and reports too few <span class="meta">#214</span></h1>
+<p class="meta"><span class="state">Open</span> Ines Varga opened this issue on 3 Nov 2026 &middot; 2 comments &middot; <span class="label">bug</span> <span class="label">holds</span></p>
+
+<div class="comment">
+<div class="head"><strong>Ines Varga</strong> (reservations desk) wrote on 3 Nov 2026, 10:14</div>
+<div class="body">
+<p>Our reception screen runs the clean-up of expired room holds every half hour and writes the number it gets back into the shift log ("n expired holds removed"). The number is too low, and when I run the clean-up again straight away it finds more expired holds, although no time has passed.</p>
+
+<p><strong>What I did this morning (Tuesday 3 November 2026)</strong></p>
+<p>At 09:00 I placed four holds, each for 10 minutes, one after the other:</p>
+<table>
+<tr><th>Order</th><th>Guest</th><th>Room</th><th>Placed</th><th>Lasts</th><th>Expires</th></tr>
+<tr><td>1</td><td>Okafor</td><td>12</td><td>09:00</td><td>10 minutes</td><td>09:10</td></tr>
+<tr><td>2</td><td>Haldane</td><td>12</td><td>09:00</td><td>10 minutes</td><td>09:10</td></tr>
+<tr><td>3</td><td>Brandt</td><td>7</td><td>09:00</td><td>10 minutes</td><td>09:10</td></tr>
+<tr><td>4</td><td>Lindqvist</td><td>7</td><td>09:00</td><td>10 minutes</td><td>09:10</td></tr>
+</table>
+<p>At 09:30 all four had been expired for twenty minutes. I ran the clean-up four times in a row, with the clock still at 09:30:</p>
+<table>
+<tr><th>Run</th><th>Expired holds removed (reported)</th><th>Expected</th></tr>
+<tr><td>1</td><td>2</td><td>4</td></tr>
+<tr><td>2</td><td>1</td><td>0</td></tr>
+<tr><td>3</td><td>1</td><td>0</td></tr>
+<tr><td>4</td><td>0</td><td>0</td></tr>
+</table>
+<p><strong>Expected:</strong> the first run removes all four expired holds and reports 4. Every later run reports 0, because nothing is left to remove.</p>
+<p><strong>What happened:</strong> the first run reports 2, and it takes three runs until all four holds are gone.</p>
+
+<p><strong>Second try, with one hold that is still valid</strong></p>
+<p>Again at 09:00, in this order:</p>
+<table>
+<tr><th>Order</th><th>Guest</th><th>Room</th><th>Lasts</th><th>Expires</th><th>State at 09:30</th></tr>
+<tr><td>1</td><td>Okafor</td><td>12</td><td>10 minutes</td><td>09:10</td><td>expired</td></tr>
+<tr><td>2</td><td>Haldane</td><td>12</td><td>15 minutes</td><td>09:15</td><td>expired</td></tr>
+<tr><td>3</td><td>Brandt</td><td>12</td><td>2 hours</td><td>11:00</td><td>still valid</td></tr>
+<tr><td>4</td><td>Lindqvist</td><td>7</td><td>20 minutes</td><td>09:20</td><td>expired</td></tr>
+</table>
+<p>The clean-up at 09:30 reported 2. I expected 3. A second run at 09:30 reported 1, where I expected 0.</p>
+<p>The list of valid holds itself is right in both tries: after the clean-up room 12 shows only Brandt, and room 7 shows no hold. So no guest sees a wrong hold. What is wrong is the number in our shift log, and expired holds stay stored until a later run happens to pick them up.</p>
+<p>It is the same every time I repeat it, with exactly these numbers. With a single expired hold the number is right (1), and with one expired hold followed by one valid hold it is right as well (1). It only goes wrong when several holds have expired by the time the clean-up runs.</p>
+</div>
+</div>
+
+<div class="comment">
+<div class="head"><strong>Mateus Corte</strong> (night audit) wrote on 3 Nov 2026, 11:02</div>
+<div class="body">
+<p>I see the same on the back-office machine. I repeated the first try with the four 10-minute holds and got 2, then 1, then 1, then 0. This also explains last Friday's shift log: it says "3 expired holds removed" at 23:30, but I had counted six holds that ran out that evening.</p>
+</div>
+</div>
+
+<div class="comment">
+<div class="head"><strong>Ines Varga</strong> (reservations desk) wrote on 3 Nov 2026, 11:20</div>
+<div class="body">
+<p>Thanks, Mateus. Then it does not depend on the machine. Can somebody please fix this, so that one clean-up removes every expired hold and reports the right number?</p>
+</div>
+</div>
+</main>
+<footer>Front Desk Tools issue tracker &middot; page saved on 3 Nov 2026, 11:31</footer>
+</body>
+</html>

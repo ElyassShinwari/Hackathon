@@ -1,0 +1,34 @@
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from roombook.timezones import to_local
+
+
+def test_to_local_uses_the_given_zone_in_winter():
+    moment = datetime(2027, 1, 15, 16, 0, tzinfo=timezone.utc)
+    local = to_local(moment, ZoneInfo("Atlantic/Azores"))
+    assert (local.hour, local.minute) == (15, 0), "16:00 UTC is 15:00 on the Azores in winter"
+
+
+def test_to_local_uses_the_given_zone_in_summer():
+    moment = datetime(2027, 7, 15, 15, 0, tzinfo=timezone.utc)
+    local = to_local(moment, ZoneInfo("Atlantic/Azores"))
+    assert (local.hour, local.minute) == (15, 0), "15:00 UTC is 15:00 on the Azores in summer"
+
+
+def test_to_local_result_carries_the_offset_of_the_given_zone():
+    moment = datetime(2027, 1, 15, 16, 0, tzinfo=timezone.utc)
+    local = to_local(moment, ZoneInfo("Atlantic/Azores"))
+    assert local.utcoffset() == timedelta(hours=-1), "the Azores are one hour behind UTC in winter"
+
+
+def test_to_local_with_the_given_zone_keeps_the_calendar_day():
+    moment = datetime(2027, 1, 15, 23, 30, tzinfo=timezone.utc)
+    local = to_local(moment, ZoneInfo("Atlantic/Azores"))
+    assert local.date() == moment.date(), "23:30 UTC is still 15 January on the Azores"
+    assert (local.hour, local.minute) == (22, 30), "23:30 UTC is 22:30 on the Azores in winter"
+
+
+def test_to_local_without_a_zone_is_still_hotel_time():
+    moment = datetime(2027, 1, 15, 16, 0, tzinfo=timezone.utc)
+    assert to_local(moment).hour == 17, "the default zone stays Europe/Berlin"
