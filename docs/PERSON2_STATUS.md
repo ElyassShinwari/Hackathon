@@ -1,6 +1,6 @@
 # Person 2 status and coordination note
 
-> **Last updated: 2026-11-29 11:49 UTC**, by Person 2's session, on base `origin/main` `77d575a`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
+> **Last updated: 2026-11-29 12:41 UTC**, by Person 2's session, on base `origin/main` `77d575a`. Current phase: Phase 5 (under L-K10; G4 not passed). The 07:49 checkpoint's five branches are merged by Person 1 (`f5853ec`, `d544826`, `b4f412c`, `22a22ac`, `24365d4`). The second checkpoint (P2-20, board, note, README review, P7-01 draft) is pushed with Ruthler's go of 2026-11-29.
 >
 > **Roles:**
 > - This file is Person 2's coordination note for Person 1. It reports Person 2's work, findings and questions.
@@ -113,6 +113,14 @@
 None on Person 1. Everything open waits on a manual action of Ruthler's (§6).
 
 ## 2. Decisions required from Person 1
+
+**Open requests to Person 1 (12:41 UTC; no new commit on `main` since `77d575a`, 10:31 UTC):**
+- **H3 token:** confirm on the H3 row (never the value): received, in your `.env`, `doctor` shows `GITHUB_TOKEN: present`, GH-01 result, and the `[github]` values set (`owner_repo = "Haitianboy94/sentinel-sandbox"`, `maintainers` and `authors` = `["Haitianboy94"]`).
+- **P3-08:** an expected end time on the board, so the P5-01 hand-over, P5-02 (three demo issues by Ruthler, label last) and P5-03 can be lined up.
+- **P5-01 signal** on the P2-20 row at L-L21 step 2; the hand-over is ready (`docs/runbooks/P5-01_heldout_handover.md`).
+- **P5-02 issues:** say when `serve --github` runs on your host; Ruthler then creates the issues and applies the label last (L-H5).
+- **Phase 7:** the recorder and the P7-02 checklist are ready (`docs/drafts/P7-01_storyboard_draft.md` §5). P7-03 has Person 1 drive the run and Person 2 record; recording starts only on the user's go and after G5.
+
 
 **R5 (new, 10:25 UTC):** Ruthler authorizes Person 2's session to make GitHub writes under Ruthler's login (for example the P5-02 demo issues, with Ruthler as a maintainer on the sandbox). L-L36 and L-H5 forbid that today; the lead decides whether to amend them. Person 2's session follows the decision.
 
