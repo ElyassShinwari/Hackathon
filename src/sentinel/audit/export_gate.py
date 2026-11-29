@@ -202,7 +202,7 @@ import types
 import typing
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Final, get_args, get_origin
@@ -1663,6 +1663,36 @@ def _scan(
     return _dedup(findings)
 
 
+#: P5-06e (P5-06cr L3): the one added line when gitleaks flags only the audit key's fingerprint.
+_L269_RULE: Final = "note:L269-audit-key-fingerprint-flagged-by-gitleaks-rotate-key-or-accept"
+
+
+def _only_fingerprint_hits(
+    findings: Sequence[ExportFinding], items: Sequence[_Item], fingerprint: str | None
+) -> bool:
+    """Whether every finding is a gitleaks hit on the `key_fingerprint` of a `run.created`
+    event that equals this installation's fingerprint (decision L269). Names no value."""
+    if not fingerprint or not findings:
+        return False
+    by_index = {item.index: item for item in items}
+    for finding in findings:
+        item = by_index.get(finding.index) if finding.index is not None else None
+        if not finding.rule.startswith("gitleaks:") or item is None or item.kind != "trace":
+            return False
+        number = finding.line
+        if number is None or not 0 < number <= len(item.events):
+            return False
+        event = item.events[number - 1]
+        data = event.get("data") if isinstance(event, dict) else None
+        if not (
+            isinstance(data, dict)
+            and event.get("type") == "run.created"
+            and data.get("key_fingerprint") == fingerprint
+        ):
+            return False
+    return True
+
+
 def _without_line(make: Callable[..., ExportFinding]) -> Callable[..., ExportFinding]:
     """A finding builder that names the file but no line (for a view whose lines are its own)."""
 
@@ -2536,6 +2566,8 @@ def _export(
                 raise item.deny(rule)
         # The scans always run, also for a trace that a condition refused (no check is skipped).
         findings = _dedup(findings + _scan(items, names, settings, scanner, timeout))
+        if findings and _only_fingerprint_hits(findings, items, fingerprint):
+            findings = _dedup([*findings, ExportFinding(_L269_RULE)])
         if findings:
             raise _Findings(findings)
         if after_scan is not None:

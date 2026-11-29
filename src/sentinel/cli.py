@@ -210,12 +210,25 @@ def _try_resolve(name: str) -> Any | None:
 # --- Output -------------------------------------------------------------------------------------
 
 
+#: The cap of one printed line. The CLI's own texts, which end in their advice, must never be cut
+#: in the middle of it (P5-06e, README bug 12); text from outside is capped by `safe_line` first.
+_LINE_CAP: Final = 700
+
+_ABS_PATH_RE: Final = re.compile(r"(?<![\w.~/-])/(?:[^/\s:;,'\")(]+/)+")
+
+
+def _short_paths(text: object) -> str:
+    """A message with each absolute path cut to its last component, so a long temporary or home
+    directory does not push the message's own words out of the line (P5-06e)."""
+    return _ABS_PATH_RE.sub(".../", str(text))
+
+
 def _say(text: object = "") -> None:
-    typer.echo(safe_text(text))
+    typer.echo(safe_text(text, max_line=_LINE_CAP))
 
 
 def _err(text: object) -> None:
-    typer.echo(safe_text(text), err=True)
+    typer.echo(safe_text(text, max_line=_LINE_CAP), err=True)
 
 
 def _fail(code: Exit, text: str) -> typer.Exit:
@@ -230,7 +243,7 @@ def _settings() -> Settings:
     try:
         settings = load_settings()
     except ConfigError as exc:
-        raise _fail(Exit.REFUSED, f"configuration refused: {exc}") from None
+        raise _fail(Exit.REFUSED, f"configuration refused: {_short_paths(exc)}") from None
     _CURRENT["settings"] = settings
     return settings
 
@@ -594,13 +607,16 @@ def doctor() -> None:
 
     # Sandbox: the one networked step, then the read-only health check (L118, L119).
     level_none_reason: str | None = None
-    try:
-        image_id = _resolve("build_image")(settings)
-        _say(f"sandbox image: {safe_line(image_id)}")
-    except Exception as exc:
-        level_none_reason = (
-            f"image build failed ({type(exc).__name__}: {safe_line(exc, max_line=120)})"
-        )
+    if _docker_daemon_unreachable(settings):  # P5-06e: no build attempt without a daemon
+        level_none_reason = _NO_DAEMON_ADVICE
+    else:
+        try:
+            image_id = _resolve("build_image")(settings)
+            _say(f"sandbox image: {safe_line(image_id)}")
+        except Exception as exc:
+            level_none_reason = (
+                f"image build failed ({type(exc).__name__}: {safe_line(exc, max_line=120)})"
+            )
     if level_none_reason is None:
         try:
             health = _resolve("make_sandbox")(settings).health_check()
@@ -636,6 +652,21 @@ def doctor() -> None:
             _say(f"doctor: {item}")
         raise typer.Exit(int(Exit.NOT_BUILT))
     _say("doctor: ok")
+
+
+_NO_DAEMON_ADVICE: Final = "Docker daemon not reachable: start Docker, then run doctor again"
+
+
+def _docker_daemon_unreachable(settings: Settings) -> bool:
+    """Whether the read-only health check says the daemon does not answer. Any other answer,
+    or a check that cannot run, leaves the build to decide as before (P5-06e, bug 5)."""
+    from sentinel.sandbox.health import REASON_DAEMON_UNREACHABLE
+
+    try:
+        health = _resolve("make_sandbox")(settings).health_check()
+    except Exception:
+        return False
+    return (not health.ready) and str(health.reason or "").startswith(REASON_DAEMON_UNREACHABLE)
 
 
 # --- ingest -------------------------------------------------------------------------------------
@@ -766,11 +797,23 @@ def _runner_start(settings: Settings, manager: Any) -> Any:
     return outcome
 
 
+_REAP_FAILED: Final = "startup reaping failed: ReapUnconfirmed"
+
+
+def _reap_cause(error: str) -> str:
+    """Name the cause of an unconfirmed startup reaping: the Docker daemon did not answer
+    (P5-06e, README bug 6). The refusal itself is unchanged."""
+    if _REAP_FAILED in error:
+        return ("no working Docker sandbox: the Docker daemon did not answer; start Docker, "
+                "then try again (" + error + ")")
+    return error
+
+
 def _startup_problem(result: Any) -> str:
     """Why the startup reconciliation is not ok, from its code-written error list."""
     errors = tuple(getattr(result, "errors", ()) or ())
     remaining = tuple(getattr(result, "containers_remaining", ()) or ())
-    parts = [safe_line(e, max_line=160) for e in errors[:3]]
+    parts = [safe_line(_reap_cause(e), max_line=300) for e in errors[:3]]
     if len(errors) > 3:
         parts.append(f"and {len(errors) - 3} more")
     if remaining:
@@ -1705,7 +1748,8 @@ def _stop_settings() -> Settings:
         _CURRENT["settings"] = settings
     except Exception as exc:
         # A ConfigError never echoes a value; any other exception shows only its class.
-        detail = safe_line(exc, max_line=160) if isinstance(exc, ConfigError) else _name(exc)
+        detail = (safe_line(_short_paths(exc), max_line=300) if isinstance(exc, ConfigError)
+                  else _name(exc))
         _err(f"configuration refused ({detail}); stopping with minimal settings")
         settings = _stop_settings_fallback()
     return settings
@@ -2490,7 +2534,7 @@ def drill_kill(
             build_image=_resolve("build_image"), drill_dir=directory, say=_say,
         )
     except drill.DrillRefused as exc:
-        raise _fail(Exit.REFUSED, str(exc)) from None
+        raise _fail(Exit.REFUSED, _short_paths(exc)) from None
     raise typer.Exit(int(Exit.OK if results and all(r.passed for r in results) else Exit.OUTCOME))
 
 

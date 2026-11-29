@@ -231,8 +231,11 @@ def test_the_raw_pass_is_not_tied_to_the_digest_another_masked_value_refuses_too
     assert export_gate._gitleaks(  # noqa: SLF001
         scanner, export_gate._PAD_LINE + masked.encode("utf-8"), 60.0) == []
     verdict = world.export(path, f"traces/{run_id}.jsonl")
-    assert not verdict.allowed and rules(verdict) == {"gitleaks:generic-api-key"}
-    assert {f.line for f in verdict.findings} == {1}
+    # P5-06e: one added line names the cause (L269); the gitleaks hits stay at line 1.
+    assert not verdict.allowed
+    assert rules(verdict) == {"gitleaks:generic-api-key", export_gate._L269_RULE}  # noqa: SLF001
+    assert {f.line for f in verdict.findings if f.rule.startswith("gitleaks:")} == {1}
+    assert "L269" in shown(verdict) and fingerprint not in shown(verdict)
     assert nothing_new(world)
 
 
