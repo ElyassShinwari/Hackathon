@@ -44,7 +44,7 @@ Each step says what you need. Steps 1 to 4 need no API key, and only `doctor` in
 - Linux. Everything here was measured on one Linux x86_64 host with Docker 29.1.3 (`docs/verification/P4-drill-kill-live.md`, `docs/reviews/P6-03_cold_start.md`). No other platform is tested.
 - Python 3.12 (`.python-version`; `pyproject.toml` allows 3.11 or newer), [`uv`](https://docs.astral.sh/uv/), and `git` 2.32 or later (an older `git` is refused).
 - Docker with a reachable daemon, for live runs only. Without it, `ingest` refuses and starts nothing (exit 3). Replay of a trace and the offline tests still work. `doctor` still runs, but it reports `sandbox level: none` and ends `doctor: blocked` (exit 3). `demo` refuses in the same way (exit 3, "no working Docker sandbox"; fixed after the freeze, F-14).
-- An Anthropic API key, for live runs only. A pay-as-you-go Console account. The `judge` profile uses Haiku 5.5, Sonnet 5.5 and Opus 5.5. API tier used for the measurements: (to be filled in by the owner)
+- An Anthropic API key, for live runs only. A pay-as-you-go Console account. The `judge` profile uses Haiku 5.5, Sonnet 5.5 and Opus 5.5. The measurements used one such account; its rate-limit tier is not recorded here. None of the 58 committed live and GitHub traces holds a retry or a fallback, so no run in them met a rate limit.
 - GitHub mode only: a CPython 3.12 build with `os.memfd_create` and a `GITHUB_TOKEN`. `doctor` checks the build only when `forge.kind = "github"`.
 
 ### 2. Install
