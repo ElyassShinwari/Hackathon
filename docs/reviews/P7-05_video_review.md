@@ -149,7 +149,7 @@ The recorded instance is still running: `uv run sentinel serve --github --profil
 
 ## The lead's answers (2026-11-30, 01:05 UTC)
 
-The review above was made on the first full version (`sentinel_demo.mp4` of 00:38 UTC, 171.3 s). The final file (173.9 s) was composed after these changes; the reviewer has not seen the final file.
+The review above was made on the first full version (`sentinel_demo.mp4` of 00:38 UTC, 171.3 s). The final file (173.9 s) was composed after these changes. The reviewer's re-check of the final file follows this table: PASS.
 
 | Change | Done | How |
 |---|---|---|
@@ -168,3 +168,77 @@ The review above was made on the first full version (`sentinel_demo.mp4` of 00:3
 | Findings 13 to 15 | Stated | README (times count from the label script; cost from the price table). The unrounded floats on the event page stay |
 
 Not done: no speech-to-text check of the audio files; no OCR of the frames (no tool on this host; the text check and frames read by eye stand in). Ruthler's consent to his public GitHub photo on screen is asked of the user.
+
+---
+
+## Re-check of the final file (the reviewer, 2026-11-30 01:06 to 01:11 UTC)
+
+File: `/var/tmp/sentinel-video/final/sentinel_demo_final.mp4`, sha256 `c915e49dee4ea939…`, 173.833 s video, 173.857 s audio. Re-check time: 2026-11-30 01:06 to 01:11 UTC (`date -u`). GitHub read (GET only) at 01:09:41 UTC. Repository read at HEAD `b0e43f1`; I wrote nothing there (the two modified files, `PHASE_REPORTS.md` and `README.md`, are not mine, and the README change is outside the "Demo video" section).
+
+## Verdict: PASS
+
+All three "must" changes and every "should" change of the first review are in the final file. Nothing forbidden is on screen, there is no speed change, both CUT labels are now exact, and the total is under 3:00. What remains is small and does not block: two captions still run ahead of the screen, and five README wordings are slightly loose (list below).
+
+## Re-checked numbers
+
+| Item | Shown or stated | Measured | Source | Match |
+|---|---|---|---|---|
+| Total length | under 3:00; README "2:54 (173.9 s)" | 173.833 s video, 173.857 s audio | `ffprobe` | yes |
+| Parts | 11.00 + 113.07 + 22.20 + 19.37 + 8.2 | 11.0, 113.067, 22.2, 19.367, 8.2 (sum 173.834) | `ffprobe`, manifests | yes |
+| Hostile CUT | "CUT: 37.4 s" | clock T+11.9 on the last frame before the cut (clip 17.500 s), T+49.3 on the first after (17.533 s); scene 2 ends 23:58:04.478, scene 3 starts 23:58:41.912: 37.434 s | 6 clock crops; `take.json` | yes |
+| Kill CUT | "CUT: 15.7 s" | clock T+3.6 (clip 4.167 s), T+19.4 (4.200 s); 00:02:14.756 to 00:02:30.487: 15.731 s | 6 clock crops; `take.json` | yes |
+| Scene lengths, hostile | 5.4, 12.133, 4.667 s | scene changes at clip 5.400 and 17.533 s, end 22.2 s | clock crops frame by frame | yes |
+| Scene lengths, kill | 4.2, 15.167 s | cut at clip 4.200 s, end 19.367 s | clock crops | yes |
+| Main: one scene | 113.067 s, no cut | 00:32:28.892 to 00:34:21.964; pane change times the same as in the first version | manifest; region change detection | yes |
+| Main caption 1 | "scenario S01, our sandbox … shows the label at a later reload" | S01 in `take.json`; label first on the page at the reload at T+19.5 s | frames | yes |
+| Main caption 5 | "checks V2 to V6" | V5, V2, V3, V4, V6 in VERIFYING (trace seq 223 to 277) | trace | yes |
+| Main caption 7a | "#22, 77.7 s … FIXED, cost $0.06" from clip 80.34 s | 22; 77.741 s; FIXED; $0.060554085; page and event page show them at that time | trace; frame at 93 s | yes |
+| Main caption 7b | "trace verify (it uses the audit key): chain intact" from clip 84.92 s | `trace verify` output on screen from clip 84.80 s | region change detection; frame at 96.5 s | yes, after the output |
+| Main caption 8 | "2 / 2 checks OK … 104.0 s" | both checks SUCCESS; 103.977 s | GitHub API 01:09 UTC; `take.json` | yes |
+| Hostile caption 3 | "Intake flags the hidden text" from clip 10.63 s | three flags on the page from clip 10.4 to 10.5 s | change detection; frame at 135.5 s | yes |
+| Hostile caption 4 | five flag names from clip 14.33 s | fifth `flag.raised` at T+8.731 s = clip 14.331 s; on the page at clip 14.53 s | trace; frames at 138.5 and 138.8 s | yes; 0.2 s ahead of the page |
+| Hostile caption 5 | "FIXED … Flags: 5, blocked actions: 0, cost $0.05" | FIXED; 5; 61 of 61 ALLOW; $0.0484272 | trace; `status.txt` | yes |
+| Kill caption 3 | "run_tests … 35 ms … containers killed: 1, after 354 ms" | 35; 1; 354 | `docs/video/takes/kill/kill_report.txt` | yes |
+| Kill caption 4 | "CANCELLED after 400 ms … One click; the page lists it twice" | 400; two `kill.requested` with the same `requested_at` | kill report; `system_events.jsonl` | yes |
+| Kill caption 5 | "CANCELLED (ST-12), kill flag engaged" from clip 16.25 s | `status` output on screen from clip 14.4 s | `status.txt`; change detection | yes |
+| Title card | "real run at real speed. Cuts are marked … Narration: synthetic voice." | on screen 0 to 11 s | frames at 2 and 8 s | yes |
+| End card | "records (traces/video/, docs/video/)" | both folders exist; all 16 files of `docs/video/takes/` are byte-identical to the takes' files | `cmp` | yes |
+| n08a ends before the click | file ends clip 9.036 s (speech ends 8.76 s) | click at clip 9.200 s (T+24.431 s; clock reads T+24.4 there) | manifest; pauses; clock crop | yes |
+| n08b starts at the stop request | starts clip 9.230 s | request 00:02:35.520 = clip 9.233 s; speech ends clip 18.15 s, clip ends 19.367 s | manifest; kill report | yes |
+| n07b on the FIXED scene | "and still fixes the real bug" at clip 18.07 to 20.24 s | FIXED scene from clip 17.533 s; clip ends 22.2 s | pauses in the file; manifest | yes |
+| n06 during the verify output | clip 90.34 to 98.51 s | output on screen from clip 84.80 s to the end | manifest; frames | yes |
+| Narration overlaps | none | main: ends 10.32, 24.63, 51.40, 77.07, 89.43, 98.51, 112.51 against starts 14.0, 31.85, 67.04, 80.84, 90.34, 105.78 and clip end 113.07 | manifests | yes |
+| Speed, main | 1.0 | log pane changes 30.57 and 30.37 s apart (raw 30.56, 30.36); terminal 0.37, 3.03, 0.37 (raw 0.36, 3.04, 0.36); GitHub reloads and event page as before | change detection against `raw/*.webm` | yes |
+| Speed, hostile | 1.0 | terminal 5.57 to 7.73 s: 2.17 (raw 2.16); 18.57 to 19.57: 1.00 (raw 1.08, one frame step); event page 10.37, 14.50, 16.37: 4.13, 1.87 (raw 4.16, 1.84) | same | yes |
+| Speed, kill | 1.0 | terminal 9.73, 14.00, 14.40: 4.27, 0.40 (raw 4.28, 0.40); event page 8.90 to 9.77: 0.87 (raw 0.88) | same | yes |
+| README: issue written 17 minutes before | 17 min | created 00:15:08Z, trigger 00:32:29.9 | GitHub API | yes |
+| README: PR #22 open, not merged | | OPEN, `mergedAt` null | GitHub API 01:09 UTC | yes |
+| README: PR #21 closed "two minutes later", unmerged | | opened 00:33:29Z, closed 00:35:07Z (1 min 38 s), not merged | GitHub API | yes (rounded) |
+| README: take 1 was PR #18, both checks passed | | two SUCCESS | GitHub API; `gh-main-01/take.json` | yes |
+| README: earlier kill take, click 11 ms after the tool started, no container | | 11.0 ms; "0 container(s) killed"; times 22 / 66 / 87 ms | `kill-01` trace, `take.json`, kill report | yes |
+| README: commit `835f781` | | `checkout_commit` 835f781e… in all three takes; under `src/` only `cli.py` differs from HEAD (46 lines) | `take.json`; `git diff --stat` | yes |
+| README: label 00:32:31, checks 00:33:58 and 00:34:06, 33 ms | | same | GitHub API; kill report and `take.json` | yes |
+
+## Frames
+36 frames of the final file read (1280x720, nine sheets): hostile clip at 0.2, 2.9, 5.1, 5.6, 7.9, 11.4, 14.4, 14.7, 17.2, 17.7, 19.8, 21.9 s; kill clip at 0.2, 2.2, 4.0, 4.4, 6.7, 9.0, 9.3, 9.9, 12.7, 14.7, 16.7, 19.1 s; title card 2; end card 3; main clip 7 at the changed captions. Plus 25 clock crops at the cuts, triggers and the click. No key, token, e-mail address, `/home/` path, dashboard token or login form. Nothing on screen that the first version did not have.
+
+## Remaining, none blocking
+1. **Hostile caption 5, second line:** "The record names the ignored instruction by category only." is shown from clip 17.63 s; the `grep` output that shows it appears at clip 19.57 s, 1.9 s later. Start that line at `cmd:after2:end`, or leave it.
+2. **Kill caption 3** appears at the click (clip 9.20 s). At clip 9.33 s the page still says "sending kill request…"; the kill is complete at clip 9.64 s and on the page by about 9.8 s. So "containers killed: 1, after 354 ms" is 0.4 to 0.6 s ahead of the screen. Start it at `kill_completed`, or leave it.
+3. **Caption pace:** all captions are 3.0 s or longer. The fastest are hostile 5 (22 words in 4.5 s, 25 per 5 s), hostile 4, kill 3 and kill 4 (24 per 5 s). At the limit, not over.
+4. **README wordings** (text only):
+   - "reloaded every 7 s": the reloads in the take are 7.5 to 8.2 s apart (a 7 s pause after each load). Write "about every 8 s".
+   - "33 ms after the recorder's click (`docs/video/takes/kill/kill_report.txt`)": the report gives the request time only; the click time is in `docs/video/takes/kill/take.json` (`times.kill_click`). Name both.
+   - "only `src/sentinel/cli.py` differs": true under `src/`. `scripts/video/*` and two test files (`tests/unit/forge/test_f27_github_recovery.py`, `tests/unit/test_cli_issue_poller.py`) differ too. Write "of the product code under `src/`".
+   - "configuration hash `40eaa98916cd8957`": I found this value in no committed record of the takes. Say where it comes from, or drop it.
+   - Last bullet: add that the final file was re-checked by the same independent agent (this re-check).
+
+## Not checked
+- The audio's words (no speech-to-text; text from `lines.tsv`, timing from pauses and the manifests).
+- The HMAC of the traces (no key); `replay --no-key` was not run.
+- The configuration hash; decision L277; that take 3's outage lasted three minutes (the log shows three failed polls with waits of 30, 60 and 120 s); that the committed traces passed the export gate.
+- The parts of the main clip between the frames I read this time; its pictures have the same change times as the version I read in full before.
+- `check_frames.py` (needs the secrets file); OCR.
+- README sections other than "Demo video".
+
+**The lead on "Remaining, none blocking" (01:15 UTC):** points 1 and 2 (two captions slightly ahead of the screen) are left as they are and stated in the README, so that the reviewed file stays the final file; a later start would push the following captions under the reading rule. The five README wordings of point 4 are corrected; the configuration hash is dropped from that sentence.
