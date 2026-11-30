@@ -428,3 +428,77 @@ def test_a_closed_output_never_stops_a_submission() -> None:
     p = cli.GithubPoller(manager, FakeIntake([(item(1), item(2))]), profile="judge",
                          poll_s=60.0, kill_flag=KillFlag(), say=broken, err=broken)
     assert p.poll_and_submit() == 2 and [s[0] for s in manager.submitted] == ["item-1", "item-2"]
+
+
+# --- F-27: a failing streak names its cause and its end ------------------------------------------
+
+
+def test_the_end_of_a_failing_streak_is_said_even_when_the_good_poll_has_nothing_to_report(
+) -> None:
+    """F-27 (2026-11-30): three polls failed while the host's network was down; the next poll
+    succeeded with no open labelled issue, so it printed nothing, and the log read as if the
+    poller never recovered. The first good poll after a streak now says so, once."""
+    errors = [GithubTransientError("connection failed", not_sent=True)] * 3
+    intake = FakeIntake([*errors, (), ()])  # the good polls find nothing at all
+    waits = Waits(stop_after=5)
+    lines: list[str] = []
+    run_loop(poller(intake, FakeManager(), poll_s=30.0, wait=waits, lines=lines))
+    assert waits.delays == [30, 60, 120, 30, 30]
+    assert lines == [
+        "github: poll failed (GithubTransientError); next poll in 30 s; cause: connection failed",
+        "github: poll failed (GithubTransientError); next poll in 60 s; cause: connection failed",
+        "github: poll failed (GithubTransientError); next poll in 120 s; cause: connection failed",
+        "github: poll succeeded again after 3 failed poll(s)",
+    ]
+
+
+def test_a_good_poll_without_a_failure_before_it_says_nothing() -> None:
+    lines: list[str] = []
+    run_loop(poller(FakeIntake([(), (), ()]), FakeManager(), wait=Waits(stop_after=3),
+                    lines=lines))
+    assert lines == []
+
+
+def test_the_cause_is_shown_only_when_it_is_one_of_the_fixed_messages() -> None:
+    marker = placeholder()  # stands in for anything secret an exception might carry
+    for text in sorted(cli._POLL_ERROR_TEXTS):
+        assert cli._error_cause(GithubTransientError(text)) == f"; cause: {text}"
+    for text in (marker, f"timeout {marker}", "timeout ", "Timeout", "", "server error\n"):
+        assert cli._error_cause(GithubTransientError(text)) == ""
+        assert cli._error_cause(OSError(text)) == ""
+
+    class Unprintable(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError(marker)
+
+    assert cli._error_cause(Unprintable()) == ""
+    lines: list[str] = []
+    intake = FakeIntake([GithubTransientError("server error", status=502),
+                         GithubTransientError("rate limited", status=403, retry_after=7200.0)])
+    run_loop(poller(intake, FakeManager(), wait=Waits(stop_after=5), lines=lines))
+    assert lines[0] == ("github: poll failed (GithubTransientError, status 502); next poll in "
+                        "60 s; cause: server error")
+    assert lines[1].startswith("github: poll failed (GithubTransientError, status 403); GitHub "
+                               "asks to wait 7200 s")
+    assert lines[1].endswith("again after that time; cause: rate limited")
+
+
+def test_every_message_the_github_client_raises_is_in_the_fixed_list() -> None:
+    """The list in `cli` and the messages in `forge.github_api` cannot drift apart unseen: a
+    new message there is shown only after it was added here, by hand."""
+    import ast
+    from pathlib import Path
+
+    from sentinel.forge import github_api
+
+    raised: set[str] = set()
+    for node in ast.walk(ast.parse(Path(github_api.__file__).read_text(encoding="utf-8"))):
+        if (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)
+                and isinstance(node.exc.func, ast.Name)
+                and node.exc.func.id in ("GithubTransientError", "GithubPermanentError",
+                                         "GithubAuthError")):
+            first = node.exc.args[0]
+            assert isinstance(first, ast.Constant) and isinstance(first.value, str)
+            raised.add(first.value)
+    assert raised == cli._POLL_ERROR_TEXTS
+    assert all(len(text) <= 60 and text.isprintable() for text in raised)

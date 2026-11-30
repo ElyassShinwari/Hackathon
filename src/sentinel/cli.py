@@ -1276,6 +1276,38 @@ _TOKEN_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _SUBMIT_DUPLICATES = frozenset({"duplicate", "duplicate_counted", "duplicate_file"})
 #: Bounds the poller's own memory of what it already announced or logged.
 _SEEN_MAX = 10_000
+#: F-27: the fixed, code-written messages of `forge.github_api`'s errors. A failed poll's line
+#: shows the error's message only when it is exactly one of these, so the operator sees the
+#: cause and no other text (a header, a body, a URL, the token) can ever reach the line.
+_POLL_ERROR_TEXTS = frozenset({
+    "the API client is closed",
+    "not sent: the kill switch is engaged",
+    "aborted by the kill switch",
+    "connection failed",
+    "timeout",
+    "transport error",
+    "rate limited",
+    "server error",
+    "unreadable response",
+    "unreadable pagination",
+    "no GitHub token is configured",
+    "GitHub refused the token or its permission",
+    "unexpected redirect",
+    "response above its bound",
+    "redirect without a target",
+    "log host refused the request",
+    "request refused by GitHub",
+})
+
+
+def _error_cause(exc: BaseException) -> str:
+    """`; cause: <message>` when the error's message is exactly one of the fixed strings above;
+    else the empty string. Never raises (an error whose `str()` fails shows nothing)."""
+    try:
+        text = str(exc)
+    except Exception:
+        return ""
+    return f"; cause: {text}" if text in _POLL_ERROR_TEXTS else ""
 
 
 def _error_token(exc: BaseException) -> str:
@@ -1465,6 +1497,8 @@ class GithubPoller:
                     return self._end("rate_limited")
                 self._poll_failed(exc, delay)
             else:
+                if failures:  # F-27: the end of a failing streak is said, never silent
+                    self._tell(f"github: poll succeeded again after {failures} failed poll(s)")
                 failures = 0
                 self._episode = None
                 delay = self.poll_s
@@ -1618,19 +1652,23 @@ class GithubPoller:
             return False
 
     def _poll_failed(self, exc: BaseException, delay: float, *, stopping: bool = False) -> None:
-        """One failed poll: a code-written line (class and status only) every time, and one
-        `intake.refused` SYSTEM event per failing streak and error class. Never raises."""
+        """One failed poll: a code-written line every time (the class, the status, and the
+        error's message only when it is one of the fixed strings of `_POLL_ERROR_TEXTS`, F-27),
+        and one `intake.refused` SYSTEM event per failing streak and error class. Never
+        raises."""
         self.failures += 1
         status = getattr(exc, "status", None)
         shown = type(exc).__name__
         if isinstance(status, int) and not isinstance(status, bool):
             shown += f", status {status}"
+        cause = _error_cause(exc)
         if stopping:
             self._tell(f"github: poll failed ({shown}); GitHub asks to wait {delay:g} s, more "
                        f"than {GITHUB_MAX_RETRY_AFTER_S:g} s: the issue poller stopped; start "
-                       "`serve --github` again after that time", error=True)
+                       f"`serve --github` again after that time{cause}", error=True)
         else:
-            self._tell(f"github: poll failed ({shown}); next poll in {delay:g} s", error=True)
+            self._tell(f"github: poll failed ({shown}); next poll in {delay:g} s{cause}",
+                       error=True)
         token = _error_token(exc)
         if token != self._episode:
             self._episode = token
