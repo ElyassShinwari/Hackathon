@@ -291,3 +291,170 @@ def test_the_key_is_not_an_option() -> None:
     assert result.exit_code == 0
     assert "--key" not in result.output and "--api-key" not in result.output
 
+
+
+# --- A link or a name instead of a folder (decision L287) -----------------------------------------
+
+
+@pytest.mark.parametrize(("typed", "url"), [
+    ("https://github.com/octo-org/tiny_cart", "https://github.com/octo-org/tiny_cart.git"),
+    ("https://github.com/octo-org/tiny_cart.git", "https://github.com/octo-org/tiny_cart.git"),
+    ("https://github.com/octo-org/tiny_cart/", "https://github.com/octo-org/tiny_cart.git"),
+    ("octo-org/tiny_cart", "https://github.com/octo-org/tiny_cart.git"),
+    ("  octo-org/tiny.cart.git ", "https://github.com/octo-org/tiny.cart.git"),
+])  # fmt: skip
+def test_a_github_link_or_name_becomes_the_plain_https_address(typed: str, url: str) -> None:
+    assert cli.repository_origin(typed) == url
+
+
+@pytest.mark.parametrize("typed", [
+    "https://gitlab.com/octo-org/tiny_cart",         # github.com only, as for the push
+    "http://github.com/octo-org/tiny_cart",          # never in clear text
+    "https://user:word@github.com/octo-org/tiny_cart",
+    "https://github.com/octo-org/tiny_cart?tab=readme",
+    "https://github.com/octo-org/tiny_cart/tree/main",
+    "https://github.com.evil.example/octo-org/tiny_cart",
+    "git@github.com:octo-org/tiny_cart.git",
+    "ssh://git@github.com/octo-org/tiny_cart",
+    "file:///etc",
+    "no-such-folder-and-no-name",
+    "../octo-org/tiny_cart",
+    "",
+])  # fmt: skip
+def test_anything_else_is_not_a_repository(typed: str, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)  # so that no relative folder of that name exists
+    with pytest.raises(ValueError):
+        cli.repository_origin(typed)
+
+
+def test_a_folder_that_exists_wins_over_the_short_name(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "octo-org" / "tiny_cart").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    assert cli.repository_origin("octo-org/tiny_cart") == (tmp_path / "octo-org" / "tiny_cart")
+
+
+def test_the_github_clone_takes_only_the_credential_free_address(tmp_path: Path) -> None:
+    """The wrapper's own check, and what it hands to git: `https` with the hardening of `_run`
+    (no credential helper, no redirect, no proxy), bare, one branch, the address after
+    `--end-of-options`. No network is used: `_run` is replaced."""
+    from sentinel.hostgit import HostGit, HostGitError
+
+    git = HostGit(tmp_path / "runner")
+    for bad in ("https://gitlab.com/o/n.git", "http://github.com/o/n.git",
+                "https://x:y@github.com/o/n.git", "https://github.com/o/n.git?x=1",
+                "--upload-pack=touch /tmp/x", "https://github.com/o"):  # fmt: skip
+        with pytest.raises(HostGitError):
+            git.clone_bare_github(bad, tmp_path / "dest")
+    seen: dict = {}
+
+    def run(op, args, **kwargs):
+        seen.update(op=op, args=list(args), **kwargs)
+
+    git._run = run  # noqa: SLF001
+    git.clone_bare_github("https://github.com/octo-org/tiny_cart.git", tmp_path / "dest")
+    assert seen["protocol"] == "https" and seen["op"] == "clone"
+    args = seen["args"]
+    assert args[:2] == ["clone", "--bare"] and "--single-branch" in args and "--template=" in args
+    assert args[args.index("--end-of-options") + 1] == "https://github.com/octo-org/tiny_cart.git"
+
+
+def _github_from(monkeypatch: pytest.MonkeyPatch, library: Path) -> list[str]:
+    """Stand in for the network: a GitHub clone copies `library` instead."""
+    from sentinel.hostgit import HostGit
+
+    asked: list[str] = []
+
+    def clone_bare_github(self, url: str, dest: Path) -> None:
+        asked.append(url)
+        self.clone_bare(library, dest)
+
+    monkeypatch.setattr(HostGit, "clone_bare_github", clone_bare_github)
+    return asked
+
+
+def test_a_repository_named_by_its_link_is_fetched_and_registered(
+    project: Path, ready, tmp_path: Path, monkeypatch
+) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    asked = _github_from(monkeypatch, _library(tmp_path))
+    result = runner.invoke(
+        cli.app, ["setup"],
+        input=_answers("https://github.com/octo-org/Tiny_Cart", "", "A small cart", "", "", ""),
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert asked == ["https://github.com/octo-org/Tiny_Cart.git"]
+    assert "registered as tiny_cart (branch trunk)" in result.output
+    entry = load(project, tmp_path).repos["tiny_cart"]
+    assert entry.packages == ("roombook",)  # read from the copy itself
+    copy = project / ".sentinel" / "sources" / "tiny_cart"
+    origin = (copy / "sentinel-setup-origin").read_text().strip()
+    assert origin == "https://github.com/octo-org/Tiny_Cart.git"
+
+
+def test_a_failed_fetch_registers_nothing(project: Path, ready, tmp_path: Path, monkeypatch) -> None:
+    from sentinel.hostgit import HostGit, HostGitError
+
+    def clone_bare_github(self, url: str, dest: Path) -> None:
+        dest.mkdir(parents=True)
+        (dest / "partial").write_text("x")
+        raise HostGitError("no network")
+
+    monkeypatch.setattr(HostGit, "clone_bare_github", clone_bare_github)
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    before = (project / "sentinel.toml").read_bytes()
+    result = runner.invoke(cli.app, ["setup", "--repository", "octo-org/tiny_cart"], input="")
+    assert result.exit_code == 2 and "not registered" in result.output
+    assert "is it public" in result.output
+    assert (project / "sentinel.toml").read_bytes() == before
+    assert not (project / ".sentinel" / "sources" / "tiny_cart").exists()
+
+
+# --- The same line again, for the next report -----------------------------------------------------
+
+
+def test_the_same_line_runs_again_and_brings_the_copy_up_to_date(
+    project: Path, ready, tmp_path: Path, monkeypatch
+) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    calls = _fake_run(monkeypatch)
+    library = _library(tmp_path)
+    report = tmp_path / "report.txt"
+    report.write_text("x\n")
+    line = ["setup", "--repository", str(library), "--report", str(report), "--run"]
+    first = runner.invoke(cli.app, line, input="")
+    assert first.exit_code == 0 and "registered as room-book" in first.output
+    table = (project / "sentinel.toml").read_bytes()
+    copy = project / ".sentinel" / "sources" / "room-book"
+    git = cli._host_git(cli.load_settings())  # noqa: SLF001
+    old_head = git.resolve_commit(copy, "refs/heads/trunk")
+    # The operator works on in the folder, then names it again for a new report.
+    (library / "roombook" / "more.py").write_text("y = 2\n")
+    for args in (["add", "-A"],
+                 ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                  "commit", "-q", "-m", "two"]):  # fmt: skip
+        assert subprocess.run(["git", "-C", str(library), *args], check=False).returncode == 0
+    second = runner.invoke(cli.app, line, input="")
+    assert second.exit_code == 0, second.output
+    assert "room-book is registered already; its copy is brought up to date" in second.output
+    assert (project / "sentinel.toml").read_bytes() == table  # no second table
+    assert git.resolve_commit(copy, "refs/heads/trunk") != old_head
+    assert calls == [(report, "room-book", None, "judge")] * 2
+
+
+def test_an_id_that_belongs_to_another_repository_is_never_reused(
+    project: Path, ready, tmp_path: Path, monkeypatch
+) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    calls = _fake_run(monkeypatch)
+    first = _library(tmp_path / "one")
+    other = _library(tmp_path / "two")
+    assert runner.invoke(cli.app, ["setup", "--repository", str(first)], input="\n").exit_code == 0
+    copy = project / ".sentinel" / "sources" / "room-book"
+    git = cli._host_git(cli.load_settings())  # noqa: SLF001
+    head = git.resolve_commit(copy, "refs/heads/trunk")
+    # Another folder under the same ID, and a fixture's ID that `setup` never made.
+    for args in (["--repository", str(other), "--id", "room-book"],
+                 ["--repository", str(other), "--id", "roombook-s01"]):  # fmt: skip
+        result = runner.invoke(cli.app, ["setup", *args, "--report", "r.txt", "--run"], input="")
+        assert result.exit_code == 2 and "already registered" in result.output, result.output
+    assert git.resolve_commit(copy, "refs/heads/trunk") == head and calls == []

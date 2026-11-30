@@ -1011,34 +1011,80 @@ def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def suggested_packages(repository: Path) -> list[str]:
-    """Top-level Python packages of a repository (folders with `__init__.py`, also under
-    `src/`), without its tests: a suggestion the operator confirms or changes."""
+#: `owner/name` on GitHub, and the link form of the same.
+_GITHUB_NAME_RE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+_GITHUB_LINK_RE: Final = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}?)(?:\.git)?/?"
+)
+#: A file `setup` leaves in a copy it made: where the copy came from (a path or a github.com
+#: URL). Only a copy with this file, naming the same origin, is ever used again or refreshed.
+_SETUP_ORIGIN_FILE: Final = "sentinel-setup-origin"
+
+
+def repository_origin(answer: str) -> Path | str:
+    """What the operator named: a folder that exists (a `Path`), or a public GitHub repository
+    as its link or its `owner/name` (the https URL, a `str`). A folder that exists wins over
+    the short name. Raises ValueError for anything else."""
+    text = answer.strip()
+    if not text:
+        raise ValueError("no repository was named")
+    link = _GITHUB_LINK_RE.fullmatch(text)
+    if link is not None:
+        return f"https://github.com/{link.group(1)}.git"
+    folder = Path(text).expanduser()
+    if folder.is_dir():
+        return folder.resolve()
+    if _GITHUB_NAME_RE.fullmatch(text) and not text.startswith((".", "/", "~")):
+        name = text[:-4] if text.endswith(".git") else text
+        return f"https://github.com/{name}.git"
+    if "://" in text or text.startswith("git@"):
+        raise ValueError(
+            "only a folder on this computer or a public github.com repository "
+            "(https://github.com/owner/name, or owner/name) can be named"
+        )
+    raise ValueError("that is not a folder on this computer and not a GitHub owner/name")
+
+
+def _origin_text(origin: Path | str) -> str:
+    return origin if isinstance(origin, str) else str(origin)
+
+
+def suggested_id(origin: Path | str) -> str:
+    """An ID from the repository's own name, in the ID grammar."""
+    if isinstance(origin, str):
+        name = origin.rsplit("/", 1)[-1].removesuffix(".git")
+    else:
+        name = origin.name
+    return re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-_")[:64] or "myproject"
+
+
+def suggested_packages(settings: Settings, repo_id: str, branch: str) -> list[str]:
+    """Top-level Python packages in the copy (folders with `__init__.py`, also under `src/`),
+    without its tests: a suggestion the operator confirms or changes."""
+    dest = settings.project_root / default_source(repo_id).rstrip("/")
+    try:
+        entries = _host_git(settings).ls_tree(dest, f"refs/heads/{branch}")
+    except (HostGitError, OSError, ValueError):
+        return []
     found: list[str] = []
-    for base in (repository, repository / "src"):
-        if not base.is_dir():
+    for entry in entries:
+        parts = entry.path.split("/")
+        if parts[-1] != "__init__.py" or len(parts) not in (2, 3):
             continue
-        for child in sorted(base.iterdir()):
-            name = child.name
-            if child.is_dir() and (child / "__init__.py").is_file() and name.isidentifier():
-                if name not in found and not name.startswith(("test", "_")):
-                    found.append(name)
-    return found
+        if len(parts) == 3 and parts[0] != "src":
+            continue
+        name = parts[-2]
+        if name.isidentifier() and not name.startswith(("test", "_")) and name not in found:
+            found.append(name)
+    return sorted(found)
 
 
-def register_repository(
-    settings: Settings,
-    repository: Path,
-    repo_id: str,
-    *,
-    description: str,
-    packages: Sequence[str],
-    test_command: str,
-) -> str:
-    """Register the operator's repository: copy it as a bare git clone to the source folder
-    SENTINEL reads (`.sentinel/sources/<id>/`), add its `[repos.<id>]` table to
-    `sentinel.toml`, and load the settings again. If they do not load, the file is put back and
-    the copy is removed. Returns the default branch. Raises ValueError with the reason."""
+def copy_repository(settings: Settings, origin: Path | str, repo_id: str) -> str:
+    """Copy the operator's repository as a bare git clone to the source folder SENTINEL reads
+    (`.sentinel/sources/<id>/`) and return its branch. A folder is copied over the `file`
+    protocol, a github.com repository over `https` without any credential; both through
+    `sentinel.hostgit`, which checks every object on the way in (POL-22, L171). If anything
+    fails the new folder is removed. Raises ValueError with the reason."""
     if not matches(REPO_ID_RE, repo_id):
         raise ValueError(
             "the ID must be 1 to 64 characters: lower-case letters, digits, - and _, "
@@ -1046,38 +1092,55 @@ def register_repository(
         )
     if repo_id in settings.repos:
         raise ValueError(f"the ID {repo_id} is already registered in sentinel.toml")
-    source = repository.expanduser()
-    if not source.is_dir():
-        raise ValueError("that path is not a folder")
-    source = source.resolve()
-    try:
-        git = _host_git(settings)
-        is_checkout = git.is_work_tree(source)
-    except (HostGitError, OSError, ValueError):
-        raise ValueError("git could not be run on that folder") from None
-    if not is_checkout:
-        raise ValueError("that folder is not a git repository (a folder with its own .git)")
     relative = default_source(repo_id).rstrip("/")
     dest = settings.project_root / relative
     if dest.exists():
         raise ValueError(f"{relative} exists already; remove it or choose another ID")
-    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # POL-22: host git only through `sentinel.hostgit`. Its bare clone goes through the pack
-    # protocol, so every object is checked on the way in (L171).
     try:
-        git.clone_bare(source, dest)
+        git = _host_git(settings)
+        is_checkout = not isinstance(origin, Path) or git.is_work_tree(origin)
+    except (HostGitError, OSError, ValueError):
+        raise ValueError("git could not be run on that folder") from None
+    if not is_checkout:
+        raise ValueError("that folder is not a git repository (a folder with its own .git)")
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        if isinstance(origin, Path):
+            git.clone_bare(origin, dest)
+        else:
+            git.clone_bare_github(origin, dest)
         head = (dest / "HEAD").read_text(encoding="utf-8").strip()
         named = re.fullmatch(r"ref: refs/heads/(\S{1,255})", head)
         if named is None:
             raise ValueError("the repository has no branch checked out (detached HEAD)")
         branch = named.group(1)
         git.resolve_commit(dest, f"refs/heads/{branch}")
+        (dest / _SETUP_ORIGIN_FILE).write_text(_origin_text(origin) + "\n", encoding="utf-8")
     except (HostGitError, OSError) as exc:
         _remove_new_tree(dest)
-        raise ValueError(f"copying that repository with git failed ({type(exc).__name__})") from None
+        hint = " from GitHub (is it public, and is the network up?)" if isinstance(origin, str) else ""
+        raise ValueError(
+            f"copying that repository with git failed{hint} ({type(exc).__name__})"
+        ) from None
     except ValueError:
         _remove_new_tree(dest)
         raise
+    return branch
+
+
+def write_repository_table(
+    settings: Settings,
+    repo_id: str,
+    branch: str,
+    *,
+    description: str,
+    packages: Sequence[str],
+    test_command: str,
+) -> None:
+    """Add the `[repos.<id>]` table of a copy to `sentinel.toml` and load the settings again.
+    If they do not load, the file is put back and the copy is removed. Raises ValueError."""
+    relative = default_source(repo_id).rstrip("/")
+    dest = settings.project_root / relative
     table = [
         "",
         f"[repos.{repo_id}]  # added by `sentinel setup`",
@@ -1109,7 +1172,53 @@ def register_repository(
         config.write_bytes(original)
         _remove_new_tree(dest)
         raise
+
+
+def register_repository(
+    settings: Settings,
+    repository: Path | str,
+    repo_id: str,
+    *,
+    description: str,
+    packages: Sequence[str],
+    test_command: str,
+) -> str:
+    """Copy the operator's repository and register it (`copy_repository`, then
+    `write_repository_table`). Returns the default branch. Raises ValueError with the reason."""
+    origin: Path | str = repository
+    if isinstance(repository, Path):
+        folder = repository.expanduser()
+        if not folder.is_dir():
+            raise ValueError("that path is not a folder")
+        origin = folder.resolve()
+    branch = copy_repository(settings, origin, repo_id)
+    write_repository_table(settings, repo_id, branch, description=description,
+                           packages=packages, test_command=test_command)  # fmt: skip
     return branch
+
+
+def reuse_repository(settings: Settings, origin: Path | str, repo_id: str) -> str | None:
+    """A repository `setup` registered before from this same origin: bring its copy up to date
+    (a folder; a GitHub copy stays as it was fetched) and say what was done, so that the same
+    line can be run again for a new report. None when `repo_id` is not such a copy."""
+    if repo_id not in settings.repos:
+        return None
+    dest = settings.project_root / default_source(repo_id).rstrip("/")
+    try:
+        recorded = (dest / _SETUP_ORIGIN_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if recorded != _origin_text(origin):
+        return None
+    if isinstance(origin, str):
+        return "its copy is as it was fetched from GitHub"
+    try:
+        _host_git(settings).fetch_mirror(dest, origin)
+    except (HostGitError, OSError, ValueError) as exc:
+        raise ValueError(
+            f"its copy could not be brought up to date ({type(exc).__name__})"
+        ) from None
+    return "its copy is brought up to date with your folder"
 
 
 def _setup_key_step(settings: Settings) -> None:
@@ -1144,11 +1253,13 @@ def _setup_key_step(settings: Settings) -> None:
 
 
 def _setup_repository_step(settings: Settings, given: Mapping[str, Any]) -> str | None:
-    """Register a repository. A value given as an option is not asked for; when the path was
-    given as an option, nothing is asked and what is missing takes its default."""
+    """Register a repository. A value given as an option is not asked for; when the repository
+    was given as an option, nothing is asked and what is missing takes its default."""
     _say()
-    _say("3. A repository to fix bugs in. It must be a Python project tested with pytest whose")
-    _say("   tests need no package beyond pytest (nothing is installed in the sandbox).")
+    _say("3. A repository to fix bugs in: a folder on this computer, or a public GitHub")
+    _say("   repository as its link or its owner/name. It must be a Python project tested with")
+    _say("   pytest whose tests need no package beyond pytest (nothing is installed in the")
+    _say("   sandbox).")
     quiet = given.get("repository") is not None
 
     def ask(key: str, text: str, default: str) -> str:
@@ -1159,23 +1270,31 @@ def _setup_repository_step(settings: Settings, given: Mapping[str, Any]) -> str 
             return default
         return typer.prompt(text, default=default, show_default=bool(default)).strip()
 
-    answer = ask("repository", "   Path of its git repository (empty to skip)", "")
+    answer = ask("repository", "   The repository (empty to skip)", "")
     if not answer:
         return None
-    repository = Path(answer)
-    folder = repository.expanduser()
-    guess = re.sub(r"[^a-z0-9_-]+", "-", folder.resolve().name.lower()).strip("-")
-    repo_id = ask("repo_id", "   A short ID for it", guess or "myproject")
+    try:
+        origin = repository_origin(answer)
+        repo_id = ask("repo_id", "   A short ID for it", suggested_id(origin))
+        again = reuse_repository(settings, origin, repo_id)
+        if again is not None:
+            _say(f"   {repo_id} is registered already; {again}.")
+            return repo_id
+        if isinstance(origin, str):
+            _say("   fetching it from GitHub (no login is used; a private repository cannot be")
+            _say("   fetched)...")
+        branch = copy_repository(settings, origin, repo_id)
+    except ValueError as exc:
+        _say(f"   not registered: {safe_line(exc, max_line=300)}")
+        return None
     description = ask("description", "   One line that says what the software is", "")
-    found = suggested_packages(folder) if folder.is_dir() else []
+    found = suggested_packages(settings, repo_id, branch)
     names = ask("packages", "   Its Python packages, separated by commas", ", ".join(found))
     packages = [name.strip() for name in names.split(",") if name.strip()]
     test_command = ask("test_command", "   Its test command", "pytest")
     try:
-        branch = register_repository(
-            settings, repository, repo_id,
-            description=description, packages=packages, test_command=test_command,
-        )  # fmt: skip
+        write_repository_table(settings, repo_id, branch, description=description,
+                               packages=packages, test_command=test_command)  # fmt: skip
     except ValueError as exc:
         _say(f"   not registered: {safe_line(exc, max_line=300)}")
         return None
@@ -1195,8 +1314,10 @@ def _doctor_exit_code() -> int:
 @app.command()
 @guarded
 def setup(
-    repository: Path | None = typer.Option(
-        None, "--repository", help="Path of a git repository to register (step 3)."
+    repository: str | None = typer.Option(
+        None,
+        "--repository",
+        help="The repository (step 3): a folder, a github.com link, or owner/name.",
     ),
     repo_id: str | None = typer.Option(None, "--id", help="Its ID (default: the folder's name)."),
     description: str | None = typer.Option(
@@ -1220,7 +1341,7 @@ def setup(
     in one line; the API key is never an option (it would be readable in the process list and
     the shell history) and is asked for with hidden typing when `.env` holds none."""
     given = {
-        "repository": None if repository is None else str(repository),
+        "repository": repository,
         "repo_id": repo_id,
         "description": description,
         "packages": packages,
