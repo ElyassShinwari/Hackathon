@@ -568,3 +568,84 @@ def test_no_option_starts_a_run_when_the_checks_do_not_pass(
                                      "--run"], input=_answers("", ""))  # fmt: skip
     # Two questions are still asked (the key, a repository); both are left empty here.
     assert result.exit_code == 3 and calls == [] and "not offered" in result.output
+
+
+# --- From the second review round -----------------------------------------------------------------
+
+
+def test_stopping_at_a_later_question_leaves_no_copy_and_the_next_run_works(
+    project: Path, ready, tmp_path: Path
+) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    library = _library(tmp_path)
+    before = (project / "sentinel.toml").read_bytes()
+    # The path and the ID are answered; the input ends at the description question.
+    stopped = runner.invoke(cli.app, ["setup"], input=_answers(str(library), "abc"))
+    assert stopped.exit_code == 2 and "set-up stopped" in stopped.output
+    assert not (project / ".sentinel" / "sources" / "abc").exists()
+    assert (project / "sentinel.toml").read_bytes() == before
+    again = runner.invoke(cli.app, ["setup"], input=_answers(str(library), "abc", "", "", "", ""))
+    assert again.exit_code == 0 and "registered as abc" in again.output
+
+
+def test_a_refresh_that_loses_the_registered_branch_runs_nothing(
+    project: Path, ready, tmp_path: Path, monkeypatch
+) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    calls = _fake_run(monkeypatch)
+    library = _library(tmp_path)
+    report = tmp_path / "report.txt"
+    report.write_text("x\n")
+    line = ["setup", "--repository", str(library), "--report", str(report), "--run"]
+    assert runner.invoke(cli.app, line, input="").exit_code == 0 and len(calls) == 1
+    done = subprocess.run(["git", "-C", str(library), "branch", "-m", "trunk", "renamed"],
+                          check=False)  # fmt: skip
+    assert done.returncode == 0
+    result = runner.invoke(cli.app, line, input="")
+    assert result.exit_code == 2, result.output
+    assert "the branch trunk, which is no longer in your folder" in result.output
+    assert len(calls) == 1  # no second run
+
+
+def test_a_copy_is_reused_only_where_the_entry_reads_it(project: Path, ready, tmp_path: Path) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    library = _library(tmp_path)
+    assert runner.invoke(cli.app, ["setup", "--repository", str(library)], input="\n").exit_code == 0
+    config = project / "sentinel.toml"
+    text = config.read_text()
+    moved = text.replace('source = ".sentinel/sources/room-book"',
+                         'source = ".sentinel/sources/roombook-s01"')  # fmt: skip
+    assert moved != text
+    config.write_text(moved)  # the operator pointed the entry at another folder by hand
+    settings = cli.load_settings()
+    assert cli.reuse_repository(settings, library.resolve(), "room-book") is None
+
+
+def test_the_fetch_line_names_the_address(project: Path, ready, tmp_path: Path, monkeypatch) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    _github_from(monkeypatch, _library(tmp_path))
+    result = runner.invoke(cli.app, ["setup", "--repository", "projects/myapp"], input="\n")
+    assert "fetching https://github.com/projects/myapp.git" in result.output
+
+
+def test_the_github_clone_goes_out_with_the_https_hardening(tmp_path: Path) -> None:
+    """The real `_run`, with only the process start replaced: what git would be given."""
+    from sentinel.hostgit import HostGit
+
+    git = HostGit(tmp_path / "runner")
+    seen: list[list[str]] = []
+
+    def execute(op, argv, env, stdin, max_output, **kwargs):
+        seen.append(list(argv))
+        raise OSError("not started in this test")
+
+    git._execute = execute  # noqa: SLF001
+    with pytest.raises(OSError, match="not started"):
+        git.clone_bare_github("https://github.com/octo-org/tiny_cart.git", tmp_path / "dest")
+    (argv,) = seen
+    for needed in ("protocol.https.allow=always", "credential.helper=",
+                   "http.followRedirects=false", "http.sslVerify=true", "http.proxy=",
+                   "--bare", "--single-branch", "--no-tags", "--end-of-options"):  # fmt: skip
+        assert needed in argv, needed
+    assert argv[-2:] == ["https://github.com/octo-org/tiny_cart.git", str(tmp_path / "dest")]
+

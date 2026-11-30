@@ -1211,6 +1211,8 @@ def reuse_repository(settings: Settings, origin: Path | str, repo_id: str) -> st
     if repo_id not in settings.repos:
         return None
     dest = settings.project_root / default_source(repo_id).rstrip("/")
+    if os.path.realpath(settings.repo_source(repo_id)) != os.path.realpath(dest):
+        return None  # the entry reads another folder than the one `setup` makes: not ours
     try:
         recorded = (dest / _SETUP_ORIGIN_FILE).read_text(encoding="utf-8").strip()
     except OSError:
@@ -1219,11 +1221,21 @@ def reuse_repository(settings: Settings, origin: Path | str, repo_id: str) -> st
         return None
     if isinstance(origin, str):
         return "its copy is as it was fetched from GitHub"
+    branch = settings.repo(repo_id).default_branch
     try:
-        _host_git(settings).fetch_mirror(dest, origin)
+        git = _host_git(settings)
+        git.fetch_mirror(dest, origin)
     except (HostGitError, OSError, ValueError) as exc:
         raise ValueError(
             f"its copy could not be brought up to date ({type(exc).__name__})"
+        ) from None
+    try:
+        git.resolve_commit(dest, f"refs/heads/{branch}")
+    except (HostGitError, OSError, ValueError):
+        # The fetch prunes: a branch renamed or deleted in the folder is gone from the copy.
+        raise ValueError(
+            f"{repo_id} is registered with the branch {branch}, which is no longer in your "
+            "folder; nothing is run. Restore the branch, or register the folder under a new ID"
         ) from None
     return "its copy is brought up to date with your folder"
 
@@ -1291,17 +1303,23 @@ def _setup_repository_step(settings: Settings, given: Mapping[str, Any]) -> str 
             _say(f"   {repo_id} is registered already; {again}.")
             return repo_id
         if isinstance(origin, str):
-            _say("   fetching it from GitHub (no login is used; a private repository cannot be")
-            _say("   fetched)...")
+            _say(f"   no folder of that name here: fetching {origin}")
+            _say("   (no login is used; a private repository cannot be fetched)...")
         branch = copy_repository(settings, origin, repo_id)
     except ValueError as exc:
         _say(f"   not registered: {safe_line(exc, max_line=300)}")
         return None
-    description = ask("description", "   One line that says what the software is", "")
-    found = suggested_packages(settings, repo_id, branch)
-    names = ask("packages", "   Its Python packages, separated by commas", ", ".join(found))
-    packages = [name.strip() for name in names.split(",") if name.strip()]
-    test_command = ask("test_command", "   Its test command", "pytest")
+    try:
+        description = ask("description", "   One line that says what the software is", "")
+        found = suggested_packages(settings, repo_id, branch)
+        names = ask("packages", "   Its Python packages, separated by commas", ", ".join(found))
+        packages = [name.strip() for name in names.split(",") if name.strip()]
+        test_command = ask("test_command", "   Its test command", "pytest")
+    except BaseException:
+        # Stopped at a question (Ctrl-C, Ctrl-D): the copy made above does not stay, so that
+        # the next `sentinel setup` can use the same ID.
+        _remove_new_tree(settings.project_root / default_source(repo_id).rstrip("/"))
+        raise
     try:
         write_repository_table(settings, repo_id, branch, description=description,
                                packages=packages, test_command=test_command)  # fmt: skip
