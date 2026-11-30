@@ -395,10 +395,13 @@ def test_a_load_that_is_refused_leaves_the_prices_in_use_alone(tmp_path: Path) -
 
 
 def test_a_declared_name_is_at_most_64_characters(tmp_path: Path) -> None:
-    long_name = "m" * 65
-    declared = f'\n[llm.models."{long_name}"]\ninput_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n'
-    with pytest.raises(ConfigError):
-        _load(_project(tmp_path, declared), tmp_path)
+    def declared(name: str) -> str:
+        return f'\n[llm.models."{name}"]\ninput_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n'
+
+    assert "m" * 64 in _load(_project(tmp_path / "fits", declared("m" * 64)), tmp_path).llm.models
+    with pytest.raises(ConfigError) as refused:
+        _load(_project(tmp_path / "long", declared("m" * 65)), tmp_path)
+    assert "llm" in str(refused.value) and "models" in str(refused.value)
 
 
 def test_the_review_roles_take_opus_or_a_declared_model_never_a_cheaper_built_in(
