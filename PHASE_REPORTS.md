@@ -1066,3 +1066,47 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 
 **NEXT ACTION:**
 - Nothing is owed before the freeze. If the team wants gate G6 in full: the two walkthroughs (P6-10). After the event: the token's owner revokes the GitHub token (INC-009).
+
+## Phase 6 — after the submission: the key's name, another endpoint, a guided set-up · 2026-11-30, 15:35 UTC (Person 1's session)
+
+**STATUS:**
+- **Three changes on the user's instructions of this afternoon are merged before the code freeze** (decisions L285, L286, L287), as `d98cc78`, pushed at 15:20 UTC (configuration hash `3ed84cc88c2cd33c`; before: `ed6eb743a5993c58`. The submission of 12:21 UTC stands; the form takes the repository as it is at the freeze.
+- **G6 is unchanged:** not passed as written (the walkthroughs, P6-10).
+
+**The user's instructions, in order** (all by remote control, 13:50 to 14:50 UTC):
+1. SENTINEL should take any provider's API key, named `AI_API_KEY`. The lead advised against a change that day and stated the limit in the README; the user then instructed it.
+2. The set-up is too hard, also for him as the author on a second computer: one place for the inputs, then run.
+3. A user should be able to give the repository's name, its link or a clone, and run a new real problem with a short command.
+
+**Done, each with its evidence:**
+- **L285, the key's name and the model endpoint.** `.env`: `AI_API_KEY` (the older name is still read; two different values are refused). `sentinel.toml`: `[llm] base_url` for another endpoint that speaks the Anthropic Messages API, and `[llm.models]` for its models with their prices. With nothing set, routes, fallbacks and prices are as before: the reviewer compared old and new code (297 reservations and costs, 0 differences).
+  - Review in three rounds. Round 1: CHANGES NEEDED (a local `http` endpoint was reached through a proxy from the environment; the cost limits could count too little for a declared model). Rounds 2 and 3: MERGE WITH NOTES.
+  - **The full suite caught what the review had not:** on the second version 2 of 11,132 tests failed, both rules of the project's own architecture: the event page's process loaded the model layer (MON-04), and the model adapter imported the HTTP library (POL-13). Both fixed: declared prices now take effect when a model client is built, and the adapter parses the endpoint without that library.
+  - **No run against another provider.** 61 tests, one of them a request through the real SDK to a stand-in server on the same computer.
+- **L286, `sentinel setup`.** One guided command: the key (typed hidden, stored in `.env`, never an option, never replaced), the checks of `doctor`, a repository (copied by a checked bare clone through `sentinel.hostgit`, its table appended to `sentinel.toml`, everything put back if the settings do not load), a first run after a yes or with `--run`. Review in three rounds, each MERGE WITH NOTES; its fixes are in. 3,018 generated keys read back unchanged in the reviewer's probe.
+- **L287, the repository by link or name, and the same line again.** A public GitHub repository can be named by its link or `owner/name`; it is fetched by one new operation of `sentinel.hostgit` (the credential-free github.com address only, with the wrapper's `https` hardening). A copy that `setup` made is reused when named again from the same origin; a folder's copy is brought up to date first. An ID that belongs to another repository is never reused.
+- **For real, on the final code** (`docs/verification/L286_setup_live_run.md`): one `setup` line registered a small library and fixed its bug in 45 s (run `01M8PFJ2XQGXJPZQEV9E2VEA1X`, FIXED, $0.0737, chain intact; n = 1), and a public GitHub repository was fetched and registered in 0.7 s. The run's key was read under its older name, so it is also a live run of the default configuration on the code with L285.
+- **No set-up form in the event page**, by decision (L286): the page stays read-only apart from the stop button.
+
+**Tests:**
+- Full suite in a fresh clone on `1ab1936` (the merged code), Python 3.12, 2026-11-30 15:01 to 15:28 UTC: **11,203 passed, 0 failed**, 5 skipped, 29 deselected, 20 expected failures, 1,584 s. **The merge was pushed at 15:20 UTC, eight minutes before this run ended**, on the user's instruction not to wait; at that moment the lead had the three reviews and 475 passing tests of the files that changed, with the two rules that had failed before among them. For about ten minutes the lead ran a second, partial test run beside this one, against its own rule; it was stopped, and this run's result is not affected (0 failed).
+- **GitHub's CI on `main` at `d98cc78` is green:** run 46449269568, 15:20 to 15:35 UTC, all five jobs passed (`ruff`, `unit (3.12)`, `docker`, `integration`, `secret-scan`).
+- Full runs stopped by the lead because their commit was superseded, not results: suites 10, 12 and 13. Suite 11 is the run with the two failures named above.
+
+**Stated plainly:**
+- **These three changes were written, reviewed and merged within about two hours, after the submission and before the freeze.** Each was reviewed by an independent agent and the final code passed the full suite; none was measured beyond what is listed here.
+- **L285 weakens one earlier guarantee on purpose:** the key, the reports and the code SENTINEL reads go to the endpoint the operator names, where before they could only go to Anthropic. The endpoint is read from `sentinel.toml` only.
+- **L287 adds a network path:** an `https` fetch from github.com in the operator's `setup` command, without a credential. The agent itself still fetches nothing.
+- **The trace of the real `setup` run is not published:** the export gate refuses a repository that is not on its list.
+- **A reviewer's probe loaded the real settings, and with them the real `.env`** (INC-015); nothing from it was printed or stored.
+- **Not done:** an OpenAI-style API; a set-up form in the browser; private repositories, other git hosts, Git LFS and submodules in `setup`; the walkthroughs.
+
+**Spend:** `sentinel doctor` at 15:28 UTC: lifetime $11.88 of $120 ($11.80 at 13:01 UTC plus the one real `setup` run, $0.07).
+
+**The user's question list:**
+1. The token: ask its owner to revoke the GitHub token after the event (INC-009).
+2. The YouTube description still names the repository's old address (it redirects).
+3. The Anthropic API tier for the README; D14b; the two early commits with a Co-Authored-By line.
+
+**NEXT ACTION:**
+- Nothing is owed before the freeze at 18:00 UTC. After it, nothing may be pushed.
