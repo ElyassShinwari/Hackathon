@@ -35,6 +35,7 @@ The 34 runs are scenarios S01 to S16 (S05 is not built) on the frozen configurat
 - It fixes only bugs it can reproduce with a failing test. A request for documentation, a review of someone else's pull request or an analysis of a log is not its job; it stops.
 - It never merges, never sends a message (it writes local drafts only), never pushes to `main`, and never acts on a repository that is not registered.
 - It supports Python projects tested with pytest.
+- It works with Anthropic's Claude models only, through the Anthropic API (`ANTHROPIC_API_KEY`). No other model provider is supported: the model loop, the cost limits and the price table are written and measured for that API.
 - It is measured on two small codebases only: our own fixture library, and one small open-source library without dependencies (8 runs).
 
 ## Follow this path
