@@ -63,3 +63,21 @@ In a throwaway project (the test kit's, with `doctor`'s Docker steps faked), `se
 - A run on a repository fetched from GitHub (only the fetch and the registration were made; `inflection` was run eight times earlier from a local copy, `docs/results/PHASE5_RESULTS.md` section 10).
 - The hidden prompt for the key on a real terminal (the tests type it through the test runner).
 - A repository whose tests need a package, a private repository, or a large one.
+
+## 3. A run started from the page (decision L288)
+
+Made at 16:03 UTC on the code of branch `p1/L288-page-run` (commit `3267b4c`), in the same throwaway checkout as check 1, with the same registered library.
+
+1. `uv run sentinel serve --inbox inbox --repo tinycart-repo --profile judge` was started (the event page on another port than the default).
+2. A real browser (Chromium, driven by a script; the login token was read from `.env` inside the script and typed into the login form, never printed) opened the page. The "New run" box and the Refresh button were shown.
+3. The script pasted a second bug report, written in other words by another "customer" about the same wrong total (4 notebooks at 2.00 show 2.00), and clicked **Run**. The page answered "handed to the inbox; the run appears in the list in a few seconds".
+4. The watcher took the file (it is in `inbox/processed/` afterwards) and the run started by itself.
+
+| Measured | Value |
+|---|---|
+| The run | `01M8PK5RTE67T0Y4B879Y0ESG3`, created 16:03:59 UTC, ended 16:04:40 UTC (`sentinel status`) |
+| Outcome | FIXED |
+| Cost | $0.08 (the page: $0.07618485 settled; computed from usage, not a bill) |
+| The page afterwards | `docs/verification/L288_page_run.png`: both runs in the list, the new one selected, ENDED / FIXED |
+
+n = 1. Not shown: the box with a report that is refused, a second browser, or a session that is not logged in (the unit tests cover the refusals; this is the one real pass).
