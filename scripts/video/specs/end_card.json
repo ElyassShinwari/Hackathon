@@ -1,5 +1,5 @@
 {
-  "duration": 8.5,
+  "duration": 8.2,
   "lines": [
     {
       "text": "SENTINEL",
@@ -24,7 +24,7 @@
       "gap": 12
     },
     {
-      "text": "Every number on screen is read from the run's own records (traces/video/).",
+      "text": "Every number on screen is read from the run's own records (traces/video/, docs/video/).",
       "size": 34
     }
   ],

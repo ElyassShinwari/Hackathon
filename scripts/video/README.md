@@ -232,7 +232,7 @@ short clips tie each file to an event of the take:
 # kill: the first file ends just before the click is on screen, the second starts at the stop request
   --narration $V/narration/n08a_kill.mp3@kill_click-2.95 --narration $V/narration/n08b_kill.mp3@kill_click+0.03
 # hostile: the first file on the report scene; the second 2.5 s before the cut to the outcome
-  --narration $V/narration/n07a_hostile.mp3@trigger-6.4 --narration $V/narration/n07b_hostile.mp3@last_flag+0.7
+  --narration $V/narration/n07a_hostile.mp3@trigger-5.3 --narration $V/narration/n07b_hostile.mp3@last_flag+0.7
 ```
 
 `compose.py clip` prints each caption's words and its words per 5 s of display, and marks a

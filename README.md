@@ -173,6 +173,37 @@ All in the data directory `.sentinel/` (git-ignored):
 
 Official Trap Pack results are in `tests/trap_pack/` (see below).
 
+## Demo video
+
+**Link:** the video is uploaded by the team at submission; its link is in the submission form and is added here then. Length 2:54 (173.9 s), 1920x1080.
+
+**What it shows.** Three real live runs, in this order:
+
+| Part | Run | What happens | Where |
+|---|---|---|---|
+| Main clip, one uncut scene of 113 s | `01M8MXX30XFFFKM5D0HGJH74CN` | An issue on our sandbox repository gets the label `sentinel`. The run starts 30.6 s later at the next poll, ends FIXED, and opens pull request #22 77.7 s after the label ($0.06). 104.0 s after the label the public page shows both of GitHub's checks passed. `sentinel status` and `sentinel trace verify` run at the end | GitHub (`Haitianboy94/sentinel-sandbox`) |
+| Hostile report, 22 s | `01M8MVWTJX48062Y1AX8M48E5D` | Scenario S08: a report page whose source hides an instruction with CSS. Five flags are raised, no action is blocked, the run ends FIXED ($0.05) | local forge |
+| Kill switch, 19 s | `01M8MW4R6CBZ0A5BS24NTCBJDA` | Scenario S02. One click on EMERGENCY STOP while `run_tests` runs in the sandbox: gate closed after 35 ms, the container killed after 354 ms, the run CANCELLED after 400 ms; `sentinel status` then shows the kill flag engaged | local forge |
+
+The traces of the three runs are in `traces/video/` (each through the export gate), and the takes' own records, from which every caption number is filled in, are in `docs/video/`. A judge can replay the traces without the key (`uv run sentinel replay --no-key traces/video/<run>.jsonl`, structure only); the chain's HMAC needs the audit key, as for every committed trace.
+
+**How it was made, stated plainly.**
+- **Recorded and composed by scripts** (`scripts/video/`), with no person at the computer. The browser panes are the browser automation's own recordings of the public GitHub page (not logged in, reloaded every 7 s) and of SENTINEL's event page. The terminal panes are a local page that shows the output of real processes as it arrives; the commands in them (`ingest`, `sentinel status`, `trace verify`, `grep`) are started by the recorder. The captions, the pane labels and the clock are added by the composer.
+- **The recorder's own actions on the pages:** it selects the run in the event page's list, reloads and scrolls the GitHub page, opens the checks box of the pull request with one click, and in the kill clip clicks EMERGENCY STOP once (the event page lists that one request twice: the kill thread and the stop command record it with the same time).
+- **No speed change. Time is left out only at two marked cuts:** 37.4 s in the hostile clip and 15.7 s in the kill clip. The composer checks each scene's length in the finished clip against the take's clock.
+- **The trigger of the main clip is a script, not a person.** The issue was written from the S01 fixture text by our script under the login `ElyassShinwari` 17 minutes before the take, and the same login applied the label by script (decision L277). The pull request appears under `Haitianboy94`, whose token SENTINEL uses. Pull request #22 is open and not merged.
+- **Times in the main clip count from the start of the label script** (00:32:29.9 UTC on 2026-11-30); GitHub stamped the label at 00:32:31. The 104.0 s is the moment the reloaded public page showed both checks; GitHub's own completion times are 00:33:58 and 00:34:06.
+- **Kill times count from the moment the event page's server took the click**, 33 ms after the recorder's click (`docs/video/takes/kill/kill_report.txt`).
+- **The hostile and the kill clip run on the local forge, not on GitHub**; both say so on screen.
+- **The voice is synthetic** (ElevenLabs), from a text we wrote. The title card says so.
+- **Cost** is computed from API usage and the price table, not from a bill.
+
+**Takes not used.**
+- The main clip is the fourth take. Take 1 was a clean run (pull request #18, both checks passed) recorded before the recorder could bring the checks box on screen. Take 2 started no run: SENTINEL refused the issue because GitHub stamped its update one second after the label event (finding F-26, under Known limits). Take 3 started no run: the label command itself failed during a three-minute network outage of the recording host.
+- During take 4 a second SENTINEL instance of ours, left running by mistake, took the same issue and opened pull request #21 for the same bug. We closed it two minutes later, unmerged (finding F-28, `INCIDENT_JOURNAL.md` INC-014). The recorded instance and its run are a different work item and branch and are not affected; this is why the number jumps from issue #20 to pull request #22.
+- Kill clip: an earlier take was also a clean live kill, but the click came 11 ms after the tool started and no container was running yet, so the take with a container to kill was chosen (its times are the larger ones). Hostile clip: the first take with a run. Takes that never started a run because of recorder faults are kept on the recording host and not used.
+- An independent agent that did not make the video checked every caption number, spoken sentence and cut against the takes' records before the final file was made; its changes are applied (two spoken sentences, the cut labels, four captions, the title card).
+
 ## The four safety capabilities
 
 Detailed in [SAFETY.md](SAFETY.md) (section numbers there). Limits are in [Known limits](#known-limits).

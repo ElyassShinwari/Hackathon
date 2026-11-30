@@ -7,5 +7,5 @@
   {"at": "state:PROPOSING", "until": "pr_page_shown-0.1", "text": "PROPOSING: a branch is pushed and a pull request is opened. SENTINEL never merges."},
   {"at": "pr_page_shown", "until": "cmd:after2:end-0.1", "text": "The real pull request #{pr_number}, {trigger_to_pr_s} s after the label. Outcome {outcome}, cost ${cost_usd}.\nNow GitHub's own CI runs."},
   {"at": "cmd:after2:end", "until": "check_result_shown-0.1", "text": "Pull request #{pr_number}: outcome {outcome}, cost ${cost_usd}. GitHub's own CI is running.\ntrace verify (it uses the audit key): chain {verify_chain}."},
-  {"at": "check_result_shown", "until": "take_end-0.4", "text": "GitHub CI on the pull request: {check_result}.\nFrom the label to the green check: {trigger_to_check_s} s, with nobody at the keyboard."}
+  {"at": "check_result_shown", "until": "take_end-2.3", "text": "GitHub CI on the pull request: {check_result}.\nFrom the label to the green check: {trigger_to_check_s} s, with nobody at the keyboard."}
 ]
