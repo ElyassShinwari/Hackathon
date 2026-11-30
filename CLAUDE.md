@@ -44,7 +44,7 @@ Ruthler (Person 2), and any session working for Person 2: start with `NOTE_FOR_R
 - A task that fails review twice moves up one tier. Safety-critical code is reviewed by a different agent at Opus tier.
 
 ## Engineering conventions (from kickoff)
-- Python ≥ 3.11 (develop on 3.12), managed with `uv`; `ruff`; `pytest`; `src/sentinel/` layout.
+- Python ≥ 3.12 (decision L284 of 2026-11-30; before it ≥ 3.11, developed on 3.12), managed with `uv`; `ruff`; `pytest`; `src/sentinel/` layout.
 - Every source file starts with `SPDX-License-Identifier: Apache-2.0` and `Copyright (C) 2026 Elyass Shinwari and Ruthler Louis`. Scope and exemptions: `docs/plan/13_PHASE2_KICKOFF.md` §2 L2. No headers go inside `fixtures/`, `traces/` or `trap_pack/`, because a header would change the test inputs.
 - Shared contracts (domain models, interfaces) are owned by the lead; a subagent edits only the files listed in its brief.
 - Every action of the runtime agent goes through the ToolGate (log request → kill → budget → state allowlist → policy → log decision, failing closed → kill re-check → execute). Forge and sandbox calls need a gate-issued single-use permit. Never add a bypass.

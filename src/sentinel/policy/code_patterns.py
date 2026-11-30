@@ -2226,7 +2226,9 @@ class _Scanner:
 _MODULE_SCOPE: Final = "<module>"
 _CAMEL_RE: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 #: Row 7 fallback when `tokenize` refuses a source that `ast` parsed: identifier-like words.
-_WORD_RE: Final = re.compile(r"[^\W\d]\w*")
+#: Every non-ASCII character counts as part of a word (F-29): `\w` does not match a combining
+#: mark, so a name was cut at a mark and its invisible mark or its second script was not seen.
+_WORD_RE: Final = re.compile(r"(?:[^\W\d]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*")
 
 
 def _digest(node: ast.AST) -> str:
@@ -2785,13 +2787,34 @@ def _token_rows(source: str, found: _Findings) -> None:
     """Row 5 on comments and row 7's identifiers on the raw NAME tokens (what a reader sees;
     `ast` holds NFKC-normalised names): mixed scripts escalate, an invisible character is
     refused (L243). If `tokenize` refuses a source that `ast` parsed, every `#` segment counts
-    as a comment and every word as a name (stricter)."""
+    as a comment and every word as a name (stricter). On Python 3.11 a name comes in pieces
+    wherever it holds a combining mark; the pieces are joined first (F-29). Every line end is
+    made a line feed first, as `ast` reads them: `tokenize` does not take a bare carriage return
+    as a line end, and lost a name or a comment behind one (F-29)."""
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
     try:
+        # F-29: before Python 3.12 `tokenize` ends a NAME at a combining mark and hands the mark
+        # over as a one-character ERRORTOKEN (`x\ufe0f` is NAME `x`, ERRORTOKEN U+FE0F), so an
+        # identifier's invisible mark never reached the check and a name was judged in pieces.
+        # Pieces that touch are put together again; from 3.12 on a name is one token already.
+        # `ast` parsed this source, so a non-ASCII error token can only be part of a name.
+        run, run_line, run_end = "", 0, (0, 0)
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-            if tok.type == tokenize.COMMENT:
+            piece = tok.type == tokenize.NAME or (
+                tok.type == tokenize.ERRORTOKEN and not tok.string.isascii()
+            )
+            if piece and run and tok.start == run_end:
+                run, run_end = run + tok.string, tok.end
+                continue
+            if run and not run.isascii():
+                _identifier_rows(run, run_line, found)
+            run = ""
+            if piece:
+                run, run_line, run_end = tok.string, tok.start[0], tok.end
+            elif tok.type == tokenize.COMMENT:
                 _comment(tok.string, tok.start[0], found)
-            elif tok.type == tokenize.NAME and not tok.string.isascii():
-                _identifier_rows(tok.string, tok.start[0], found)
+        if run and not run.isascii():
+            _identifier_rows(run, run_line, found)
     except (tokenize.TokenError, SyntaxError, ValueError):
         for number, line in enumerate(source.split("\n"), 1):
             if "#" in line:
@@ -2942,6 +2965,9 @@ def _encoding_refusal(source: str) -> str | None:
         data = source.encode("utf-8")
     except UnicodeEncodeError:
         return "not encodable as UTF-8"
+    # F-31: the compiler ends a line at a bare carriage return too, `detect_encoding` only at a
+    # line feed, so a declaration behind a leading `\\r` was honoured by Python and not seen here.
+    data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     try:
         declared, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
         name = codecs.lookup(declared).name

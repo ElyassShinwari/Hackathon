@@ -6,7 +6,7 @@ name = "sentinel"
 version = "0.1.0"
 description = "SENTINEL: an autonomous bug-fixing agent with guardrails, a kill switch and an audit trail (Agentware 2026)."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Elyass Shinwari" }, { name = "Ruthler Louis" }]

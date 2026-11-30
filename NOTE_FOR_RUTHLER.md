@@ -259,6 +259,6 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P7-04 | Compose the video | Person 1 | **done:** the final file is composed, 2:54 (173.9 s), 1920x1080, on the recording host. Uploaded by the user on 2026-11-30: <https://youtu.be/4CT70jb8hWU> |
 | P7-05 | Independent honesty and clarity review | Person 1 | **done**: `docs/reviews/P7-05_video_review.md`. First version (171.3 s): PASS WITH CHANGES, all changes applied (lead's answers at its end). Final file (173.9 s): re-checked by the same reviewer, PASS |
 | — | Upload of the video and its link | the user | **done 2026-11-30:** <https://youtu.be/4CT70jb8hWU> (checked 11:28 UTC: plays without a login) |
-| — | Repository public | the lead, on the user's word | **done 2026-11-30 11:37 UTC:** <https://github.com/ElyassShinwari/Hackathon> |
+| — | Repository public | the lead, on the user's word | **done 2026-11-30 11:37 UTC:** <https://github.com/ElyassShinwari/SENTINEL> |
 | — | Submission form | the user | **needs the user** (the two links: the repository and <https://youtu.be/4CT70jb8hWU>) |
 | — | Ruthler's consent to his public GitHub profile photo being visible in the video | **Ruthler** (asked by the user) | **answered 2026-11-30:** he prefers not; his GitHub name and profile picture are blurred in the published video (README, "Demo video") |

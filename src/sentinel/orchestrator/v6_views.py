@@ -859,7 +859,10 @@ def _decode(data: bytes, index: int) -> str:
         raise ViewUnavailable("not_utf8", index) from None
     try:
         # M4: Python decodes a file by its PEP 263 declaration; anything but UTF-8 is refused.
-        declared, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+        # F-31: the compiler ends a line at a bare carriage return too, `detect_encoding` only
+        # at a line feed, so the declaration is looked for with every line end as a line feed.
+        unix = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        declared, _ = tokenize.detect_encoding(io.BytesIO(unix).readline)
         if codecs.lookup(declared).name not in ("utf-8", "utf-8-sig"):
             raise ViewUnavailable("non_utf8_coding_declaration", index)
     except (SyntaxError, LookupError):

@@ -23,6 +23,9 @@ env:
   UV_VERSION: "0.13.10"
   # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz from the uv 0.13.10 release.
   UV_SHA256: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
+  GITLEAKS_VERSION: "8.30.1"
+  # sha256 of gitleaks_8.30.1_linux_x64.tar.gz from the release's checksums file.
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 
 jobs:
   ruff:
@@ -42,12 +45,13 @@ jobs:
 
   unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # Supported >= 3.11; developed on 3.12 (CLAUDE.md; 00 §3 D3).
-        python: ["3.11", "3.12"]
+        # Python 3.12 only since 2026-11-30 (decision L284, finding F-29): two policy checks
+        # read `tokenize`, which before 3.12 hands names over in pieces and f-strings whole.
+        python: ["3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +63,19 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: false
       - run: uv sync --locked
+      # The export gate runs gitleaks and refuses without it (`scanner:missing`), so its tests
+      # need the pinned binary on PATH (F-30: this job had none, and 65 tests failed for it).
+      - name: Install gitleaks (pinned release, checksum verified)
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
       # `live` and `browser` tests are deselected by default (pyproject.toml addopts);
       # -ra prints every skip reason, so a skip is never mistaken for a pass.
       - run: uv run pytest -q tests/unit
@@ -122,10 +139,6 @@ jobs:
   secret-scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      GITLEAKS_VERSION: "8.30.1"
-      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz from the release's checksums file.
-      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
