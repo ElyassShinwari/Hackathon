@@ -92,8 +92,9 @@ AI_KEY_NAME: Final = "AI_API_KEY"
 #: The model endpoint unless `[llm] base_url` names another (13 §2 L34; L285). The same value
 #: as `sentinel.llm.request.API_BASE_URL`.
 DEFAULT_LLM_BASE_URL: Final = "https://api.anthropic.com"
-#: The path of a model endpoint: plain characters only, no empty segment.
-_PLAIN_PATH_RE: Final = re.compile(r"(?:/[A-Za-z0-9._~-]+)*/?")
+#: The path of a model endpoint: plain characters only, no empty segment and no `.` or `..`
+#: segment (a URL parser would resolve those, and the adapter compares the path as written).
+_PLAIN_PATH_RE: Final = re.compile(r"(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._~-]+)*/?")
 #: Hosts for which a plain-`http` model endpoint is accepted: this computer only.
 _LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "localhost", "::1"})
 

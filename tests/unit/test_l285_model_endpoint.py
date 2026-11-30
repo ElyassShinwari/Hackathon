@@ -120,6 +120,7 @@ def test_nothing_set_is_the_fixed_endpoint_and_the_built_in_models(tmp_path: Pat
     ("https://gateway.example", "https://gateway.example"),
     ("https://gateway.example/api/", "https://gateway.example/api"),
     ("https://gateway.example:8443/v1/anthropic", "https://gateway.example:8443/v1/anthropic"),
+    ("https://gateway.example/v1.5/a..b/", "https://gateway.example/v1.5/a..b"),
     ("http://127.0.0.1:4000", "http://127.0.0.1:4000"),
     ("http://localhost:11434", "http://localhost:11434"),
     ("http://[::1]:8080", "http://[::1]:8080"),
@@ -146,6 +147,9 @@ def test_an_endpoint_set_in_sentinel_toml_is_used(tmp_path: Path, written: str, 
     "https://gateway.example/a%2fb",      # a path only in plain characters
     "https://gateway.example//api",
     "https://gateway.example/api/../x^",
+    "https://gateway.example/a/../b",     # a parser would resolve the dots
+    "https://gateway.example/./a",
+    "https://gateway.example/..",
     "",
 ])  # fmt: skip
 def test_an_unsafe_endpoint_is_refused(tmp_path: Path, written: str) -> None:
