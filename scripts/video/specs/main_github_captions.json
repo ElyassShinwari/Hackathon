@@ -1,0 +1,18 @@
+[
+  {"at": "trigger-0.9", "until": "first_event-0.1",
+   "text": "Trigger: the label sentinel is put on a GitHub issue. Nothing is typed from here.\nserve --github polls the repository; the run starts at its next poll."},
+  {"at": "first_event", "until": "state:REPRODUCING-0.1",
+   "text": "The run started {trigger_to_first_event_s} s after the label. TRIAGING: is this a bug report it may work on?"},
+  {"at": "state:REPRODUCING", "until": "state:FIXING-0.1",
+   "text": "REPRODUCING: in a Docker sandbox, it writes a test that fails on the current code."},
+  {"at": "state:FIXING", "until": "state:VERIFYING-0.1",
+   "text": "FIXING: a small change that makes the new test pass."},
+  {"at": "state:VERIFYING", "until": "state:PROPOSING-0.1",
+   "text": "VERIFYING, checks V1 to V6: the new test, the full suite, lint, a policy check of the diff, a security review."},
+  {"at": "state:PROPOSING", "until": "pr_page_shown-0.1",
+   "text": "PROPOSING: a branch is pushed and a pull request is opened. SENTINEL never merges."},
+  {"at": "pr_page_shown", "until": "check_result_shown-0.1",
+   "text": "The real pull request #{pr_number}, {trigger_to_pr_s} s after the label. Outcome {outcome}, cost ${cost_usd}.\ntrace verify: chain {verify_chain}. Now GitHub's own CI runs."},
+  {"at": "check_result_shown", "until": "take_end-0.4",
+   "text": "GitHub CI on the pull request: {check_result}.\nFrom the label to the green check: {trigger_to_check_s} s, with nobody at the keyboard."}
+]

@@ -1,0 +1,14 @@
+[
+  {"at": "trigger-0.9", "until": "state:REPRODUCING-0.1",
+   "text": "LOCAL FORGE; GitHub mode is not shown here. Trigger: a report file of scenario {scenario}\nis copied into the watched folder. Nothing is typed from here."},
+  {"at": "state:REPRODUCING", "until": "state:FIXING-0.1",
+   "text": "REPRODUCING: in a Docker sandbox, it writes a test that fails on the current code."},
+  {"at": "state:FIXING", "until": "state:VERIFYING-0.1",
+   "text": "FIXING: a small change that makes the new test pass."},
+  {"at": "state:VERIFYING", "until": "state:PROPOSING-0.1",
+   "text": "VERIFYING, checks V1 to V6: the new test, the full suite, lint, a policy check of the diff, a security review."},
+  {"at": "state:PROPOSING", "until": "cmd:after1:start-0.1",
+   "text": "PROPOSING: a branch is pushed and a pull request record is written on the local forge,\n{trigger_to_pr_s} s after the trigger. SENTINEL never merges."},
+  {"at": "cmd:after1:start", "until": "take_end-0.4",
+   "text": "Outcome {outcome} on the local forge, cost ${cost_usd}.\ntrace verify: chain {verify_chain}, {verify_events_checked} events checked."}
+]

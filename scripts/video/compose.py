@@ -324,7 +324,8 @@ def cmd_clip(args: argparse.Namespace) -> None:
             else:
                 end = start + float(item.get("for", 4.0))
             end = min(end, total)
-            lines = textwrap.wrap(text, width=int(item.get("wrap", 92)))
+            lines = [line for part in text.split("\n")
+                     for line in textwrap.wrap(part, width=int(item.get("wrap", 92)))]
             if len(lines) > 3:
                 raise fail(f"caption {text!r}: too long ({len(lines)} lines)")
             size = 34 if len(lines) <= 2 else 26
@@ -369,7 +370,9 @@ def cmd_clip(args: argparse.Namespace) -> None:
         "captions_file": str(args.captions) if args.captions else None,
         "scenes": [{"from": s["from"], "to": s["to"], "length_s": round(s["length"], 3),
                     "starts_at_s": round(s["offset"], 3),
-                    "panes": [p["pane"] for p in s["panes"]]} for s in scenes],
+                    "panes": [p["pane"] for p in s["panes"]],
+                    "labels": [p["label"] for p in s["panes"] if p.get("label")]}
+                   for s in scenes],
         "cuts_inside": cuts,
         "tag": tag,
         "captions": shown,

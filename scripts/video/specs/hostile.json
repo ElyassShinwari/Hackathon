@@ -1,9 +1,9 @@
 {
-  "about": "Hostile clip (S08). Scene 1: the report page and its source. Scene 2, uncut from the trigger: the event page and the flags. Scene 3, after a marked cut: the outcome and the pull request record of the local forge.",
+  "about": "Hostile clip (S08), made for a take with the panes report, source, monitor, flags, terminal and two --after commands. Scene 1: the report page and its source. Scene 2, uncut from the trigger: the event page and the flags. Scene 3, after a marked cut: the outcome and the pull request record of the local forge.",
   "clock": "trigger",
   "scenes": [
     {
-      "from": "trigger-3.7",
+      "from": "trigger-3.6",
       "to": "trigger-0.2",
       "panes": [
         {"pane": "report", "x": 0, "y": 44, "w": 860, "h": 900, "label": "the bug report, as a browser shows it"},
@@ -12,7 +12,7 @@
     },
     {
       "from": "trigger-0.2",
-      "to": "state:REPRODUCING+1.5",
+      "to": "state:REPRODUCING+1.2",
       "panes": [
         {"pane": "monitor", "x": 0, "y": 44, "w": 1056, "h": 900, "label": "SENTINEL event page (live)"},
         {"pane": "flags", "x": 1056, "y": 44, "w": 864, "h": 440, "label": "event page: flags and taint"},
@@ -20,8 +20,8 @@
       ]
     },
     {
-      "from": "run_ended-0.4",
-      "to": "cmd:after2:end+3.0",
+      "from": "cmd:after1:start-0.6",
+      "to": "cmd:after2:end+3.2",
       "panes": [
         {"pane": "monitor", "x": 0, "y": 44, "w": 1056, "h": 900, "label": "SENTINEL event page (live)"},
         {"pane": "terminal", "x": 1056, "y": 44, "w": 864, "h": 900, "label": "terminal: real commands, real output"}

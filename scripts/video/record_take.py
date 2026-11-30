@@ -13,7 +13,10 @@ What it does, in order:
 4. Runs the caller's trigger command and records the time. From here nothing is typed.
 5. Follows the run through its own trace file (read only): first event, state changes, pull
    request, end. On the event page it clicks the new run in the run list (a view action). For
-   `--kind kill` it clicks EMERGENCY STOP once while a test command runs in the sandbox.
+   `--kind kill` it clicks EMERGENCY STOP once while a test command runs in the sandbox. For
+   `--kind github` it moves the public-page pane from the issue to the run's pull request,
+   reloads it gently until its check shows a result, and opens the page's own checks box
+   (views only: nothing is written on GitHub).
 6. Runs the `--after` commands in the terminal pane, then stores `sentinel status <run>`,
    `sentinel trace stats <run>` and `sentinel trace verify <run>` and writes `take.json`.
 
@@ -656,6 +659,8 @@ def parse_args() -> argparse.Namespace:
                         "{run}, {pr_record} and {pr_md} are filled in")
     p.add_argument("--after-delay", type=float, default=1.0,
                    help="seconds between the run's end and the first --after command")
+    p.add_argument("--after-gap", type=float, default=1.0,
+                   help="seconds after each --after command (time to read its output)")
     p.add_argument("--kill-delay-ms", type=int, default=0,
                    help="--kind kill: wait this long after the test command started, then click")
     p.add_argument("--lead-in", type=float, default=2.0, help="seconds on camera before the trigger")
@@ -1245,7 +1250,7 @@ class Take:
             cmd = Command(f"after{index}", display, shlex.split(display))
             self.commands.append(cmd)
             await run_command(cmd, self.checkout, self.feed, "main", show=True)
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(self.args.after_gap)
         if github_task is not None:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(github_task, self.args.pr_wait_s + self.args.check_hold + 60)
