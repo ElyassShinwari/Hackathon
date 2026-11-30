@@ -8,13 +8,16 @@ One pure-ASGI layer in front of every route. In this order, for every HTTP reque
    (DNS rebinding, HOST-01); anything else gets 421 and no data.
 2. The method and path must be one of the few routes below; anything else gets 404 or 405.
    There is no rearm, approve or settings endpoint (P9); the only POST routes are `/login`,
-   `/api/kill` and, since decision L288, `/api/reports`, which hands a typed report to the
-   inbox the page was started with and does nothing else; all guarded by steps 3 to 5.
+   `/api/kill`, since decision L288 `/api/reports`, which hands a typed report to the inbox
+   the page was started with and does nothing else, and since decisions L289 and L290
+   `/api/github-token` and `/api/model-key`, which store a GitHub token and the model API key
+   in `.env` once and never return them; all guarded by steps 3 to 5.
 3. Every POST needs an Origin of `http://127.0.0.1:<port>` or `http://localhost:<port>`; a
    missing Origin and `Origin: null` are refused.
 4. Every route except the login page, the stylesheet and `POST /login` needs a valid session
    cookie (a random ID kept in server memory; never the token).
-5. `POST /api/kill` and `POST /api/reports` also need the custom header `X-Sentinel-Client`
+5. Every POST but the login (`/api/kill`, `/api/reports`, `/api/github-token`,
+   `/api/model-key`) also needs the header `X-Sentinel-Client`
    (`dashboard` or `http`) and a JSON body type, which a cross-site form cannot send. There is
    no rearm route.
 
@@ -89,9 +92,15 @@ _EXACT_ROUTES: dict[tuple[str, str], bool] = {
     # L288: the hand-over of a typed report to the watched inbox, and whether it is offered.
     ("GET", "/api/submit"): True,
     ("POST", "/api/reports"): True,
+    # L289: whether a GitHub token is stored, and storing one once.
+    ("GET", "/api/github-token"): True,
+    ("POST", "/api/github-token"): True,
+    # L290: the same for the model API key.
+    ("GET", "/api/model-key"): True,
+    ("POST", "/api/model-key"): True,
 }
 #: POST routes that also need the custom header and a JSON content type (step 5).
-_HEADER_ROUTES = frozenset({"/api/kill", "/api/reports"})
+_HEADER_ROUTES = frozenset({"/api/kill", "/api/reports", "/api/github-token", "/api/model-key"})
 _KNOWN_PATHS = frozenset(path for _, path in _EXACT_ROUTES)
 
 
@@ -236,7 +245,11 @@ class SecurityMiddleware:
             )
             if known:
                 allow = (
-                    b"GET, POST" if path == "/login" else b"POST" if path in _HEADER_ROUTES else b"GET"
+                    b"GET, POST"
+                    if path in ("/login", "/api/github-token", "/api/model-key")
+                    else b"POST"
+                    if path in _HEADER_ROUTES
+                    else b"GET"
                 )
                 return 405, b"method not allowed", b"text/plain; charset=utf-8", [(b"allow", allow)]
             return 404, b"not found", b"text/plain; charset=utf-8", []
@@ -251,7 +264,7 @@ class SecurityMiddleware:
         scope["sentinel_session"] = sid
         if needs_session and sid is None:
             return 401, _static("unauthorized.html"), b"text/html; charset=utf-8", []
-        if path in _HEADER_ROUTES:
+        if method == "POST" and path in _HEADER_ROUTES:
             client = [v for k, v in headers if k.lower() == CLIENT_HEADER]
             ctype = [v for k, v in headers if k.lower() == b"content-type"]
             if (
