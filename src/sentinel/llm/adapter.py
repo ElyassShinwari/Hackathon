@@ -78,7 +78,7 @@ def verify_client(
         url.scheme == want.scheme
         and url.host == want.host
         and _port(url) == _port(want)
-        and url.path.rstrip("/") == want.path.rstrip("/")
+        and _path(url) == _path(want)
         and not url.query
         and not url.userinfo
     )
@@ -105,6 +105,12 @@ def _port(url: httpx.URL) -> int | None:
     return url.port if url.port is not None else {"https": 443, "http": 80}.get(url.scheme)
 
 
+def _path(url: httpx.URL) -> bytes:
+    # The path as it goes on the wire, without the one trailing slash the SDK adds.
+    raw = url.raw_path.split(b"?", 1)[0]
+    return raw[:-1] if raw.endswith(b"/") else raw
+
+
 class AnthropicAdapter:
     """`ModelAdapter` for live calls. Its provenance is always `live` (05 §1 rule 3)."""
 
@@ -117,12 +123,22 @@ class AnthropicAdapter:
                 "refused (03 §1 item 7; 13 §2 L34)"
             )
         secret = api_key.get_secret_value()
+        extra: dict[str, Any] = {}
+        if base_url != API_BASE_URL:
+            # L285: an endpoint the operator set. A redirect is never followed (the request
+            # body would go to the redirect's target), and a plain-`http` endpoint, which can
+            # only be this computer, is reached directly: a proxy named in the process
+            # environment would otherwise receive the key and the request in clear text.
+            extra["http_client"] = anthropic.DefaultAsyncHttpxClient(
+                trust_env=httpx.URL(base_url).scheme != "http", follow_redirects=False
+            )
         client = anthropic.AsyncAnthropic(
             api_key=secret,
             base_url=base_url,
             max_retries=0,
             timeout=DEFAULT_TIMEOUT_S,
             open_telemetry=False,
+            **extra,
         )
         verify_client(client, secret, base_url)
         self._client = client

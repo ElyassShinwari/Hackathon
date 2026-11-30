@@ -74,6 +74,7 @@ from sentinel.domain.run import CancellationToken
 from sentinel.llm.budget import SpendLedger
 from sentinel.llm.errors import ClassifiedError, backoff_delay, classify_error
 from sentinel.llm.pricing import (
+    builtin_model,
     cost_usd,
     known_model,
     refusal_billed,
@@ -462,6 +463,14 @@ class ModelClient:
         request_id = request_id[:128] if isinstance(request_id, str) and request_id else None
         try:
             counts = usage_counts(message.usage)
+            if (
+                self._provenance is Provenance.LIVE
+                and not builtin_model(model)
+                and counts.prompt_tokens == 0
+            ):
+                # L285: an endpoint that reports no input tokens for a request that had input
+                # gives no usable usage; the attempt settles at its reservation, as below.
+                raise ValueError("a declared model's answer reports no input tokens")
             usd = self._cost(model, message, counts)
         except Exception:
             # No usable usage object: the attempt settles at its full reservation (L36).
@@ -734,8 +743,10 @@ class ModelClient:
                 category = None if raw is None else RefusalCategory(raw)
             except ValueError:
                 return usd  # an unknown category is billed (never under-counted)
-            if not refusal_billed(category, counts.output):
-                usd = ZERO  # 12 §4: not billed before any output in this category
+            if builtin_model(model) and not refusal_billed(category, counts.output):
+                # 12 §4: not billed before any output in this category. That is Anthropic's
+                # billing rule; a declared model's refusal is counted at its usage (L285).
+                usd = ZERO
         return usd
 
     @staticmethod

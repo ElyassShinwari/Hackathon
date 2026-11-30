@@ -322,10 +322,18 @@ class _Recorder(BaseHTTPRequestHandler):
         return
 
 
-def test_a_request_goes_to_the_endpoint_of_the_settings_with_the_key(tmp_path: Path) -> None:
+def test_a_request_goes_to_the_endpoint_of_the_settings_with_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The real SDK, the real adapter, an endpoint on this computer: the request arrives at the
     endpoint's own path prefix, carries the key and the declared model's name, and the answer
-    comes back as a message."""
+    comes back as a message. A proxy named in the process environment is not used: it would
+    receive the key in clear text (the review's finding 1). The proxy named here is a closed
+    port, so the request fails if the client went to it."""
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
     _Recorder.seen = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -355,3 +363,54 @@ def test_a_request_goes_to_the_endpoint_of_the_settings_with_the_key(tmp_path: P
     assert request["body"]["model"] == OTHER and request["body"]["stream"] is True
     sent = request["headers"]
     assert sent.get("authorization") == f"Bearer {key}" or sent.get("x-api-key") == key
+
+
+def test_an_endpoint_that_is_not_the_default_gets_no_redirects_and_no_proxy_for_http() -> None:
+    key = _fake_key()
+    local = AnthropicAdapter(SecretStr(key), "http://127.0.0.1:4000")._client._client  # noqa: SLF001
+    assert local.follow_redirects is False and local.trust_env is False
+    remote = AnthropicAdapter(SecretStr(key), "https://gateway.example/api")._client._client  # noqa: SLF001
+    assert remote.follow_redirects is False
+
+
+def test_the_client_check_takes_the_path_as_written() -> None:
+    """`//` and an encoded slash are other paths than none (the review's finding 6)."""
+    key = _fake_key()
+    for odd in ("https://api.anthropic.com//", "https://api.anthropic.com/%2f",
+                "https://api.anthropic.com/x"):  # fmt: skip
+        client = anthropic.AsyncAnthropic(api_key=key, base_url=odd, max_retries=0)
+        with pytest.raises(AdapterConfigError, match="endpoint of the settings"):
+            verify_client(client, key)
+
+
+def test_a_load_that_is_refused_leaves_the_prices_in_use_alone(tmp_path: Path) -> None:
+    _load(_with_other_model(tmp_path / "a", 'input_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n'),
+          tmp_path)  # fmt: skip
+    cheap = _with_other_model(tmp_path / "b", 'input_usd_per_mtok = 0.000001\n'
+                              'output_usd_per_mtok = 0.000001\n')  # fmt: skip
+    _env(cheap, AI_API_KEY="placeholder-key-one", ANTHROPIC_API_KEY="placeholder-key-two")
+    with pytest.raises(ConfigError):
+        _load(cheap, tmp_path)  # refused for its two keys, after its models were read
+    assert pricing.prices_for(OTHER).base.input == Decimal(3)
+
+
+def test_a_declared_name_is_at_most_64_characters(tmp_path: Path) -> None:
+    long_name = "m" * 65
+    declared = f'\n[llm.models."{long_name}"]\ninput_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n'
+    with pytest.raises(ConfigError):
+        _load(_project(tmp_path, declared), tmp_path)
+
+
+def test_the_review_roles_take_opus_or_a_declared_model_never_a_cheaper_built_in(
+    tmp_path: Path,
+) -> None:
+    opus = '[profiles.judge.v6a]\nmodel = "claude-opus-5-5"\nfallback = "claude-sonnet-5-5"'
+    declared = f'\n[llm.models."{OTHER}"]\ninput_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n'
+    root = _project(tmp_path / "declared", declared,
+                    replace=(opus, f'[profiles.judge.v6a]\nmodel = "{OTHER}"\nfallback = "{OTHER}"'))  # fmt: skip
+    assert _load(root, tmp_path).profiles["judge"].v6a.model == OTHER
+    cheaper = '[profiles.judge.v6a]\nmodel = "claude-sonnet-5-5"\nfallback = "claude-opus-5-5"'
+    with pytest.raises(ConfigError) as refused:
+        _load(_project(tmp_path / "cheaper", replace=(opus, cheaper)), tmp_path)
+    assert "v6a and v6b use claude-opus-5-5" in str(refused.value)
+

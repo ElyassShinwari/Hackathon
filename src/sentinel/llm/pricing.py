@@ -111,6 +111,11 @@ def known_model(model: str) -> bool:
     return model in MODEL_PRICES or model in _CUSTOM_PRICES
 
 
+def builtin_model(model: str) -> bool:
+    """One of the three models of 12 §1, whose billing rules this module was written for."""
+    return model in MODEL_PRICES
+
+
 def prices_for(model: str) -> ModelPrices:
     try:
         return MODEL_PRICES[model]
@@ -202,4 +207,9 @@ def worst_case_usd(model: str, input_bound_tokens: int, max_tokens: int) -> Deci
     if input_bound_tokens < 0 or max_tokens < 1:
         raise ValueError("the input bound is non-negative and max_tokens is positive")
     tier = prices_for(model).tier(input_bound_tokens)
-    return (input_bound_tokens * tier.cache_write_5m + max_tokens * tier.output) / MTOK
+    # The dearest way the input can be billed. For the three built-in models that is the
+    # 5-minute cache write (1.25x input); a declared model's operator may have written a cache
+    # price below its input price or a read price above it (L285), and the reservation must
+    # not fall below what the call can cost.
+    input_price = max(tier.input, tier.cache_read, tier.cache_write_5m)
+    return (input_bound_tokens * input_price + max_tokens * tier.output) / MTOK

@@ -114,7 +114,7 @@ _MAX_ENV_BYTES: Final = 64 * 1024
 ModelId = Literal["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
 #: A model name as a profile or `[llm.models]` writes it.
 ModelName = Annotated[
-    str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$")
+    str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$")
 ]
 #: The one client-side fallback per model (13 §2 L41): Haiku → Sonnet; Sonnet ⇄ Opus.
 FALLBACK_OF: Final[Mapping[str, str]] = MappingProxyType(
@@ -216,9 +216,12 @@ class ProfileSettings(_Section):
         if self.day_usd > LIFETIME_CAP_USD:
             # 14 L194: no profile cap may exceed the lifetime cap.
             raise ValueError(f"day_usd must not exceed the ${LIFETIME_CAP_USD} lifetime cap")
-        if self.v6a.model != "claude-opus-5-5" or self.v6b.model != "claude-opus-5-5":
+        for review in (self.v6a.model, self.v6b.model):
             # 03 §7; 13 §2 L44: a cheaper model is never used where a safety review is needed.
-            raise ValueError("v6a and v6b use claude-opus-5-5 (03 §7; 13 §2 L44)")
+            # L285: of the built-in models only Opus; a model the operator declared for another
+            # endpoint is the operator's own choice (it cannot be ranked here).
+            if review in FALLBACK_OF and review != "claude-opus-5-5":
+                raise ValueError("v6a and v6b use claude-opus-5-5 (03 §7; 13 §2 L44)")
         return self
 
     def role(self, name: str) -> RoleSettings:
@@ -1039,17 +1042,6 @@ def load_settings(
                         f"{config_path}: profiles.{name}.{role}.{key}: unknown model {model!r}; "
                         "declare it under [llm.models] with its prices"
                     )
-    register_custom_prices(
-        {
-            model: custom_prices(
-                row.input_usd_per_mtok,
-                row.output_usd_per_mtok,
-                row.cache_read_usd_per_mtok,
-                row.cache_write_usd_per_mtok,
-            )
-            for model, row in declared.items()
-        }
-    )
     if parsed.trace.max_line_bytes < parsed.storage.max_event_bytes:
         raise ConfigError(
             f"{config_path}: trace.max_line_bytes must be at least storage.max_event_bytes, "
@@ -1087,7 +1079,7 @@ def load_settings(
     values = _read_env_file(env_path, named=named)
     env_found = named or os.path.lexists(env_path)
 
-    return Settings(
+    settings = Settings(
         project_root=root,
         config_file=config_path,
         env_file=env_path,
@@ -1117,6 +1109,19 @@ def load_settings(
         watchdog=parsed.watchdog,
         audit=parsed.audit,
     )
+    # L285: the declared models' prices take effect only now, when nothing can refuse this load.
+    register_custom_prices(
+        {
+            model: custom_prices(
+                row.input_usd_per_mtok,
+                row.output_usd_per_mtok,
+                row.cache_read_usd_per_mtok,
+                row.cache_write_usd_per_mtok,
+            )
+            for model, row in declared.items()
+        }
+    )
+    return settings
 
 
 def load_stop_settings(
