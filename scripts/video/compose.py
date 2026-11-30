@@ -46,6 +46,16 @@ W, H, FPS = 1920, 1080, 30
 BAR_H = 44            # the strip above the panes: pane labels and the run clock
 BAND_Y, BAND_H = 944, 136   # the caption band
 STRIP_H = 30          # the band's top strip: cut notices and what the pictures are
+#: The scene marker: a small square in the top left corner whose shade alternates from scene to
+#: scene (both shades are close to the background). `measure_scenes` reads it back from the
+#: finished clip, so each scene's real length is measured in the output, not assumed.
+MARK = 12
+MARK_COLORS = ("0x0b0e14", "0x3a3e44")
+MARK_LEVEL = 38       # between the two shades' grey values
+#: A scene may differ from its stated length by at most this (one picture is 0.033 s).
+SCENE_TOLERANCE_S = 0.05
+#: The reading rule (review P7-05): a caption should not hold more words than this per 5 s.
+WORDS_PER_5S = 25.0
 BG = "0x0b0e14"
 BAND = "0x141925"
 FONT = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
@@ -139,6 +149,31 @@ def fill_caption(text: str, facts: dict[str, dict[str, str]]) -> tuple[str, dict
 # --- a clip ---------------------------------------------------------------------------------------
 
 
+def measure_scenes(video: Path) -> list[float]:
+    """The real length in seconds of each scene of a finished clip, read from the scene marker
+    in every picture of the clip itself."""
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(video), "-vf",
+         f"crop={MARK - 4}:{MARK - 4}:2:2,scale=1:1:flags=area,format=gray", "-f", "rawvideo",
+         "-"], capture_output=True, check=True)
+    lengths: list[float] = []
+    previous, count = None, 0
+    for value in proc.stdout:
+        bright = value > MARK_LEVEL
+        if previous is not None and bright != previous:
+            lengths.append(count / FPS)
+            count = 0
+        previous = bright
+        count += 1
+    if count:
+        lengths.append(count / FPS)
+    return lengths
+
+
+def words_per_5s(text: str, seconds: float) -> float:
+    return len(text.split()) / seconds * 5 if seconds > 0 else float("inf")
+
+
 def resolve_scenes(take: dict[str, Any], spec: dict[str, Any]) -> list[dict[str, Any]]:
     panes = {p["name"]: p for p in take["panes"]}
     start_ok = vidlib.resolve_time(take, "take_start")
@@ -151,7 +186,8 @@ def resolve_scenes(take: dict[str, Any], spec: dict[str, Any]) -> list[dict[str,
         if begin < start_ok or end > end_ok or end <= begin:
             raise fail(f"scene {index + 1}: {scene['from']} .. {scene['to']} is not inside the "
                        f"take ({take['times']['take_start']} .. {take['times']['take_end']})")
-        length = round((end - begin).total_seconds() * FPS) / FPS
+        frames = round((end - begin).total_seconds() * FPS)
+        length = frames / FPS
         placed = []
         for item in scene["panes"]:
             pane = panes.get(item["pane"])
@@ -161,7 +197,8 @@ def resolve_scenes(take: dict[str, Any], spec: dict[str, Any]) -> list[dict[str,
             placed.append({**item, "seek": round(seek, 3), "video": pane["video"],
                            "src_w": pane["width"], "src_h": pane["height"]})
         scenes.append({"index": index, "from": vidlib.iso(begin), "to": vidlib.iso(end),
-                       "begin": begin, "end": end, "length": length, "offset": offset,
+                       "begin": begin, "end": end, "length": length, "frames": frames,
+                       "offset": offset,
                        "panes": placed, "note": scene.get("note")})
         offset += length
     return scenes
@@ -294,7 +331,14 @@ def cmd_clip(args: argparse.Namespace) -> None:
             if scene.get("note"):
                 draws.append(drawtext(texts, scene["note"], x="(w-tw)/2", y="9", size=24,
                                       color="0xffd166", font=FONT_BOLD))
-            chains.append(f"{last}" + ",".join(draws or ["null"]) + f"[s{i}]")
+            # The scene is cut to exactly its stated number of pictures. Without this the
+            # overlay runs as long as its longest input, and a pane's input is read a little
+            # past the scene's end (so that it never ends early): every scene before a cut
+            # came out about 0.2 s too long (review P7-05, C3).
+            draws.append(f"drawbox=x=0:y=0:w={MARK}:h={MARK}:color={MARK_COLORS[i % 2]}:t=fill")
+            draws.append(f"trim=end_frame={scene['frames']}")
+            draws.append("setpts=PTS-STARTPTS")
+            chains.append(f"{last}" + ",".join(draws) + f"[s{i}]")
             scene_labels.append(f"[s{i}]")
         chains.append("".join(scene_labels) + f"concat=n={len(scenes)}:v=1:a=0[cat]")
 
@@ -336,6 +380,8 @@ def cmd_clip(args: argparse.Namespace) -> None:
                                      font=FONT_BOLD,
                                      enable=f"between(t,{start:.3f},{end:.3f})"))
             shown.append({"at": round(start, 3), "until": round(end, 3), "text": text,
+                          "words": len(text.split()),
+                          "words_per_5s": round(words_per_5s(text, end - start), 1),
                           "facts": used})
         for a, b in zip(shown, shown[1:], strict=False):
             if b["at"] < a["until"] - 0.01:
@@ -357,6 +403,17 @@ def cmd_clip(args: argparse.Namespace) -> None:
                 "-movflags", "+faststart", str(out)]
         run(argv)
 
+    # Self-check: each scene's real length, measured in the clip that was just written.
+    measured = measure_scenes(out)
+    stated = [s["length"] for s in scenes]
+    wrong = (len(measured) != len(stated)
+             or any(abs(a - b) > SCENE_TOLERANCE_S for a, b in zip(measured, stated, strict=False)))
+    if wrong:
+        out.unlink(missing_ok=True)
+        raise fail("scene lengths in the composed clip differ from the stated ones (clip "
+                   f"removed): stated {[round(x, 3) for x in stated]}, "
+                   f"measured {[round(x, 3) for x in measured]}")
+
     manifest = {
         "kind": "clip",
         "file": out.name,
@@ -369,6 +426,7 @@ def cmd_clip(args: argparse.Namespace) -> None:
         "spec": str(args.spec),
         "captions_file": str(args.captions) if args.captions else None,
         "scenes": [{"from": s["from"], "to": s["to"], "length_s": round(s["length"], 3),
+                    "measured_length_s": round(measured[s["index"]], 3),
                     "starts_at_s": round(s["offset"], 3),
                     "panes": [p["pane"] for p in s["panes"]],
                     "labels": [p["label"] for p in s["panes"] if p.get("label")]}
@@ -381,8 +439,16 @@ def cmd_clip(args: argparse.Namespace) -> None:
     }
     out.with_suffix(".json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"clip: {out}  {manifest['duration_s']} s  run {manifest['run_id']}")
+    for s in scenes:
+        print(f"  scene {s['index'] + 1}: starts {s['offset']:6.2f}  stated {s['length']:.3f} s  "
+              f"measured {measured[s['index']]:.3f} s")
+    for item in plan:
+        print(f"  narration {Path(item['file']).name}: {item['at']:.2f} to "
+              f"{item['at'] + item['duration']:.2f}")
     for item in shown:
-        print(f"  {item['at']:6.2f}-{item['until']:6.2f}  {item['text']}")
+        over = "  OVER THE READING RULE" if item["words_per_5s"] > WORDS_PER_5S else ""
+        print(f"  {item['at']:6.2f}-{item['until']:6.2f}  {item['words']} words, "
+              f"{item['words_per_5s']} per 5 s{over}  {item['text']}")
 
 
 # --- cards and the final video --------------------------------------------------------------------
