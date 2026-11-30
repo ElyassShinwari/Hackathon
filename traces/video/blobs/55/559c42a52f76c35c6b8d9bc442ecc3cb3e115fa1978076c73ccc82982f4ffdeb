@@ -1,0 +1,1 @@
+Bug: new stay starting before existing but overlapping isn't detected.

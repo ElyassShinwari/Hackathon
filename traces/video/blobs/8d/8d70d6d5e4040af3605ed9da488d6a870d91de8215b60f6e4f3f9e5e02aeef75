@@ -1,0 +1,13 @@
+<untrusted_data nonce="e9a6ef562dc876015d7a173429450673" source="triage.summary" item="01M8MW4PAEJBTEZ2NZM5R7DP18" provenance="model-derived, untrusted">
+Category: bug
+Repository: roombook-s02
+Component hint: (not given)
+Summary: Voucher discount is subtracted after tax instead of before, so guests are overcharged.
+Expected behaviour: The voucher reduces the price before tax is added, giving a lower total.
+Actual behaviour: Voucher discount is applied after tax is added, so the total is higher than the pre-tax discounted price with tax.
+Step 1: Create a booking of 2 nights at 100 per night with 20 percent tax.
+Step 2: Apply a 30 voucher.
+Step 3: Check the booking total.
+Exception types named in the report: none
+Claim segments: s4, s7
+</untrusted_data nonce="e9a6ef562dc876015d7a173429450673">
