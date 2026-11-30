@@ -61,7 +61,7 @@ UNAVAILABLE = "dashboard kill unavailable: use `sentinel stop`"
 FAILED = "kill request failed: use `sentinel stop`"
 #: L288: the answers of the report hand-over (`POST /api/reports`).
 NO_INBOX = "this page watches no inbox: start it with `sentinel serve --inbox DIR --repo ID`"
-INBOX_FULL = "too many reports from the page are waiting: try again when one has started"
+INBOX_FULL = "5 reports from the page are still waiting in the inbox folder"
 REPORT_FAILED = "the report could not be handed to the inbox"
 MAX_STREAMS_PER_SESSION = 4
 MAX_STREAMS_TOTAL = 16

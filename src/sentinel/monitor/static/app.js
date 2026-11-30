@@ -554,9 +554,10 @@ async function submitReport() {
       show("run-note", "handed to the inbox; the run appears in the list in a few seconds");
       setTimeout(pollRuns, 1500);
     } else if (response.status === 429) {
-      show("run-note", "too many reports are waiting: try again when one has started");
+      show("run-note", "5 reports from the page are still waiting in the inbox folder: " +
+        "wait until one is taken, or after a stop remove them from that folder");
     } else if (response.status === 413 || response.status === 400) {
-      show("run-note", "not accepted: plain text only, at most 48,000 bytes");
+      show("run-note", "not accepted: plain text only, at most 48 KiB (about 48,000 characters)");
     } else if (response.status === 501) {
       show("run-note", "this page watches no inbox: start it with `sentinel serve --inbox`");
     } else {

@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
 from typing import Final
@@ -33,6 +34,11 @@ REPORT_BODY_MAX: Final = 6 * REPORT_TEXT_MAX + 1024
 #: Files written by the page that may wait in the inbox at the same time.
 MAX_PENDING: Final = 5
 PREFIX: Final = "web-"
+
+
+#: One hand-over at a time: the count of waiting files and the new file are one step, so that
+#: requests arriving together cannot each see room for one more.
+_WRITE_LOCK: Final = threading.Lock()
 
 
 class InboxFull(Exception):
@@ -60,6 +66,11 @@ def parse_report_body(body: bytes) -> str | None:
 def write_report(inbox: Path, text: str) -> str:
     """Write `text` as one new `web-<time>-<random>.txt` in `inbox` and return its name.
     Raises `InboxFull`, or OSError when the folder cannot be written."""
+    with _WRITE_LOCK:
+        return _write_report(inbox, text)
+
+
+def _write_report(inbox: Path, text: str) -> str:
     folder = os.open(inbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         if sum(1 for name in os.listdir(folder) if name.startswith(PREFIX)) >= MAX_PENDING:
@@ -70,10 +81,11 @@ def write_report(inbox: Path, text: str) -> str:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         fd = os.open(partial, flags, 0o600, dir_fd=folder)
         try:
+            # Written and renamed at once, with no wait in between: the inbox watcher reads
+            # every name in the folder that stays unchanged across two polls, and the
+            # temporary name must not live that long.
             with os.fdopen(fd, "wb") as handle:
                 handle.write(text.encode("utf-8"))
-                handle.flush()
-                os.fsync(handle.fileno())
             os.rename(partial, name, src_dir_fd=folder, dst_dir_fd=folder)
         except BaseException:
             with contextlib.suppress(OSError):

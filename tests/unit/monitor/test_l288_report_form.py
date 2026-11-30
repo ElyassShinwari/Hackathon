@@ -187,7 +187,7 @@ def test_the_file_never_goes_through_a_link_and_no_partial_file_stays(
     def fail(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(os, "fsync", fail)
+    monkeypatch.setattr(os, "rename", fail)
     with pytest.raises(OSError, match="disk full"):
         submit.write_report(inbox, REPORT)
     assert _files(inbox) == []
@@ -253,3 +253,42 @@ def test_serve_gives_the_page_its_inbox_only_when_the_builder_takes_one(tmp_path
     import inspect
 
     assert "submit_dir" in inspect.signature(build_server).parameters
+
+
+def test_requests_arriving_together_cannot_pass_the_limit_of_waiting_files(inbox: Path) -> None:
+    """The review's finding 1: the count and the write are one step (40 threads at once)."""
+    import threading
+
+    results: list[str] = []
+    gate = threading.Barrier(40)
+
+    def one() -> None:
+        gate.wait()
+        try:
+            submit.write_report(inbox, REPORT)
+            results.append("written")
+        except submit.InboxFull:
+            results.append("full")
+
+    threads = [threading.Thread(target=one) for _ in range(40)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results.count("written") == submit.MAX_PENDING and results.count("full") == 35
+    assert len(_files(inbox)) == submit.MAX_PENDING
+    assert all(not name.endswith(".part") for name in _files(inbox))
+
+
+def test_other_methods_and_a_missing_origin_are_refused(env: Env, inbox: Path) -> None:
+    with _client(env, inbox) as client:
+        _login(client, env)
+        for method in ("get", "options", "head"):
+            answer = client.request(method, "/api/reports", headers=SEND)
+            assert answer.status_code == 405 and answer.headers["allow"] == "POST", method
+        no_origin = {key: value for key, value in SEND.items() if key != "origin"}
+        answer = client.post("/api/reports", content=json.dumps({"text": REPORT}), headers=no_origin)
+        assert answer.status_code == 403
+        assert client.post("/api/submit", content="{}", headers=SEND).status_code == 405
+    assert _files(inbox) == []
+
