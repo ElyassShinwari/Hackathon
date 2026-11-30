@@ -141,6 +141,13 @@ def resolve_time(take: dict[str, Any], expr: str | float | int) -> datetime:
     if re.fullmatch(r"\d+(\.\d+)?", text):
         return parse_iso(times["take_start"]) + _delta(float(text))
     match = _TIME_RE.match(text)
+    # `flag:<n>` (the n-th flag.raised of the run) and `last_flag`, from the take's flag list.
+    flags = [str(f.get("ts")) for f in take.get("flags") or [] if f.get("ts")]
+    times = dict(times)
+    for number, ts in enumerate(flags, start=1):
+        times.setdefault(f"flag:{number}", ts)
+    if flags:
+        times.setdefault("last_flag", flags[-1])
     if match is None or match.group(1) not in times or times[match.group(1)] is None:
         known = ", ".join(sorted(k for k, v in times.items() if v))
         raise ValueError(f"unknown time {text!r}; this take has: {known}")

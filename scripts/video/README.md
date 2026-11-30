@@ -34,6 +34,10 @@ model key for live runs.
    place) scales. 25 pictures per second become 30 by repeating pictures.
 5. **A cut is visible.** A cut inside a clip is a hard cut. Where time of the take is left out,
    the clip shows `CUT: ... s of the take not shown` and the run clock in the corner jumps.
+   Every scene is cut to exactly its stated number of pictures. `compose.py clip` then measures
+   each scene's real length in the finished clip (from a small square in the top left corner
+   whose shade alternates from scene to scene) and fails, removing the clip, if a scene differs
+   from its stated length by more than 0.05 s. The manifest holds both lengths.
 6. **No typed number.** A caption may only use `{fact}` placeholders. `compose.py` fills them in
    from the take's files and refuses a caption whose literal text holds a digit (scenario names
    such as S02 and check names such as V6 excepted). `compose.py facts <take>` lists every fact
@@ -220,9 +224,19 @@ above 3:00 and warns above 2:50.
 
 Narration: for a clip, `--narration <file>@<time>` on `compose.py clip` (several allowed); the
 time is seconds from the clip's start or a time of the take with an offset (`pr_opened+1.5`).
-For a card, a list in the card's JSON: `"narration": [{"file": "<path>", "at": 0.3}]`. For the
-hostile and kill clips, for example `--narration $V/narration/n07_hostile.mp3@0.3` and
-`--narration $V/narration/n08_kill.mp3@0.3`. Without narration a clip gets a silent track.
+For a card, a list in the card's JSON: `"narration": [{"file": "<path>", "at": 0.3}]`. Without
+narration a clip gets a silent track. The voice should not run ahead of the picture, so the two
+short clips tie each file to an event of the take:
+
+```sh
+# kill: the first file ends just before the click is on screen, the second starts at the stop request
+  --narration $V/narration/n08a_kill.mp3@kill_click-2.95 --narration $V/narration/n08b_kill.mp3@kill_click+0.03
+# hostile: the first file on the report scene; the second 2.5 s before the cut to the outcome
+  --narration $V/narration/n07a_hostile.mp3@trigger-6.4 --narration $V/narration/n07b_hostile.mp3@last_flag+0.7
+```
+
+`compose.py clip` prints each caption's words and its words per 5 s of display, and marks a
+caption over 25 words per 5 s (the reading rule of review P7-05).
 
 ### The frame check
 
@@ -241,7 +255,8 @@ only. Exit code 0 means no finding.
 A time is `<name>`, `<name>+<seconds>` or `<name>-<seconds>`. The names of a take are printed
 by `compose.py facts <take>`: `take_start`, `trigger`, `first_event`, `state:<STATE>` (the first
 entry into it), `pr_opened`, `run_ended`, `kill_click`, `cmd:after1:start`, `cmd:after1:end`,
-`pr_page_shown`, `check_result_shown`, `check_box_shown`, `take_end`, and others.
+`pr_page_shown`, `check_result_shown`, `check_box_shown`, `take_end`, and others. Two more come
+from the take's flag list: `flag:<n>` (the n-th `flag.raised` of the run) and `last_flag`.
 
 A spec's scene is `{"from": <time>, "to": <time>, "panes": [{"pane", "x", "y", "w", "h",
 "label", "crop"}]}` on a 1920x1080 picture: the strip of 44 pixels at the top holds the pane
