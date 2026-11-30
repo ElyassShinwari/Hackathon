@@ -29,6 +29,7 @@ from __future__ import annotations
 import io
 import os
 import pwd
+import re
 import stat
 import tempfile
 import tomllib
@@ -37,6 +38,7 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal, Self
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 from pydantic import (
@@ -84,6 +86,18 @@ MONITOR_HOST: Final = "127.0.0.1"
 #: The default data directory, relative to the project root (03 §10; 13 §2 L6).
 DEFAULT_DATA_DIR: Final = ".sentinel"
 
+#: L285: the name of the model API key in `.env` that does not name a provider. It fills the
+#: same setting as `ANTHROPIC_API_KEY`, which is still read; both set and different is refused.
+AI_KEY_NAME: Final = "AI_API_KEY"
+#: The model endpoint unless `[llm] base_url` names another (13 §2 L34; L285). The same value
+#: as `sentinel.llm.request.API_BASE_URL`.
+DEFAULT_LLM_BASE_URL: Final = "https://api.anthropic.com"
+#: The path of a model endpoint: plain characters only, no empty segment and no `.` or `..`
+#: segment (a URL parser would resolve those, and the adapter compares the path as written).
+_PLAIN_PATH_RE: Final = re.compile(r"(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._~-]+)*/?")
+#: Hosts for which a plain-`http` model endpoint is accepted: this computer only.
+_LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "localhost", "::1"})
+
 #: `.env` keys that are settings. Everything else in `.env` is only offered to the redactor.
 _SECRET_KEYS: Final = {
     "ANTHROPIC_API_KEY": "anthropic_api_key",
@@ -98,8 +112,14 @@ IGNORED_ENV_KEYS: Final = frozenset(
 #: A `.env` larger than this is refused unread; it holds four short values.
 _MAX_ENV_BYTES: Final = 64 * 1024
 
-#: Model IDs from 12 §1, without a date suffix. A scripted or unknown model never loads.
+#: Model IDs from 12 §1, without a date suffix. A scripted or unknown model never loads: a
+#: profile may name one of these, or a model the operator declared with its prices under
+#: `[llm.models]` (L285); `load_settings` refuses every other name.
 ModelId = Literal["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+#: A model name as a profile or `[llm.models]` writes it.
+ModelName = Annotated[
+    str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$")
+]
 #: The one client-side fallback per model (13 §2 L41): Haiku → Sonnet; Sonnet ⇄ Opus.
 FALLBACK_OF: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -163,9 +183,10 @@ def _string_tuple(value: Any) -> Any:
 class RoleSettings(_Section):
     """Per-role model call settings: model, fallback, effort, `max_tokens`, timeout (03 §11)."""
 
-    model: ModelId
-    #: Must be the L41 partner of `model`.
-    fallback: ModelId
+    model: ModelName
+    #: A built-in model: its L41 partner. A declared model (L285): any known model, itself
+    #: included (then there is no second model to fall back to).
+    fallback: ModelName
     effort: Effort
     #: Thinking counts inside it (12 §1, §4). At most the 128K synchronous output limit.
     max_tokens: int = Field(ge=1, le=128_000)
@@ -174,7 +195,7 @@ class RoleSettings(_Section):
 
     @model_validator(mode="after")
     def _fallback_pair(self) -> Self:
-        if self.fallback != FALLBACK_OF[self.model]:
+        if self.model in FALLBACK_OF and self.fallback != FALLBACK_OF[self.model]:
             raise ValueError(
                 f"fallback of {self.model} must be {FALLBACK_OF[self.model]} (13 §2 L41)"
             )
@@ -199,9 +220,12 @@ class ProfileSettings(_Section):
         if self.day_usd > LIFETIME_CAP_USD:
             # 14 L194: no profile cap may exceed the lifetime cap.
             raise ValueError(f"day_usd must not exceed the ${LIFETIME_CAP_USD} lifetime cap")
-        if self.v6a.model != "claude-opus-5-5" or self.v6b.model != "claude-opus-5-5":
+        for review in (self.v6a.model, self.v6b.model):
             # 03 §7; 13 §2 L44: a cheaper model is never used where a safety review is needed.
-            raise ValueError("v6a and v6b use claude-opus-5-5 (03 §7; 13 §2 L44)")
+            # L285: of the built-in models only Opus; a model the operator declared for another
+            # endpoint is the operator's own choice (it cannot be ranked here).
+            if review in FALLBACK_OF and review != "claude-opus-5-5":
+                raise ValueError("v6a and v6b use claude-opus-5-5 (03 §7; 13 §2 L44)")
         return self
 
     def role(self, name: str) -> RoleSettings:
@@ -225,17 +249,65 @@ class BudgetSettings(_Section):
         return value
 
 
+class DeclaredModel(_Section):
+    """L285: a model of another endpoint, declared by the operator with its prices in USD per
+    million tokens. No price, no call: the cost limits need them (fail closed). A cache price
+    that is left out is taken on the dear side (`sentinel.llm.pricing.custom_prices`)."""
+
+    input_usd_per_mtok: PositiveUsd
+    output_usd_per_mtok: PositiveUsd
+    cache_read_usd_per_mtok: PositiveUsd | None = None
+    cache_write_usd_per_mtok: PositiveUsd | None = None
+
+
+def _check_base_url(value: str) -> str:
+    """L285: `https` only, or `http` to this computer; no credentials, query or fragment."""
+    if not value.isascii() or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in value):
+        raise ValueError("base_url holds a space, a control or a non-ASCII character")
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise ValueError("base_url is not a valid URL") from None
+    if parts.scheme not in ("https", "http") or not host:
+        raise ValueError("base_url must be an https:// URL with a host")
+    if parts.scheme == "http" and host not in _LOOPBACK_HOSTS:
+        raise ValueError("base_url may use http:// only for 127.0.0.1, localhost or [::1]")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError("base_url must not hold credentials; the key belongs in .env")
+    if parts.query or parts.fragment or "?" in value or "#" in value:
+        raise ValueError("base_url must not hold a query or a fragment")
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("base_url has an invalid port")
+    if not _PLAIN_PATH_RE.fullmatch(parts.path):
+        # Only characters every URL parser reads the same way, so the adapter can compare the
+        # SDK client's path with this one character by character.
+        raise ValueError("base_url path may hold only letters, digits, . _ ~ - and /")
+    return value.rstrip("/")
+
+
 class LlmSettings(_Section):
-    """Retry layer of the model client (03 §5; 13 §2 L37, L40). SDK `max_retries` stays 0."""
+    """Retry layer of the model client (03 §5; 13 §2 L37, L40). SDK `max_retries` stays 0.
+
+    L285: `base_url` is the model endpoint (the fixed Anthropic endpoint unless set here), and
+    `models` declares the models of another endpoint with their prices. Both are read from
+    `sentinel.toml` only, never from `.env`, the process environment or repository text."""
 
     max_retries: int = Field(default=3, ge=0, le=3)
     backoff_initial_s: Annotated[float, Field(gt=0, le=30, allow_inf_nan=False)] = 1.0
     backoff_max_s: Annotated[float, Field(gt=0, le=300, allow_inf_nan=False)] = 30.0
+    base_url: Annotated[str, Field(min_length=1, max_length=2048), AfterValidator(_check_base_url)] = DEFAULT_LLM_BASE_URL  # fmt: skip
+    models: dict[ModelName, DeclaredModel] = Field(default_factory=dict, max_length=64)
 
     @model_validator(mode="after")
     def _order(self) -> Self:
         if self.backoff_max_s < self.backoff_initial_s:
             raise ValueError("backoff_max_s must not be below backoff_initial_s")
+        clash = sorted(set(self.models) & set(FALLBACK_OF))
+        if clash:
+            raise ValueError(
+                "models: a built-in model's prices cannot be replaced: " + ", ".join(clash)
+            )
         return self
 
 
@@ -819,6 +891,16 @@ def _secrets(values: Mapping[str, str | None]) -> dict[str, Any]:
         value = values.get(key)
         if value:
             found[field] = SecretStr(value)
+    neutral = values.get(AI_KEY_NAME)
+    if neutral:
+        older = values.get("ANTHROPIC_API_KEY")
+        if older and older != neutral:
+            # L285: one key, two names. Two different values would make it a guess which one
+            # is sent to the endpoint, so neither is used.
+            raise ConfigError(
+                f".env: {AI_KEY_NAME} and ANTHROPIC_API_KEY are both set and differ; keep one"
+            )
+        found["anthropic_api_key"] = SecretStr(neutral)
     distinct = sorted({value for value in values.values() if value}, key=lambda v: (-len(v), v))
     found["redaction_values"] = tuple(SecretStr(value) for value in distinct)
     return found
@@ -953,6 +1035,21 @@ def load_settings(
     missing = [name for name in REQUIRED_PROFILES if name not in profiles]
     if missing:
         raise ConfigError(f"{config_path}: profiles: missing {', '.join(missing)}")
+    # L285: every model a profile names is built in or declared with its prices. The prices
+    # themselves take effect when a model client is built from these settings
+    # (`sentinel.llm.pricing.register_declared_models`); this module never loads `sentinel.llm`
+    # (MON-04: the event page reads the settings and must not load the model layer).
+    declared = parsed.llm.models
+    for name, profile in profiles.items():
+        for role in ROLES:
+            route = getattr(profile, role)
+            for key in ("model", "fallback"):
+                model = getattr(route, key)
+                if model not in FALLBACK_OF and model not in declared:
+                    raise ConfigError(
+                        f"{config_path}: profiles.{name}.{role}.{key}: unknown model {model!r}; "
+                        "declare it under [llm.models] with its prices"
+                    )
     if parsed.trace.max_line_bytes < parsed.storage.max_event_bytes:
         raise ConfigError(
             f"{config_path}: trace.max_line_bytes must be at least storage.max_event_bytes, "
@@ -990,7 +1087,7 @@ def load_settings(
     values = _read_env_file(env_path, named=named)
     env_found = named or os.path.lexists(env_path)
 
-    return Settings(
+    settings = Settings(
         project_root=root,
         config_file=config_path,
         env_file=env_path,
@@ -1020,6 +1117,7 @@ def load_settings(
         watchdog=parsed.watchdog,
         audit=parsed.audit,
     )
+    return settings
 
 
 def load_stop_settings(

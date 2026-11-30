@@ -123,6 +123,17 @@ timeout_s = 600
 max_retries = 3            # at most 3 (03 §5)
 backoff_initial_s = 1.0    # planning default; doubles, with jitter; retry-after wins
 backoff_max_s = 30.0       # planning default
+# Decision L285, optional and NOT the measured configuration: another model endpoint that
+# speaks the Anthropic Messages API (a gateway, another provider's compatible endpoint, a
+# local server). Everything in this file was measured on the default, https://api.anthropic.com.
+# The key in .env (AI_API_KEY) is sent to this endpoint. https only, or http to this computer.
+# base_url = "https://gateway.example/api"
+# A model of that endpoint must be declared with its prices (USD per million tokens) before a
+# profile may name it; the cost limits are computed from them. Cache prices are optional and
+# are taken on the dear side when left out.
+# [llm.models."other-model-1"]
+# input_usd_per_mtok = 3.0
+# output_usd_per_mtok = 15.0
 
 # --- Tool loop limits (03 §5; 09 §5, §6) ---------------------------------------------------------
 

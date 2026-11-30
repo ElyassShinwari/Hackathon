@@ -8,7 +8,8 @@ with `get_final_message()`, typed errors, `request_id`).
 
 - The key comes only from the settings object (`.env`, L34). No key: the adapter refuses to start
   and no other credential is tried (fail closed, 03 §1 item 7).
-- The client gets `api_key` explicitly, the fixed base URL, `max_retries=0` (our layer is the only
+- The client gets `api_key` explicitly, the base URL of the settings (the fixed Anthropic
+  endpoint unless the operator set `[llm] base_url`, L285), `max_retries=0` (our layer is the only
   retry layer, C2) and OpenTelemetry spans off, so the SDK never reads `ANTHROPIC_BASE_URL`,
   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE` or the `ANTHROPIC_OPEN_TELEMETRY*` variables.
 - The SDK still merges `ANTHROPIC_CUSTOM_HEADERS` from the process environment into its default
@@ -25,6 +26,7 @@ from __future__ import annotations
 import hmac
 from collections.abc import Mapping
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 import anthropic
 from pydantic import SecretStr
@@ -56,20 +58,34 @@ SDK_HEADER_NAMES: Final = frozenset(
 
 
 class ApiKeyMissing(RuntimeError):
-    """No `ANTHROPIC_API_KEY` in `.env`: live model calls are refused."""
+    """No `AI_API_KEY` (or `ANTHROPIC_API_KEY`) in `.env`: live model calls are refused."""
 
 
 class AdapterConfigError(RuntimeError):
     """The SDK client is not configured exactly as SENTINEL requires; it is never used."""
 
 
-def verify_client(client: anthropic.AsyncAnthropic, api_key: str) -> None:
-    """Check the effective SDK client (13 §2 L34; REG C14). Raises AdapterConfigError."""
+def verify_client(
+    client: anthropic.AsyncAnthropic, api_key: str, base_url: str = API_BASE_URL
+) -> None:
+    """Check the effective SDK client (13 §2 L34; REG C14; L285). Raises AdapterConfigError.
+
+    `base_url` is the endpoint the settings name: the fixed Anthropic endpoint unless the
+    operator set `[llm] base_url` in `sentinel.toml`. The client must use exactly that one."""
     url = client.base_url
-    if url.scheme != "https" or url.host != "api.anthropic.com" or url.port not in (None, 443):
-        raise AdapterConfigError("the SDK client does not use https://api.anthropic.com")
-    if url.path not in ("", "/"):
-        raise AdapterConfigError("the SDK client base URL has a path")
+    want = urlsplit(base_url)
+    same = (
+        url.scheme == want.scheme
+        and url.host == want.hostname
+        and _port(url.scheme, url.port) == _port(want.scheme, want.port)
+        and _path(url.raw_path.split(b"?", 1)[0]) == _path(want.path.encode("ascii", "replace"))
+        and not url.query
+        and not url.userinfo
+        and not want.query
+        and want.username is None
+    )
+    if not same:
+        raise AdapterConfigError("the SDK client does not use the endpoint of the settings")
     if client.max_retries != 0:
         raise AdapterConfigError("the SDK client must have max_retries=0 (12 §9 C2)")
     if client.auth_token is not None or client.credentials is not None:
@@ -87,37 +103,58 @@ def verify_client(client: anthropic.AsyncAnthropic, api_key: str) -> None:
         raise AdapterConfigError("the Authorization header is not SENTINEL's API key")
 
 
+def _port(scheme: str, port: int | None) -> int | None:
+    return port if port is not None else {"https": 443, "http": 80}.get(scheme)
+
+
+def _path(raw: bytes) -> bytes:
+    # The path as it goes on the wire, without the one trailing slash the SDK adds.
+    return raw[:-1] if raw.endswith(b"/") else raw
+
+
 class AnthropicAdapter:
     """`ModelAdapter` for live calls. Its provenance is always `live` (05 §1 rule 3)."""
 
     provenance: Final = Provenance.LIVE
 
-    def __init__(self, api_key: SecretStr | None) -> None:
+    def __init__(self, api_key: SecretStr | None, base_url: str = API_BASE_URL) -> None:
         if api_key is None or not api_key.get_secret_value():
             raise ApiKeyMissing(
-                "ANTHROPIC_API_KEY is missing from .env: live model calls are refused "
-                "(03 §1 item 7; 13 §2 L34)"
+                "AI_API_KEY or ANTHROPIC_API_KEY is missing from .env: live model calls are "
+                "refused (03 §1 item 7; 13 §2 L34)"
             )
         secret = api_key.get_secret_value()
+        extra: dict[str, Any] = {}
+        if base_url != API_BASE_URL:
+            # L285: an endpoint the operator set. A redirect is never followed (the request
+            # body would go to the redirect's target), and a plain-`http` endpoint, which can
+            # only be this computer, is reached directly: a proxy named in the process
+            # environment would otherwise receive the key and the request in clear text.
+            extra["http_client"] = anthropic.DefaultAsyncHttpxClient(
+                trust_env=urlsplit(base_url).scheme != "http", follow_redirects=False
+            )
         client = anthropic.AsyncAnthropic(
             api_key=secret,
-            base_url=API_BASE_URL,
+            base_url=base_url,
             max_retries=0,
             timeout=DEFAULT_TIMEOUT_S,
             open_telemetry=False,
+            **extra,
         )
-        verify_client(client, secret)
+        verify_client(client, secret, base_url)
         self._client = client
+        self._base_url = base_url
         #: The `anthropic-workspace-id` of the last response, for LIVE-01 (12 §5, §7).
         self.last_workspace_id: str | None = None
 
     @classmethod
     def from_settings(cls, settings: Any) -> AnthropicAdapter:
         """The only production constructor: the key from the lead's settings object (L34)."""
-        return cls(settings.anthropic_api_key)
+        llm = getattr(settings, "llm", None)
+        return cls(settings.anthropic_api_key, getattr(llm, "base_url", API_BASE_URL))
 
     def __repr__(self) -> str:
-        return f"AnthropicAdapter(base_url={API_BASE_URL!r}, max_retries=0)"
+        return f"AnthropicAdapter(base_url={self._base_url!r}, max_retries=0)"
 
     __str__ = __repr__
 

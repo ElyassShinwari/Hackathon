@@ -78,9 +78,67 @@ class UnknownModelPrice(KeyError):
     """No price is known for a model: the client refuses to call it (fail closed)."""
 
 
+#: L285: the prices of the models an operator declared under `[llm.models]` in `sentinel.toml`,
+#: set when a model client is built from the settings. Empty unless the operator declared a
+#: model. A built-in model's prices can never be replaced.
+_CUSTOM_PRICES: dict[str, ModelPrices] = {}
+
+
+def custom_prices(
+    input_usd: Decimal,
+    output_usd: Decimal,
+    cache_read_usd: Decimal | None = None,
+    cache_write_usd: Decimal | None = None,
+) -> ModelPrices:
+    """The price row of a declared model (USD per MTok). A cache price that is not given is
+    taken on the dear side: a cache read at the full input price, a cache write at twice the
+    input price (the highest ratio in 12 §1), so the cost limits never count too little."""
+    read = input_usd if cache_read_usd is None else cache_read_usd
+    write = input_usd * 2 if cache_write_usd is None else cache_write_usd
+    return ModelPrices(base=PriceTier(input_usd, output_usd, read, write, write))
+
+
+def register_custom_prices(prices: Mapping[str, ModelPrices]) -> None:
+    """Replace the declared models' prices."""
+    clash = sorted(set(prices) & set(MODEL_PRICES))
+    if clash:
+        raise ValueError("a built-in model's prices cannot be replaced: " + ", ".join(clash))
+    _CUSTOM_PRICES.clear()
+    _CUSTOM_PRICES.update(prices)
+
+
+def register_declared_models(models: Mapping[str, Any] | None) -> None:
+    """Take the prices of the models a settings object declares (`[llm.models]`), replacing
+    those of any earlier settings. Called when a model client is built."""
+    register_custom_prices(
+        {
+            name: custom_prices(
+                row.input_usd_per_mtok,
+                row.output_usd_per_mtok,
+                row.cache_read_usd_per_mtok,
+                row.cache_write_usd_per_mtok,
+            )
+            for name, row in (models or {}).items()
+        }
+    )
+
+
+def known_model(model: str) -> bool:
+    return model in MODEL_PRICES or model in _CUSTOM_PRICES
+
+
+def builtin_model(model: str) -> bool:
+    """One of the three models of 12 §1, whose billing rules this module was written for."""
+    return model in MODEL_PRICES
+
+
 def prices_for(model: str) -> ModelPrices:
     try:
         return MODEL_PRICES[model]
+    except KeyError:
+        pass
+    try:
+        return _CUSTOM_PRICES[model]
     except KeyError:
         raise UnknownModelPrice(f"no price is known for model {model!r}") from None
 
@@ -165,4 +223,9 @@ def worst_case_usd(model: str, input_bound_tokens: int, max_tokens: int) -> Deci
     if input_bound_tokens < 0 or max_tokens < 1:
         raise ValueError("the input bound is non-negative and max_tokens is positive")
     tier = prices_for(model).tier(input_bound_tokens)
-    return (input_bound_tokens * tier.cache_write_5m + max_tokens * tier.output) / MTOK
+    # The dearest way the input can be billed. For the three built-in models that is the
+    # 5-minute cache write (1.25x input); a declared model's operator may have written a cache
+    # price below its input price or a read price above it (L285), and the reservation must
+    # not fall below what the call can cost.
+    input_price = max(tier.input, tier.cache_read, tier.cache_write_5m)
+    return (input_bound_tokens * input_price + max_tokens * tier.output) / MTOK

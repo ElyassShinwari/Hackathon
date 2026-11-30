@@ -697,6 +697,35 @@ class HostGit:
             protocol="file",
         )
 
+    def clone_bare_github(self, url: str, dest: Path) -> None:
+        """`clone --bare --single-branch` of a public github.com repository over `https`, for
+        the operator's own `sentinel setup` (decision L287). The URL is the credential-free
+        github.com form the push accepts and nothing else; no credential helper, no prompt, no
+        redirect, no proxy and no submodule (the `https` hardening of `_run`), and every object
+        is checked on the way in (`transfer.fsckObjects`). The runtime agent never calls this:
+        its sources stay local and `file` only (L125)."""
+        if not isinstance(url, str) or _GITHUB_HTTPS_RE.fullmatch(url) is None:
+            raise _refuse("an https clone needs a credential-free github.com URL")
+        dst = self._new_repo_dir(dest)
+        self._run(
+            "clone",
+            [
+                "clone",
+                "--bare",
+                "--single-branch",
+                "--no-tags",
+                "--no-hardlinks",
+                "--template=",
+                "--quiet",
+                "--end-of-options",
+                url,
+                str(dst),
+            ],
+            git_dir=dst,
+            work_tree=_NO_WORK_TREE,
+            protocol="https",
+        )
+
     def fetch_mirror(self, git_dir: Path, source: Path) -> None:
         """Bring a mirror up to date with its SENTINEL source: branches and tags, pruned."""
         src = self._local_repo(source)

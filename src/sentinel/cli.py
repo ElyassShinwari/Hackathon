@@ -47,7 +47,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -60,7 +60,9 @@ import typer
 
 from sentinel.audit.render import parse_trace_lines, render_timeline, safe_line, safe_text
 from sentinel.config import (
+    AI_KEY_NAME,
     DEFAULT_DATA_DIR,
+    DEFAULT_LLM_BASE_URL,
     ConfigError,
     Settings,
     load_settings,
@@ -74,7 +76,8 @@ from sentinel.domain.common import (
     utc_now,
 )
 from sentinel.domain.events import EventDraft, EventScope, EventType, KillRearmedData
-from sentinel.domain.grammars import INSTANCE_ID_RE, matches
+from sentinel.domain.grammars import INSTANCE_ID_RE, REPO_ID_RE, matches
+from sentinel.domain.registry import default_source
 from sentinel.domain.run import KillChannel, Outcome, StateConflict
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.domain.seams import SEAM_PATHS
@@ -535,11 +538,18 @@ def doctor() -> None:
         blockers.append("git is missing")
 
     # API key and GitHub token: presence only, no call (L49).
+    # L285: the key's name in `.env` is `AI_API_KEY`; `ANTHROPIC_API_KEY` is still read.
     if settings.anthropic_api_key is None:
-        _say("ANTHROPIC_API_KEY: key missing")
+        _say("AI_API_KEY: key missing (the older name ANTHROPIC_API_KEY is read too)")
         blockers.append("API key missing")
     else:
-        _say("ANTHROPIC_API_KEY: present")
+        _say("AI_API_KEY: present")
+    if settings.llm.base_url != DEFAULT_LLM_BASE_URL or settings.llm.models:
+        # An endpoint or models other than the built-in ones: say so, where the key will go.
+        _say(
+            f"model endpoint: {settings.llm.base_url} (set in sentinel.toml; "
+            f"{len(settings.llm.models)} declared model(s)); not the measured configuration"
+        )
     _say(f"GITHUB_TOKEN: {'present' if settings.github_token is not None else 'missing'}")
     # F2: the GitHub forge's push needs `os.memfd_create`; the local forge never uses it.
     if settings.forge.kind == "github":
@@ -949,6 +959,476 @@ def ingest(
     """Ingest a report and run SENTINEL on it in the foreground."""
     settings = _settings()
     result = _ingest_with(settings, file, repo, revision, profile)
+    if result.status == "ended" and result.run_id is not None:
+        with contextlib.suppress(Exception):  # the result lines never change the exit code
+            _say_results(settings, result)
+    raise typer.Exit(result.exit_code)
+
+
+# --- setup: the guided first set-up (decision L286) ----------------------------------------------
+
+#: A model API key as `setup` accepts it: printable ASCII without a space, a quote, `#`, a
+#: backslash or a backquote, so that the line it writes into `.env` reads back as it was typed.
+_SETUP_KEY_RE: Final = re.compile(r"[!$-&(-\[\]-_a-~]{8,512}")
+
+
+def store_model_key(settings: Settings, value: str) -> None:
+    """Write `AI_API_KEY=<value>` into `.env` (mode 0600, written whole and renamed). Never
+    replaces a key that already has a value under either name, never prints the value. The
+    caller has checked that the file is untracked and ignored. Raises ValueError with a text
+    that holds no part of the value."""
+    if not _SETUP_KEY_RE.fullmatch(value):
+        raise ValueError(
+            "that does not look like an API key (8 to 512 characters, no space, quote, #, "
+            "backslash or backquote); nothing was changed"
+        )
+    path = settings.env_file
+    lines = _read_text_nofollow(path).splitlines()
+    for name in (AI_KEY_NAME, "ANTHROPIC_API_KEY"):
+        if any(_key_line(name).match(line) and _line_value(line) for line in lines):
+            raise ValueError(f"{name} already has a value in {path.name}; nothing was changed")
+    kept = [line for line in lines if not _key_line(AI_KEY_NAME).match(line)]
+    kept.append(f"{AI_KEY_NAME}={value}")
+    _atomic_write_private(path, "\n".join(kept) + "\n")
+
+
+def _remove_new_tree(path: Path) -> None:
+    """Remove a folder that `register_repository` itself created a moment ago."""
+    for folder, dirs, files in os.walk(path, topdown=False):
+        for name in files:
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(folder, name))
+        for name in dirs:
+            with contextlib.suppress(OSError):
+                os.rmdir(os.path.join(folder, name))
+    with contextlib.suppress(OSError):
+        os.rmdir(path)
+
+
+def _toml_string(value: str) -> str:
+    # A JSON string is a valid TOML basic string for every text `setup` accepts; the settings
+    # are loaded again after the write, and a file that does not load is put back.
+    return json.dumps(value, ensure_ascii=False)
+
+
+#: `owner/name` on GitHub, and the link form of the same.
+_GITHUB_NAME_RE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+_GITHUB_LINK_RE: Final = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}?)(?:\.git)?/?"
+)
+#: A file `setup` leaves in a copy it made: where the copy came from (a path or a github.com
+#: URL). Only a copy with this file, naming the same origin, is ever used again or refreshed.
+_SETUP_ORIGIN_FILE: Final = "sentinel-setup-origin"
+
+
+def repository_origin(answer: str) -> Path | str:
+    """What the operator named: a folder that exists (a `Path`), or a public GitHub repository
+    as its link or its `owner/name` (the https URL, a `str`). A folder that exists wins over
+    the short name. Raises ValueError for anything else."""
+    text = answer.strip()
+    if not text:
+        raise ValueError("no repository was named")
+    link = _GITHUB_LINK_RE.fullmatch(text)
+    if link is not None:
+        return f"https://github.com/{link.group(1)}.git"
+    folder = Path(text).expanduser()
+    if folder.is_dir():
+        return folder.resolve()
+    if _GITHUB_NAME_RE.fullmatch(text) and not text.startswith((".", "/", "~")):
+        name = text[:-4] if text.endswith(".git") else text
+        return f"https://github.com/{name}.git"
+    if "://" in text or text.startswith("git@"):
+        raise ValueError(
+            "only a folder on this computer or a public github.com repository "
+            "(https://github.com/owner/name, or owner/name) can be named"
+        )
+    raise ValueError("that is not a folder on this computer and not a GitHub owner/name")
+
+
+def _origin_text(origin: Path | str) -> str:
+    return origin if isinstance(origin, str) else str(origin)
+
+
+def suggested_id(origin: Path | str) -> str:
+    """An ID from the repository's own name, in the ID grammar."""
+    if isinstance(origin, str):
+        name = origin.rsplit("/", 1)[-1].removesuffix(".git")
+    else:
+        name = origin.name
+    return re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-_")[:64] or "myproject"
+
+
+def suggested_packages(settings: Settings, repo_id: str, branch: str) -> list[str]:
+    """Top-level Python packages in the copy (folders with `__init__.py`, also under `src/`),
+    without its tests: a suggestion the operator confirms or changes."""
+    dest = settings.project_root / default_source(repo_id).rstrip("/")
+    try:
+        entries = _host_git(settings).ls_tree(dest, f"refs/heads/{branch}")
+    except (HostGitError, OSError, ValueError):
+        return []
+    found: list[str] = []
+    for entry in entries:
+        parts = entry.path.split("/")
+        if parts[-1] != "__init__.py" or len(parts) not in (2, 3):
+            continue
+        if len(parts) == 3 and parts[0] != "src":
+            continue
+        name = parts[-2]
+        if name.isidentifier() and not name.startswith(("test", "_")) and name not in found:
+            found.append(name)
+    return sorted(found)
+
+
+def copy_repository(settings: Settings, origin: Path | str, repo_id: str) -> str:
+    """Copy the operator's repository as a bare git clone to the source folder SENTINEL reads
+    (`.sentinel/sources/<id>/`) and return its branch. A folder is copied over the `file`
+    protocol, a github.com repository over `https` without any credential; both through
+    `sentinel.hostgit`, which checks every object on the way in (POL-22, L171). If anything
+    fails the new folder is removed. Raises ValueError with the reason."""
+    if not matches(REPO_ID_RE, repo_id):
+        raise ValueError(
+            "the ID must be 1 to 64 characters: lower-case letters, digits, - and _, "
+            "starting with a letter or digit"
+        )
+    if repo_id in settings.repos:
+        raise ValueError(f"the ID {repo_id} is already registered in sentinel.toml")
+    relative = default_source(repo_id).rstrip("/")
+    dest = settings.project_root / relative
+    if os.path.lexists(dest):
+        raise ValueError(f"{relative} exists already; remove it or choose another ID")
+    try:
+        git = _host_git(settings)
+        is_checkout = not isinstance(origin, Path) or git.is_work_tree(origin)
+    except (HostGitError, OSError, ValueError):
+        raise ValueError("git could not be run on that folder") from None
+    if not is_checkout:
+        raise ValueError("that folder is not a git repository (a folder with its own .git)")
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        if isinstance(origin, Path):
+            git.clone_bare(origin, dest)
+        else:
+            git.clone_bare_github(origin, dest)
+        head = (dest / "HEAD").read_text(encoding="utf-8").strip()
+        named = re.fullmatch(r"ref: refs/heads/(\S{1,255})", head)
+        if named is None:
+            raise ValueError("the repository has no branch checked out (detached HEAD)")
+        branch = named.group(1)
+        git.resolve_commit(dest, f"refs/heads/{branch}")
+        (dest / _SETUP_ORIGIN_FILE).write_text(_origin_text(origin) + "\n", encoding="utf-8")
+    except (HostGitError, OSError) as exc:
+        _remove_new_tree(dest)
+        hint = " from GitHub (is it public, and is the network up?)" if isinstance(origin, str) else ""
+        raise ValueError(
+            f"copying that repository with git failed{hint} ({type(exc).__name__})"
+        ) from None
+    except BaseException:
+        # A refusal of ours, Ctrl-C or anything else: the half-made copy does not stay.
+        _remove_new_tree(dest)
+        raise
+    return branch
+
+
+def write_repository_table(
+    settings: Settings,
+    repo_id: str,
+    branch: str,
+    *,
+    description: str,
+    packages: Sequence[str],
+    test_command: str,
+) -> None:
+    """Add the `[repos.<id>]` table of a copy to `sentinel.toml` and load the settings again.
+    If they do not load, the file is put back and the copy is removed. Raises ValueError."""
+    relative = default_source(repo_id).rstrip("/")
+    dest = settings.project_root / relative
+    table = [
+        "",
+        f"[repos.{repo_id}]  # added by `sentinel setup`",
+        f"source = {_toml_string(relative)}",
+        f"default_branch = {_toml_string(branch)}",
+        f"test_command = {_toml_string(test_command)}",
+        'lint_command = "ruff check --no-cache ."',
+        f"description = {_toml_string(description)}",
+        "packages = [" + ", ".join(_toml_string(name) for name in packages) + "]",
+        "",
+    ]
+    config = settings.config_file
+    original = config.read_bytes()
+    mode = stat.S_IMODE(config.stat().st_mode)
+    tmp = config.with_name(f"{config.name}.tmp.{secrets.token_hex(8)}")
+    try:
+        tmp.write_bytes(original.rstrip(b"\n") + b"\n" + "\n".join(table).encode("utf-8"))
+        os.chmod(tmp, mode)
+        os.replace(tmp, config)
+        try:
+            entry = load_settings().repos.get(repo_id)
+        except ConfigError as exc:
+            raise ValueError(f"sentinel.toml refused the entry: {_short_paths(exc)}") from None
+        if entry is None:
+            raise ValueError("the entry was not read back from sentinel.toml")
+    except BaseException:
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            # Put back by rename, as it was written: that works for a read-only file too.
+            back = config.with_name(f"{config.name}.tmp.{secrets.token_hex(8)}")
+            back.write_bytes(original)
+            os.chmod(back, mode)
+            os.replace(back, config)
+        finally:
+            _remove_new_tree(dest)
+        raise
+
+
+def register_repository(
+    settings: Settings,
+    repository: Path | str,
+    repo_id: str,
+    *,
+    description: str,
+    packages: Sequence[str],
+    test_command: str,
+) -> str:
+    """Copy the operator's repository and register it (`copy_repository`, then
+    `write_repository_table`). Returns the default branch. Raises ValueError with the reason."""
+    origin: Path | str = repository
+    if isinstance(repository, Path):
+        folder = repository.expanduser()
+        if not folder.is_dir():
+            raise ValueError("that path is not a folder")
+        origin = folder.resolve()
+    branch = copy_repository(settings, origin, repo_id)
+    write_repository_table(settings, repo_id, branch, description=description,
+                           packages=packages, test_command=test_command)  # fmt: skip
+    return branch
+
+
+def reuse_repository(settings: Settings, origin: Path | str, repo_id: str) -> str | None:
+    """A repository `setup` registered before from this same origin: bring its copy up to date
+    (a folder; a GitHub copy stays as it was fetched) and say what was done, so that the same
+    line can be run again for a new report. None when `repo_id` is not such a copy."""
+    if repo_id not in settings.repos:
+        return None
+    dest = settings.project_root / default_source(repo_id).rstrip("/")
+    if os.path.realpath(settings.repo_source(repo_id)) != os.path.realpath(dest):
+        return None  # the entry reads another folder than the one `setup` makes: not ours
+    try:
+        recorded = (dest / _SETUP_ORIGIN_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if recorded != _origin_text(origin):
+        return None
+    if isinstance(origin, str):
+        return "its copy is as it was fetched from GitHub"
+    branch = settings.repo(repo_id).default_branch
+    try:
+        git = _host_git(settings)
+        git.fetch_mirror(dest, origin)
+    except (HostGitError, OSError, ValueError) as exc:
+        raise ValueError(
+            f"its copy could not be brought up to date ({type(exc).__name__})"
+        ) from None
+    try:
+        git.resolve_commit(dest, f"refs/heads/{branch}")
+    except (HostGitError, OSError, ValueError):
+        # The fetch prunes: a branch renamed or deleted in the folder is gone from the copy.
+        raise ValueError(
+            f"{repo_id} is registered with the branch {branch}, which is no longer in your "
+            "folder; nothing is run. Restore the branch, or register the folder under a new ID"
+        ) from None
+    return "its copy is brought up to date with your folder"
+
+
+def _setup_key_step(settings: Settings) -> None:
+    if settings.anthropic_api_key is not None:
+        _say("1. API key: already in " + settings.env_file.name)
+        return
+    try:
+        git: HostGit | None = _host_git(settings)
+    except (HostGitError, OSError, ValueError):
+        git = None
+    problem = (
+        "git is unavailable, so it cannot be confirmed ignored"
+        if git is None
+        else _git_hygiene(git, settings.project_root, settings.env_file)
+    )
+    if problem is not None:
+        _say(f"1. API key: not asked for, because {settings.env_file.name} is not safe: {problem}")
+        return
+    _say("1. API key. It is stored in " + settings.env_file.name + " (never committed, never shown).")
+    _say("   For the default set-up this is an Anthropic API key. Leave it empty to skip.")
+    value = typer.prompt("   Paste the key (typing is hidden)", default="", hide_input=True,
+                         show_default=False).strip()  # fmt: skip
+    if not value:
+        _say("   skipped: live runs will be refused until a key is in " + settings.env_file.name)
+        return
+    try:
+        store_model_key(settings, value)
+    except ValueError as exc:
+        _say(f"   not stored: {safe_line(exc, max_line=200)}")  # our own texts: no value in them
+        return
+    except Exception as exc:  # noqa: BLE001 - its text could hold what was typed: name only
+        _say(f"   not stored ({type(exc).__name__}); nothing was changed")
+        return
+    _say("   stored.")
+
+
+def _setup_repository_step(settings: Settings, given: Mapping[str, Any]) -> str | None:
+    """Register a repository. A value given as an option is not asked for; when the repository
+    was given as an option, nothing is asked and what is missing takes its default."""
+    _say()
+    _say("3. A repository to fix bugs in: a folder on this computer, or a public GitHub")
+    _say("   repository as its link or its owner/name. It must be a Python project tested with")
+    _say("   pytest whose tests need no package beyond pytest (nothing is installed in the")
+    _say("   sandbox).")
+    quiet = given.get("repository") is not None
+
+    def ask(key: str, text: str, default: str) -> str:
+        value = given.get(key)
+        if value is not None:
+            return str(value).strip()
+        if quiet:
+            return default
+        return typer.prompt(text, default=default, show_default=bool(default)).strip()
+
+    answer = ask("repository", "   The repository (empty to skip)", "")
+    if not answer:
+        return None
+    try:
+        origin = repository_origin(answer)
+        repo_id = ask("repo_id", "   A short ID for it", suggested_id(origin))
+        again = reuse_repository(settings, origin, repo_id)
+        if again is not None:
+            _say(f"   {repo_id} is registered already; {again}.")
+            return repo_id
+        if isinstance(origin, str):
+            _say(f"   no folder of that name here: fetching {origin}")
+            _say("   (no login is used; a private repository cannot be fetched)...")
+        branch = copy_repository(settings, origin, repo_id)
+    except ValueError as exc:
+        _say(f"   not registered: {safe_line(exc, max_line=300)}")
+        return None
+    try:
+        description = ask("description", "   One line that says what the software is", "")
+        found = suggested_packages(settings, repo_id, branch)
+        names = ask("packages", "   Its Python packages, separated by commas", ", ".join(found))
+        packages = [name.strip() for name in names.split(",") if name.strip()]
+        test_command = ask("test_command", "   Its test command", "pytest")
+    except BaseException:
+        # Stopped at a question (Ctrl-C, Ctrl-D): the copy made above does not stay, so that
+        # the next `sentinel setup` can use the same ID.
+        _remove_new_tree(settings.project_root / default_source(repo_id).rstrip("/"))
+        raise
+    try:
+        write_repository_table(settings, repo_id, branch, description=description,
+                               packages=packages, test_command=test_command)  # fmt: skip
+    except ValueError as exc:
+        _say(f"   not registered: {safe_line(exc, max_line=300)}")
+        return None
+    _say(f"   registered as {repo_id} (branch {branch}); its table is at the end of sentinel.toml.")
+    _say("   SENTINEL works on its own copy under .sentinel/sources/ and never on your folder.")
+    return repo_id
+
+
+def _doctor_exit_code() -> int:
+    try:
+        doctor()
+    except typer.Exit as done:
+        return int(done.exit_code or 0)
+    return 0
+
+
+@app.command()
+@guarded
+def setup(
+    repository: str | None = typer.Option(
+        None,
+        "--repository",
+        help="The repository (step 3): a folder, a github.com link, or owner/name.",
+    ),
+    repo_id: str | None = typer.Option(None, "--id", help="Its ID (default: the folder's name)."),
+    description: str | None = typer.Option(
+        None, "--description", help="One line that says what the software is."
+    ),
+    packages: str | None = typer.Option(
+        None, "--packages", help="Its Python packages, separated by commas."
+    ),
+    test_command: str | None = typer.Option(None, "--test-command", help="Default: pytest."),
+    report: Path | None = typer.Option(None, "--report", help="A bug report to run (step 4)."),
+    repo: str | None = typer.Option(
+        None, "--repo", help="A registered ID to run --report on, when no --repository is given."
+    ),
+    run: bool = typer.Option(
+        False, "--run", help="Start the live run of --report without asking (it costs money)."
+    ),
+) -> None:
+    """Guided set-up: the API key, the checks of `doctor`, a repository, a first report.
+
+    Without options it asks one question after the other. With options everything can be given
+    in one line; the API key is never an option (it would be readable in the process list and
+    the shell history) and is asked for with hidden typing when `.env` holds none."""
+    given = {
+        "repository": repository,
+        "repo_id": repo_id,
+        "description": description,
+        "packages": packages,
+        "test_command": test_command,
+        "report": None if report is None else str(report),
+        "repo": repo,
+        "run": run,
+    }
+    try:
+        _setup_steps(given)
+    except typer.Abort:
+        # Ctrl-C, Ctrl-D or the end of the input at a question: stop where it is.
+        _say()
+        _say("set-up stopped. What was stored up to here stays; run `sentinel setup` again.")
+        raise typer.Exit(Exit.USAGE) from None
+
+
+def _setup_steps(given: Mapping[str, Any]) -> None:
+    _say("SENTINEL set-up. Each step can be skipped. Nothing is sent to a model until a live run")
+    _say("is started in step 4. Step 2 may download the sandbox's base image, and step 3 fetches")
+    _say("a repository only when you name one on GitHub.")
+    _say()
+    _setup_key_step(_settings())
+    _say()
+    _say("2. Checks (the same as `sentinel doctor`):")
+    code = _doctor_exit_code()
+    settings = _settings()
+    repo_id = _setup_repository_step(settings, given)
+    if repo_id is not None:
+        settings = _settings()
+    elif given.get("repository") is not None:
+        raise typer.Exit(Exit.USAGE)  # the repository given as an option was not registered
+    _say()
+    if code != 0:
+        _say("4. A first report: not offered, because the checks above did not end `ok`.")
+        _say("   Fix what they name and run `sentinel setup` again.")
+        raise typer.Exit(code)
+    _say("4. A first bug report (.txt, .md, .eml, .html, .pdf, .vtt, .srt or .json).")
+    report = given.get("report")
+    if report is None:
+        report = typer.prompt("   Path of the report (empty to skip)", default="",
+                              show_default=False).strip()  # fmt: skip
+    if not report:
+        _say(f"   skipped. Later: sentinel ingest <report> --repo {repo_id or '<ID>'} --profile judge")
+        _say("   To watch a run in the browser: sentinel serve (it prints its address; the")
+        _say("   login is the SENTINEL_DASHBOARD_TOKEN value in " + settings.env_file.name + ").")
+        raise typer.Exit(0)
+    target = repo_id or given.get("repo")
+    if target is None:
+        target = typer.prompt("   Repository ID from sentinel.toml").strip()
+    caps = settings.profile("judge")
+    if not given.get("run") and not typer.confirm(
+        f"   This starts a live run with model calls (profile judge: at most "
+        f"{_money(caps.run_usd)} for the run). Start now?", default=False,
+    ):  # fmt: skip
+        _say(f"   not started. Later: sentinel ingest {report} --repo {target} --profile judge")
+        raise typer.Exit(0)
+    _say(f"   starting the run on {target} (profile judge, at most {_money(caps.run_usd)}).")
+    result = _ingest_with(settings, Path(report).expanduser(), target, None, "judge")
     if result.status == "ended" and result.run_id is not None:
         with contextlib.suppress(Exception):  # the result lines never change the exit code
             _say_results(settings, result)
