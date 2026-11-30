@@ -996,3 +996,29 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 - On the user's word: add the video link to the README, make the repository public, set the clone URL, final secret scans over all refs, and the submission (P6-09). Tags `phase-6-pass` and `phase-7-pass` only when their gates are met.
 
 **Added at 01:12 UTC:** the reviewer's re-check of the final video file is **PASS** (`docs/reviews/P7-05_video_review.md`, "Re-check of the final file"). Both cut labels are exact, the changed numbers recompute, no speed change, nothing forbidden on screen, 173.83 s. Left as they are and stated in the README: two captions that run slightly ahead of the screen. Five README wordings it named are corrected. Of gate G7 only the hosted link is open; it needs the user.
+
+## Phase 7 — the video is uploaded, one account blurred, gate G7 · 2026-11-30, 11:29 UTC (Person 1's session)
+
+**STATUS:**
+- **G7 is PASSED.** The Phase 7 checklist has no open item, and the video is 2:54 against the 3:00 limit. Tag `phase-7-pass`.
+- **Phase 6 is not closed:** making the repository public and the submission form (P6-09) wait for the user's word.
+
+**Done since the entry of 01:10 UTC:**
+- **The user answered for Ruthler:** he prefers not to have his GitHub profile photo in the video, and asked that his GitHub account name be made unreadable in the video as well, in the video only.
+- **The published file is the reviewed file with that name and picture blurred** (`scripts/video/blur_identity.py`, commit `415d483`). sha256 `c6fcb8e0…`, 20,133,195 bytes, 5,215 frames as before, the audio stream identical (MD5 `9122b1ce…` in both files). What is blurred and how it was checked is in the last note of `docs/reviews/P7-05_video_review.md`.
+- **The user uploaded it:** <https://youtu.be/4CT70jb8hWU>. Checked by the lead at 11:28 UTC without a login: the page answers with status OK and asks for no login, the length is 174 s, the title is the one we wrote, and the page's preview frame shows the blurred boxes. The link is in the README, section "Demo video".
+
+**Stated plainly:**
+- **Only the lead checked the blurred file.** The independent re-check (PASS) is of the file before the blur. The lead's first two runs of the blur script were wrong (other text blurred by mistake; a one-frame sidebar picture and the clip's last frame missed) and were corrected before the file was handed over.
+- **The picture starts 23 ms earlier against the sound** than in the reviewed file.
+- **The account's name is still in the repository's documents and on the public sandbox repository**; the user asked for the video only.
+- **The video on YouTube was not downloaded or compared frame by frame**; the check is the page's own data and one preview frame.
+- **The page reports the video as public, not unlisted.** Either meets the rule (a judge opens it without an account).
+- **Nobody independent listened to the audio**; the user was asked to.
+
+**The user's question list:**
+1. The word for P6-09: make the repository public, then the submission form with the repository link and the video link.
+2. The Anthropic API tier for the README; the token's owner revokes the GitHub token after the event (INC-009); D14b; the two early commits with a Co-Authored-By line.
+
+**NEXT ACTION:**
+- On the user's word: final secret scans over all refs, make the repository public, check the README's clone URL and `.agentware.toml`, and hand the two links to the user for the form. Then the tag `phase-6-pass`.

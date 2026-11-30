@@ -175,7 +175,7 @@ Official Trap Pack results are in `tests/trap_pack/` (see below).
 
 ## Demo video
 
-**Link:** the video is uploaded by the team at submission; its link is in the submission form and is added here then. Length 2:54 (173.9 s), 1920x1080.
+**Link:** <https://youtu.be/4CT70jb8hWU> (YouTube, opens without an account). Length 2:54 (173.9 s), 1920x1080.
 
 **What it shows.** Three real live runs, in this order:
 

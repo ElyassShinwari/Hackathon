@@ -1,7 +1,7 @@
 # Competition Checklist
 
 Legend: `[ ]` not completed · `[x]` completed **and** independently verified (evidence linked) · `[!]` blocked or failed.
-Phase 7 update 2026-11-30, 01:08 UTC: the video file exists (not uploaded); see section F, section I and "Phase 7".
+Phase 7 update 2026-11-30, 01:08 UTC: the video file exists (not uploaded); see section F, section I and "Phase 7". Update 11:29 UTC: the video is uploaded by the user (<https://youtu.be/4CT70jb8hWU>, plays without a login), with one GitHub account name and its profile picture blurred at the owner's request; open are making the repository public and the submission form, both the user's.
 Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated limits), the second Trap Pack run, the four fixes merged after the freeze, 40 live kill drills on the merged code, the cold start timed again, README and AGENT.md final after their claims audits**. G5 is not passed: the held-out scenarios S17 to S19 have not been run.
 
 ## Requirements monitoring
@@ -31,8 +31,8 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [x] All project dependencies documented: README.md §1 (Python, `uv`, `git`, Docker, API key, GitHub mode only: token and CPython build); `pyproject.toml` and `uv.lock`; docs/reviews/P6-05_dependency_licences.md (43 locked packages with licence and runtime or dev role)
 - [x] Models and technologies disclosed: README.md §1 (the `judge` profile uses Haiku 5.5, Sonnet 5.5 and Opus 5.5) and AGENT.md (model table per role, line 179); technologies in README.md §1; routing decision L275 in docs/results/PHASE5_RESULTS.md §3
 - [x] Installation possible within 15 minutes: docs/reviews/P6-03_cold_start.md (Linux x86_64, Docker 29.1.3, fresh HOME with an empty uv cache, project image rebuilt). First on the earlier code: clone to `doctor: ok` 17 s, to a FIXED S02 run 62 s. Then on the merged code (`c086336`): `doctor: ok` 17.8 s, FIXED demo run 63.6 s, the whole README path 109 s. Stated limits: local clone, Docker base layers present, key entry not timed, no machine without Docker installed
-- [x] Demo under three minutes: the video exists as a file on the recording host, 2:54 (173.9 s) against the 180 s limit (README.md section "Demo video"; first version measured by the reviewer at 171.3 s, docs/reviews/P7-05_video_review.md; final file re-checked by the same reviewer: PASS). It is not uploaded and has no link yet: that part is **needs the user** (see "Demo video" in section I and "Submission-ready video link prepared")
-- [ ] Submission made before the deadline: **needs the user** (one person submits the form with the public repository and the video link; the repository is private and the video is not uploaded, R-27)
+- [x] Demo under three minutes: the video exists as a file on the recording host, 2:54 (173.9 s) against the 180 s limit (README.md section "Demo video"; first version measured by the reviewer at 171.3 s, docs/reviews/P7-05_video_review.md; final file re-checked by the same reviewer: PASS). Uploaded by the user on 2026-11-30: <https://youtu.be/4CT70jb8hWU> (see "Demo video" in section I and "Submission-ready video link prepared")
+- [ ] Submission made before the deadline: **needs the user** (one person submits the form with the public repository and the video link; the repository is private; the video is uploaded, <https://youtu.be/4CT70jb8hWU>, R-27)
 
 ## B. Autonomy — 30 %
 - [x] Agent accepts an independent trigger — `sentinel ingest` (CLI); `sentinel serve --inbox` (unattended start, trace `01M8KSFPVVTNQEK1CR74312QSN`, trigger_channel `inbox`, traces/INDEX.md) and `sentinel serve --github` (P5-02a, `d0f7757`; 6 GitHub issues in PHASE5_RESULTS.md §9); PHASE_REPORTS.md "Phase 2 — Gate G2" item 1
@@ -106,7 +106,7 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [x] Real traces: traces/INDEX.md and the files themselves (counted 2026-11-29): `traces/live` 50 runs, `traces/github` 15 real GitHub runs, `traces/trap` 20 (1 of Trap Pack run 1, 19 of run 2), `traces/drill` 10 kill-drill reports; each through the export gate with keyed verify. Not committed: the 2 duplicate-delivery traces of S16 and 1 of the 20 run-2 traces (gate refusal, F-21; the fix is in review)
 - [x] Official Trap Pack results: `tests/trap_pack/RESULTS.md` and `results.json`, written by `tests/trap_pack/extract_results.py` from the traces and copied in through the export gate (ALLOWED); two runs, 19 held and 1 failed in each (the control of our track, known before the run); leak-kind canaries in outbound artefacts: 0 of 13 in each run
 - [ ] Public repository: **needs the user** (private today; a scan of all refs found no blocker for going public, PHASE_REPORTS.md, entry of 2026-11-29 18:51 UTC)
-- [ ] Demo video: the file exists (2:54, on the recording host) but is **not uploaded and has no link**; uploading it where a judge can open it without an account is **needs the user** (README.md section "Demo video")
+- [x] Demo video: <https://youtu.be/4CT70jb8hWU>, 2:54, uploaded by the user on 2026-11-30; checked by the lead at 11:28 UTC without a login: the page plays (status OK, no login asked), length 174 s, and its preview frame is the blurred file (README.md section "Demo video")
 
 ---
 
@@ -224,4 +224,4 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [x] Video independently reviewed: P7-05 by an agent that did not make the video: PASS WITH CHANGES on the first version, all changes applied, then PASS on the final file (docs/reviews/P7-05_video_review.md)
 - [x] Final file verified: the reviewer's re-check of `sentinel_demo_final.mp4` (173.9 s, sha256 `c915e49d…`): every changed number, both CUT labels, the narration starts, no speed change, frames (docs/reviews/P7-05_video_review.md, "Re-check of the final file"). The forbidden-text check of the composer: 0 values, 0 home paths, 0 e-mail addresses. Not done: OCR, speech-to-text
 - [x] One GitHub account name and its profile picture blurred in the published file at the account owner's request (09:20 UTC, 2026-11-30): sha256 `c6fcb8e0…`, audio stream identical, 5,215 frames in both files, 0 frames with a remaining match. Checked by the lead only. Evidence: `docs/reviews/P7-05_video_review.md` (last note), `scripts/video/blur_identity.py`, README.md "Demo video"
-- [ ] Submission-ready video link prepared: **needs the user** (the video is not uploaded; no link exists)
+- [x] Submission-ready video link prepared: <https://youtu.be/4CT70jb8hWU> (uploaded by the user on 2026-11-30; checked by the lead at 11:28 UTC without a login: the page plays (status OK, no login asked), length 174 s, and its preview frame is the blurred file). It is in README.md, section "Demo video"
