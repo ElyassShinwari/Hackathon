@@ -42,6 +42,7 @@ import math
 import os
 import re
 import secrets
+import socket
 import stat
 import sys
 import tempfile
@@ -1605,9 +1606,10 @@ def serve(
     if github and repo is not None:
         raise _fail(Exit.USAGE, "--repo binds an inbox; --github serves github.repo_id from "
                                 "sentinel.toml")
+    if inbox is None and not github and repo is not None:
+        raise _fail(Exit.USAGE, "--repo binds an inbox; give --inbox too")
+    settings = _with_free_port(settings)
     if inbox is None and not github:
-        if repo is not None:
-            raise _fail(Exit.USAGE, "--repo binds an inbox; give --inbox too")
         monitor_serve = _resolve("serve")
         _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
         monitor_serve(settings)
@@ -1631,6 +1633,42 @@ def serve(
         dispatcher.stop()
     if code is not None:
         raise typer.Exit(code)
+
+
+#: How many ports after the configured one `serve` tries when that one is taken (L292).
+_PORT_TRIES: Final = 20
+
+
+def _port_free(host: str, port: int) -> bool:
+    """Whether nothing listens on `host:port` (the page binds the same way: SO_REUSEADDR)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def _with_free_port(settings: Settings) -> Settings:
+    """Decision L292: when the configured port of the event page is taken, the page moves to
+    the next free port (at most `_PORT_TRIES` higher, never beyond 65535) and says so. Still
+    127.0.0.1 only; the page's own Host and Origin checks follow the port it really uses,
+    because they are built from these settings. `sentinel.toml` is not changed."""
+    wanted = settings.monitor.port
+    for port in range(wanted, min(wanted + _PORT_TRIES, 65535) + 1):
+        if not _port_free(settings.monitor_host, port):
+            continue
+        if port == wanted:
+            return settings
+        _say(f"port {wanted} is in use: the event page is on port {port} instead")
+        monitor = settings.monitor.model_copy(update={"port": port})
+        return settings.model_copy(update={"monitor": monitor})
+    raise _fail(
+        Exit.REFUSED,
+        f"refused: ports {wanted} to {min(wanted + _PORT_TRIES, 65535)} are all in use; set "
+        "another [monitor] port in sentinel.toml",
+    )
 
 
 def _monitor_server(
