@@ -52,7 +52,7 @@ Each step says what you need. Steps 1 to 4 need no API key, and only `doctor` in
 ### 2. Install
 
 ```
-git clone <repository URL, added when the repository is public> && cd <it>
+git clone https://github.com/ElyassShinwari/Hackathon.git && cd Hackathon
 uv sync
 ```
 
