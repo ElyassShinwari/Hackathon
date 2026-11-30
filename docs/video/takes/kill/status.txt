@@ -1,0 +1,16 @@
+kill flag: engaged since 2026-11-30 00:02:35Z: kill requested
+kill sources: ENGAGED: the STOP file exists; the global kill is engaged (via dashboard)
+STOP file: present
+budget stop: none
+today (UTC 2026-11-30) spend: $0.02 of $40.00 (spend in this data directory; host-wide day cap: the highest profile cap)
+run 01M8MW4R6CBZ0A5BS24NTCBJDA
+  state: ENDED
+  outcome: CANCELLED
+  reason: ST-12
+  profile: judge
+  repo_id: roombook-s02
+  scripted: False
+  taint: False
+  created: 2026-11-30 00:02:14Z
+  ended: 2026-11-30 00:02:35Z
+  spend: $0.02 settled, $0.00 reserved; steps 7, tool calls asked by the model 6

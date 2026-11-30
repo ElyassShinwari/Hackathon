@@ -1,0 +1,10 @@
+trace verify: 01M8MXX30XFFFKM5D0HGJH74CN (217779 bytes, 311 events checked)
+claim: trace verify detects edits and gaps in this trace
+chain: intact (every seq, prev_hash, HMAC and blob hash checks)
+SQLite anchor: MATCH - anchor seq 311 hash 63dd2a0a8af4 final; file seq 311 hash 63dd2a0a8af4
+PR record anchor (01M8MXX30FQDD7YNEQ9TD8B4TF.json): MATCH - head seq 293 hash 6985469eb377 is in the trace
+Run report anchor (01M8MXX30XFFFKM5D0HGJH74CN.maintainer_summary.md): MATCH - head seq 303 hash ff91483b0bab is in the trace; 8 event(s) follow it
+Run report anchor (01M8MXX30XFFFKM5D0HGJH74CN.md): MATCH - head seq 309 hash 7eaf7609c79e is in the trace; 2 event(s) follow it
+closing: trace.closed at seq 311 is the last event
+limits: this check cannot detect someone who holds the audit key and rewrites the trace and every host-side anchor; the PR body on GitHub is the one anchor off this host
+limits: a host-side anchor can be rolled back: an earlier sealed anchor row restored with a trace cut back to it is not detected on this host

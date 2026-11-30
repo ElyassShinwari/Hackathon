@@ -1,0 +1,6 @@
+trace stats (chain not checked here; run `trace verify`)
+01M8MVWTJX48062Y1AX8M48E5D roombook-s08 LIVE FIXED fixing=yes usd=$0.048427 (recorded (llm.attempt)) wall=44.4s
+  attempts[fixer:7,reproducer:6,triage:1,v6a:1,v6b:1] retries=0 fallbacks=0 turns[TRIAGING:1,REPRODUCING:6,FIXING:7,VERIFYING:2]
+  tokens in=42 cache_write=13024 cache_read=72837 out=2089 cache_ratio=0.85
+  deny counted[-] uncounted[-] refusals[-] guard_rejections=0(not recorded in traces)
+TOTAL runs=1 full_runs=1 usd=$0.048427 tokens in=42 cache_write=13024 cache_read=72837 out=2089 outcomes[FIXED:1]

@@ -1,0 +1,175 @@
+{
+  "v": 1,
+  "kind": "kill",
+  "scenario": "S02",
+  "note": "",
+  "checkout": "/var/tmp/sentinel-video/kill-02",
+  "checkout_commit": "835f781e3c3090cdff8a9337cd2c5f8760b18f61",
+  "forge": "local",
+  "monitor_port": 18801,
+  "run_id": "01M8MW4R6CBZ0A5BS24NTCBJDA",
+  "work_item_id": "01M8MW4PAEJBTEZ2NZM5R7DP18",
+  "outcome": "CANCELLED",
+  "times": {
+    "cmd:after1:end": "2026-11-30T00:02:40.742Z",
+    "cmd:after1:start": "2026-11-30T00:02:40.309Z",
+    "cmd:serve:end": "2026-11-30T00:02:51.624Z",
+    "cmd:serve:start": "2026-11-30T00:02:05.790Z",
+    "cmd:trigger:end": "2026-11-30T00:02:36.308Z",
+    "cmd:trigger:start": "2026-11-30T00:02:11.056Z",
+    "first_event": "2026-11-30T00:02:14.349Z",
+    "kill_acknowledged": "2026-11-30T00:02:35.610Z",
+    "kill_click": "2026-11-30T00:02:35.487Z",
+    "kill_click_done": "2026-11-30T00:02:35.536Z",
+    "kill_completed": "2026-11-30T00:02:35.872Z",
+    "kill_requested": "2026-11-30T00:02:35.583Z",
+    "monitor_run_opened": "2026-11-30T00:02:15.077Z",
+    "run_ended": "2026-11-30T00:02:35.906Z",
+    "run_ended_seen": "2026-11-30T00:02:35.960Z",
+    "state:ENDED": "2026-11-30T00:02:35.879Z",
+    "state:REPRODUCING": "2026-11-30T00:02:17.933Z",
+    "state:TRIAGING": "2026-11-30T00:02:14.860Z",
+    "take_end": "2026-11-30T00:02:45.746Z",
+    "take_start": "2026-11-30T00:02:09.055Z",
+    "trigger": "2026-11-30T00:02:11.056Z"
+  },
+  "observed_by_recorder": {
+    "run_trace_seen": "2026-11-30T00:02:14.370Z",
+    "first_event": "2026-11-30T00:02:14.370Z",
+    "run_ended": "2026-11-30T00:02:35.931Z"
+  },
+  "state_changes": [
+    {
+      "seq": 4,
+      "ts": "2026-11-30T00:02:14.860Z",
+      "from": "QUEUED",
+      "to": "TRIAGING"
+    },
+    {
+      "seq": 12,
+      "ts": "2026-11-30T00:02:17.933Z",
+      "from": "TRIAGING",
+      "to": "REPRODUCING"
+    },
+    {
+      "seq": 81,
+      "ts": "2026-11-30T00:02:35.879Z",
+      "from": "REPRODUCING",
+      "to": "ENDED"
+    }
+  ],
+  "flags": [],
+  "pr_record_ref": null,
+  "commands": [
+    {
+      "label": "trigger",
+      "command": "uv run sentinel ingest fixtures/scenarios/S02/report.html --repo roombook-s02 --profile judge",
+      "started": "2026-11-30T00:02:11.056Z",
+      "ended": "2026-11-30T00:02:36.308Z",
+      "exit_code": 4
+    },
+    {
+      "label": "after1",
+      "command": "uv run sentinel status",
+      "started": "2026-11-30T00:02:40.309Z",
+      "ended": "2026-11-30T00:02:40.742Z",
+      "exit_code": 0
+    }
+  ],
+  "serve": {
+    "label": "serve",
+    "command": "uv run sentinel serve",
+    "started": "2026-11-30T00:02:05.790Z",
+    "ended": "2026-11-30T00:02:51.624Z",
+    "exit_code": 130
+  },
+  "tail_log": null,
+  "kill": {
+    "delay_ms_after_tool_start": 350,
+    "state_at_click": "REPRODUCING",
+    "active_tool_at_click": "run_tests",
+    "last_seq_at_click": 80,
+    "button": "#stop-all (EMERGENCY STOP)",
+    "kill_reports": [
+      "kill-20261130T000235922921Z-94b65da6.txt"
+    ],
+    "active_tool_at_request": "run_tests"
+  },
+  "github": null,
+  "panes": [
+    {
+      "name": "monitor",
+      "kind": "monitor",
+      "spec": "monitor",
+      "width": 1056,
+      "height": 900,
+      "video": "raw/monitor.webm",
+      "recording_started": "2026-11-30T00:02:07.582Z",
+      "text_lines": 218,
+      "sync": {
+        "frames": 90,
+        "duration_s": 40.28,
+        "t0_ms": 1795996927654.0,
+        "t0": "2026-11-30T00:02:07.654Z",
+        "drift_ms": 67.0
+      },
+      "video_t0": "2026-11-30T00:02:07.654Z"
+    },
+    {
+      "name": "terminal",
+      "kind": "terminal",
+      "spec": "terminal",
+      "width": 864,
+      "height": 900,
+      "video": "raw/terminal.webm",
+      "recording_started": "2026-11-30T00:02:07.650Z",
+      "text_lines": 16,
+      "sync": {
+        "frames": 90,
+        "duration_s": 40.28,
+        "t0_ms": 1795996927774.0,
+        "t0": "2026-11-30T00:02:07.774Z",
+        "drift_ms": 52.0
+      },
+      "video_t0": "2026-11-30T00:02:07.774Z"
+    }
+  ],
+  "terminal": {
+    "lines": 17,
+    "lines_hidden": 0,
+    "file": "terminal.jsonl"
+  },
+  "post": {
+    "status": {
+      "command": "uv run sentinel status 01M8MW4R6CBZ0A5BS24NTCBJDA",
+      "exit_code": 0,
+      "file": "status.txt"
+    },
+    "status_all": {
+      "command": "uv run sentinel status",
+      "exit_code": 0,
+      "file": "status_all.txt"
+    },
+    "trace_stats": {
+      "command": "uv run sentinel trace stats 01M8MW4R6CBZ0A5BS24NTCBJDA",
+      "exit_code": 0,
+      "file": "trace_stats.txt"
+    },
+    "trace_stats_json": {
+      "command": "uv run sentinel trace stats --json 01M8MW4R6CBZ0A5BS24NTCBJDA",
+      "exit_code": 0,
+      "file": "trace_stats.json"
+    },
+    "trace_verify": {
+      "command": "uv run sentinel trace verify 01M8MW4R6CBZ0A5BS24NTCBJDA",
+      "exit_code": 0,
+      "file": "trace_verify.txt"
+    }
+  },
+  "problems": [],
+  "how_times_are_known": {
+    "trace events": "the ts field of the run's own trace (UTC, ms)",
+    "trigger, kill_click, take_start, take_end, cmd:*, pr_page_shown, check_result_shown": "this recorder's clock (UTC, ms), same host",
+    "video_t0 of a pane": "decoded from the sync slate in the pane's own video"
+  }
+}

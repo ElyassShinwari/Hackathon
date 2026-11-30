@@ -1,0 +1,218 @@
+{
+  "run_id": {
+    "value": "01M8MW4R6CBZ0A5BS24NTCBJDA",
+    "source": "take.json run_id (name of the run's trace file)"
+  },
+  "scenario": {
+    "value": "S02",
+    "source": "take.json scenario (given by the caller)"
+  },
+  "trace_events": {
+    "value": "85",
+    "source": "run_trace.jsonl: number of events"
+  },
+  "profile": {
+    "value": "judge",
+    "source": "run_trace.jsonl: run.created"
+  },
+  "provenance": {
+    "value": "live",
+    "source": "run_trace.jsonl: run.created"
+  },
+  "trigger_channel": {
+    "value": "cli",
+    "source": "run_trace.jsonl: run.created"
+  },
+  "outcome": {
+    "value": "CANCELLED",
+    "source": "run_trace.jsonl: run.outcome"
+  },
+  "reason": {
+    "value": "ST-12",
+    "source": "run_trace.jsonl: run.outcome"
+  },
+  "policy_decisions": {
+    "value": "14",
+    "source": "run_trace.jsonl: policy.decision events"
+  },
+  "policy_blocked": {
+    "value": "0",
+    "source": "run_trace.jsonl: policy.decision not ALLOW"
+  },
+  "tool_calls": {
+    "value": "7",
+    "source": "run_trace.jsonl: tool.requested events"
+  },
+  "model_calls": {
+    "value": "7",
+    "source": "run_trace.jsonl: llm.request events"
+  },
+  "flags": {
+    "value": "0",
+    "source": "run_trace.jsonl: flag.raised events"
+  },
+  "taint_events": {
+    "value": "0",
+    "source": "run_trace.jsonl: taint.set events"
+  },
+  "cost_usd_trace": {
+    "value": "0.015851325",
+    "source": "run_trace.jsonl: last budget.update run_settled_usd"
+  },
+  "first_event_to_end_s": {
+    "value": "21.6",
+    "source": "run_trace.jsonl: ts of event 1 and of run.outcome"
+  },
+  "trigger_to_first_event_s": {
+    "value": "3.3",
+    "source": "take.json trigger (recorder clock) and run_trace.jsonl event 1"
+  },
+  "trigger_to_end_s": {
+    "value": "24.9",
+    "source": "take.json trigger (recorder clock) and run_trace.jsonl run.outcome"
+  },
+  "cost_usd": {
+    "value": "0.02",
+    "source": "status.txt: 'spend:' line"
+  },
+  "status_state": {
+    "value": "ENDED",
+    "source": "status.txt: 'state:' line"
+  },
+  "status_outcome": {
+    "value": "CANCELLED",
+    "source": "status.txt: 'outcome:' line"
+  },
+  "kill_flag": {
+    "value": "engaged",
+    "source": "status.txt: 'kill flag:' line"
+  },
+  "verify_events_checked": {
+    "value": "85",
+    "source": "trace_verify.txt: first line"
+  },
+  "verify_chain": {
+    "value": "intact",
+    "source": "trace_verify.txt: 'chain:' line"
+  },
+  "verify_sqlite_anchor": {
+    "value": "MATCH",
+    "source": "trace_verify.txt: 'SQLite anchor' line(s), 1 of them"
+  },
+  "verify_pr_anchor": {
+    "value": "ABSENT",
+    "source": "trace_verify.txt: 'PR record anchor' line(s), 1 of them"
+  },
+  "verify_report_anchor": {
+    "value": "ABSENT",
+    "source": "trace_verify.txt: 'Run report anchor' line(s), 1 of them"
+  },
+  "verify_exit_code": {
+    "value": "0",
+    "source": "take.json post.trace_verify.exit_code"
+  },
+  "kill_channel": {
+    "value": "dashboard",
+    "source": "system_events.jsonl: kill.requested"
+  },
+  "kill_scope": {
+    "value": "global",
+    "source": "system_events.jsonl: kill.requested"
+  },
+  "kill_stop_call_gate_closed_ms": {
+    "value": "62",
+    "source": "system_events.jsonl: kill.completed of the stop call, step gate_closed at_ms"
+  },
+  "kill_stop_call_record_persisted_ms": {
+    "value": "72",
+    "source": "system_events.jsonl: kill.completed of the stop call, step record_persisted at_ms"
+  },
+  "kill_stop_call_containers_killed_ms": {
+    "value": "350",
+    "source": "system_events.jsonl: kill.completed of the stop call, step containers_killed at_ms"
+  },
+  "kill_gate_closed_ms": {
+    "value": "35",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, step gate_closed at_ms (ms after the request)"
+  },
+  "kill_record_persisted_ms": {
+    "value": "43",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, step record_persisted at_ms (ms after the request)"
+  },
+  "kill_tasks_cancelled_ms": {
+    "value": "44",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, step tasks_cancelled at_ms (ms after the request)"
+  },
+  "kill_containers_killed_ms": {
+    "value": "354",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, step containers_killed at_ms (ms after the request)"
+  },
+  "kill_in_doubt_reported_ms": {
+    "value": "357",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, step in_doubt_reported at_ms (ms after the request)"
+  },
+  "kill_runs_cancelled_ms": {
+    "value": "400",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, step runs_cancelled at_ms (ms after the request)"
+  },
+  "kill_report_written_ms": {
+    "value": "406",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, step report_written at_ms (ms after the request)"
+  },
+  "kill_last_step_ms": {
+    "value": "406",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, the largest at_ms of its steps"
+  },
+  "kill_steps_ok": {
+    "value": "yes",
+    "source": "system_events.jsonl: kill.completed of the run's kill thread, every step ok"
+  },
+  "kill_containers_killed": {
+    "value": "1",
+    "source": "system_events.jsonl: containers_killed of all kill.completed events"
+  },
+  "kill_containers_remaining": {
+    "value": "0",
+    "source": "system_events.jsonl: containers_remaining of all kill.completed events"
+  },
+  "kill_click_to_completed_event_ms": {
+    "value": "441",
+    "source": "take.json kill_click (recorder clock, just before the click) and system_events.jsonl kill.completed of the run's kill thread ts (same host clock)"
+  },
+  "kill_request_seen_ms": {
+    "value": "35",
+    "source": "kill_report.txt: 'request seen' line (ms after the request)"
+  },
+  "kill_report_agrees": {
+    "value": "yes",
+    "source": "kill_report.txt step lines compared with system_events.jsonl kill.completed"
+  },
+  "kill_pending_calls": {
+    "value": "run_tests (sandbox): cancelled",
+    "source": "kill_report.txt: 'calls pending at the close' lines (run ID left out)"
+  },
+  "kill_pending_count": {
+    "value": "1",
+    "source": "kill_report.txt: 'calls pending at the close' lines"
+  },
+  "kill_report_containers_killed": {
+    "value": "1",
+    "source": "kill_report.txt: 'containers:' line"
+  },
+  "kill_state_at_click": {
+    "value": "REPRODUCING",
+    "source": "take.json kill.state_at_click (last state.transition in the trace before the click)"
+  },
+  "kill_tool_at_click": {
+    "value": "run_tests",
+    "source": "take.json kill.active_tool_at_click (tool.started without its end before the click)"
+  },
+  "kill_tool_at_request": {
+    "value": "run_tests",
+    "source": "run_trace.jsonl: the tool started and not ended at the kill.requested time"
+  },
+  "kill_click_to_run_ended_ms": {
+    "value": "419",
+    "source": "take.json kill_click (recorder clock) and run_trace.jsonl run.outcome ts"
+  }
+}

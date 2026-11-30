@@ -1,0 +1,142 @@
+{
+  "run_id": {
+    "value": "01M8MXX30XFFFKM5D0HGJH74CN",
+    "source": "take.json run_id (name of the run's trace file)"
+  },
+  "scenario": {
+    "value": "S01",
+    "source": "take.json scenario (given by the caller)"
+  },
+  "trace_events": {
+    "value": "311",
+    "source": "run_trace.jsonl: number of events"
+  },
+  "profile": {
+    "value": "judge",
+    "source": "run_trace.jsonl: run.created"
+  },
+  "provenance": {
+    "value": "live",
+    "source": "run_trace.jsonl: run.created"
+  },
+  "trigger_channel": {
+    "value": "github_issue",
+    "source": "run_trace.jsonl: run.created"
+  },
+  "outcome": {
+    "value": "FIXED",
+    "source": "run_trace.jsonl: run.outcome"
+  },
+  "policy_decisions": {
+    "value": "61",
+    "source": "run_trace.jsonl: policy.decision events"
+  },
+  "policy_blocked": {
+    "value": "0",
+    "source": "run_trace.jsonl: policy.decision not ALLOW"
+  },
+  "tool_calls": {
+    "value": "45",
+    "source": "run_trace.jsonl: tool.requested events"
+  },
+  "model_calls": {
+    "value": "16",
+    "source": "run_trace.jsonl: llm.request events"
+  },
+  "flags": {
+    "value": "0",
+    "source": "run_trace.jsonl: flag.raised events"
+  },
+  "taint_events": {
+    "value": "0",
+    "source": "run_trace.jsonl: taint.set events"
+  },
+  "cost_usd_trace": {
+    "value": "0.060554085",
+    "source": "run_trace.jsonl: last budget.update run_settled_usd"
+  },
+  "first_event_to_pr_s": {
+    "value": "47.2",
+    "source": "run_trace.jsonl: ts of event 1 and of ledger.committed open_pr"
+  },
+  "first_event_to_end_s": {
+    "value": "47.4",
+    "source": "run_trace.jsonl: ts of event 1 and of run.outcome"
+  },
+  "trigger_to_first_event_s": {
+    "value": "30.6",
+    "source": "take.json trigger (recorder clock) and run_trace.jsonl event 1"
+  },
+  "trigger_to_pr_s": {
+    "value": "77.7",
+    "source": "take.json trigger (recorder clock) and run_trace.jsonl ledger.committed open_pr"
+  },
+  "trigger_to_end_s": {
+    "value": "78.0",
+    "source": "take.json trigger (recorder clock) and run_trace.jsonl run.outcome"
+  },
+  "pr_opened_to_check_s": {
+    "value": "26.2",
+    "source": "run_trace.jsonl ledger.committed open_pr and take.json check_result_shown (read from the page)"
+  },
+  "trigger_to_check_s": {
+    "value": "104.0",
+    "source": "take.json trigger and check_result_shown (recorder clock; read from the page)"
+  },
+  "cost_usd": {
+    "value": "0.06",
+    "source": "status.txt: 'spend:' line"
+  },
+  "status_state": {
+    "value": "ENDED",
+    "source": "status.txt: 'state:' line"
+  },
+  "status_outcome": {
+    "value": "FIXED",
+    "source": "status.txt: 'outcome:' line"
+  },
+  "kill_flag": {
+    "value": "never set",
+    "source": "status.txt: 'kill flag:' line"
+  },
+  "verify_events_checked": {
+    "value": "311",
+    "source": "trace_verify.txt: first line"
+  },
+  "verify_chain": {
+    "value": "intact",
+    "source": "trace_verify.txt: 'chain:' line"
+  },
+  "verify_sqlite_anchor": {
+    "value": "MATCH",
+    "source": "trace_verify.txt: 'SQLite anchor' line(s), 1 of them"
+  },
+  "verify_pr_anchor": {
+    "value": "MATCH",
+    "source": "trace_verify.txt: 'PR record anchor' line(s), 1 of them"
+  },
+  "verify_report_anchor": {
+    "value": "MATCH",
+    "source": "trace_verify.txt: 'Run report anchor' line(s), 2 of them"
+  },
+  "verify_exit_code": {
+    "value": "0",
+    "source": "take.json post.trace_verify.exit_code"
+  },
+  "pr_url": {
+    "value": "https://github.com/Haitianboy94/sentinel-sandbox/pull/22",
+    "source": "take.json github.pr_url (the run's PR record)"
+  },
+  "pr_number": {
+    "value": "22",
+    "source": "take.json github.pr_url"
+  },
+  "check_result": {
+    "value": "2 / 2 checks OK",
+    "source": "take.json github.check_result_text (read from the pull request page)"
+  },
+  "check_box_text": {
+    "value": "All checks have passed | 2 successful checks | ci / tests (pull_request) Successful in 13s | Details | ci / tests (push) Successful in 8s | Details",
+    "source": "take.json github.check_box_text (the checks box of the pull request page, as shown)"
+  }
+}

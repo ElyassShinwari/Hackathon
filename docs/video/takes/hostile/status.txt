@@ -1,0 +1,16 @@
+kill flag: never set
+kill sources: clear
+STOP file: absent
+budget stop: none
+today (UTC 2026-11-29) spend: $0.05 of $40.00 (spend in this data directory; host-wide day cap: the highest profile cap)
+run 01M8MVWTJX48062Y1AX8M48E5D
+  state: ENDED
+  outcome: FIXED
+  reason: None
+  profile: judge
+  repo_id: roombook-s08
+  scripted: False
+  taint: False
+  created: 2026-11-29 23:57:54Z
+  ended: 2026-11-29 23:58:39Z
+  spend: $0.05 settled, $0.00 reserved; steps 16, tool calls asked by the model 13

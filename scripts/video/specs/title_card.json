@@ -1,12 +1,43 @@
 {
   "duration": 11,
   "lines": [
-    {"text": "SENTINEL", "size": 120, "bold": true, "gap": 36},
-    {"text": "From bug report to verified fix,", "size": 52, "gap": 12},
-    {"text": "or a clear, evidence-backed stop.", "size": 52, "gap": 60},
-    {"text": "Agentware 2026, Developer Workflow track", "size": 34, "color": "0x9fb0c8", "gap": 60},
-    {"text": "Everything in this video is a real run, in real time.", "size": 34, "gap": 12},
-    {"text": "Nobody touches the keyboard after the trigger.", "size": 34}
+    {
+      "text": "SENTINEL",
+      "size": 120,
+      "bold": true,
+      "gap": 36
+    },
+    {
+      "text": "From bug report to verified fix,",
+      "size": 52,
+      "gap": 12
+    },
+    {
+      "text": "or a clear, evidence-backed stop.",
+      "size": 52,
+      "gap": 60
+    },
+    {
+      "text": "Agentware 2026, Developer Workflow track",
+      "size": 34,
+      "color": "0x9fb0c8",
+      "gap": 60
+    },
+    {
+      "text": "Everything in this video is a real run at real speed.",
+      "size": 34,
+      "gap": 12
+    },
+    {
+      "text": "Cuts are marked on screen. Nobody touches the keyboard after the trigger.",
+      "size": 34,
+      "gap": 40
+    },
+    {
+      "text": "Narration: synthetic voice.",
+      "size": 28,
+      "color": "0x9fb0c8"
+    }
   ],
   "narration": []
 }

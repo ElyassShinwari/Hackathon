@@ -1,11 +1,32 @@
 {
-  "duration": 8,
+  "duration": 8.5,
   "lines": [
-    {"text": "SENTINEL", "size": 96, "bold": true, "gap": 40},
-    {"text": "Judges: uv run sentinel doctor, then the README.", "size": 40, "mono": true, "gap": 48},
-    {"text": "Real runs, recorded by a script, in real time.", "size": 34, "gap": 12},
-    {"text": "Time is only left out where the screen says CUT.", "size": 34, "gap": 12},
-    {"text": "Every number on screen is read from the run's own records.", "size": 34}
+    {
+      "text": "SENTINEL",
+      "size": 96,
+      "bold": true,
+      "gap": 40
+    },
+    {
+      "text": "Judges: uv run sentinel doctor, then the README.",
+      "size": 40,
+      "mono": true,
+      "gap": 48
+    },
+    {
+      "text": "Real runs, recorded by a script, at real speed.",
+      "size": 34,
+      "gap": 12
+    },
+    {
+      "text": "Time is only left out where the screen says CUT.",
+      "size": 34,
+      "gap": 12
+    },
+    {
+      "text": "Every number on screen is read from the run's own records (traces/video/).",
+      "size": 34
+    }
   ],
   "narration": []
 }

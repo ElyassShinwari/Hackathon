@@ -1,0 +1,6 @@
+trace stats (chain not checked here; run `trace verify`)
+01M8MW4R6CBZ0A5BS24NTCBJDA roombook-s02 LIVE CANCELLED/ST-12 fixing=no usd=$0.015851 (recorded (llm.attempt)) wall=21.6s
+  attempts[reproducer:6,triage:1] retries=0 fallbacks=0 turns[TRIAGING:1,REPRODUCING:6]
+  tokens in=18 cache_write=8195 cache_read=33913 out=803 cache_ratio=0.81
+  deny counted[-] uncounted[-] refusals[-] guard_rejections=0(not recorded in traces)
+TOTAL runs=1 full_runs=0 usd=$0.015851 tokens in=18 cache_write=8195 cache_read=33913 out=803 outcomes[CANCELLED:1]

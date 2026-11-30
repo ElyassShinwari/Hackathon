@@ -1,0 +1,10 @@
+trace verify: 01M8MW4R6CBZ0A5BS24NTCBJDA (56177 bytes, 85 events checked)
+claim: trace verify detects edits and gaps in this trace
+chain: intact (every seq, prev_hash, HMAC and blob hash checks)
+SQLite anchor: MATCH - anchor seq 85 hash dfaeb13f3a2d final; file seq 85 hash dfaeb13f3a2d
+PR record anchor: ABSENT - no PR record for this run
+Run report anchor: ABSENT - no run report records a chain head
+closing: trace.closed at seq 85 is the last event
+NOTE not anchored: PR record anchor; Run report anchor.
+limits: this check cannot detect someone who holds the audit key and rewrites the trace and every host-side anchor; the PR body on GitHub is the one anchor off this host
+limits: a host-side anchor can be rolled back: an earlier sealed anchor row restored with a trace cut back to it is not detected on this host

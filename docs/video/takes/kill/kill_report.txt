@@ -1,0 +1,49 @@
+SENTINEL kill report (v2)
+outcome: CANCELLED (ST-12)
+channel: dashboard; actor: operator; scope: global (instance); containers: instance
+backend: docker; instance: 121b92e3f7781b3f2629fe62de900f55
+reason: in kill.requested in the system trace (redacted by the event sink, L64)
+requested at: 2026-11-30T00:02:35.520000+00:00 (from the STOP file's content (the stop call))
+measured how: request time from the STOP file's content (the stop call); seen on the wall clock; later steps on the monotonic clock; ms after the request; runs: live
+system trace head: seq 6 hash 9ec89903f82ca824e33911258fd9b2a2eac658dc70726ccaff5c56d82dc2acb1
+
+runs:
+  01M8MW4R6CBZ0A5BS24NTCBJDA [live] from REPRODUCING: CANCELLED
+
+latency per step (ms after the request; '-' = not completed):
+  request seen         35
+  gate_closed          35     ok  request seen at 35 ms via dashboard
+  record_persisted     43     ok  kill record persisted as a small file; the SQLite record, kill.requested and kill.acknowledged follow in order; SQLite record at 60 ms
+  tasks_cancelled      44     ok  1 run(s) signalled; never awaited
+  containers_killed    354    ok  1 container(s) killed; remaining 0 (instance); parse process groups killed 0; host processes and requests stopped 0
+  in_doubt_reported    357    ok  0 entr(ies) reported IN_DOUBT
+  runs_cancelled       400    ok  1 run(s) CANCELLED
+  report_written       (this file; see kill.completed)
+
+containers: 1 container(s) killed
+containers killed: sentinel-01m8mw4r6cbz0a5bs24ntcbjda-ff7c06f7
+containers already gone when this path swept: none
+containers remaining: none
+
+side effects (ledger INTENT without COMMITTED, reported IN_DOUBT; not checked against the forge, D12):
+  none
+
+done before the kill (ledger COMMITTED, accepted remotely; KS-I4). Compensation runs only on a human command (03 §9) and is never run by SENTINEL:
+  none
+
+calls pending at the close, one fate each (L-I35; R-16: cancelled, not finished):
+  01M8MW4R6CBZ0A5BS24NTCBJDA run_tests (sandbox): cancelled
+  calls refused after the close: POL-18 at gate step 2 or 7 in the run's trace (not_started, L63)
+
+parse children killed (process groups, 04 §7 step 4):
+  none
+
+host processes and outbound requests stopped (each line says what was confirmed; a forge effect in flight stays IN_DOUBT above):
+  none
+
+kept worktrees (inert files, kept after the kill; 14 L130):
+  /tmp/sentinel-run-01M8MW4R6CBZ0A5BS24NTCBJDA
+    WARNING: do not run git, or a git-aware shell prompt or tool, inside it: the files came from the repository and may carry git configuration (R1b-01, R1b-07)
+
+failures:
+  none
