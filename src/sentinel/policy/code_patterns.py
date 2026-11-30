@@ -2785,13 +2785,31 @@ def _token_rows(source: str, found: _Findings) -> None:
     """Row 5 on comments and row 7's identifiers on the raw NAME tokens (what a reader sees;
     `ast` holds NFKC-normalised names): mixed scripts escalate, an invisible character is
     refused (L243). If `tokenize` refuses a source that `ast` parsed, every `#` segment counts
-    as a comment and every word as a name (stricter)."""
+    as a comment and every word as a name (stricter). On Python 3.11 a name comes in pieces
+    wherever it holds a combining mark; the pieces are joined first (F-29)."""
     try:
+        # F-29: before Python 3.12 `tokenize` ends a NAME at a combining mark and hands the mark
+        # over as a one-character ERRORTOKEN (`x\ufe0f` is NAME `x`, ERRORTOKEN U+FE0F), so an
+        # identifier's invisible mark never reached the check and a name was judged in pieces.
+        # Pieces that touch are put together again; from 3.12 on a name is one token already.
+        # `ast` parsed this source, so a non-ASCII error token can only be part of a name.
+        run, run_line, run_end = "", 0, (0, 0)
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-            if tok.type == tokenize.COMMENT:
+            piece = tok.type == tokenize.NAME or (
+                tok.type == tokenize.ERRORTOKEN and not tok.string.isascii()
+            )
+            if piece and run and tok.start == run_end:
+                run, run_end = run + tok.string, tok.end
+                continue
+            if run and not run.isascii():
+                _identifier_rows(run, run_line, found)
+            run = ""
+            if piece:
+                run, run_line, run_end = tok.string, tok.start[0], tok.end
+            elif tok.type == tokenize.COMMENT:
                 _comment(tok.string, tok.start[0], found)
-            elif tok.type == tokenize.NAME and not tok.string.isascii():
-                _identifier_rows(tok.string, tok.start[0], found)
+        if run and not run.isascii():
+            _identifier_rows(run, run_line, found)
     except (tokenize.TokenError, SyntaxError, ValueError):
         for number, line in enumerate(source.split("\n"), 1):
             if "#" in line:
