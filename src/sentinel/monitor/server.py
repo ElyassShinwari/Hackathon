@@ -10,6 +10,7 @@ of uvicorn quiet. No proxy header is trusted.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import uvicorn
 
@@ -20,11 +21,12 @@ LOOPBACK = "127.0.0.1"
 REFUSED_EXIT = 3  # `cli.Exit.REFUSED`
 
 
-def build_server(settings: Settings) -> uvicorn.Server:
+def build_server(settings: Settings, *, submit_dir: Path | None = None) -> uvicorn.Server:
+    """`submit_dir` (L288): the inbox this `serve` watches, for the page's "New run" box."""
     if settings.monitor_host != LOOPBACK or settings.monitor.host != LOOPBACK:
         raise MonitorConfigError("the monitor binds 127.0.0.1 only (14 L104)")
     config = uvicorn.Config(
-        create_app(settings),
+        create_app(settings, submit_dir=submit_dir),
         host=LOOPBACK,
         port=settings.monitor.port,
         access_log=False,

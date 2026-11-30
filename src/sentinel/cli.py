@@ -1623,7 +1623,7 @@ def serve(
     code: int | None = None
     try:
         if server is None:
-            server = _monitor_server(build_server, settings)
+            server = _monitor_server(build_server, settings, submit_dir=inbox)
         _say(f"http://{settings.monitor_host}:{settings.monitor.port}/")
         code = run_under_kill_switch(server, _resolve("kill_switch")())
     finally:
@@ -1632,10 +1632,15 @@ def serve(
         raise typer.Exit(code)
 
 
-def _monitor_server(build_server: Any, settings: Settings) -> Any:
-    """The event page's server, not started. Its own refusal (no token, wrong host): exit 3."""
+def _monitor_server(
+    build_server: Any, settings: Settings, *, submit_dir: Path | None = None
+) -> Any:
+    """The event page's server, not started. Its own refusal (no token, wrong host): exit 3.
+    `submit_dir` (L288): the watched inbox, so that the page can offer its "New run" box."""
     try:
-        return build_server(settings)
+        if submit_dir is None:
+            return build_server(settings)
+        return build_server(settings, submit_dir=submit_dir.resolve())
     except Exception as exc:
         if type(exc).__name__ == "MonitorConfigError":
             raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None

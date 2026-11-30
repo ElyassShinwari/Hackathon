@@ -576,7 +576,11 @@ def test_c_no_shipped_script_holds_a_sink() -> None:
 
 def test_the_page_script_posts_only_to_the_kill_route_with_the_custom_header() -> None:
     js = (MONITOR_DIR / "static" / "app.js").read_text()
-    assert js.count('method: "POST"') == 1 and '"/api/kill"' in js
+    # Since decision L288 there are two: the kill route, and the hand-over of a typed report
+    # to the watched inbox. Both send the custom header; no other route is posted to.
+    assert js.count('method: "POST"') == 2
+    assert js.count('fetch("/api/kill"') == 1 and js.count('fetch("/api/reports"') == 1
+    assert js.count('"X-Sentinel-Client": "dashboard"') == 2
     assert "/rearm" not in js and "replay" not in js.lower()
     assert "SENTINEL_DASHBOARD_TOKEN" not in js and "sentinel_session" not in js
 

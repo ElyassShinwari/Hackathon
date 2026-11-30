@@ -17,6 +17,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -45,12 +46,23 @@ from sentinel.monitor.security import (
     _static,
     token_matches,
 )
+from sentinel.monitor.submit import (
+    REPORT_BODY_MAX,
+    REPORT_TEXT_MAX,
+    InboxFull,
+    parse_report_body,
+    write_report,
+)
 
 logger = logging.getLogger("sentinel.monitor")
 
 
 UNAVAILABLE = "dashboard kill unavailable: use `sentinel stop`"
 FAILED = "kill request failed: use `sentinel stop`"
+#: L288: the answers of the report hand-over (`POST /api/reports`).
+NO_INBOX = "this page watches no inbox: start it with `sentinel serve --inbox DIR --repo ID`"
+INBOX_FULL = "too many reports from the page are waiting: try again when one has started"
+REPORT_FAILED = "the report could not be handed to the inbox"
 MAX_STREAMS_PER_SESSION = 4
 MAX_STREAMS_TOTAL = 16
 
@@ -104,8 +116,13 @@ def create_app(
     kill_api: KillApi | None = None,
     kill_switch: Any = None,
     clock: stream.Clock = time.monotonic,
+    submit_dir: Path | None = None,
 ) -> FastAPI:
-    """Build the ASGI app. Fails closed without a dashboard token (03 §1 principle 7)."""
+    """Build the ASGI app. Fails closed without a dashboard token (03 §1 principle 7).
+
+    `submit_dir` (decision L288) is the inbox folder `serve --inbox` watches, or None. Only
+    with it does `POST /api/reports` hand a typed report to that folder; otherwise the route
+    answers 501 and the page shows no "New run" box."""
     if settings.monitor_host != "127.0.0.1" or settings.monitor.host != "127.0.0.1":
         raise MonitorConfigError("the monitor binds 127.0.0.1 only (14 L104)")
     token_secret = settings.dashboard_token
@@ -232,6 +249,34 @@ def create_app(
                 ),
             )
         )
+
+    @app.get("/api/submit")
+    async def submit_info() -> JSONResponse:
+        return JSONResponse({"enabled": submit_dir is not None, "max_bytes": REPORT_TEXT_MAX})
+
+    @app.post("/api/reports")
+    async def submit_report(request: Request) -> Response:
+        # L288: the typed text becomes one new file in the watched inbox, nothing more. Host,
+        # Origin, cookie and the custom header were checked by the security layer, as for the
+        # kill route. The watcher reads the file like any other; this route starts no run.
+        if submit_dir is None:
+            return Response(NO_INBOX, status_code=501, media_type="text/plain")
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > REPORT_BODY_MAX:
+                return Response("too large", status_code=413, media_type="text/plain")
+        text = parse_report_body(body)
+        if text is None:
+            return Response("bad request", status_code=400, media_type="text/plain")
+        try:
+            name = await asyncio.to_thread(write_report, submit_dir, text)
+        except InboxFull:
+            return Response(INBOX_FULL, status_code=429, media_type="text/plain")
+        except Exception as exc:  # the class name only; the text is never logged
+            logger.error("report hand-over failed: %s", type(exc).__name__)
+            return Response(REPORT_FAILED, status_code=500, media_type="text/plain")
+        return JSONResponse({"status": "handed to the inbox", "file": name}, status_code=202)
 
     @app.post("/api/kill")
     async def kill_route(request: Request) -> Response:
