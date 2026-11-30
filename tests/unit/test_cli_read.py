@@ -124,6 +124,12 @@ def _wire_trace(monkeypatch, path: Path) -> list:
 def test_serve_only_calls_monitor_serve_and_prints_the_url(project, monkeypatch) -> None:
     calls: list = []
     fake(monkeypatch, "serve", lambda settings: calls.append(settings))
+    # Since decisions L292 and L293 `serve` looks whether its port is free and creates the
+    # page's login when `.env` has none. Here the port is free and the login exists, so the
+    # address is all it prints, whatever listens on this host.
+    monkeypatch.setattr(cli, "_port_free", lambda host, port: True)
+    (project / ".env").write_text("SENTINEL_DASHBOARD_TOKEN=placeholder-login-token-0000000000000000\n")
+    (project / ".env").chmod(0o600)
     result = runner.invoke(cli.app, ["serve"])
     assert result.exit_code == 0, result.output
     assert len(calls) == 1 and calls[0].project_root == project
