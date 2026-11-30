@@ -1110,3 +1110,50 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 
 **NEXT ACTION:**
 - Nothing is owed before the freeze at 18:00 UTC. After it, nothing may be pushed.
+
+## Phase 6 — the last hour before the freeze: the page gets a Run box, two key fields, a Demo button · 2026-11-30, 17:37 UTC (Person 1's session)
+
+**STATUS:**
+- **The last change of code is `88aad68`** (pushed at about 17:37 UTC together with this entry; configuration hash `723c827747be3c4e`). It is a fix that the final full test run led to (below).
+- **G6 is unchanged:** not passed as written (the walkthroughs, P6-10).
+- **This hour was run on the user's instructions and time limits, against the lead's advice on four of the six changes.** What was reviewed before its merge and what was not is said for each below.
+
+**What the user asked for between 15:20 and 17:10 UTC, and what was done:**
+
+| Decision | The user's instruction | What was built | Checked before the merge |
+|---|---|---|---|
+| L288 | Buttons in the page: run, refresh | A "New run" box (the pasted report is handed to the watched inbox as one file) and a Refresh button; the box is always shown and says how to switch it on | Independent security review (MERGE WITH NOTES, its fix applied); full suite on `41abecb`: 11,232 passed, 0 failed; one real run from a real browser: FIXED in 41 s, $0.08 |
+| L289 | A place for the GitHub token in the page (asked three times; declined twice) | One field; the token is appended to `.env` once, never replaced, never returned | Independent security review in two rounds (MERGE WITH NOTES, hardening applied); real-browser check; 517 page-related tests. **No full suite before the merge** |
+| L290 | Everything the files allow should be possible in the page | **Not built as asked.** One more field under the rules of L289: the model API key. The README lists what still needs the terminal | Reviewed with L289 (round 2). **No full suite before the merge** |
+| L291 | A demo button; usable without an API key | A Demo button that replays one committed live trace in the browser, labelled REPLAY | Its tests and a real-browser check. **No independent review and no full suite before the merge**; reviewed afterwards: KEEP |
+| L292 | Another port when the port is taken; two copies on one computer | `serve` moves the page to the next free port and prints it; the README says how two copies run side by side | Its tests and a real start on this host (port 8765 taken: the page came up on 8766). **No review and no full suite before the merge**; reviewed afterwards: KEEP, with one blocker in a test |
+| L293 | The page should start without `doctor` and without asking for the dashboard token | `serve` creates the page's login token itself on a fresh copy. **The login is not removed** (asked for twice more; refused) | Its tests. **No review and no full suite before the merge** |
+
+**What the review after the merge found (L291, L292):** one blocker, in a test and not in the product: `tests/unit/test_cli_read.py::test_serve_only_calls_monitor_serve_and_prints_the_url` expected the old output and failed on any host whose port 8765 is taken, and after L293 on every host. Fixed in `deb4211`. The lead had run the serve tests of three other files and not this one. The reviewer's notes that are not fixed: during a demo the small connection label can read "ready"; the fields "Sandbox level" and "Risk, taint" keep the values of a run that was open before the demo.
+
+**Licence check (an agent, on the user's instruction, 17:00 UTC):** `LICENSE` is Apache-2.0 and `NOTICE` is present; 571 of 571 source files carry the two header lines; no other licence identifier in the tracked files; all 44 packages of `uv.lock` are in `docs/reviews/P6-05_dependency_licences.md` (one weak-copyleft dependency, `certifi`, MPL-2.0, unmodified, accepted in L271). The files added after that check (the demo script, three test files) carry the headers; the demo data is JSON and has none.
+
+**Tests on the final code:**
+- **Full suite on `deb4211`, 2026-11-30 17:09 to 17:36 UTC: 11,138 passed, 2 failed, 157 errors**, 5 skipped, 29 deselected, 20 expected failures, 1,561 s.
+  - **The 2 failures are real and are fixed in `88aad68`:** the port check of L292 used `socket` inside `cli.py`, which breaks the project's own rule that no module outside the two clients imports a network library (POL-13, and the census of process and network call sites). GitHub's CI did not show it, because it runs `tests/unit` only. The check now lives in `src/sentinel/monitor/portprobe.py` (it binds 127.0.0.1 and closes; no listen, no connect, no data), named as the one exception in both rule tests, with a test of what the module may call.
+  - **The 157 errors are the test host, not the code:** all are set-up errors under `tests/unit/tools`, and `df -i /tmp` showed the temporary file system with no free inode left (1,048,443 of 1,048,576 used) after the day's many runs. The same 234 tests pass with another temporary folder (`--basetemp`), run at 17:36 UTC.
+  - **No full run was made on `88aad68` itself:** there were 24 minutes left. Run on it: the two rule tests, and 611 tests of the files it touches and of the page and the commands; all passed.
+- **GitHub's CI on `deb4211`: all five jobs passed** (17:10 to 17:29 UTC). The CI run on `88aad68` started with this push; its result cannot be in this entry.
+- Full runs stopped because their commit was superseded, not results: suites 15, 17, 18, 19 and 20.
+
+**Stated plainly:**
+- **Until this afternoon the event page could show runs and stop them, and nothing else.** At the freeze a logged-in session can also start runs on the repository the page was started for, and store the model API key and a GitHub token, once each. `SAFETY.md` §8.6 has one paragraph per change with what it weakens.
+- **Three changes of code went to the public `main` without an independent review before the merge** (L291, L292, L293), and four without a full test run before the merge. Two were reviewed afterwards; L293 was not reviewed at all.
+- **Nine changes of product code were made between 13:58 and 17:09 UTC, after the submission.** None was measured beyond the checks named in this and the two entries before it. The numbers in the README and in `SAFETY.md` from before today were measured on earlier code and say so.
+- **What the user wanted and did not get:** a page for every setting; the page without a login; another provider's API in its own format.
+- **The lead ran a partial test run beside a full one once (15:09 UTC) and missed a test file once (17:05 UTC)**; both are named above.
+
+**Spend:** lifetime spend $11.95 of $120.00 (two real runs today: $0.07 and $0.08).
+
+**The user's question list:**
+1. After the event: the GitHub token's owner revokes the token (INC-009).
+2. The YouTube description still names the repository's old address (it redirects).
+3. First items for after the event, in this order: a one-time login link for the page; a settings page; the two walkthroughs.
+
+**NEXT ACTION:**
+- Nothing. The code freeze is at 18:00 UTC; nothing is pushed after it.
