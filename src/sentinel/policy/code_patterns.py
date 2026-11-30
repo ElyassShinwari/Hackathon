@@ -2226,7 +2226,9 @@ class _Scanner:
 _MODULE_SCOPE: Final = "<module>"
 _CAMEL_RE: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 #: Row 7 fallback when `tokenize` refuses a source that `ast` parsed: identifier-like words.
-_WORD_RE: Final = re.compile(r"[^\W\d]\w*")
+#: Every non-ASCII character counts as part of a word (F-29): `\w` does not match a combining
+#: mark, so a name was cut at a mark and its invisible mark or its second script was not seen.
+_WORD_RE: Final = re.compile(r"(?:[^\W\d]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*")
 
 
 def _digest(node: ast.AST) -> str:
@@ -2786,7 +2788,10 @@ def _token_rows(source: str, found: _Findings) -> None:
     `ast` holds NFKC-normalised names): mixed scripts escalate, an invisible character is
     refused (L243). If `tokenize` refuses a source that `ast` parsed, every `#` segment counts
     as a comment and every word as a name (stricter). On Python 3.11 a name comes in pieces
-    wherever it holds a combining mark; the pieces are joined first (F-29)."""
+    wherever it holds a combining mark; the pieces are joined first (F-29). Line ends are made
+    `\n` first, as `ast` reads them: `tokenize` does not take a bare carriage return as a line
+    end, and lost a name or a comment behind one (F-29)."""
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
     try:
         # F-29: before Python 3.12 `tokenize` ends a NAME at a combining mark and hands the mark
         # over as a one-character ERRORTOKEN (`x\ufe0f` is NAME `x`, ERRORTOKEN U+FE0F), so an

@@ -49,8 +49,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Supported >= 3.11; developed on 3.12 (CLAUDE.md; 00 §3 D3).
-        python: ["3.11", "3.12"]
+        # Python 3.12 only since 2026-11-30 (decision L284, finding F-29): two policy checks
+        # read `tokenize`, which before 3.12 hands names over in pieces and f-strings whole.
+        python: ["3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
