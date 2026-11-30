@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import io
 import tokenize
+import types
 
 import pytest
 
@@ -167,7 +168,10 @@ def test_the_word_fallback_itself(monkeypatch, source, outcome, why):
     def refuse(_readline):
         raise tokenize.TokenError("forced by the test")
 
-    monkeypatch.setattr(code_patterns.tokenize, "generate_tokens", refuse)
+    # A stand-in for the module's own `tokenize` name; the standard library is left alone.
+    stand_in = types.SimpleNamespace(**vars(tokenize))
+    stand_in.generate_tokens = refuse
+    monkeypatch.setattr(code_patterns, "tokenize", stand_in)
     result = _check(source)
     assert result.outcome is outcome, result.detail
     assert why in result.detail, result.detail

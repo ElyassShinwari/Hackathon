@@ -28,7 +28,8 @@ HIDDEN_ESCAPE = "# \\x0aimport socket\\x0a\n"
 
 #: (label, the lines before the hidden line, the hidden line, the module it imports). Each
 #: puts the declaration in the first two lines as the compiler counts them, behind a carriage
-#: return that `detect_encoding` does not count.
+#: return. Three of the four were let through before the fix; the second row ("after a comment
+#: and a carriage return") was refused before it as well and is kept as a neighbouring case.
 HEADERS = [
     ("carriage return first", "\r# coding: utf-7\n", HIDDEN_UTF7, "subprocess"),
     ("after a comment and a carriage return", "#!/usr/bin/env python3\r# coding: utf-7\n",
@@ -82,9 +83,13 @@ def test_the_same_files_without_the_carriage_return_were_refused_before():
     "\r# coding: utf-8\n",
     "x = 0\r\ny = 0\r\n# coding: utf-7\r\n",  # third line: no declaration for Python either
     "S = '# coding: utf-7'\r\n",  # the words inside a string
+    # The compiler's third line. Before the fix both checks refused this one wrongly, because
+    # `detect_encoding` read the three lines as two.
+    "# c\r\r# coding: utf-7\n",
 ])  # fmt: skip
 def test_what_python_reads_as_utf8_stays_allowed(header):
     source = header + BASE + "z = 1\n"
     compiled = compile(source.encode("utf-8"), "pricing.py", "exec", flags=ast.PyCF_ONLY_AST)
     assert ast.dump(compiled) == ast.dump(ast.parse(source))  # Python reads it as UTF-8
     assert check_code_patterns("roombook/pricing.py", BASE, source).outcome is Decision.ALLOW
+    build_views([FileText("roombook/pricing.py", BASE.encode("utf-8"), source.encode("utf-8"))])
