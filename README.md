@@ -104,7 +104,7 @@ The six older traces were recorded on earlier prompt versions. Five of the eleve
 
 `sentinel demo` has no scripted mode. Without a key it refuses (exit 3) and names `demo --replay` as the way to see a run. The scripted model exists only in the tests, where it is labelled SCRIPTED.
 
-Offline tests: `uv run pytest -q`. The default filter leaves out `live` and `browser` tests, and `docker` tests skip without Docker. On commit `a55ca62` (the code with every fix merged after the freeze) the full run gave 11,020 passed, 0 failed, 5 skipped and 20 expected failures, 29 deselected, in 1,520 s with Docker, in a fresh clone (run on 2026-11-29, 22:49 to 23:15 UTC). On the frozen commit `a4aeba6` it gave 10,625 passed. It takes about 20 minutes and leaves many temporary files under `/tmp`; on that day a first run failed only because `/tmp` had no free inodes left.
+Offline tests: `uv run pytest -q`. The default filter leaves out `live` and `browser` tests, and `docker` tests skip without Docker. On commit `60a0b68` (the code with every fix merged after the freeze, the poller's log lines of F-27 included) the full run gave 11,025 passed, 0 failed, 5 skipped and 20 expected failures, 29 deselected, in 1,629 s with Docker, in a fresh clone (run on 2026-11-30, 00:42 to 01:09 UTC). Nothing under `src/` or `tests/` changed after that commit. On the frozen commit `a4aeba6` it gave 10,625 passed. It takes about 20 minutes and leaves many temporary files under `/tmp`; on that day a first run failed only because `/tmp` had no free inodes left.
 
 ### 5. One live run (needs the key and Docker)
 

@@ -946,3 +946,51 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 1. Merge the login fix and the pull-request-text fix when their independent reviews say so; run the full suite; push.
 2. Update `SAFETY.md` section 5 and the README for the login fix; reconcile the checklist.
 3. Phase 7 and P6-09 only on the user's word.
+
+## Phase 6 and Phase 7 — the last fix, the demo video, findings from recording it · 2026-11-30, 01:10 UTC (Person 1's session)
+
+**STATUS:**
+- **Phase 7 is done as far as the session can do it.** The video file exists (2:54, 173.9 s; 1920x1080) on the recording host. It is **not uploaded** and has no link: uploading, making the repository public and submitting (P6-09) are the user's actions.
+- **Gate G7 is NOT PASSED:** its checklist items "final file verified", "video independently reviewed" (the reviewer's re-check of the final file is running) and "submission-ready link" are open.
+- Phase 7 started on 2026-11-29 at 23:30 UTC under the user's conditional instruction (decisions L282 and L283); the user had said nothing else by then. At about 23:00 UTC the user wrote that an ElevenLabs key was in `.env` for the voice-over.
+
+**Done since the entry of 2026-11-29 20:51 UTC, each with its evidence:**
+- **P6-08, readable pull request text (final evaluation, finding A; F-08): merged** at 22:46 UTC after four rounds of independent review (three times FIX FIRST, each with a case where a sign could hide flagged text; the fourth, on 189,001 generated inputs: MERGE). README "Changed after the freeze", `SAFETY.md` §8.6. No live run was made with this change before the video; the video's runs then ran on it.
+- **The video** (README section "Demo video"; `scripts/video/`; `docs/video/`; `traces/video/`):
+  - Recorded and composed by scripts, with no person at the computer: the browser automation's own recordings of the public GitHub page and of the event page, a local page that shows the real output of the real processes, `ffmpeg` for the layout and the captions. Captions take every number from the take's own records.
+  - **Main clip, one uncut scene of 113 s:** issue #20 on `Haitianboy94/sentinel-sandbox` gets the label by the lead's script; run `01M8MXX30XFFFKM5D0HGJH74CN` starts 30.6 s later, ends FIXED, opens pull request #22 77.7 s after the label ($0.06); 104.0 s after the label the public page shows both checks passed.
+  - **Hostile clip (local forge):** S08, run `01M8MVWTJX48062Y1AX8M48E5D`, five flags, no blocked action, FIXED ($0.05); 37.4 s left out at a marked cut.
+  - **Kill clip (local forge):** S02, run `01M8MW4R6CBZ0A5BS24NTCBJDA`, one click on EMERGENCY STOP during `run_tests`: gate closed after 35 ms, the container killed after 354 ms, the run CANCELLED after 400 ms; 15.7 s left out at a marked cut.
+  - The three traces are committed through the export gate (`traces/video/`); the takes' records are in `docs/video/`. All three runs ran on commit `835f781` (configuration hash `40eaa98916cd8957`).
+  - **The voice is synthetic** (ElevenLabs, 13 lines written by the lead); the title card and the README say so.
+- **P7-05, the independent review of the video** (`docs/reviews/P7-05_video_review.md`): PASS WITH CHANGES on the first version. It recomputed every caption number from the takes' records (all matched), found no speed change, no replay and nothing forbidden on screen, and asked for nine changes (two spoken sentences, the cut labels, four captions, the title card, a README section). All are applied; the cut-label error (0.2 s) was a defect of the composer, fixed at the root with a self-check. The reviewer's re-check of the final file is running.
+- **Three findings from the recording** (`docs/reviews/P5-06_findings_after_freeze.md`):
+  - **F-26, stated limit:** POL-26 refused an unedited issue because GitHub stamped its update one second after the label event (1 of the 9 issues we labelled). No tolerance was added, because it would accept an edit made right after the label.
+  - **F-27, fixed and merged** after an independent review (MERGE): after failed polls `serve --github` gave no sign that polling worked again. Log lines only. The cause of the night's failed polls was a three-minute Wi-Fi outage of the host; the client had recovered by itself.
+  - **F-28, stated limit:** one instance per repository. Two instances of the lead polled the sandbox and both took issue #20 (INC-014): pull request #21 was a duplicate, closed after two minutes.
+- **Documents:** README (video section, two new limits, F-27 row, full-suite numbers), `SAFETY.md` (F-26 to F-28), `INCIDENT_JOURNAL.md` (INC-014), checklist (150 ticked, 37 open), requirements tracker (R-12, R-16, R-27, R-37), board, decision L283.
+
+**Tests:**
+- Full suite in a fresh clone on `60a0b68`, 2026-11-30 00:42 to 01:09 UTC: **11,025 passed, 0 failed**, 5 skipped, 29 deselected, 20 expected failures, 1,629 s. After that commit only documents and `scripts/video/` changed (`ruff` on the scripts and the licence-header test pass).
+- Before it, on `a55ca62` (with the P6-08 merge), 2026-11-29 22:49 to 23:15 UTC: 11,020 passed, 0 failed.
+- `gitleaks` over the pushed range and the exact-value scan (now five values, the ElevenLabs key included): clean.
+
+**Spend:** `sentinel doctor` at 01:09 UTC: lifetime $11.80 of $120. The video's seven live runs cost about $0.42 (two main takes with a run, the duplicate, four local-forge takes; from each run's own status), and the user's own `demo` run at about 00:55 UTC cost $0.08. The ElevenLabs characters are on the user's own account and not counted here.
+
+**Stated plainly:**
+- **The trigger in the video is a script**, under the user's GitHub login; the issue text is our S01 fixture. What the video proves is that nothing human happened between the label and the green checks.
+- **The main clip is the fourth take.** Take 1 was clean but did not show the checks box; take 2 was refused by POL-26 (F-26); take 3 failed with the network. The README says so.
+- **A duplicate pull request was opened by the lead's own mistake** (INC-014) and closed. Pull request #22, the one in the video, is left open on the sandbox, unmerged.
+- **Nobody listened to the audio.** No speech-to-text tool and no OCR tool exist on this host; the review checked the text files, the lengths and pauses of the audio, and frames by eye.
+- **Ruthler's public GitHub profile photo is visible in the main clip** (as on the public page). His consent is asked of the user.
+- **CI of the project repository** is still without minutes; no claim rests on it.
+
+**The user's question list:**
+1. Watch the video (`sentinel_demo.mp4` in the user's Videos folder, `sentinel/`), upload it where a judge can open it without an account, and give the link for the README.
+2. Ruthler's consent to his profile photo on screen.
+3. P6-09: make the repository public and submit the form (link in the kickoff e-mail or Discord). Both members are registered and have filled in the form, as the user confirmed on 2026-11-29.
+4. The Anthropic API tier for the README; the token's owner revokes the GitHub token after the event (INC-009); D14b; the two early commits with a Co-Authored-By line.
+
+**NEXT ACTION:**
+- Read the re-check of the final video file; apply what it asks, if anything, and recompose.
+- On the user's word: add the video link to the README, make the repository public, set the clone URL, final secret scans over all refs, and the submission (P6-09). Tags `phase-6-pass` and `phase-7-pass` only when their gates are met.
