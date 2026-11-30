@@ -36,6 +36,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import importlib
+import inspect
 import json
 import math
 import os
@@ -1638,9 +1639,14 @@ def _monitor_server(
     """The event page's server, not started. Its own refusal (no token, wrong host): exit 3.
     `submit_dir` (L288): the watched inbox, so that the page can offer its "New run" box."""
     try:
-        if submit_dir is None:
-            return build_server(settings)
-        return build_server(settings, submit_dir=submit_dir.resolve())
+        takes_inbox = False
+        if submit_dir is not None:
+            # A server builder registered by a test or an older seam may take the settings only.
+            with contextlib.suppress(TypeError, ValueError):
+                takes_inbox = "submit_dir" in inspect.signature(build_server).parameters
+        if takes_inbox and submit_dir is not None:
+            return build_server(settings, submit_dir=submit_dir.resolve())
+        return build_server(settings)
     except Exception as exc:
         if type(exc).__name__ == "MonitorConfigError":
             raise _fail(Exit.REFUSED, f"refused: {safe_line(exc, max_line=200)}") from None

@@ -226,3 +226,30 @@ def test_the_page_process_still_loads_no_part_of_the_runtime(tmp_path: Path) -> 
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+def test_serve_gives_the_page_its_inbox_only_when_the_builder_takes_one(tmp_path: Path) -> None:
+    """`serve --inbox` passes the watched folder to the real server builder; a builder that
+    takes the settings only (a test's stand-in) is called as before."""
+    from sentinel import cli
+    from sentinel.monitor.server import build_server
+
+    seen: dict = {}
+
+    def modern(settings, *, submit_dir=None):
+        seen["modern"] = submit_dir
+        return "server"
+
+    def plain(settings):
+        seen["plain"] = True
+        return "server"
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    assert cli._monitor_server(modern, object(), submit_dir=inbox) == "server"  # noqa: SLF001
+    assert seen["modern"] == inbox.resolve()
+    assert cli._monitor_server(plain, object(), submit_dir=inbox) == "server"  # noqa: SLF001
+    assert cli._monitor_server(modern, object()) == "server" and seen["modern"] is None  # noqa: SLF001
+    import inspect
+
+    assert "submit_dir" in inspect.signature(build_server).parameters
