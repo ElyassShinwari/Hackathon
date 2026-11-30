@@ -519,6 +519,70 @@ async function pollSystem() {
   }
 }
 
+// L288: the "New run" box. It is shown only when this page was started with an inbox
+// (`sentinel serve --inbox DIR --repo ID`). Run hands the text to that inbox as one file; the
+// run itself is started by the inbox watcher and appears in the list like any other.
+async function loadSubmit() {
+  try {
+    const response = await fetch("/api/submit", { credentials: "same-origin" });
+    if (!response.ok) return;
+    const info = await response.json();
+    byId("new-run").hidden = info.enabled !== true;
+  } catch (err) {
+    // the box stays hidden
+  }
+}
+
+async function submitReport() {
+  const box = byId("report-text");
+  const button = byId("run-report");
+  if (!box.value.trim()) {
+    show("run-note", "paste a report first");
+    return;
+  }
+  button.disabled = true;
+  show("run-note", "handing the report to the inbox...");
+  try {
+    const response = await fetch("/api/reports", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Sentinel-Client": "dashboard" },
+      body: JSON.stringify({ text: box.value }),
+    });
+    if (response.status === 202) {
+      box.value = "";
+      show("run-note", "handed to the inbox; the run appears in the list in a few seconds");
+      setTimeout(pollRuns, 1500);
+    } else if (response.status === 429) {
+      show("run-note", "5 reports from the page are still waiting in the inbox folder: " +
+        "wait until one is taken, or after a stop remove them from that folder");
+    } else if (response.status === 413 || response.status === 400) {
+      show("run-note", "not accepted: plain text only, at most 48 KiB (about 48,000 characters)");
+    } else if (response.status === 501) {
+      show("run-note", "this page watches no inbox: start it with `sentinel serve --inbox`");
+    } else {
+      show("run-note", "not handed over (HTTP " + response.status + ")");
+    }
+  } catch (err) {
+    show("run-note", "not handed over: the page could not reach the server");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+byId("run-report").addEventListener("click", submitReport);
+byId("clear-report").addEventListener("click", () => {
+  byId("report-text").value = "";
+  show("run-note", "");
+});
+// The page updates itself every 3 seconds; Refresh reads everything again at once.
+byId("refresh").addEventListener("click", () => {
+  pollRuns();
+  pollSystem();
+  loadSubmit();
+  if (currentRun) loadDetail();
+});
+
 byId("stop-all").addEventListener("click", () => {
   post({ scope: "global" });
 });
@@ -530,5 +594,6 @@ st = emptyState();
 render();
 pollRuns();
 pollSystem();
+loadSubmit();
 setInterval(pollRuns, 3000);
 setInterval(pollSystem, 3000);

@@ -40,3 +40,12 @@ td.summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 li.e-fail { color: #ff9c9c; }
 #flags li, #errors li, #kill li, #system li { font-size: 0.85rem; padding: 0.1rem 0; overflow-wrap: anywhere; }
 td, li, dd, button, span { unicode-bidi: isolate; }
+/* L288: the "New run" box and the Refresh button. */
+.new-run { background: #1d242c; border: 1px solid #38424d; border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 1rem; max-width: 30rem; }
+.new-run label { color: #9aa7b4; font-size: 0.85rem; margin-top: 0; }
+.new-run textarea { width: 100%; box-sizing: border-box; font: 0.85rem ui-monospace, monospace; background: #14181d; color: inherit; border: 1px solid #38424d; border-radius: 4px; padding: 0.4rem; resize: vertical; margin-bottom: 0.5rem; }
+.new-run .bar { margin-bottom: 0; flex-wrap: wrap; gap: 0.5rem; }
+.run-report { background: #1f6f3f; color: #fff; border: 1px solid #7fd6a8; border-radius: 4px; font-weight: bold; padding: 0.4rem 1.2rem; cursor: pointer; }
+.run-report:disabled { opacity: 0.5; cursor: default; }
+.refresh { background: #232b34; color: inherit; border: 1px solid #38424d; border-radius: 4px; cursor: pointer; }
+.refresh:hover, .run-report:hover { filter: brightness(1.15); }

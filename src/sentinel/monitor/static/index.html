@@ -17,11 +17,23 @@
 <span id="instance-stop" class="conn">STOP file: unknown</span>
 <span id="instance" class="conn">last kill event: none yet</span>
 <span class="spacer"></span>
+<button type="button" id="refresh" class="refresh">Refresh</button>
 <button type="button" id="stop-all" class="stop-all">EMERGENCY STOP</button>
 </header>
 <div id="kill-note" class="kill-note" hidden></div>
 <main>
 <section id="runs-panel">
+<div id="new-run" class="new-run" hidden>
+<h2>New run</h2>
+<label for="report-text">Paste a bug report as plain text. Run hands it to the inbox this page
+was started with; SENTINEL then works on it as on any report (a live run with model calls).</label>
+<textarea id="report-text" rows="9" maxlength="48000" spellcheck="false"></textarea>
+<div class="bar">
+<button type="button" id="run-report" class="run-report">Run</button>
+<button type="button" id="clear-report" class="refresh">Clear</button>
+<span id="run-note" class="conn"></span>
+</div>
+</div>
 <h2>Runs</h2>
 <ul id="runs"></ul>
 <p id="runs-more" class="note"></p>
