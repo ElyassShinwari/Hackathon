@@ -41,13 +41,15 @@ import math
 import os
 import re
 import secrets
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -60,6 +62,7 @@ import typer
 
 from sentinel.audit.render import parse_trace_lines, render_timeline, safe_line, safe_text
 from sentinel.config import (
+    AI_KEY_NAME,
     DEFAULT_DATA_DIR,
     DEFAULT_LLM_BASE_URL,
     ConfigError,
@@ -75,7 +78,8 @@ from sentinel.domain.common import (
     utc_now,
 )
 from sentinel.domain.events import EventDraft, EventScope, EventType, KillRearmedData
-from sentinel.domain.grammars import INSTANCE_ID_RE, matches
+from sentinel.domain.grammars import INSTANCE_ID_RE, REPO_ID_RE, matches
+from sentinel.domain.registry import default_source
 from sentinel.domain.run import KillChannel, Outcome, StateConflict
 from sentinel.domain.sandbox import ContainerScope
 from sentinel.domain.seams import SEAM_PATHS
@@ -957,6 +961,274 @@ def ingest(
     """Ingest a report and run SENTINEL on it in the foreground."""
     settings = _settings()
     result = _ingest_with(settings, file, repo, revision, profile)
+    if result.status == "ended" and result.run_id is not None:
+        with contextlib.suppress(Exception):  # the result lines never change the exit code
+            _say_results(settings, result)
+    raise typer.Exit(result.exit_code)
+
+
+# --- setup: the guided first set-up (decision L286) ----------------------------------------------
+
+#: A model API key as `setup` accepts it: printable ASCII without a space, a quote, `#`, a
+#: backslash or a backquote, so that the line it writes into `.env` reads back as it was typed.
+_SETUP_KEY_RE: Final = re.compile(r"^[!$-&(-\[\]-_a-~]{8,512}$")
+#: Seconds `setup` waits for `git clone` of the operator's own repository.
+_SETUP_CLONE_TIMEOUT_S: Final = 300.0
+
+
+def store_model_key(settings: Settings, value: str) -> None:
+    """Write `AI_API_KEY=<value>` into `.env` (mode 0600, written whole and renamed). Never
+    replaces a key that already has a value under either name, never prints the value. The
+    caller has checked that the file is untracked and ignored. Raises ValueError with a text
+    that holds no part of the value."""
+    if not _SETUP_KEY_RE.match(value):
+        raise ValueError(
+            "that does not look like an API key (8 to 512 characters, no space, quote, #, "
+            "backslash or backquote); nothing was changed"
+        )
+    path = settings.env_file
+    lines = _read_text_nofollow(path).splitlines()
+    for name in (AI_KEY_NAME, "ANTHROPIC_API_KEY"):
+        if any(_key_line(name).match(line) and _line_value(line) for line in lines):
+            raise ValueError(f"{name} already has a value in {path.name}; nothing was changed")
+    kept = [line for line in lines if not _key_line(AI_KEY_NAME).match(line)]
+    kept.append(f"{AI_KEY_NAME}={value}")
+    _atomic_write_private(path, "\n".join(kept) + "\n")
+
+
+def _setup_git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """`git` on the operator's own repository, with a fixed argv and no prompt."""
+    git = shutil.which("git")
+    if git is None:
+        raise ValueError("git was not found")
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": os.environ.get("HOME", ""),
+        "LC_ALL": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    try:
+        return subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [git, *args], cwd=cwd, env=env, capture_output=True, text=True, check=False,
+            timeout=_SETUP_CLONE_TIMEOUT_S,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"git could not be run ({type(exc).__name__})") from None
+
+
+def _toml_string(value: str) -> str:
+    # A JSON string is a valid TOML basic string for every text `setup` accepts; the settings
+    # are loaded again after the write, and a file that does not load is put back.
+    return json.dumps(value, ensure_ascii=False)
+
+
+def suggested_packages(repository: Path) -> list[str]:
+    """Top-level Python packages of a repository (folders with `__init__.py`, also under
+    `src/`), without its tests: a suggestion the operator confirms or changes."""
+    found: list[str] = []
+    for base in (repository, repository / "src"):
+        if not base.is_dir():
+            continue
+        for child in sorted(base.iterdir()):
+            name = child.name
+            if child.is_dir() and (child / "__init__.py").is_file() and name.isidentifier():
+                if name not in found and not name.startswith(("test", "_")):
+                    found.append(name)
+    return found
+
+
+def register_repository(
+    settings: Settings,
+    repository: Path,
+    repo_id: str,
+    *,
+    description: str,
+    packages: Sequence[str],
+    test_command: str,
+) -> str:
+    """Register the operator's repository: copy it with `git clone` to the source folder
+    SENTINEL reads (`.sentinel/sources/<id>/`), add its `[repos.<id>]` table to
+    `sentinel.toml`, and load the settings again. If they do not load, the file is put back and
+    the copy is removed. Returns the default branch. Raises ValueError with the reason."""
+    if not matches(REPO_ID_RE, repo_id):
+        raise ValueError(
+            "the ID must be 1 to 64 characters: lower-case letters, digits, - and _, "
+            "starting with a letter or digit"
+        )
+    if repo_id in settings.repos:
+        raise ValueError(f"the ID {repo_id} is already registered in sentinel.toml")
+    source = repository.expanduser()
+    if not source.is_dir():
+        raise ValueError("that path is not a folder")
+    if _setup_git("rev-parse", "--git-dir", cwd=source).returncode != 0:
+        raise ValueError("that folder is not a git repository")
+    relative = default_source(repo_id).rstrip("/")
+    dest = settings.project_root / relative
+    if dest.exists():
+        raise ValueError(f"{relative} exists already; remove it or choose another ID")
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cloned = _setup_git("clone", "--quiet", "--no-hardlinks", "--", str(source.resolve()), str(dest))
+    if cloned.returncode != 0:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise ValueError("git clone of that repository failed")
+    head = _setup_git("symbolic-ref", "--short", "HEAD", cwd=dest)
+    branch = head.stdout.strip()
+    if head.returncode != 0 or not branch:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise ValueError("the repository has no branch checked out (detached HEAD)")
+    table = [
+        "",
+        f"[repos.{repo_id}]  # added by `sentinel setup`",
+        f"source = {_toml_string(relative)}",
+        f"default_branch = {_toml_string(branch)}",
+        f"test_command = {_toml_string(test_command)}",
+        'lint_command = "ruff check --no-cache ."',
+        f"description = {_toml_string(description)}",
+        "packages = [" + ", ".join(_toml_string(name) for name in packages) + "]",
+        "",
+    ]
+    config = settings.config_file
+    original = config.read_bytes()
+    mode = stat.S_IMODE(config.stat().st_mode)
+    tmp = config.with_name(f"{config.name}.tmp.{secrets.token_hex(8)}")
+    try:
+        tmp.write_bytes(original.rstrip(b"\n") + b"\n" + "\n".join(table).encode("utf-8"))
+        os.chmod(tmp, mode)
+        os.replace(tmp, config)
+        try:
+            entry = load_settings().repos.get(repo_id)
+        except ConfigError as exc:
+            raise ValueError(f"sentinel.toml refused the entry: {_short_paths(exc)}") from None
+        if entry is None:
+            raise ValueError("the entry was not read back from sentinel.toml")
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        config.write_bytes(original)
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    return branch
+
+
+def _setup_key_step(settings: Settings) -> None:
+    if settings.anthropic_api_key is not None:
+        _say("1. API key: already in " + settings.env_file.name)
+        return
+    try:
+        git: HostGit | None = _host_git(settings)
+    except (HostGitError, OSError, ValueError):
+        git = None
+    problem = (
+        "git is unavailable, so it cannot be confirmed ignored"
+        if git is None
+        else _git_hygiene(git, settings.project_root, settings.env_file)
+    )
+    if problem is not None:
+        _say(f"1. API key: not asked for, because {settings.env_file.name} is not safe: {problem}")
+        return
+    _say("1. API key. It is stored in " + settings.env_file.name + " (never committed, never shown).")
+    _say("   For the default set-up this is an Anthropic API key. Leave it empty to skip.")
+    value = typer.prompt("   Paste the key (typing is hidden)", default="", hide_input=True,
+                         show_default=False).strip()  # fmt: skip
+    if not value:
+        _say("   skipped: live runs will be refused until a key is in " + settings.env_file.name)
+        return
+    try:
+        store_model_key(settings, value)
+    except ValueError as exc:
+        _say(f"   not stored: {safe_line(exc, max_line=200)}")
+        return
+    _say("   stored.")
+
+
+def _setup_repository_step(settings: Settings) -> str | None:
+    _say()
+    _say("3. A repository to fix bugs in. It must be a Python project tested with pytest whose")
+    _say("   tests need no package beyond pytest (nothing is installed in the sandbox).")
+    answer = typer.prompt("   Path of its git repository (empty to skip)", default="",
+                          show_default=False).strip()  # fmt: skip
+    if not answer:
+        return None
+    repository = Path(answer)
+    guess = re.sub(r"[^a-z0-9_-]+", "-", repository.expanduser().resolve().name.lower()).strip("-")
+    repo_id = typer.prompt("   A short ID for it", default=guess or "myproject").strip()
+    description = typer.prompt("   One line that says what the software is", default="",
+                               show_default=False).strip()  # fmt: skip
+    found = suggested_packages(repository.expanduser()) if repository.expanduser().is_dir() else []
+    names = typer.prompt("   Its Python packages, separated by commas", default=", ".join(found),
+                         show_default=bool(found)).strip()  # fmt: skip
+    packages = [name.strip() for name in names.split(",") if name.strip()]
+    test_command = typer.prompt("   Its test command", default="pytest").strip()
+    try:
+        branch = register_repository(
+            settings, repository, repo_id,
+            description=description, packages=packages, test_command=test_command,
+        )  # fmt: skip
+    except ValueError as exc:
+        _say(f"   not registered: {safe_line(exc, max_line=300)}")
+        return None
+    _say(f"   registered as {repo_id} (branch {branch}); its table is at the end of sentinel.toml.")
+    _say("   SENTINEL works on its own copy under .sentinel/sources/ and never on your folder.")
+    return repo_id
+
+
+def _doctor_exit_code() -> int:
+    try:
+        doctor()
+    except typer.Exit as done:
+        return int(done.exit_code or 0)
+    return 0
+
+
+@app.command()
+@guarded
+def setup() -> None:
+    """Guided set-up: the API key, the checks of `doctor`, a repository, a first report."""
+    try:
+        _setup_steps()
+    except typer.Abort:
+        # Ctrl-C, Ctrl-D or the end of the input at a question: stop where it is.
+        _say()
+        _say("set-up stopped. What was stored up to here stays; run `sentinel setup` again.")
+        raise typer.Exit(Exit.USAGE) from None
+
+
+def _setup_steps() -> None:
+    _say("SENTINEL set-up. Each step can be skipped; nothing is sent anywhere by this command")
+    _say("until you confirm a live run in step 4.")
+    _say()
+    _setup_key_step(_settings())
+    _say()
+    _say("2. Checks (the same as `sentinel doctor`):")
+    code = _doctor_exit_code()
+    settings = _settings()
+    repo_id = _setup_repository_step(settings)
+    if repo_id is not None:
+        settings = _settings()
+    _say()
+    if code != 0:
+        _say("4. A first report: not offered, because the checks above did not end `ok`.")
+        _say("   Fix what they name and run `sentinel setup` again.")
+        raise typer.Exit(code)
+    _say("4. A first bug report (.txt, .md, .eml, .html, .pdf, .vtt, .srt or .json).")
+    report = typer.prompt("   Path of the report (empty to skip)", default="",
+                          show_default=False).strip()  # fmt: skip
+    if not report:
+        _say(f"   skipped. Later: sentinel ingest <report> --repo {repo_id or '<ID>'} --profile judge")
+        _say("   To watch a run in the browser: sentinel serve (it prints its address; the")
+        _say("   login is the SENTINEL_DASHBOARD_TOKEN value in " + settings.env_file.name + ").")
+        raise typer.Exit(0)
+    target = repo_id
+    if target is None:
+        target = typer.prompt("   Repository ID from sentinel.toml").strip()
+    caps = settings.profile("judge")
+    if not typer.confirm(
+        f"   This starts a live run with model calls (profile judge: at most "
+        f"{_money(caps.run_usd)} for the run). Start now?", default=False,
+    ):  # fmt: skip
+        _say(f"   not started. Later: sentinel ingest {report} --repo {target} --profile judge")
+        raise typer.Exit(0)
+    result = _ingest_with(settings, Path(report), target, None, "judge")
     if result.status == "ended" and result.run_id is not None:
         with contextlib.suppress(Exception):  # the result lines never change the exit code
             _say_results(settings, result)
