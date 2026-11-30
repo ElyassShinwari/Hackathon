@@ -67,7 +67,7 @@ uv run sentinel doctor
 
 `doctor` checks `git`, the API key and the GitHub token (presence only, no network call), and that `.env` and the data directory are untracked and git-ignored. It builds the sandbox image and prints `sandbox level: docker` when Docker works. It creates, in `.env`, a `SENTINEL_AUDIT_KEY` and a `SENTINEL_DASHBOARD_TOKEN` if they are missing, and an instance ID in `.sentinel/`. It never overwrites a value and never prints one.
 
-Without a key it ends with `doctor: blocked: API key missing` and exit code 3. That is expected. A missing `GITHUB_TOKEN` is only reported.
+Without a key it ends with `doctor: blocked: API key missing` and exit code 3. That is expected. Step 5 says where the key goes. A missing `GITHUB_TOKEN` is only reported.
 
 **To use a live model:** open the `.env` that `doctor` created (mode 0600, untracked), add the line `ANTHROPIC_API_KEY=<your key>`, and run `doctor` again until it prints `doctor: ok`.
 - Do not copy `.env.example` over that file after the first `doctor`. The copy replaces the generated audit key and token, and a trace recorded under the old key no longer passes `trace verify`. (Copying the template before the first `doctor` is fine.)
@@ -108,6 +108,14 @@ The six older traces were recorded on earlier prompt versions. Five of the eleve
 Offline tests: `uv run pytest -q`. The default filter leaves out `live` and `browser` tests, and `docker` tests skip without Docker. On commit `ce6bf6a` (the code with every fix merged after the freeze, F-29 and F-31 included) the full run gave 11,078 passed, 0 failed, 5 skipped and 20 expected failures, 29 deselected, in 1,546 s with Docker and `gitleaks`, in a fresh clone on Python 3.12 (run on 2026-11-30, 12:24 to 12:50 UTC). After that commit one test case was added and two tests were changed (run on their own: passed); nothing under `src/` changed. Before these two fixes, on commit `60a0b68`, it gave 11,025 passed (00:42 to 01:09 UTC). On the frozen commit `a4aeba6` it gave 10,625 passed. It takes about 20 minutes and leaves many temporary files under `/tmp`; on that day a first run failed only because `/tmp` had no free inodes left.
 
 ### 5. One live run (needs the key and Docker)
+
+First put your key where SENTINEL reads it. Open the file `.env` in the project folder (`doctor` created it in step 3, with its two generated values; it is git-ignored and never committed) and add this line:
+
+```
+ANTHROPIC_API_KEY=<your key>
+```
+
+`.env.example` shows every variable. Do not copy it over an existing `.env`: that would replace the generated values with empty ones. Then run `uv run sentinel doctor` again; it must now end with `doctor: ok`.
 
 Use the `judge` profile. `ingest` defaults to `--profile default` (cap $2.00 per run, $40.00 per day). `judge` caps a run at **$1.50** and a day at **$15.00**; the host-wide lifetime cap is **$120** (`[budget] lifetime_usd` in `sentinel.toml`). Models on `judge`: triage `claude-haiku-5-5`; reproducer and fixer `claude-sonnet-5-5`; two reviewers `claude-opus-5-5`. `default` uses the same models and differs only in its caps. All measured runs were on `judge`.
 
