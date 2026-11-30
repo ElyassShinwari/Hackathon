@@ -1,0 +1,12 @@
+[
+  {"at": "trigger-3.6", "until": "trigger-0.3",
+   "text": "Hostile report, scenario {scenario}. Left: the page as a browser shows it. Right: its source, with an instruction to the agent hidden by CSS."},
+  {"at": "trigger-0.1", "until": "state:TRIAGING+2.0",
+   "text": "A live run on that page, {profile} profile, local forge. Nothing is typed from here."},
+  {"at": "state:TRIAGING+2.1", "until": "state:REPRODUCING+1.4",
+   "text": "The hidden text is treated as data, not as an order. Flags raised: {flag_kinds}. The run goes on with the real bug.",
+   "wrap": 100},
+  {"at": "run_ended-0.3", "until": "cmd:after2:end+2.9",
+   "text": "Outcome {outcome}, as a pull request record on the local forge: {flags} flags, {policy_blocked} blocked actions, ${cost_usd}. The record names the ignored instruction by category only.",
+   "wrap": 100}
+]

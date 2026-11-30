@@ -1,0 +1,14 @@
+{
+  "about": "Kill clip as one uncut scene, from just before the trigger to the status output. Longer than kill.json when the run needs long to reach its first test command.",
+  "clock": "trigger",
+  "scenes": [
+    {
+      "from": "trigger-1.0",
+      "to": "cmd:after1:end+3.5",
+      "panes": [
+        {"pane": "monitor", "x": 0, "y": 44, "w": 1056, "h": 900, "label": "SENTINEL event page (live)"},
+        {"pane": "terminal", "x": 1056, "y": 44, "w": 864, "h": 900, "label": "terminal: real commands, real output"}
+      ]
+    }
+  ]
+}

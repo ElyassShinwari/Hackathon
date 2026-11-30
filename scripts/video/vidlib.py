@@ -402,4 +402,6 @@ def compute_facts(take_dir: Path) -> dict[str, dict[str, str]]:
     _fact(facts, "pr_number", github.get("pr_number"), "take.json github.pr_url")
     _fact(facts, "check_result", github.get("check_result_text"),
           "take.json github.check_result_text (read from the pull request page)")
+    _fact(facts, "check_box_text", github.get("check_box_text"),
+          "take.json github.check_box_text (the checks box of the pull request page, as shown)")
     return facts

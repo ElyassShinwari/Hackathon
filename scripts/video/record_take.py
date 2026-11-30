@@ -249,6 +249,12 @@ class PageServer:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:  # noqa: N802 (http.server API)
+                try:
+                    self._answer()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # the page was closed while an answer was on its way
+
+            def _answer(self) -> None:
                 url = urlparse(self.path)
                 query = parse_qs(url.query)
                 if url.path == "/terminal":
@@ -662,6 +668,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--github-pane", default="github", help="--kind github: the pane that follows the PR")
     p.add_argument("--pr-wait-s", type=float, default=120.0,
                    help="--kind github: wait this long after the run ended for the check result")
+    p.add_argument("--check-hold", type=float, default=6.0,
+                   help="--kind github: seconds the checks box stays on screen once it is shown")
+    p.add_argument("--no-check-box", action="store_true",
+                   help="--kind github: do not open the checks box (no click on the status icon)")
     p.add_argument("--reload-s", type=float, default=7.0,
                    help=f"seconds between reloads of a public page (at least {MIN_RELOAD_S:g})")
     p.add_argument("--font-px", type=int, default=15, help="font size of the terminal pane")
@@ -700,6 +710,7 @@ class Take:
         self.kill: dict[str, Any] = {}
         self.github: dict[str, Any] = {}
         self.problems: list[str] = []
+        self.soft: list[str] = []  # reported with a PROBLEM line, but the take is not failed
         self.serve_cmd: Command | None = None
         self.monitor_url = f"http://127.0.0.1:{self.config['port']}"
         self.reports_before = self._kill_reports()
@@ -1028,8 +1039,7 @@ class Take:
                 if final is not None:
                     self.github["check_result_text"] = final
                     self.github["check_result_shown"] = self.mark("check_result_shown")
-                    with contextlib.suppress(Exception):
-                        await pane.page.evaluate(_SCROLL_TO_CHECK)
+                    await self.show_check_box(pane)
                     return
                 if loop.time() >= next_load:
                     break
@@ -1042,8 +1052,52 @@ class Take:
                     self.github["check_result_text"] = None
                     self.problems.append(
                         f"no check result on the page within {self.args.pr_wait_s:g} s of the end")
+                    await self.show_check_box(pane)
                     return
             await self.goto_web(pane, url, reload=True)
+
+    async def show_check_box(self, pane: Pane) -> None:
+        """Bring the pull request page's checks box on screen and hold it there.
+
+        A visitor who is not logged in sees the checks only behind the status icon beside the
+        commit. So: scroll that icon into view (smoothly, about one second), open the page's
+        own box with one click on the icon (a view: it writes nothing on GitHub), make sure
+        the whole box is in view, and hold. Reloading has stopped by now. If the icon or the
+        box is not found the view is left as it is, with a PROBLEM line that does not fail
+        the take."""
+        page = pane.page
+        pane.reload["hold"] = True
+        try:
+            found = await page.evaluate(_CHECK_SCROLL)
+            if not found:
+                self.soft.append("the checks box was not shown: no status icon on the page")
+                return
+            await asyncio.sleep(1.1)
+            self.github["check_icon_in_view"] = self.mark("check_icon_in_view")
+            if self.args.no_check_box:
+                await asyncio.sleep(self.args.check_hold)
+                return
+            await page.locator("details.commit-build-statuses > summary").last.click(timeout=3000)
+            box = None
+            for _ in range(40):
+                box = await page.evaluate(_CHECK_BOX)
+                if box and box.get("text"):
+                    break
+                await asyncio.sleep(0.1)
+            if not box or not box.get("text"):
+                self.soft.append("the checks box did not open after the click on the status icon")
+                return
+            await asyncio.sleep(1.1)  # the page's own smooth scroll, if the box was cut off
+            box = await page.evaluate(_CHECK_BOX) or box
+            lines = [x.strip() for x in str(box["text"]).splitlines() if x.strip()]
+            self.github["check_box_text"] = " | ".join(lines)
+            self.github["check_box_fully_in_view"] = bool(box.get("in_view"))
+            self.github["check_box_shown"] = self.mark("check_box_shown")
+            if not box.get("in_view"):
+                self.soft.append("the checks box is open but not fully inside the pane")
+            await asyncio.sleep(self.args.check_hold)
+        except Exception as exc:
+            self.soft.append(f"the checks box was not shown ({type(exc).__name__})")
 
     def _pr_url_from_record(self) -> str | None:
         ref = self.watch.pr_ref or ""
@@ -1194,7 +1248,7 @@ class Take:
             await asyncio.sleep(1.0)
         if github_task is not None:
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(github_task, self.args.pr_wait_s + 60)
+                await asyncio.wait_for(github_task, self.args.pr_wait_s + self.args.check_hold + 60)
 
     async def end_serve(self) -> None:
         cmd = self.serve_cmd
@@ -1322,6 +1376,7 @@ class Take:
                          "file": "terminal.jsonl"},
             "post": post,
             "problems": self.problems,
+            "problems_not_failing_the_take": self.soft,
             "how_times_are_known": {
                 "trace events": "the ts field of the run's own trace (UTC, ms)",
                 "trigger, kill_click, take_start, take_end, cmd:*, pr_page_shown, "
@@ -1343,6 +1398,8 @@ class Take:
         print(f"terminal lines: {self.feed.count()} (hidden: {self.feed.hidden})")
         for problem in self.problems:
             print(f"PROBLEM: {problem}")
+        for problem in self.soft:
+            print(f"PROBLEM (the take is kept): {problem}")
         print("take result: " + ("PROBLEMS" if self.problems else "ok"))
 
 
@@ -1353,10 +1410,34 @@ _CHECK_JS = """() => {
   return [labels, text];
 }"""
 
-_SCROLL_TO_CHECK = """() => {
-  const all = Array.from(document.querySelectorAll('[aria-label]'));
-  const hit = all.find((e) => /checks? OK/.test(e.getAttribute('aria-label') || ''));
-  if (hit) hit.scrollIntoView({ block: 'center' });
+_CHECK_SCROLL = """() => {
+  const all = Array.from(document.querySelectorAll('details.commit-build-statuses > summary'));
+  const hit = all[all.length - 1];
+  if (!hit) return false;
+  hit.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  return true;
+}"""
+
+_CHECK_BOX = """() => {
+  const all = Array.from(document.querySelectorAll('details.commit-build-statuses[open]'));
+  const open = all[all.length - 1];
+  if (!open) return null;
+  let best = null, area = 0;
+  for (const e of open.querySelectorAll('*')) {
+    if (e.closest('summary')) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width * r.height > area) { area = r.width * r.height; best = e; }
+  }
+  if (!best) return null;
+  let r = best.getBoundingClientRect();
+  const top = 70, bottom = window.innerHeight - 8;
+  if (r.bottom > bottom || r.top < top) {
+    const by = r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : r.top - top;
+    window.scrollBy({ top: by, behavior: 'smooth' });
+  }
+  return { text: best.innerText || '',
+           in_view: r.top >= top - 1 && r.bottom <= bottom + 1 && r.left >= 0
+                    && r.right <= window.innerWidth };
 }"""
 
 

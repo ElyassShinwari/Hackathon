@@ -45,6 +45,7 @@ import vidlib  # noqa: E402
 W, H, FPS = 1920, 1080, 30
 BAR_H = 44            # the strip above the panes: pane labels and the run clock
 BAND_Y, BAND_H = 944, 136   # the caption band
+STRIP_H = 30          # the band's top strip: cut notices and what the pictures are
 BG = "0x0b0e14"
 BAND = "0x141925"
 FONT = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
@@ -288,10 +289,8 @@ def cmd_clip(args: argparse.Namespace) -> None:
                 gap = (scene["begin"] - scenes[i - 1]["end"]).total_seconds()
                 if abs(gap) > 0.05:
                     word = "not shown" if gap > 0 else "shown again"
-                    text = f"CUT: {abs(gap):.1f} s {word}"
-                    cuts.append({"at": round(scene["offset"], 3), "gap_s": round(gap, 3)})
-                    draws.append(drawtext(texts, text, x="(w-tw)/2", y="9", size=24,
-                                          color="0xffd166", font=FONT_BOLD, enable="lt(t,2.5)"))
+                    cuts.append({"at": round(scene["offset"], 3), "gap_s": round(gap, 3),
+                                 "text": f"CUT: {abs(gap):.1f} s of the take {word}"})
             if scene.get("note"):
                 draws.append(drawtext(texts, scene["note"], x="(w-tw)/2", y="9", size=24,
                                       color="0xffd166", font=FONT_BOLD))
@@ -300,7 +299,21 @@ def cmd_clip(args: argparse.Namespace) -> None:
         chains.append("".join(scene_labels) + f"concat=n={len(scenes)}:v=1:a=0[cat]")
 
         # Captions, on the band below the panes.
+        # The band below the panes. Its top strip holds, on the left, the notice of a cut for
+        # the first seconds after it and, on the right, what the pictures are: a real run, its
+        # ID, the forge, no speed change. The captions go below the strip.
         band = [f"drawbox=x=0:y={BAND_Y}:w={W}:h={BAND_H}:color={BAND}:t=fill"]
+        for cut in cuts:
+            band.append(drawtext(texts, cut["text"], x="16", y=str(BAND_Y + 6), size=21,
+                                 color="0xffd166", font=FONT_BOLD,
+                                 enable=f"between(t,{cut['at']:.3f},{cut['at'] + 3.0:.3f})"))
+        tag = spec.get("tag")
+        if tag is None:
+            forge = "GitHub" if take.get("forge") == "github" else "local forge"
+            tag = f"real run {take.get('run_id')} | {forge} | no speed change"
+        if tag:
+            band.append(drawtext(texts, tag, x="w-tw-16", y=str(BAND_Y + 8), size=18,
+                                 color="0x8b96a8", font=FONT_MONO))
         shown = []
         for item in captions:
             text, used = fill_caption(item["text"], facts)
@@ -314,9 +327,9 @@ def cmd_clip(args: argparse.Namespace) -> None:
             lines = textwrap.wrap(text, width=int(item.get("wrap", 92)))
             if len(lines) > 3:
                 raise fail(f"caption {text!r}: too long ({len(lines)} lines)")
-            size = 34 if len(lines) <= 2 else 28
-            pitch = size + 12
-            top = BAND_Y + (BAND_H - pitch * len(lines)) // 2 + 4
+            size = 34 if len(lines) <= 2 else 26
+            pitch = size + (12 if len(lines) <= 2 else 8)
+            top = BAND_Y + STRIP_H + (BAND_H - STRIP_H - pitch * len(lines)) // 2 + 2
             for n, line in enumerate(lines):
                 band.append(drawtext(texts, line, x="(w-tw)/2", y=str(top + n * pitch), size=size,
                                      font=FONT_BOLD,
@@ -358,6 +371,7 @@ def cmd_clip(args: argparse.Namespace) -> None:
                     "starts_at_s": round(s["offset"], 3),
                     "panes": [p["pane"] for p in s["panes"]]} for s in scenes],
         "cuts_inside": cuts,
+        "tag": tag,
         "captions": shown,
         "narration": plan,
         "speed": "1.0 (no speed change)",
