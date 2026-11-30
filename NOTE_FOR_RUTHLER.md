@@ -245,6 +245,7 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P6-08 | Fix the three highest-impact weaknesses | Person 1 | not started: it follows P6-07 |
 | P6-09 | Make the repository public and submit | the user | **needs the user:** the repository is private; going public and submitting are the user's irreversible steps (the form link came by e-mail). A scan of all refs found no blocker for going public |
 | P6-10 | Walkthroughs | both people | **needs the user and Ruthler:** each person walks through the other's half; no recording exists in the repository |
+| P6-11 | CI on `main` is red (65 unit tests need gitleaks, which the `unit` job does not install); the README clone line after the repository was renamed to `SENTINEL`; `env` into `.gitignore` | Person 1 | claimed 2026-11-30 12:30 UTC, branch `p1/P6-11-ci` |
 
 
 
