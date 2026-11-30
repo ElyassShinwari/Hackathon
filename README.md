@@ -35,8 +35,42 @@ The 34 runs are scenarios S01 to S16 (S05 is not built) on the frozen configurat
 - It fixes only bugs it can reproduce with a failing test. A request for documentation, a review of someone else's pull request or an analysis of a log is not its job; it stops.
 - It never merges, never sends a message (it writes local drafts only), never pushes to `main`, and never acts on a repository that is not registered.
 - It supports Python projects tested with pytest.
-- It works with Anthropic's Claude models only, through the Anthropic API (`ANTHROPIC_API_KEY`). No other model provider is supported: the model loop, the cost limits and the price table are written and measured for that API.
+- It is built and measured for Anthropic's Claude models only. Since 2026-11-30 an operator can point it at another endpoint that speaks the Anthropic Messages API and declare that endpoint's models ("For operators", "Another model endpoint"), but **no run was made against any other provider**: that path is tested only against a stand-in server on the same computer. An API of another shape (for example an OpenAI-style chat API) is not supported.
 - It is measured on two small codebases only: our own fixture library, and one small open-source library without dependencies (8 runs).
+
+## The short way: `sentinel setup`
+
+```
+git clone https://github.com/ElyassShinwari/SENTINEL.git && cd SENTINEL
+uv sync
+uv run sentinel setup
+```
+
+`setup` asks one question after the other and writes the files itself (added on 2026-11-30, decision L286; the steps of "Follow this path" below do the same by hand and explain each part):
+
+1. **The API key**, typed hidden. It is stored in `.env` as `AI_API_KEY`, never shown and never committed. A key that is already there is never replaced.
+2. **The checks of `doctor`**, which also create the two generated values and build the sandbox image.
+3. **A repository** (optional): a folder on your computer, or a public GitHub repository as its link (`https://github.com/owner/name`) or its short name (`owner/name`); then a short ID, one line that says what the software is, and its packages (suggested from the code). `setup` copies it with a checked `git clone` to `.sentinel/sources/<ID>/` and adds its table to `sentinel.toml`. SENTINEL then works on that copy, never on your folder and never on GitHub. No login is used for the fetch, so a private repository must be cloned by you first and named as a folder. It must be a Python project tested with pytest whose tests need nothing but pytest.
+4. **A first bug report** (optional): its path, then a yes before the live run starts (profile `judge`, at most $1.50).
+
+Or everything in one line, without questions:
+
+```
+uv run sentinel setup --repository https://github.com/owner/name --description "What it is" --report bug.txt --run
+```
+
+The same line works for the next report too: a repository that `setup` registered before is used again (a folder's copy is first brought up to date with your folder; a copy fetched from GitHub stays as it was fetched), so a new problem needs only a new `--report`.
+
+The key is never an option on the command line (it would be readable in the process list and the shell history); it is asked for, hidden, when `.env` holds none. `setup` is a guide in the terminal. The event page in the browser stays a page to watch and to stop a run: it has no form that writes keys or settings. What `setup` was checked with is under "Changed after the freeze".
+
+Limits of `setup`, stated plainly:
+- A text that is not a folder here but looks like `owner/name` is fetched from GitHub; the line prints the full address before it fetches. Check it when a run follows in the same line.
+- Only public repositories on github.com, without Git LFS files and submodules, and only if the fetch takes less than the git time limit (`[hostgit] timeout_s`, 30 s by default). A private or large repository: clone it yourself and name the folder.
+- A registered folder is recognised by its path. If another repository is later put at the same path, its copy is refreshed from it, and the description, packages and test command stay those given at registration.
+- If the branch a folder was registered with is renamed or deleted in your folder, the next `setup` on it says so and, in the one-line form, runs nothing. The copy has then lost that branch too: restore the branch and run `setup` again. Until then a plain `ingest` on that ID ends with an error after its first model call.
+- A copy fetched from GitHub is not refreshed; to fetch again, remove its table from `sentinel.toml` and its folder under `.sentinel/sources/`.
+- New tests are written under `tests/` in the repository (`test_dir`), also when the repository keeps its tests elsewhere; change `test_dir` in its table by hand if needed.
+- `setup` replaces `sentinel.toml` by a new file when it adds a table, so a symbolic link at that name becomes a regular file.
 
 ## Follow this path
 
@@ -70,7 +104,7 @@ uv run sentinel doctor
 
 Without a key it ends with `doctor: blocked: API key missing` and exit code 3. That is expected. Step 5 says where the key goes. A missing `GITHUB_TOKEN` is only reported.
 
-**To use a live model:** open the `.env` that `doctor` created (mode 0600, untracked), add the line `ANTHROPIC_API_KEY=<your key>`, and run `doctor` again until it prints `doctor: ok`.
+**To use a live model:** open the `.env` that `doctor` created (mode 0600, untracked), add the line `AI_API_KEY=<your key>` (an Anthropic API key for the default configuration; the older name `ANTHROPIC_API_KEY` is still read), and run `doctor` again until it prints `doctor: ok`.
 - Do not copy `.env.example` over that file after the first `doctor`. The copy replaces the generated audit key and token, and a trace recorded under the old key no longer passes `trace verify`. (Copying the template before the first `doctor` is fine.)
 - Commands refuse a `.env` that is not a regular file of your own user with mode 0600. A copy made before the first `doctor` may need `chmod 600 .env`.
 
@@ -113,8 +147,10 @@ Offline tests: `uv run pytest -q`. The default filter leaves out `live` and `bro
 First put your key where SENTINEL reads it. Open the file `.env` in the project folder (`doctor` created it in step 3, with its two generated values; it is git-ignored and never committed) and add this line:
 
 ```
-ANTHROPIC_API_KEY=<your key>
+AI_API_KEY=<your key>
 ```
+
+For the default configuration this is an Anthropic API key. The older name `ANTHROPIC_API_KEY` is still read; set one of the two.
 
 `.env.example` shows every variable. Do not copy it over an existing `.env`: that would replace the generated values with empty ones. Then run `uv run sentinel doctor` again; it must now end with `doctor: ok`.
 
@@ -208,7 +244,7 @@ The traces of the three runs are in `traces/video/` (each through the export gat
 - **The voice is synthetic** (ElevenLabs), from a text we wrote. The title card says so.
 - **One GitHub account name and its profile picture are blurred**, at the account owner's request. This was done on the finished file after the independent re-check, by `scripts/video/blur_identity.py`. Nothing else in the picture is changed (it is re-encoded once), the sound is the same stream bit for bit, and the length and the number of frames are the same. The re-check named below is of the file before the blur; the blurred file was checked by the lead only, not by an independent agent.
 - **Cost** is computed from API usage and the price table, not from a bill.
-- **The code in the video** is commit `835f781` (`checkout_commit` in each take's `take.json`): `main` with every fix listed under "Changed after the freeze" except the last one, the poller's log lines (F-27), which was written after the recording. Between that commit and the submitted `main`, the product code under `src/` differs in three files: `src/sentinel/cli.py` by those log lines, and `src/sentinel/policy/code_patterns.py` and `src/sentinel/orchestrator/v6_views.py` by the fixes of F-29 and F-31, which refuse inputs no take contained (the tests of these fixes and the video scripts differ too). The main clip's checkout had the GitHub settings of "For operators" and the event page on another port; the two local-forge clips changed only the port.
+- **The code in the video** is commit `835f781` (`checkout_commit` in each take's `take.json`): `main` with every fix listed under "Changed after the freeze" except the last one, the poller's log lines (F-27), which was written after the recording. Between that commit and the submitted `main`, the product code under `src/` differs in these files: `src/sentinel/cli.py` (those log lines, and the new `setup` command), `src/sentinel/policy/code_patterns.py` and `src/sentinel/orchestrator/v6_views.py` (the fixes of F-29 and F-31, which refuse inputs no take contained), and `src/sentinel/config.py`, `src/sentinel/hostgit.py` and three files under `src/sentinel/llm/` (decisions L285 and L287: settings that are off by default, and one git operation that only `setup` uses). The tests of these changes and the video scripts differ too. One live run was made on the final code (`docs/verification/L286_setup_live_run.md`). The main clip's checkout had the GitHub settings of "For operators" and the event page on another port; the two local-forge clips changed only the port.
 
 **Takes not used.**
 - The main clip is the fourth take. Take 1 was a clean run (pull request #18, both checks passed) recorded before the recorder could bring the checks box on screen. Take 2 started no run: SENTINEL refused the issue because GitHub stamped its update one second after the label event (finding F-26, under Known limits). Take 3 started no run: the label command itself failed during a three-minute network outage of the recording host.
@@ -297,7 +333,7 @@ The caps are bounds, not expected costs.
 
 | Variable | For | Created by `doctor` |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | Live model calls. Judges supply their own. | No: you add it |
+| `AI_API_KEY` | Live model calls: the key of the model endpoint, by default an Anthropic API key. Judges supply their own. The older name `ANTHROPIC_API_KEY` is still read; both set with different values is refused. | No: you add it |
 | `GITHUB_TOKEN` | GitHub mode only (`serve --github`, `forge.kind = "github"`). Not needed for the local forge. | No |
 | `SENTINEL_DASHBOARD_TOKEN` | Login for the local event page (`serve`, 127.0.0.1 only). | Yes (random, 43 characters) |
 | `SENTINEL_AUDIT_KEY` | HMAC key of the audit trace; `trace verify` and full-strength `replay` use it. | Yes (random, 43 characters) |
@@ -305,6 +341,23 @@ The caps are bounds, not expected costs.
 Never commit `.env`. This README never asks you for anyone else's credentials.
 
 ## For operators
+
+**Another model endpoint (decision L285; not measured).** By default SENTINEL calls `https://api.anthropic.com` with three Claude models; every number in this README was measured that way. To use another endpoint, set it in `sentinel.toml` and declare its models with their prices:
+
+```toml
+[llm]
+base_url = "https://gateway.example/api"   # https only, or http to this computer
+
+[llm.models."other-model-1"]               # USD per million tokens
+input_usd_per_mtok = 3.0
+output_usd_per_mtok = 15.0
+```
+
+Then name the model in a profile (`model = "other-model-1"`, `fallback = "other-model-1"` or any other known model) and put that endpoint's key into `.env` as `AI_API_KEY`. The two security-review roles (`v6a`, `v6b`) take `claude-opus-5-5` or a declared model, never a cheaper built-in one; which declared model reviews is then your choice, and so is its fallback (nothing stops a declared review model from falling back to a cheaper built-in one, so write its fallback with care). What holds, and what does not:
+- The endpoint must speak the Anthropic Messages API as SENTINEL uses it: streaming, strict tool definitions, adaptive thinking, structured output and prompt caching. Some gateways and providers offer such an endpoint; an API of another shape does not work. If the endpoint refuses a request, the run stops with an error and nothing is changed.
+- **No run was made against another provider.** The tests cover the settings, the price rules and one request through the real SDK to a stand-in server on the same computer. Triage, the fix loop and the security review were tuned and measured on the three Claude models only.
+- The cost limits are computed from the prices you declare. A model without declared prices is refused when the settings load. A cache price you leave out is taken on the dear side (a cache read at the full input price, a cache write at twice the input price). A built-in model's prices cannot be replaced. Before each call the whole input is reserved at the dearest of your input-side prices; an answer that reports no input tokens is counted at that full reservation, and a refusal is counted at its usage. **Not detected:** an endpoint that reports fewer tokens than it bills; the limits then count too little. A built-in model name served by another endpoint is counted by Anthropic's rules and prices. Do not edit `sentinel.toml` while a run is going: a reload with a lower price for the same declared name reprices the running client.
+- The key in `.env` is sent to the endpoint you name, and so are the bug reports and the code SENTINEL reads. The endpoint is read from `sentinel.toml` only, never from `.env`, the process environment or a repository. No redirect from it is followed, and a local `http` endpoint is reached directly, without a proxy from the environment. `doctor` prints it when it is not the default. Use only an endpoint whose terms allow this use.
 
 **Register a repository.** SENTINEL works only on repositories listed in `sentinel.toml`, one table each. Keys (`src/sentinel/domain/registry.py`):
 
@@ -333,6 +386,7 @@ Run as `uv run sentinel <command>`; `--help` on each gives the full options. Som
 
 | Command | What it does |
 |---|---|
+| `setup [--repository FOLDER\|LINK\|OWNER/NAME --id ID --description TEXT --packages A,B --test-command CMD] [--report FILE [--repo ID] [--run]]` | Guided first set-up: asks for the API key (hidden), runs the checks of `doctor`, registers a repository, offers a first run. Every answer except the key can be given as an option. |
 | `doctor` | Check the environment; create the audit key, dashboard token and instance ID. |
 | `ingest FILE --repo ID [--profile default\|judge]` | Ingest a report (`.txt .md .eml .html .pdf .vtt .srt .json`) and run SENTINEL on it in the foreground. `--repo` is a repository ID from `sentinel.toml`. |
 | `serve [--inbox DIR --repo ID] [--github] [--profile P]` | Start the local event page; with `--inbox` or `--github` also an intake and the run manager. |
@@ -352,7 +406,7 @@ Each line the CLI prints is at most 700 characters; a longer one ends with `...[
 
 ## Changed after the freeze
 
-The numbers in this README were measured on the frozen configuration (commit `a4aeba6`) unless their row says otherwise. Since then `main` has taken the fixes below. Each was reviewed by an independent agent before its merge (the first four in two rounds, because the first round sent them back). None changes a prompt, a model or a setting, or how a report is triaged, reproduced, fixed or verified. The last two rows (findings F-29 and F-31, 2026-11-30) are the only ones that change what a policy rule decides: they make POL-09 and the V6 views refuse inputs they let through before. No earlier measurement was repeated on them.
+The numbers in this README were measured on the frozen configuration (commit `a4aeba6`) unless their row says otherwise. Since then `main` has taken the fixes below. Each was reviewed by an independent agent before its merge (the first four in two rounds, because the first round sent them back). None changes a prompt, a model or a setting, or how a report is triaged, reproduced, fixed or verified. The rows of findings F-29 and F-31 (2026-11-30) are the only ones that change what a policy rule decides: they make POL-09 and the V6 views refuse inputs they let through before. The last two rows (decisions L285 and L286) add settings that are off unless an operator writes them, and an operator command. No earlier measurement was repeated on these changes.
 
 | Fix | What changed | Checked after the merge |
 |---|---|---|
@@ -368,6 +422,8 @@ The numbers in this README were measured on the frozen configuration (commit `a4
 | Names and comments behind a carriage return or a combining mark (finding F-29) | POL-09 refuses a name that holds an invisible character and escalates a name of two scripts or a new suppression comment. It read names and comments from Python's tokenizer, which lost them behind a bare carriage return (every Python version) and cut a name at a combining mark (Python 3.11, and the fallback path). Now every line end is read as the compiler reads it and a name is judged whole. Found by our CI's first run on Python 3.11, on the day the repository became public. **Python 3.12 is now required**: two more gaps of this kind exist on 3.11 only and are closed by refusing 3.11, not by code (decision L284) | Independent review in two rounds (the first sent it back: three more routes). The reviewer's generated sources on 3.12: 112,363 that Python accepts, 0 names or comments missed, 0 wrong refusals on 1,229 real files in LF, CRLF and CR form. 36 tests |
 | A coding declaration behind a carriage return (finding F-31) | A file that starts with a carriage return and then `# coding: utf-7` is decoded as UTF-7 by Python, but POL-09 and the V6 security review found no declaration and read it as UTF-8, so code written in UTF-7 was hidden from both. Both now look for the declaration with every line end as a line feed, and refuse it. Found by the independent reviewer of F-29; no run of ours wrote such a file (the traces were not searched for it) | Independent review: MERGE. The reviewer's generated file headers on 3.12: of 32,840 that Python decodes with another codec, 0 pass either check; of 74,759 that Python reads as UTF-8, 0 are refused (the old check refused some of these wrongly). 18 tests, each case first proven against Python's own compiler |
 | CI's unit job (finding F-30) | The job had no `gitleaks` program, so the 65 unit tests of the export gate failed in CI (`scanner:missing`); every earlier full run was made on our own host, which has it. The job now installs the pinned release, and the requirements above name `gitleaks` | The CI run on the merge is recorded in `PHASE_REPORTS.md` (entry of 2026-11-30) |
+| The key's name and the model endpoint (decision L285, on the user's instruction of 2026-11-30) | The model key is read from `.env` as `AI_API_KEY`; `ANTHROPIC_API_KEY` is still read. An operator can set another endpoint that speaks the Anthropic Messages API and declare its models with prices ("For operators"). With nothing set, the endpoint, the three models and their prices are as before; the check that the SDK client uses exactly the endpoint of the settings stays | Independent review in two rounds: the first sent it back (a local `http` endpoint could be reached through a proxy from the environment, and the cost limits could count too little for a declared model; both fixed), the second: MERGE WITH NOTES. For the default configuration the reviewer compared the old and the new code: the same routes, fallbacks and prices, and 297 reservations and costs with 0 differences. 61 tests, one of them a request through the real SDK to a stand-in server on the same computer. A third review round after the full suite found two of the project's own import rules broken by the first version; both fixed. **No run against another provider.** Merged at 15:20 UTC on the user's instruction before the full test run on this code had ended; its result is in `PHASE_REPORTS.md` (entry of 2026-11-30) |
+| Guided set-up (decision L286, on the user's instruction of 2026-11-30) | A new command, `sentinel setup`: it asks for the API key (hidden) and stores it in `.env`, runs the checks of `doctor`, copies a repository (a folder, or a public GitHub repository named by its link or `owner/name`, decision L287) with a checked bare `git clone` and adds its table to `sentinel.toml`, and offers a first run after a yes. Before, each of these was a file to edit by hand. It adds no ability to the agent itself: every write is one an operator made by hand before. The fetch from GitHub is a new network path of this operator command only (no credential; the agent itself still fetches nothing) | Independent review in three rounds, each MERGE WITH NOTES, the fixes it named applied (the settings file put back after a refusal, no copy left after a stop, a refresh that loses the registered branch runs nothing). 3,018 generated keys read back unchanged in the reviewer's probe. 63 tests. For real: one line registered a small library and fixed its bug in 45 s (FIXED, $0.07, n = 1), and a public GitHub repository was fetched and registered in 0.7 s (`docs/verification/L286_setup_live_run.md`). Merged at 15:20 UTC on the user's instruction before the full test run on this code had ended; its result is in `PHASE_REPORTS.md` (entry of 2026-11-30) |
 
 The behaviour described under Known limits is the behaviour of `main`.
 
