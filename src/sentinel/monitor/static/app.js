@@ -579,6 +579,58 @@ async function submitReport() {
   }
 }
 
+// L289: the GitHub token field. The page can ask whether a token is stored and store one
+// once; the value is sent in the request body, never kept, shown or read back.
+async function loadToken() {
+  try {
+    const response = await fetch("/api/github-token", { credentials: "same-origin" });
+    if (!response.ok) return;
+    const info = await response.json();
+    const stored = info.stored === true;
+    byId("gh-token-value").disabled = stored;
+    byId("gh-token-save").disabled = stored;
+    show("gh-token-note", stored ? "a token is stored (to change it, edit .env)" : "no token stored");
+  } catch (err) {
+    // the next refresh tries again
+  }
+}
+
+async function saveToken() {
+  const field = byId("gh-token-value");
+  const value = field.value.trim();
+  if (!value) {
+    show("gh-token-note", "paste the token first");
+    return;
+  }
+  byId("gh-token-save").disabled = true;
+  try {
+    const response = await fetch("/api/github-token", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Sentinel-Client": "dashboard" },
+      body: JSON.stringify({ token: value }),
+    });
+    field.value = "";
+    if (response.status === 201) {
+      show("gh-token-note", "stored in .env; start `sentinel serve` again to use it");
+      field.disabled = true;
+      return;
+    }
+    if (response.status === 409) {
+      show("gh-token-note", "not stored: " + (await response.text()));
+    } else if (response.status === 400 || response.status === 413) {
+      show("gh-token-note", "not stored: that does not look like a token");
+    } else {
+      show("gh-token-note", "not stored (HTTP " + response.status + ")");
+    }
+  } catch (err) {
+    field.value = "";
+    show("gh-token-note", "not stored: the page could not reach the server");
+  }
+  byId("gh-token-save").disabled = false;
+}
+
+byId("gh-token-save").addEventListener("click", saveToken);
 byId("run-report").addEventListener("click", submitReport);
 byId("clear-report").addEventListener("click", () => {
   byId("report-text").value = "";
@@ -589,6 +641,7 @@ byId("refresh").addEventListener("click", () => {
   pollRuns();
   pollSystem();
   loadSubmit();
+  loadToken();
   if (currentRun) loadDetail();
 });
 
@@ -604,5 +657,6 @@ render();
 pollRuns();
 pollSystem();
 loadSubmit();
+loadToken();
 setInterval(pollRuns, 3000);
 setInterval(pollSystem, 3000);

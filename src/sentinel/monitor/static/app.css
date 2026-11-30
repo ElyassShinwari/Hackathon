@@ -51,3 +51,6 @@ td, li, dd, button, span { unicode-bidi: isolate; }
 .run-report:disabled { opacity: 0.5; cursor: default; }
 .refresh { background: #232b34; color: inherit; border: 1px solid #38424d; border-radius: 4px; cursor: pointer; }
 .refresh:hover, .run-report:hover { filter: brightness(1.15); }
+/* L289: the GitHub token field. */
+.new-run input[type=password] { width: 100%; box-sizing: border-box; font: 0.85rem ui-monospace, monospace; background: #14181d; color: inherit; border: 1px solid #38424d; border-radius: 4px; padding: 0.4rem; margin-bottom: 0.5rem; }
+.new-run input:disabled { opacity: 0.5; }
