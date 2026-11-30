@@ -86,6 +86,7 @@ _EXACT_ROUTES: dict[tuple[str, str], bool] = {
     ("GET", "/static/app.css"): False,
     ("GET", "/"): True,
     ("GET", "/static/app.js"): True,
+    ("GET", "/static/demo.json"): True,  # L291: the recorded run the Demo button replays
     ("GET", "/api/runs"): True,
     ("GET", "/api/system"): True,
     ("POST", "/api/kill"): True,

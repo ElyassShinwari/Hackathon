@@ -222,6 +222,12 @@ def create_app(
     async def app_css() -> Response:
         return Response(_static("app.css"), media_type="text/css; charset=utf-8")
 
+    @app.get("/static/demo.json")
+    async def demo_json() -> Response:
+        # L291: one committed live trace, as the stream would send it (`scripts/make_page_demo.py`).
+        # The page's Demo button replays it in the browser; nothing runs and nothing is read here.
+        return Response(_static("demo.json"), media_type="application/json")
+
     @app.get("/api/runs")
     async def runs() -> JSONResponse:
         found = await asyncio.to_thread(source.list_runs)
