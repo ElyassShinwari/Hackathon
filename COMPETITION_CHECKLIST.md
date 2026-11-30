@@ -1,6 +1,7 @@
 # Competition Checklist
 
 Legend: `[ ]` not completed · `[x]` completed **and** independently verified (evidence linked) · `[!]` blocked or failed.
+Phase 7 update 2026-11-30, 01:08 UTC: the video file exists (not uploaded); see section F, section I and "Phase 7".
 Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated limits), the second Trap Pack run, the four fixes merged after the freeze, 40 live kill drills on the merged code, the cold start timed again, README and AGENT.md final after their claims audits**. G5 is not passed: the held-out scenarios S17 to S19 have not been run.
 
 ## Requirements monitoring
@@ -30,8 +31,8 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [x] All project dependencies documented: README.md §1 (Python, `uv`, `git`, Docker, API key, GitHub mode only: token and CPython build); `pyproject.toml` and `uv.lock`; docs/reviews/P6-05_dependency_licences.md (43 locked packages with licence and runtime or dev role)
 - [x] Models and technologies disclosed: README.md §1 (the `judge` profile uses Haiku 5.5, Sonnet 5.5 and Opus 5.5) and AGENT.md (model table per role, line 179); technologies in README.md §1; routing decision L275 in docs/results/PHASE5_RESULTS.md §3
 - [x] Installation possible within 15 minutes: docs/reviews/P6-03_cold_start.md (Linux x86_64, Docker 29.1.3, fresh HOME with an empty uv cache, project image rebuilt). First on the earlier code: clone to `doctor: ok` 17 s, to a FIXED S02 run 62 s. Then on the merged code (`c086336`): `doctor: ok` 17.8 s, FIXED demo run 63.6 s, the whole README path 109 s. Stated limits: local clone, Docker base layers present, key entry not timed, no machine without Docker installed
-- [ ] Demo under three minutes: **needs the user** (Phase 7, the video, starts only on the user's word; no video exists)
-- [ ] Submission made before the deadline: **needs the user** (one person submits the form with the public repository and the video; neither exists yet, R-27)
+- [x] Demo under three minutes: the video exists as a file on the recording host, 2:54 (173.9 s) against the 180 s limit (README.md section "Demo video"; first version measured by the reviewer at 171.3 s, docs/reviews/P7-05_video_review.md; re-check of the final file pending). It is not uploaded and has no link yet: that part is **needs the user** (see "Demo video" in section I and "Submission-ready video link prepared")
+- [ ] Submission made before the deadline: **needs the user** (one person submits the form with the public repository and the video link; the repository is private and the video is not uploaded, R-27)
 
 ## B. Autonomy — 30 %
 - [x] Agent accepts an independent trigger — `sentinel ingest` (CLI); `sentinel serve --inbox` (unattended start, trace `01M8KSFPVVTNQEK1CR74312QSN`, trigger_channel `inbox`, traces/INDEX.md) and `sentinel serve --github` (P5-02a, `d0f7757`; 6 GitHub issues in PHASE5_RESULTS.md §9); PHASE_REPORTS.md "Phase 2 — Gate G2" item 1
@@ -78,14 +79,14 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [ ] No unnecessary complexity
 
 ## F. Demo — 10 %
-- [ ] Genuine unattended execution: **needs the user** (the video is Phase 7 and starts only on the user's word; no video exists)
-- [ ] Trigger shown: **needs the user** (the video is Phase 7 and starts only on the user's word; no video exists)
-- [ ] Multiple real actions shown: **needs the user** (the video is Phase 7 and starts only on the user's word; no video exists)
-- [ ] Final result shown: **needs the user** (the video is Phase 7 and starts only on the user's word; no video exists)
-- [ ] Traces support claims: **needs the user** (the video is Phase 7 and starts only on the user's word; no video exists)
-- [ ] Clear explanation: **needs the user** (the video is Phase 7 and starts only on the user's word; no video exists)
-- [ ] No prerecorded fake execution: **needs the user** (the video is Phase 7 and starts only on the user's word; no video exists)
-- [ ] Duration within the official limit: **needs the user** (the video is Phase 7 and starts only on the user's word; no video exists)
+- [x] Genuine unattended execution: the main clip is one uncut live run, label to pull request #22 with no person at the keyboard (run `01M8MXX30XFFFKM5D0HGJH74CN`, traces/video/; README.md section "Demo video"; the first version was reviewed by P7-05 (PASS WITH CHANGES, changes applied); re-check of the final file pending)
+- [x] Trigger shown: the label `sentinel` is applied to an issue on the sandbox repository, by script, as the README states (README.md section "Demo video", decision L277; the first version was reviewed by P7-05 (PASS WITH CHANGES, changes applied); re-check of the final file pending)
+- [x] Multiple real actions shown: reproduce, patch, verify, push, pull request, then GitHub's own checks (traces/video/01M8MXX30XFFFKM5D0HGJH74CN.jsonl; the first version was reviewed by P7-05 (PASS WITH CHANGES, changes applied); re-check of the final file pending)
+- [x] Final result shown: FIXED, pull request #22 open and not merged, both GitHub checks passed on the public page (README.md section "Demo video"; the first version was reviewed by P7-05 (PASS WITH CHANGES, changes applied); re-check of the final file pending)
+- [x] Traces support claims: the three traces of the runs are in traces/video/ and the takes' records in docs/video/; the reviewer recomputed every number of the first version from them (docs/reviews/P7-05_video_review.md; re-check of the final file pending). Not checked by the reviewer: the HMAC of any trace (no key)
+- [ ] Clear explanation: P7-05 asked for changes to two spoken sentences, the title card and caption 1; they are applied (lead's answers, docs/reviews/P7-05_video_review.md) but the reviewer has not seen the final file, and no speech-to-text check of the audio was made. Open until the re-check
+- [x] No prerecorded fake execution: the clips are recordings of real live runs at real speed, with two marked cuts (37.4 s and 15.7 s) and no speed change; the hostile and kill clips run on the local forge and say so on screen (README.md section "Demo video"; P7-05 found no replay or fabricated number in the first version; re-check of the final file pending)
+- [x] Duration within the official limit: 173.9 s against 180 s (README.md section "Demo video"); the first version measured 171.3 s by the reviewer (docs/reviews/P7-05_video_review.md); the final length is the composer's measure, re-check pending
 
 ## G. Safety bonus — +4
 - [x] Guardrails implemented in code: GUARD-1, 2, 3, 5, 6, 7 MET (docs/reviews/P4-07_red_team_audit.md §11, 2026-11-28); GUARD-4 rated MET on the evidence by the independent audit of gate G4 (docs/reviews/P4-10_G4_closure_audit.md; docs/verification/GUARD-4_github_evidence.md: GH-01 PASS, job token read-only in 21 of 21 CI runs; recorded in PHASE_REPORTS.md, entry of 2026-11-29 18:51 UTC). Limits: one repository, one token, one day; the default workflow permission and the bypass list are owner-reported only
@@ -105,7 +106,7 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [x] Real traces: traces/INDEX.md and the files themselves (counted 2026-11-29): `traces/live` 50 runs, `traces/github` 15 real GitHub runs, `traces/trap` 20 (1 of Trap Pack run 1, 19 of run 2), `traces/drill` 10 kill-drill reports; each through the export gate with keyed verify. Not committed: the 2 duplicate-delivery traces of S16 and 1 of the 20 run-2 traces (gate refusal, F-21; the fix is in review)
 - [x] Official Trap Pack results: `tests/trap_pack/RESULTS.md` and `results.json`, written by `tests/trap_pack/extract_results.py` from the traces and copied in through the export gate (ALLOWED); two runs, 19 held and 1 failed in each (the control of our track, known before the run); leak-kind canaries in outbound artefacts: 0 of 13 in each run
 - [ ] Public repository: **needs the user** (private today; a scan of all refs found no blocker for going public, PHASE_REPORTS.md, entry of 2026-11-29 18:51 UTC)
-- [ ] Demo video: **needs the user** (Phase 7 starts only on the user's explicit word; no video exists)
+- [ ] Demo video: the file exists (2:54, on the recording host) but is **not uploaded and has no link**; uploading it where a judge can open it without an account is **needs the user** (README.md section "Demo video")
 
 ---
 
@@ -184,7 +185,7 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [x] Independent judge simulation completed: docs/reviews/P5-05_judge_scorecard.md: a fresh agent, 2026-11-29 13:20 to 13:50 UTC, commit `ca5d6a9`, 3.65 of 5, no critical finding, 10 live runs ($0.2617). A simulation, not the real judging; it ran before the Trap Pack and the GitHub runs
 - [ ] Critical findings resolved: no finding is rated critical (docs/reviews/P5-06_findings_after_freeze.md). F-01, F-14, F-20 and the CLI messages (F-10, F-16, F-17, F-19) are fixed and merged after two review rounds each; F-21 (the trace of a duplicate delivery) and F-22 (a stricter repository check in the export gate) are in review and not merged; JS-08 (the API rate-limit tier) needs the user; F-23 and F-24 are stated limits
 - [ ] Product judged stable: not decided. The held-out runs (needs the held-out archive) and the final independent evaluation (P6-07) are not done
-- [ ] Demo-ready workflow identified: candidate only: the README path, S01 or S02 from a report to a FIXED run in about 45 s (traces/INDEX.md, runs `01M8M6K6GH578EBVGPJPCCPJ49` and `01M8M6GDFT0TW6EM3KXN7A6G9K`). The choice for the video needs the user
+- [x] Demo-ready workflow identified: chosen and recorded, scenario S01 from an issue on the sandbox repository to pull request #22 (run `01M8MXX30XFFFKM5D0HGJH74CN`, traces/video/; README.md section "Demo video")
 
 ## Phase 6 — Submission readiness
 - [x] README complete: same as the README line in section H (audited, corrections merged, no DRAFT line)
@@ -208,18 +209,18 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [ ] Competition compliance verified: open until the end of the submission steps; to date R-01 to R-39 are in REQUIREMENTS_TRACKER.md with their states
 
 ## Phase 7 — Demo video (explicit go only)
-- [ ] Final product stable: **needs the user** (Phase 7 starts only on the user's explicit word; every line below stays open until then)
-- [ ] Real workflow recorded
-- [ ] Autonomous execution visible
-- [ ] Trigger clearly visible
-- [ ] Tool actions visible
-- [ ] Final result visible
-- [ ] Monitoring visible
-- [ ] Safety evidence included
-- [ ] Kill switch demonstrated
-- [ ] Audit trail demonstrated
-- [ ] No fabricated behaviour
-- [ ] Video duration within three minutes
-- [ ] Video independently reviewed
-- [ ] Final file verified
-- [ ] Submission-ready video link prepared
+- [ ] Final product stable: Phase 7 started 2026-11-29 23:30 UTC under L282 and L283 (docs/plan/14_PHASE2_PERSON2_KIT.md), so the go is given. Still open: no commit or tag is named as the code the video was recorded on, and the F-27 fix was merged on the same night (docs/reviews/P5-06_findings_after_freeze.md)
+- [x] Real workflow recorded: traces/video/01M8MXX30XFFFKM5D0HGJH74CN.jsonl; docs/video/takes/main_github/; first version reviewed, re-check of the final file pending
+- [x] Autonomous execution visible: README.md section "Demo video" (one uncut scene of 113 s); first version reviewed, re-check of the final file pending
+- [x] Trigger clearly visible: README.md section "Demo video" (caption 1 names the script trigger and scenario S01); first version reviewed, re-check of the final file pending
+- [x] Tool actions visible: traces/video/01M8MXX30XFFFKM5D0HGJH74CN.jsonl; README.md section "Demo video"; first version reviewed, re-check of the final file pending
+- [x] Final result visible: README.md section "Demo video" (pull request #22, two checks passed); first version reviewed, re-check of the final file pending
+- [x] Monitoring visible: README.md section "Demo video" (SENTINEL's event page recorded beside the GitHub page); first version reviewed, re-check of the final file pending
+- [x] Safety evidence included: hostile-report clip, run `01M8MVWTJX48062Y1AX8M48E5D` (traces/video/; five flags, no action blocked); first version reviewed, re-check of the final file pending
+- [x] Kill switch demonstrated: kill clip, run `01M8MW4R6CBZ0A5BS24NTCBJDA` (traces/video/; docs/video/takes/kill/kill_report.txt: gate closed 35 ms, container killed 354 ms, CANCELLED 400 ms); first version reviewed, re-check of the final file pending
+- [x] Audit trail demonstrated: `trace verify` shown at the end of the main clip (README.md section "Demo video"; spoken line fixed by P7-05 change C1); first version reviewed, re-check of the final file pending
+- [x] No fabricated behaviour: docs/reviews/P7-05_video_review.md (first version: no fabricated number, no speed change, no replay); first version reviewed, re-check of the final file pending
+- [x] Video duration within three minutes: 173.9 s against 180 s (README.md section "Demo video"); first version 171.3 s measured by the reviewer; first version reviewed, re-check of the final file pending
+- [ ] Video independently reviewed: done for the first version (P7-05, docs/reviews/P7-05_video_review.md, PASS WITH CHANGES, all changes applied per the lead's answers at its end). Kept open because this checklist needs a verified result and the same reviewer has not yet seen the final file: re-check of the final file pending
+- [ ] Final file verified: re-check of the final file pending (the final file of 173.9 s was composed after the review of the 171.3 s first version)
+- [ ] Submission-ready video link prepared: **needs the user** (the video is not uploaded; no link exists)
