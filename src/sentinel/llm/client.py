@@ -78,6 +78,7 @@ from sentinel.llm.pricing import (
     cost_usd,
     known_model,
     refusal_billed,
+    register_declared_models,
     usage_counts,
     worst_case_usd,
 )
@@ -187,6 +188,8 @@ class ModelClient:
         if adapter.provenance not in (Provenance.LIVE, Provenance.SCRIPTED):
             raise ValueError("an adapter declares itself live or scripted")
         self._profile = profile
+        # L285: the declared models of these settings, with their prices, are the ones in force.
+        register_declared_models(getattr(llm_settings, "models", None))
         self._max_retries = int(llm_settings.max_retries)
         self._backoff_initial_s = float(llm_settings.backoff_initial_s)
         self._backoff_max_s = float(llm_settings.backoff_max_s)

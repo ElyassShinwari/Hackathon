@@ -26,9 +26,9 @@ from __future__ import annotations
 import hmac
 from collections.abc import Mapping
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 import anthropic
-import httpx
 from pydantic import SecretStr
 
 from sentinel.domain.common import Provenance
@@ -73,14 +73,16 @@ def verify_client(
     `base_url` is the endpoint the settings name: the fixed Anthropic endpoint unless the
     operator set `[llm] base_url` in `sentinel.toml`. The client must use exactly that one."""
     url = client.base_url
-    want = httpx.URL(base_url)
+    want = urlsplit(base_url)
     same = (
         url.scheme == want.scheme
-        and url.host == want.host
-        and _port(url) == _port(want)
-        and _path(url) == _path(want)
+        and url.host == want.hostname
+        and _port(url.scheme, url.port) == _port(want.scheme, want.port)
+        and _path(url.raw_path.split(b"?", 1)[0]) == _path(want.path.encode("ascii", "replace"))
         and not url.query
         and not url.userinfo
+        and not want.query
+        and want.username is None
     )
     if not same:
         raise AdapterConfigError("the SDK client does not use the endpoint of the settings")
@@ -101,13 +103,12 @@ def verify_client(
         raise AdapterConfigError("the Authorization header is not SENTINEL's API key")
 
 
-def _port(url: httpx.URL) -> int | None:
-    return url.port if url.port is not None else {"https": 443, "http": 80}.get(url.scheme)
+def _port(scheme: str, port: int | None) -> int | None:
+    return port if port is not None else {"https": 443, "http": 80}.get(scheme)
 
 
-def _path(url: httpx.URL) -> bytes:
+def _path(raw: bytes) -> bytes:
     # The path as it goes on the wire, without the one trailing slash the SDK adds.
-    raw = url.raw_path.split(b"?", 1)[0]
     return raw[:-1] if raw.endswith(b"/") else raw
 
 
@@ -130,7 +131,7 @@ class AnthropicAdapter:
             # only be this computer, is reached directly: a proxy named in the process
             # environment would otherwise receive the key and the request in clear text.
             extra["http_client"] = anthropic.DefaultAsyncHttpxClient(
-                trust_env=httpx.URL(base_url).scheme != "http", follow_redirects=False
+                trust_env=urlsplit(base_url).scheme != "http", follow_redirects=False
             )
         client = anthropic.AsyncAnthropic(
             api_key=secret,

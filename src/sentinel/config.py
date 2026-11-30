@@ -29,6 +29,7 @@ from __future__ import annotations
 import io
 import os
 import pwd
+import re
 import stat
 import tempfile
 import tomllib
@@ -91,6 +92,8 @@ AI_KEY_NAME: Final = "AI_API_KEY"
 #: The model endpoint unless `[llm] base_url` names another (13 §2 L34; L285). The same value
 #: as `sentinel.llm.request.API_BASE_URL`.
 DEFAULT_LLM_BASE_URL: Final = "https://api.anthropic.com"
+#: The path of a model endpoint: plain characters only, no empty segment.
+_PLAIN_PATH_RE: Final = re.compile(r"(?:/[A-Za-z0-9._~-]+)*/?")
 #: Hosts for which a plain-`http` model endpoint is accepted: this computer only.
 _LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -275,6 +278,10 @@ def _check_base_url(value: str) -> str:
         raise ValueError("base_url must not hold a query or a fragment")
     if port is not None and not 1 <= port <= 65535:
         raise ValueError("base_url has an invalid port")
+    if not _PLAIN_PATH_RE.fullmatch(parts.path):
+        # Only characters every URL parser reads the same way, so the adapter can compare the
+        # SDK client's path with this one character by character.
+        raise ValueError("base_url path may hold only letters, digits, . _ ~ - and /")
     return value.rstrip("/")
 
 
@@ -1027,10 +1034,10 @@ def load_settings(
     missing = [name for name in REQUIRED_PROFILES if name not in profiles]
     if missing:
         raise ConfigError(f"{config_path}: profiles: missing {', '.join(missing)}")
-    # L285: every model a profile names is built in or declared with its prices.
-    # Imported here: `sentinel.llm` imports this module.
-    from sentinel.llm.pricing import custom_prices, register_custom_prices  # noqa: PLC0415
-
+    # L285: every model a profile names is built in or declared with its prices. The prices
+    # themselves take effect when a model client is built from these settings
+    # (`sentinel.llm.pricing.register_declared_models`); this module never loads `sentinel.llm`
+    # (MON-04: the event page reads the settings and must not load the model layer).
     declared = parsed.llm.models
     for name, profile in profiles.items():
         for role in ROLES:
@@ -1108,18 +1115,6 @@ def load_settings(
         triage=parsed.triage,
         watchdog=parsed.watchdog,
         audit=parsed.audit,
-    )
-    # L285: the declared models' prices take effect only now, when nothing can refuse this load.
-    register_custom_prices(
-        {
-            model: custom_prices(
-                row.input_usd_per_mtok,
-                row.output_usd_per_mtok,
-                row.cache_read_usd_per_mtok,
-                row.cache_write_usd_per_mtok,
-            )
-            for model, row in declared.items()
-        }
     )
     return settings
 

@@ -87,7 +87,8 @@ def _call(settings: Settings, messages: list[Any]) -> tuple[Any, _Live, Recordin
     adapter = _Live(messages)
     client = ModelClient(
         profile=caps, adapter=adapter, gate=gate, budget=ledger, sink=sink,
-        llm_settings=LlmSettings(max_retries=3, backoff_initial_s=0.001, backoff_max_s=0.002),
+        llm_settings=LlmSettings(max_retries=3, backoff_initial_s=0.001, backoff_max_s=0.002,
+                                 models=settings.llm.models),
     )  # fmt: skip
     result = asyncio.run(client.call(make_request(Role.FIXER, run_id=run_id), cancel=token))
     return result, adapter, sink
@@ -99,7 +100,7 @@ def _call(settings: Settings, messages: list[Any]) -> tuple[Any, _Live, Recordin
     PLAIN + "cache_read_usd_per_mtok = 30\n",                                     # a dear read
 ])  # fmt: skip
 def test_the_reservation_is_never_below_what_the_call_can_cost(tmp_path: Path, prices: str) -> None:
-    _settings(tmp_path, prices)
+    pricing.register_declared_models(_settings(tmp_path, prices).llm.models)
     reserved = worst_case_usd(OTHER, 100_000, 8192)
     for counts in (UsageCounts(100_000, 0, 0, 0, 8192), UsageCounts(0, 100_000, 0, 0, 8192),
                    UsageCounts(0, 0, 100_000, 0, 8192), UsageCounts(0, 0, 0, 100_000, 8192)):  # fmt: skip

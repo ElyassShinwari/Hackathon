@@ -79,8 +79,8 @@ class UnknownModelPrice(KeyError):
 
 
 #: L285: the prices of the models an operator declared under `[llm.models]` in `sentinel.toml`,
-#: set by `load_settings` each time it runs. Empty unless the operator declared a model. A
-#: built-in model's prices can never be replaced.
+#: set when a model client is built from the settings. Empty unless the operator declared a
+#: model. A built-in model's prices can never be replaced.
 _CUSTOM_PRICES: dict[str, ModelPrices] = {}
 
 
@@ -99,12 +99,28 @@ def custom_prices(
 
 
 def register_custom_prices(prices: Mapping[str, ModelPrices]) -> None:
-    """Replace the declared models' prices (called by `load_settings` only)."""
+    """Replace the declared models' prices."""
     clash = sorted(set(prices) & set(MODEL_PRICES))
     if clash:
         raise ValueError("a built-in model's prices cannot be replaced: " + ", ".join(clash))
     _CUSTOM_PRICES.clear()
     _CUSTOM_PRICES.update(prices)
+
+
+def register_declared_models(models: Mapping[str, Any] | None) -> None:
+    """Take the prices of the models a settings object declares (`[llm.models]`), replacing
+    those of any earlier settings. Called when a model client is built."""
+    register_custom_prices(
+        {
+            name: custom_prices(
+                row.input_usd_per_mtok,
+                row.output_usd_per_mtok,
+                row.cache_read_usd_per_mtok,
+                row.cache_write_usd_per_mtok,
+            )
+            for name, row in (models or {}).items()
+        }
+    )
 
 
 def known_model(model: str) -> bool:

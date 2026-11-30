@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import subprocess
+import sys
 import threading
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -141,6 +143,9 @@ def test_an_endpoint_set_in_sentinel_toml_is_used(tmp_path: Path, written: str, 
     "https://gateway.example:0",
     "https://gateway.example:99999",
     "https://g\\u00e4teway.example",
+    "https://gateway.example/a%2fb",      # a path only in plain characters
+    "https://gateway.example//api",
+    "https://gateway.example/api/../x^",
     "",
 ])  # fmt: skip
 def test_an_unsafe_endpoint_is_refused(tmp_path: Path, written: str) -> None:
@@ -181,6 +186,9 @@ def test_a_declared_model_loads_and_is_priced_on_the_dear_side(tmp_path: Path) -
     root = _with_other_model(tmp_path, 'input_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n')
     settings = _load(root, tmp_path)
     assert settings.profiles["judge"].triage.model == OTHER
+    with pytest.raises(UnknownModelPrice):
+        pricing.prices_for(OTHER)  # loading the settings alone prices nothing
+    pricing.register_declared_models(settings.llm.models)  # what building a model client does
     tier = pricing.prices_for(OTHER).tier(1)
     assert (tier.input, tier.output) == (Decimal(3), Decimal(15))
     # Cache prices that were not given: a read at the full input price, a write at twice it.
@@ -196,7 +204,7 @@ def test_a_declared_model_loads_and_is_priced_on_the_dear_side(tmp_path: Path) -
 def test_cache_prices_that_are_given_are_used(tmp_path: Path) -> None:
     root = _with_other_model(tmp_path, 'input_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n'
                              'cache_read_usd_per_mtok = 0.3\ncache_write_usd_per_mtok = 3.75\n')
-    _load(root, tmp_path)
+    pricing.register_declared_models(_load(root, tmp_path).llm.models)
     tier = pricing.prices_for(OTHER).tier(1)
     assert (tier.cache_read, tier.cache_write_5m, tier.cache_write_1h) == (
         Decimal("0.3"), Decimal("3.75"), Decimal("3.75"))  # fmt: skip
@@ -243,13 +251,32 @@ def test_the_fallback_rules(tmp_path: Path) -> None:
 
 
 def test_declared_prices_do_not_outlive_their_settings(tmp_path: Path) -> None:
-    _load(_with_other_model(tmp_path / "a", 'input_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n'),
-          tmp_path)  # fmt: skip
+    first = _load(_with_other_model(tmp_path / "a", 'input_usd_per_mtok = 3\n'
+                                    'output_usd_per_mtok = 15\n'), tmp_path)  # fmt: skip
+    pricing.register_declared_models(first.llm.models)
     assert pricing.known_model(OTHER)
-    _load(_project(tmp_path / "b"), tmp_path)  # the committed file: no declared model
+    # A client built from the committed file (no declared model) takes the price away again.
+    pricing.register_declared_models(_load(_project(tmp_path / "b"), tmp_path).llm.models)
     assert not pricing.known_model(OTHER)
     with pytest.raises(UnknownModelPrice):
         worst_case_usd(OTHER, 10, 10)
+
+
+def test_loading_settings_never_loads_the_model_layer(tmp_path: Path) -> None:
+    """MON-04: the event page reads the settings and must not load `sentinel.llm`. A declared
+    model must not change that (the first version of L285 registered prices while loading)."""
+    root = _with_other_model(tmp_path, 'input_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n')
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from sentinel.config import load_settings\n"
+        f"s = load_settings(Path({str(root)!r}), environ={{'HOME': {str(tmp_path / 'home')!r}}})\n"
+        "assert s.llm.models, s.llm\n"
+        "print(sorted(m for m in sys.modules if m.startswith('sentinel.llm')))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
 
 
 # --- The adapter ---------------------------------------------------------------------------------
@@ -384,8 +411,9 @@ def test_the_client_check_takes_the_path_as_written() -> None:
 
 
 def test_a_load_that_is_refused_leaves_the_prices_in_use_alone(tmp_path: Path) -> None:
-    _load(_with_other_model(tmp_path / "a", 'input_usd_per_mtok = 3\noutput_usd_per_mtok = 15\n'),
-          tmp_path)  # fmt: skip
+    first = _load(_with_other_model(tmp_path / "a", 'input_usd_per_mtok = 3\n'
+                                    'output_usd_per_mtok = 15\n'), tmp_path)  # fmt: skip
+    pricing.register_declared_models(first.llm.models)
     cheap = _with_other_model(tmp_path / "b", 'input_usd_per_mtok = 0.000001\n'
                               'output_usd_per_mtok = 0.000001\n')  # fmt: skip
     _env(cheap, AI_API_KEY="placeholder-key-one", ANTHROPIC_API_KEY="placeholder-key-two")
