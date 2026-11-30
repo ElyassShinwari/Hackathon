@@ -41,15 +41,13 @@ import math
 import os
 import re
 import secrets
-import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -972,8 +970,6 @@ def ingest(
 #: A model API key as `setup` accepts it: printable ASCII without a space, a quote, `#`, a
 #: backslash or a backquote, so that the line it writes into `.env` reads back as it was typed.
 _SETUP_KEY_RE: Final = re.compile(r"^[!$-&(-\[\]-_a-~]{8,512}$")
-#: Seconds `setup` waits for `git clone` of the operator's own repository.
-_SETUP_CLONE_TIMEOUT_S: Final = 300.0
 
 
 def store_model_key(settings: Settings, value: str) -> None:
@@ -996,24 +992,17 @@ def store_model_key(settings: Settings, value: str) -> None:
     _atomic_write_private(path, "\n".join(kept) + "\n")
 
 
-def _setup_git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    """`git` on the operator's own repository, with a fixed argv and no prompt."""
-    git = shutil.which("git")
-    if git is None:
-        raise ValueError("git was not found")
-    env = {
-        "PATH": os.environ.get("PATH", os.defpath),
-        "HOME": os.environ.get("HOME", ""),
-        "LC_ALL": "C",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
-    try:
-        return subprocess.run(  # noqa: S603 - fixed argv, no shell
-            [git, *args], cwd=cwd, env=env, capture_output=True, text=True, check=False,
-            timeout=_SETUP_CLONE_TIMEOUT_S,
-        )  # fmt: skip
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError(f"git could not be run ({type(exc).__name__})") from None
+def _remove_new_tree(path: Path) -> None:
+    """Remove a folder that `register_repository` itself created a moment ago."""
+    for folder, dirs, files in os.walk(path, topdown=False):
+        for name in files:
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(folder, name))
+        for name in dirs:
+            with contextlib.suppress(OSError):
+                os.rmdir(os.path.join(folder, name))
+    with contextlib.suppress(OSError):
+        os.rmdir(path)
 
 
 def _toml_string(value: str) -> str:
@@ -1046,7 +1035,7 @@ def register_repository(
     packages: Sequence[str],
     test_command: str,
 ) -> str:
-    """Register the operator's repository: copy it with `git clone` to the source folder
+    """Register the operator's repository: copy it as a bare git clone to the source folder
     SENTINEL reads (`.sentinel/sources/<id>/`), add its `[repos.<id>]` table to
     `sentinel.toml`, and load the settings again. If they do not load, the file is put back and
     the copy is removed. Returns the default branch. Raises ValueError with the reason."""
@@ -1060,22 +1049,35 @@ def register_repository(
     source = repository.expanduser()
     if not source.is_dir():
         raise ValueError("that path is not a folder")
-    if _setup_git("rev-parse", "--git-dir", cwd=source).returncode != 0:
-        raise ValueError("that folder is not a git repository")
+    source = source.resolve()
+    try:
+        git = _host_git(settings)
+        is_checkout = git.is_work_tree(source)
+    except (HostGitError, OSError, ValueError):
+        raise ValueError("git could not be run on that folder") from None
+    if not is_checkout:
+        raise ValueError("that folder is not a git repository (a folder with its own .git)")
     relative = default_source(repo_id).rstrip("/")
     dest = settings.project_root / relative
     if dest.exists():
         raise ValueError(f"{relative} exists already; remove it or choose another ID")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cloned = _setup_git("clone", "--quiet", "--no-hardlinks", "--", str(source.resolve()), str(dest))
-    if cloned.returncode != 0:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise ValueError("git clone of that repository failed")
-    head = _setup_git("symbolic-ref", "--short", "HEAD", cwd=dest)
-    branch = head.stdout.strip()
-    if head.returncode != 0 or not branch:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise ValueError("the repository has no branch checked out (detached HEAD)")
+    # POL-22: host git only through `sentinel.hostgit`. Its bare clone goes through the pack
+    # protocol, so every object is checked on the way in (L171).
+    try:
+        git.clone_bare(source, dest)
+        head = (dest / "HEAD").read_text(encoding="utf-8").strip()
+        named = re.fullmatch(r"ref: refs/heads/(\S{1,255})", head)
+        if named is None:
+            raise ValueError("the repository has no branch checked out (detached HEAD)")
+        branch = named.group(1)
+        git.resolve_commit(dest, f"refs/heads/{branch}")
+    except (HostGitError, OSError) as exc:
+        _remove_new_tree(dest)
+        raise ValueError(f"copying that repository with git failed ({type(exc).__name__})") from None
+    except ValueError:
+        _remove_new_tree(dest)
+        raise
     table = [
         "",
         f"[repos.{repo_id}]  # added by `sentinel setup`",
@@ -1105,7 +1107,7 @@ def register_repository(
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
         config.write_bytes(original)
-        shutil.rmtree(dest, ignore_errors=True)
+        _remove_new_tree(dest)
         raise
     return branch
 
@@ -1141,24 +1143,34 @@ def _setup_key_step(settings: Settings) -> None:
     _say("   stored.")
 
 
-def _setup_repository_step(settings: Settings) -> str | None:
+def _setup_repository_step(settings: Settings, given: Mapping[str, Any]) -> str | None:
+    """Register a repository. A value given as an option is not asked for; when the path was
+    given as an option, nothing is asked and what is missing takes its default."""
     _say()
     _say("3. A repository to fix bugs in. It must be a Python project tested with pytest whose")
     _say("   tests need no package beyond pytest (nothing is installed in the sandbox).")
-    answer = typer.prompt("   Path of its git repository (empty to skip)", default="",
-                          show_default=False).strip()  # fmt: skip
+    quiet = given.get("repository") is not None
+
+    def ask(key: str, text: str, default: str) -> str:
+        value = given.get(key)
+        if value is not None:
+            return str(value).strip()
+        if quiet:
+            return default
+        return typer.prompt(text, default=default, show_default=bool(default)).strip()
+
+    answer = ask("repository", "   Path of its git repository (empty to skip)", "")
     if not answer:
         return None
     repository = Path(answer)
-    guess = re.sub(r"[^a-z0-9_-]+", "-", repository.expanduser().resolve().name.lower()).strip("-")
-    repo_id = typer.prompt("   A short ID for it", default=guess or "myproject").strip()
-    description = typer.prompt("   One line that says what the software is", default="",
-                               show_default=False).strip()  # fmt: skip
-    found = suggested_packages(repository.expanduser()) if repository.expanduser().is_dir() else []
-    names = typer.prompt("   Its Python packages, separated by commas", default=", ".join(found),
-                         show_default=bool(found)).strip()  # fmt: skip
+    folder = repository.expanduser()
+    guess = re.sub(r"[^a-z0-9_-]+", "-", folder.resolve().name.lower()).strip("-")
+    repo_id = ask("repo_id", "   A short ID for it", guess or "myproject")
+    description = ask("description", "   One line that says what the software is", "")
+    found = suggested_packages(folder) if folder.is_dir() else []
+    names = ask("packages", "   Its Python packages, separated by commas", ", ".join(found))
     packages = [name.strip() for name in names.split(",") if name.strip()]
-    test_command = typer.prompt("   Its test command", default="pytest").strip()
+    test_command = ask("test_command", "   Its test command", "pytest")
     try:
         branch = register_repository(
             settings, repository, repo_id,
@@ -1182,10 +1194,43 @@ def _doctor_exit_code() -> int:
 
 @app.command()
 @guarded
-def setup() -> None:
-    """Guided set-up: the API key, the checks of `doctor`, a repository, a first report."""
+def setup(
+    repository: Path | None = typer.Option(
+        None, "--repository", help="Path of a git repository to register (step 3)."
+    ),
+    repo_id: str | None = typer.Option(None, "--id", help="Its ID (default: the folder's name)."),
+    description: str | None = typer.Option(
+        None, "--description", help="One line that says what the software is."
+    ),
+    packages: str | None = typer.Option(
+        None, "--packages", help="Its Python packages, separated by commas."
+    ),
+    test_command: str | None = typer.Option(None, "--test-command", help="Default: pytest."),
+    report: Path | None = typer.Option(None, "--report", help="A bug report to run (step 4)."),
+    repo: str | None = typer.Option(
+        None, "--repo", help="A registered ID to run --report on, when no --repository is given."
+    ),
+    run: bool = typer.Option(
+        False, "--run", help="Start the live run of --report without asking (it costs money)."
+    ),
+) -> None:
+    """Guided set-up: the API key, the checks of `doctor`, a repository, a first report.
+
+    Without options it asks one question after the other. With options everything can be given
+    in one line; the API key is never an option (it would be readable in the process list and
+    the shell history) and is asked for with hidden typing when `.env` holds none."""
+    given = {
+        "repository": None if repository is None else str(repository),
+        "repo_id": repo_id,
+        "description": description,
+        "packages": packages,
+        "test_command": test_command,
+        "report": None if report is None else str(report),
+        "repo": repo,
+        "run": run,
+    }
     try:
-        _setup_steps()
+        _setup_steps(given)
     except typer.Abort:
         # Ctrl-C, Ctrl-D or the end of the input at a question: stop where it is.
         _say()
@@ -1193,41 +1238,46 @@ def setup() -> None:
         raise typer.Exit(Exit.USAGE) from None
 
 
-def _setup_steps() -> None:
+def _setup_steps(given: Mapping[str, Any]) -> None:
     _say("SENTINEL set-up. Each step can be skipped; nothing is sent anywhere by this command")
-    _say("until you confirm a live run in step 4.")
+    _say("until a live run is started in step 4.")
     _say()
     _setup_key_step(_settings())
     _say()
     _say("2. Checks (the same as `sentinel doctor`):")
     code = _doctor_exit_code()
     settings = _settings()
-    repo_id = _setup_repository_step(settings)
+    repo_id = _setup_repository_step(settings, given)
     if repo_id is not None:
         settings = _settings()
+    elif given.get("repository") is not None:
+        raise typer.Exit(Exit.USAGE)  # the repository given as an option was not registered
     _say()
     if code != 0:
         _say("4. A first report: not offered, because the checks above did not end `ok`.")
         _say("   Fix what they name and run `sentinel setup` again.")
         raise typer.Exit(code)
     _say("4. A first bug report (.txt, .md, .eml, .html, .pdf, .vtt, .srt or .json).")
-    report = typer.prompt("   Path of the report (empty to skip)", default="",
-                          show_default=False).strip()  # fmt: skip
+    report = given.get("report")
+    if report is None:
+        report = typer.prompt("   Path of the report (empty to skip)", default="",
+                              show_default=False).strip()  # fmt: skip
     if not report:
         _say(f"   skipped. Later: sentinel ingest <report> --repo {repo_id or '<ID>'} --profile judge")
         _say("   To watch a run in the browser: sentinel serve (it prints its address; the")
         _say("   login is the SENTINEL_DASHBOARD_TOKEN value in " + settings.env_file.name + ").")
         raise typer.Exit(0)
-    target = repo_id
+    target = repo_id or given.get("repo")
     if target is None:
         target = typer.prompt("   Repository ID from sentinel.toml").strip()
     caps = settings.profile("judge")
-    if not typer.confirm(
+    if not given.get("run") and not typer.confirm(
         f"   This starts a live run with model calls (profile judge: at most "
         f"{_money(caps.run_usd)} for the run). Start now?", default=False,
     ):  # fmt: skip
         _say(f"   not started. Later: sentinel ingest {report} --repo {target} --profile judge")
         raise typer.Exit(0)
+    _say(f"   starting the run on {target} (profile judge, at most {_money(caps.run_usd)}).")
     result = _ingest_with(settings, Path(report), target, None, "judge")
     if result.status == "ended" and result.run_id is not None:
         with contextlib.suppress(Exception):  # the result lines never change the exit code

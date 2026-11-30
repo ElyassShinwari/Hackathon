@@ -154,7 +154,10 @@ def test_a_repository_is_copied_and_registered(project: Path, ready, tmp_path: P
     assert entry.packages == ("roombook",)            # suggested from the folder, tests left out
     assert tuple(entry.test_command) == ("pytest",)
     copy = project / ".sentinel" / "sources" / "room-book"
-    assert (copy / "roombook" / "__init__.py").is_file() and (copy / ".git").exists()
+    # The copy is a bare git repository (objects, no work tree) that holds the branch.
+    assert (copy / "HEAD").read_text().strip() == "ref: refs/heads/trunk"
+    assert (copy / "objects").is_dir() and not (copy / "roombook").exists()
+    assert cli._host_git(cli.load_settings()).resolve_commit(copy, "refs/heads/trunk")  # noqa: SLF001
     after = (project / "sentinel.toml").read_text()
     assert after.startswith(before.rstrip("\n")) and "[repos.room-book]" in after[len(before) - 1:]
 
@@ -235,3 +238,56 @@ def test_no_run_is_offered_when_the_checks_do_not_pass(project: Path, ready, tmp
     result = runner.invoke(cli.app, ["setup"], input=_answers("", "", "anything", "y"))
     assert result.exit_code == 3 and calls == []
     assert "not offered" in result.output and "API key missing" in result.output
+
+
+# --- Everything in one line -----------------------------------------------------------------------
+
+
+def test_with_options_nothing_is_asked_and_the_run_starts(
+    project: Path, ready, tmp_path: Path, monkeypatch
+) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    calls = _fake_run(monkeypatch)
+    library = _library(tmp_path)
+    report = tmp_path / "report.txt"
+    report.write_text("Booking 2 nights costs the price of 1.\n")
+    result = runner.invoke(cli.app, [
+        "setup", "--repository", str(library), "--description", "Books rooms",
+        "--report", str(report), "--run",
+    ], input="")  # fmt: skip  (no input at all: a question would stop the set-up)
+    assert result.exit_code == 0, result.output
+    assert "registered as room-book (branch trunk)" in result.output
+    entry = load(project, tmp_path).repos["room-book"]
+    assert entry.description == "Books rooms" and entry.packages == ("roombook",)
+    assert calls == [(report, "room-book", None, "judge")]
+
+
+def test_with_options_the_run_still_needs_a_yes_or_the_run_option(
+    project: Path, ready, tmp_path: Path, monkeypatch
+) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    calls = _fake_run(monkeypatch)
+    report = tmp_path / "report.txt"
+    report.write_text("x\n")
+    args = ["setup", "--report", str(report), "--repo", "roombook-s01"]
+    declined = runner.invoke(cli.app, args, input=_answers("", "n"))
+    assert declined.exit_code == 0 and calls == [] and "not started" in declined.output
+    accepted = runner.invoke(cli.app, [*args, "--run"], input=_answers(""))
+    assert accepted.exit_code == 0 and calls == [(report, "roombook-s01", None, "judge")]
+
+
+def test_a_repository_given_as_an_option_that_cannot_be_registered_ends_the_set_up(
+    project: Path, ready, tmp_path: Path, monkeypatch
+) -> None:
+    write_env(project, f"AI_API_KEY={placeholder()}\n")
+    calls = _fake_run(monkeypatch)
+    result = runner.invoke(cli.app, ["setup", "--repository", str(tmp_path / "missing"),
+                                     "--report", str(tmp_path / "r.txt"), "--run"], input="")  # fmt: skip
+    assert result.exit_code == 2 and "not registered" in result.output and calls == []
+
+
+def test_the_key_is_not_an_option() -> None:
+    result = runner.invoke(cli.app, ["setup", "--help"])
+    assert result.exit_code == 0
+    assert "--key" not in result.output and "--api-key" not in result.output
+
