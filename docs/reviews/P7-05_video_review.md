@@ -241,4 +241,4 @@ All three "must" changes and every "should" change of the first review are in th
 - `check_frames.py` (needs the secrets file); OCR.
 - README sections other than "Demo video".
 
-**The lead on "Remaining, none blocking" (01:15 UTC):** points 1 and 2 (two captions slightly ahead of the screen) are left as they are and stated in the README, so that the reviewed file stays the final file; a later start would push the following captions under the reading rule. The five README wordings of point 4 are corrected; the configuration hash is dropped from that sentence.
+**The lead on "Remaining, none blocking" (01:12 UTC):** points 1 and 2 (two captions slightly ahead of the screen) are left as they are and stated in the README, so that the reviewed file stays the final file; a later start would push the following captions under the reading rule. The five README wordings of point 4 are corrected; the configuration hash is dropped from that sentence.

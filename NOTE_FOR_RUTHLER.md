@@ -256,6 +256,6 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P7-02 | Recording environment | Person 1 | **done:** the recording is made by scripts in `scripts/video/` (README there), not by a person at a screen |
 | P7-03 | Record real runs | Person 1 | **done:** three live runs, the takes' records in `docs/video/`, their traces in `traces/video/` (`traces/video/README.md`). Takes not used are listed in the README section "Demo video" |
 | P7-04 | Compose the video | Person 1 | **done:** the final file is composed, 2:54 (173.9 s), 1920x1080, on the recording host. Not uploaded, no link yet |
-| P7-05 | Independent honesty and clarity review | Person 1 | **done for the first version** (171.3 s): `docs/reviews/P7-05_video_review.md`, PASS WITH CHANGES, all changes applied (lead's answers at its end). **Re-check of the final file pending** |
+| P7-05 | Independent honesty and clarity review | Person 1 | **done**: `docs/reviews/P7-05_video_review.md`. First version (171.3 s): PASS WITH CHANGES, all changes applied (lead's answers at its end). Final file (173.9 s): re-checked by the same reviewer, PASS |
 | — | Upload of the video and its link; repository public; submission form | the user | **needs the user** |
 | — | Ruthler's consent to his public GitHub profile photo being visible in the video | **Ruthler** (asked by the user) | **open**, not answered |
