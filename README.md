@@ -197,6 +197,7 @@ The traces of the three runs are in `traces/video/` (each through the export gat
 - **The hostile and the kill clip run on the local forge, not on GitHub**; both say so on screen.
 - **The voice is synthetic** (ElevenLabs), from a text we wrote. The title card says so.
 - **Cost** is computed from API usage and the price table, not from a bill.
+- **The code in the video** is commit `835f781` (configuration hash `40eaa98916cd8957`): `main` with every fix listed under "Changed after the freeze" except the last one, the poller's log lines (F-27), which was written after the recording. Between that commit and the submitted `main` only `src/sentinel/cli.py` differs, by those log lines. The main clip's checkout had the GitHub settings of "For operators" and the event page on another port; the two local-forge clips changed only the port.
 
 **Takes not used.**
 - The main clip is the fourth take. Take 1 was a clean run (pull request #18, both checks passed) recorded before the recorder could bring the checks box on screen. Take 2 started no run: SENTINEL refused the issue because GitHub stamped its update one second after the label event (finding F-26, under Known limits). Take 3 started no run: the label command itself failed during a three-minute network outage of the recording host.

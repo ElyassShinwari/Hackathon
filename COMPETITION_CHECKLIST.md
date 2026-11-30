@@ -209,7 +209,7 @@ Last reconciled: **2026-11-29, 19:00 UTC: gates G3 and G4 passed (G4 with stated
 - [ ] Competition compliance verified: open until the end of the submission steps; to date R-01 to R-39 are in REQUIREMENTS_TRACKER.md with their states
 
 ## Phase 7 — Demo video (explicit go only)
-- [ ] Final product stable: Phase 7 started 2026-11-29 23:30 UTC under L282 and L283 (docs/plan/14_PHASE2_PERSON2_KIT.md), so the go is given. Still open: no commit or tag is named as the code the video was recorded on, and the F-27 fix was merged on the same night (docs/reviews/P5-06_findings_after_freeze.md)
+- [x] Final product stable: the three runs of the video were recorded on commit `835f781` (configuration hash `40eaa98916cd8957`; `checkout_commit` in each `docs/video/takes/*/take.json`). Between it and `main` only `src/sentinel/cli.py` differs, by the poller's log lines of F-27 (`git diff --stat 835f781 HEAD -- src/sentinel sentinel.toml pyproject.toml uv.lock`: 1 file). README section "Demo video", "The code in the video"
 - [x] Real workflow recorded: traces/video/01M8MXX30XFFFKM5D0HGJH74CN.jsonl; docs/video/takes/main_github/; first version reviewed, re-check of the final file pending
 - [x] Autonomous execution visible: README.md section "Demo video" (one uncut scene of 113 s); first version reviewed, re-check of the final file pending
 - [x] Trigger clearly visible: README.md section "Demo video" (caption 1 names the script trigger and scenario S01); first version reviewed, re-check of the final file pending
