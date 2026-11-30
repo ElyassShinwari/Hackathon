@@ -241,11 +241,11 @@ Status values: `planned` · `claimed <UTC>, branch <name>` · `in review` · `me
 | P6-04 | Secret scan | Person 1 | **done:** `gitleaks` over all 934 commits at 18:47 UTC, no leaks; exact-value scan 0 for each of the four values (PHASE_REPORTS.md, entry of 2026-11-29 18:51 UTC; `docs/reviews/P6-04_secret_scan.md`, early run). Re-run after the last merge |
 | P6-05 | `.agentware.toml`, SPDX headers, NOTICE, dependency licences | Person 1 | licences, headers and NOTICE done (`docs/reviews/P6-05_dependency_licences.md`: 43 locked packages, no copyleft beyond certifi MPL-2.0). The `.agentware.toml` pitch: **needs the user** (approval and a check against the submission form) |
 | P6-06 | Curated real traces through the export gate | Person 1 | **done:** `traces/` holds 50 live, 15 GitHub, 20 Trap Pack (1 of run 1, 19 of run 2) and 10 drill reports (`traces/INDEX.md`). Not committed: the 2 S16 duplicate-delivery traces and 1 of the 20 run-2 traces (gate refusal, F-21) |
-| P6-07 | Final independent evaluation | Person 1 | not started: it comes after the held-out runs (**needs the user** for the archive) |
-| P6-08 | Fix the three highest-impact weaknesses | Person 1 | not started: it follows P6-07 |
-| P6-09 | Make the repository public and submit | the user | **needs the user:** the repository is private; going public and submitting are the user's irreversible steps (the form link came by e-mail). A scan of all refs found no blocker for going public |
+| P6-07 | Final independent evaluation | Person 1 | **done 2026-11-29:** `docs/reviews/P6-07_final_evaluation.md` (Claude Fable 5.2, fresh context; an agent's simulation, not the judging), after the second held-out set |
+| P6-08 | Fix the three highest-impact weaknesses | Person 1 | **done:** the event page's login (`2192e23`), the pull request text (PHASE_REPORTS.md, entry of 2026-11-30 01:10 UTC), the outside library run (8 of 8 FIXED); the rest stated as limits (the lead's table at the end of `docs/reviews/P6-07_final_evaluation.md`) |
+| P6-09 | Make the repository public and submit | the user | **public: done** 2026-11-30 11:37 UTC, renamed to `SENTINEL` at about 11:47 UTC (<https://github.com/ElyassShinwari/SENTINEL>; the old address redirects). **The submission form: needs the user** |
 | P6-10 | Walkthroughs | both people | **needs the user and Ruthler:** each person walks through the other's half; no recording exists in the repository |
-| P6-11 | CI on `main` is red (65 unit tests need gitleaks, which the `unit` job does not install); the README clone line after the repository was renamed to `SENTINEL`; `env` into `.gitignore` | Person 1 | claimed 2026-11-30 12:30 UTC, branch `p1/P6-11-ci` |
+| P6-11 | Public repository checked; CI green; `env` kept out of git | Person 1 | **done 2026-11-30:** CI's 65 `scanner:missing` failures fixed by `adbc857` (the other session got there first; this branch's duplicate was dropped). Added here: `/env` in `.gitignore` (an untracked copy of `.env` without its dot was not ignored), the P6-07 to P6-09 rows and the stale F-21/F-22 checklist lines. `gitleaks git --log-opts=--all` 12:26 UTC: 637 commits, rc 0 |
 
 
 

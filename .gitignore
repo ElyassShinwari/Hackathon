@@ -6,6 +6,8 @@
 .env
 .env.*
 !.env.example
+# A copy of .env saved without its leading dot.
+/env
 
 # SENTINEL's data directory: SQLite index and its -wal/-shm/-journal files, JSONL traces,
 # blobs and the STOP file (03 §10; 13 §2 L6). Never committed, never mounted into a sandbox.
