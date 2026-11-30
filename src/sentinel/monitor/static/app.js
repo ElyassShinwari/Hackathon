@@ -397,8 +397,60 @@ function openStream() {
   });
 }
 
+// L291: the Demo button. It replays one recorded live run (a committed trace, served as
+// /static/demo.json) through the same drawing code as a live run, so a new user sees what a
+// run looks like. It is a replay and says so in a banner: nothing runs, nothing is spent, no
+// key is needed. Opening a real run ends the demo.
+let demoTimer = null;
+
+function stopDemo() {
+  if (demoTimer) clearInterval(demoTimer);
+  demoTimer = null;
+  byId("demo-banner").hidden = true;
+}
+
+async function playDemo() {
+  let demo;
+  try {
+    const response = await fetch("/static/demo.json", { credentials: "same-origin" });
+    if (!response.ok) return;
+    demo = await response.json();
+  } catch (err) {
+    return;
+  }
+  if (!demo || !Array.isArray(demo.events)) return;
+  stopDemo();
+  if (source) source.close();
+  if (detailTimer) clearInterval(detailTimer);
+  currentRun = null;
+  for (const b of document.querySelectorAll("#runs button")) b.classList.remove("sel");
+  byId("scripted").hidden = true;
+  resetRun();
+  show(
+    "demo-banner",
+    "DEMO: a REPLAY of the recorded live run " + text(demo.run_id) + " (" + text(demo.source) +
+      "). Nothing is running and nothing is spent."
+  );
+  byId("demo-banner").hidden = false;
+  show("conn", "demo replay");
+  let next = 0;
+  demoTimer = setInterval(() => {
+    for (let n = 0; n < 2 && next < demo.events.length; n += 1) {
+      const event = demo.events[next];
+      next += 1;
+      if (event && typeof event === "object") addEvent(event);
+    }
+    if (next >= demo.events.length) {
+      clearInterval(demoTimer);
+      demoTimer = null;
+      show("conn", "demo replay ended");
+    }
+  }, 150);
+}
+
 function openRun(run, button) {
   if (!ULID.test(text(run.id))) return;
+  stopDemo();
   if (detailTimer) clearInterval(detailTimer);
   currentRun = text(run.id);
   for (const b of document.querySelectorAll("#runs button")) b.classList.remove("sel");
@@ -681,6 +733,7 @@ async function saveKey() {
   byId("model-key-save").disabled = false;
 }
 
+byId("demo").addEventListener("click", playDemo);
 byId("model-key-save").addEventListener("click", saveKey);
 byId("gh-token-save").addEventListener("click", saveToken);
 byId("run-report").addEventListener("click", submitReport);

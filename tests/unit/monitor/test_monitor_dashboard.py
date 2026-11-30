@@ -582,7 +582,9 @@ def test_the_page_script_posts_only_to_the_kill_route_with_the_custom_header() -
     assert js.count('method: "POST"') == 4
     assert js.count('fetch("/api/kill"') == 1 and js.count('fetch("/api/reports"') == 1
     assert js.count('"X-Sentinel-Client": "dashboard"') == 4
-    assert "/rearm" not in js and "replay" not in js.lower()
+    # No rearm and no replay ROUTE is called. Since decision L291 the script names a replay in
+    # the Demo banner's words; it still calls no such route.
+    assert "/rearm" not in js and "/replay" not in js.lower() and "api/replay" not in js.lower()
     assert "SENTINEL_DASHBOARD_TOKEN" not in js and "sentinel_session" not in js
 
 
