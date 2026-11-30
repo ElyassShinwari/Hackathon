@@ -1608,6 +1608,7 @@ def serve(
                                 "sentinel.toml")
     if inbox is None and not github and repo is not None:
         raise _fail(Exit.USAGE, "--repo binds an inbox; give --inbox too")
+    settings = _ensure_page_login(settings)
     settings = _with_free_port(settings)
     if inbox is None and not github:
         monitor_serve = _resolve("serve")
@@ -1633,6 +1634,32 @@ def serve(
         dispatcher.stop()
     if code is not None:
         raise typer.Exit(code)
+
+
+def _ensure_page_login(settings: Settings) -> Settings:
+    """Decision L293: `serve` on a fresh checkout creates the page's login token itself, so
+    that the page starts without `sentinel doctor` having run first. It does exactly what
+    `doctor` does for the two generated values: only when `.env` is untracked and ignored, with
+    the same writer, never replacing a value and never printing one. When `.env` is not safe
+    to write, nothing is created and the page refuses to start as before, naming `doctor`.
+    The login itself is unchanged: the page still asks for the token."""
+    if settings.dashboard_token is not None:
+        return settings
+    try:
+        git: HostGit | None = _host_git(settings)
+    except (HostGitError, OSError, ValueError):
+        git = None
+    if git is None or _git_hygiene(git, settings.project_root, settings.env_file) is not None:
+        return settings
+    try:
+        ensure_env_secrets(settings)
+    except (ValueError, OSError):
+        return settings
+    _say(
+        f"created the page's login in {settings.env_file.name}: log in with the value of "
+        "SENTINEL_DASHBOARD_TOKEN from that file"
+    )
+    return _settings()
 
 
 #: How many ports after the configured one `serve` tries when that one is taken (L292).
