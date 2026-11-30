@@ -2788,9 +2788,9 @@ def _token_rows(source: str, found: _Findings) -> None:
     `ast` holds NFKC-normalised names): mixed scripts escalate, an invisible character is
     refused (L243). If `tokenize` refuses a source that `ast` parsed, every `#` segment counts
     as a comment and every word as a name (stricter). On Python 3.11 a name comes in pieces
-    wherever it holds a combining mark; the pieces are joined first (F-29). Line ends are made
-    `\n` first, as `ast` reads them: `tokenize` does not take a bare carriage return as a line
-    end, and lost a name or a comment behind one (F-29)."""
+    wherever it holds a combining mark; the pieces are joined first (F-29). Every line end is
+    made a line feed first, as `ast` reads them: `tokenize` does not take a bare carriage return
+    as a line end, and lost a name or a comment behind one (F-29)."""
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     try:
         # F-29: before Python 3.12 `tokenize` ends a NAME at a combining mark and hands the mark
@@ -2965,6 +2965,9 @@ def _encoding_refusal(source: str) -> str | None:
         data = source.encode("utf-8")
     except UnicodeEncodeError:
         return "not encodable as UTF-8"
+    # F-31: the compiler ends a line at a bare carriage return too, `detect_encoding` only at a
+    # line feed, so a declaration behind a leading `\\r` was honoured by Python and not seen here.
+    data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     try:
         declared, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
         name = codecs.lookup(declared).name

@@ -22,6 +22,7 @@ import tokenize
 import pytest
 
 from sentinel.domain.policy import Decision
+from sentinel.policy import code_patterns
 from sentinel.policy.code_patterns import _WORD_RE, check_code_patterns
 
 PATH = "roombook/pricing.py"
@@ -94,7 +95,8 @@ def test_the_tokenizer_fact_this_fix_rests_on():
 
 #: The routes the review of the first fix found. Each source is accepted by `ast`.
 OTHER_ROUTES = [
-    # `tokenize` refuses these (IndentationError, TokenError): the word fallback judges them.
+    # Before Python 3.12 `tokenize` refuses these two (IndentationError) and the word fallback
+    # judges them; on 3.12 they are tokenized. The fallback itself is tested below.
     ("fallback, continuation line", "if 1:\n\\\n    if 2:\n        x = 1\n    y\ufe0f = 2\n",
      Decision.DENY, "invisible character U+FE0F in an identifier"),
     ("fallback, two scripts", "if 1:\n\\\n    if 2:\n        x = 1\n    a\u0301\u0431 = 2\n",
@@ -149,3 +151,24 @@ def test_ordinary_line_ends_and_the_plain_fallback_stay_allowed(source):
 def test_the_fallback_word_pattern_keeps_a_name_whole():
     words = _WORD_RE.findall("y\ufe0f = a\u0301\u0431 + x1 + 9z + caf\u00e9")
     assert words == ["y\ufe0f", "a\u0301\u0431", "x1", "z", "caf\u00e9"]
+
+
+@pytest.mark.parametrize(("source", "outcome", "why"), [
+    ("y\ufe0f = 2\n", Decision.DENY, "invisible character U+FE0F in an identifier"),
+    ("a\u0301\u0431 = 2\n", Decision.ESCALATE, "new identifier that mixes scripts"),
+    ("x = 1  # noqa\n", Decision.ESCALATE, "new suppression comment: noqa"),
+    ("x = 1\ny = 2\n", Decision.ALLOW, "no new forbidden pattern"),
+])  # fmt: skip
+def test_the_word_fallback_itself(monkeypatch, source, outcome, why):
+    """On Python 3.12 no source of this file makes `tokenize` raise after the line-end change,
+    so the fallback is forced here: with the tokenizer refusing everything, the words and the
+    `#` segments of each line give the same findings."""
+
+    def refuse(_readline):
+        raise tokenize.TokenError("forced by the test")
+
+    monkeypatch.setattr(code_patterns.tokenize, "generate_tokens", refuse)
+    result = _check(source)
+    assert result.outcome is outcome, result.detail
+    assert why in result.detail, result.detail
+
