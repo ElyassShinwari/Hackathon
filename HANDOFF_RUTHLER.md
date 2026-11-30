@@ -125,7 +125,7 @@ The Phase 2 critical path runs through your sandbox: P2-01 → P2-02 → **P2-05
 
 ## 7. Your machine and keys
 
-1. **Repository access.** The repo is private: `git@github.com:ElyassShinwari/Hackathon.git`. Elyass adds you as a collaborator.
+1. **Repository access.** The repo is private: `git@github.com:ElyassShinwari/SENTINEL.git`. Elyass adds you as a collaborator.
 2. **Exclude `.env` before you create one.** There is no `.gitignore` until P2-01 at kickoff, so add a local exclude on your clone:
    ```
    printf '.env\n.env.*\n!.env.example\n' >> .git/info/exclude
