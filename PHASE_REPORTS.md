@@ -1022,3 +1022,47 @@ When the user answers, the next steps are P3-08, then S01, then the drill's push
 
 **NEXT ACTION:**
 - On the user's word: final secret scans over all refs, make the repository public, check the README's clone URL and `.agentware.toml`, and hand the two links to the user for the form. Then the tag `phase-6-pass`.
+
+## Phase 6 — public, submitted, and the fixes its first public CI run led to · 2026-11-30, 13:15 UTC (Person 1's session)
+
+**STATUS:**
+- **The repository is public** since 11:37 UTC: <https://github.com/ElyassShinwari/SENTINEL>. It was made public by the lead on the user's word under the name `Hackathon` and renamed by the user at about 11:47 UTC; the old address redirects.
+- **The submission form is sent**, as the user reported at 12:21 UTC, with the repository and the video (<https://youtu.be/4CT70jb8hWU>). The lead cannot open the form and saw no confirmation.
+- **G6 is NOT PASSED as written:** it asks for both walkthroughs (P6-10), which need people and are not recorded. Its other conditions are met: the repository is public, the video is hosted, and the submission is sent before the deadline. No tag `phase-6-pass` is set. **Nothing else is owed before the code freeze at 18:00 UTC.**
+- **Python 3.12 is required** from today (decision L284).
+
+**Done since the entry of 11:29 UTC, each with its evidence:**
+- **P6-09, public:** before the switch, `gitleaks git --redact --log-opts="--all" .` exit 0 at 11:30 UTC (643 commits, no leaks) and the exact-value scan over all refs and the tree, 0 for all five values; the five pull requests' texts hold no credential-like string. After it: a clone with no login, `uv sync` (8.9 s), `sentinel replay --no-key` of a video trace (exit 0); `doctor` in that clone ends `ok` with the key file and `blocked: API key missing` without one.
+- **The first CI run on the public repository** (run 46411117237, 11:38 to 11:50 UTC; the first real run since the Actions minutes ran out): `ruff`, `docker`, `integration` and `secret-scan` passed; the `unit` job failed on both Python versions.
+  - **F-30:** 65 failures, all `scanner:missing`: the job had no `gitleaks`. Fixed in the workflow; the README now names `gitleaks` 8.30.1 as a requirement of the export gate and its tests.
+  - **F-29:** one more failure on Python 3.11 only: POL-09 let an identifier with a variation selector through.
+- **F-29, fixed in two review rounds.** The first fix joined the pieces in which Python 3.11's tokenizer hands over a name. The independent reviewer sent it back (CHANGES NEEDED): the same loss was reachable by the word fallback, by a bare carriage return (on every Python version) and inside f-strings (3.11 only), and the V6 views had a like gap on 3.11. On `main`'s code on 3.12, 4 of the 32 new tests failed. The second version makes every line end a line feed for the token rows, keeps a name whole in the fallback, and requires Python 3.12 instead of patching the two 3.11-only gaps. Round 2: MERGE WITH NOTES; its generated sources on 3.12: 112,363 that Python accepts, 0 names or comments missed, 0 differences on 1,229 real files in LF, CRLF and CR form.
+- **F-31, found by that reviewer in code the fix had not touched:** a coding declaration behind a bare carriage return was honoured by Python (UTF-7) and seen neither by POL-09 nor by the V6 views, so code written in UTF-7 was hidden from both. Fixed in both places as the reviewer proposed; round 3: MERGE. Its generated headers: of 32,840 that Python decodes with another codec, 0 pass either check; of 74,759 read as UTF-8, 0 are refused.
+- **F-32, stated limit:** a refused name in fullwidth letters on an unchanged row of the V6 views (needs a base file that already holds it).
+- **Merged as `87d83a1`** at 12:51 UTC. Configuration hash of `main`: `ed6eb743a5993c58` (before: `2dd7f3b07e77d6a1`; frozen: `d0f1dc8a…` at `a4aeba6`).
+- **A second session of the user's, on another computer,** claimed the CI fix at 12:30 UTC (P6-11), found it already made, dropped its duplicate, and added `/env` to `.gitignore` and corrections of stale board and checklist lines (`e09db82`, 13:00 UTC).
+- **The video:** one GitHub account name and its profile picture are blurred at the owner's request (entry of 11:29 UTC).
+
+**Tests:**
+- Full suite in a fresh clone on `ce6bf6a` (both fixes), Python 3.12, 2026-11-30 12:24 to 12:50 UTC: **11,078 passed, 0 failed**, 5 skipped, 29 deselected, 20 expected failures, 1,546 s. After it one test case was added and two tests were changed on the reviewer's notes; those two files were run on their own (54 passed).
+- **GitHub's CI on `main` is green** at `e09db82`, which holds the merge `87d83a1`: run 46423982987, 13:00 to 13:14 UTC, all five jobs passed (`ruff`, `unit (3.12)`, `docker`, `integration`, `secret-scan`). The run on `87d83a1` itself was cancelled by GitHub when `e09db82` was pushed on top of it. It is the first green run since the Actions minutes ran out, and the first with `gitleaks` in the `unit` job.
+- Two full runs were stopped by the lead before their end because their commit was superseded (suite 7 on `adbc857` at 29 %, suite 8 on `b7c35f4` at 14 %; neither had printed a failure); they are not results.
+
+**Stated plainly:**
+- **The public `main` held these gaps from 11:37 to 12:51 UTC**, and every earlier commit holds them. F-29 on Python 3.12 needed a bare carriage return in the code the model writes; F-31 needed a carriage return before a coding declaration. No run of ours did either; the committed traces were not searched for it.
+- **F-29 and F-31 change what a policy rule decides** (stricter). No measurement in the documents was repeated on them; every number says which code it was measured on.
+- **The video was recorded on `835f781`**, before these fixes.
+- **Python 3.11 was supported on paper until today and never measured.** Its unit tests ran in CI only while the Actions minutes lasted, before the test that failed today existed.
+- **The reviewer did not examine** files that a test writes inside the sandbox at run time, Python 3.13 and later, or a real CI run.
+- **The submission rests on the user's report**; so does the choice of partner challenges (none of the three tools was used).
+- **Not done:** the walkthroughs (P6-10); the API tier in the README; D14b.
+
+**Spend:** `sentinel doctor` at 13:01 UTC: lifetime $11.80 of $120 in the main data directory, the same value as at 01:09 UTC. The lead made no live run today after the video takes.
+
+**The user's question list:**
+1. The token: ask its owner to revoke the GitHub token after the event (INC-009).
+2. The YouTube description still names the repository's old address (it redirects).
+3. The Anthropic API tier for the README; D14b; the two early commits with a Co-Authored-By line.
+
+**NEXT ACTION:**
+- Nothing is owed before the freeze. If the team wants gate G6 in full: the two walkthroughs (P6-10). After the event: the token's owner revokes the GitHub token (INC-009).
