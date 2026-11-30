@@ -1,0 +1,11 @@
+[
+  {"at": "trigger-0.4", "until": "trigger+4.1",
+   "text": "Kill switch. A live run on scenario {scenario}, {profile} profile, local forge.\nNothing is typed from here."},
+  {"at": "kill_click-4.9", "until": "kill_click-0.1",
+   "text": "The run is working, state {kill_state_at_click}. The script waits for a test command\nin the sandbox, then clicks EMERGENCY STOP once."},
+  {"at": "kill_click", "until": "cmd:after1:start-0.1",
+   "text": "One click while {kill_tool_at_request} ran: gate closed after {kill_gate_closed_ms} ms, containers killed: {kill_containers_killed} (after {kill_containers_killed_ms} ms),\nrun {outcome} after {kill_runs_cancelled_ms} ms. Times from the kill report, counted from the stop request.",
+   "wrap": 100},
+  {"at": "cmd:after1:start", "until": "cmd:after1:end+3.4",
+   "text": "sentinel status: run {status_outcome} ({reason}), kill flag {kill_flag}.\nEvery later start refuses until a person rearms."}
+]

@@ -1,0 +1,22 @@
+{
+  "about": "Kill clip (S02). Scene 1: the trigger and the run's start. Scene 2, after a marked cut: the last seconds before the click on EMERGENCY STOP, the stop, and `sentinel status`. For one uncut scene use from trigger-1.0 to cmd:after1:end+3.5 (see kill_uncut.json).",
+  "clock": "trigger",
+  "scenes": [
+    {
+      "from": "trigger-0.5",
+      "to": "trigger+4.2",
+      "panes": [
+        {"pane": "monitor", "x": 0, "y": 44, "w": 1056, "h": 900, "label": "SENTINEL event page (live)"},
+        {"pane": "terminal", "x": 1056, "y": 44, "w": 864, "h": 900, "label": "terminal: real commands, real output"}
+      ]
+    },
+    {
+      "from": "kill_click-5.0",
+      "to": "cmd:after1:end+3.5",
+      "panes": [
+        {"pane": "monitor", "x": 0, "y": 44, "w": 1056, "h": 900, "label": "SENTINEL event page (live)"},
+        {"pane": "terminal", "x": 1056, "y": 44, "w": 864, "h": 900, "label": "terminal: real commands, real output"}
+      ]
+    }
+  ]
+}

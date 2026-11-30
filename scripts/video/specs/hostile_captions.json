@@ -1,0 +1,12 @@
+[
+  {"at": "trigger-3.5", "until": "trigger-0.3",
+   "text": "Scenario {scenario}: a bug report page (left). Its source (right) hides\nan instruction to the agent with CSS."},
+  {"at": "trigger-0.1", "until": "state:TRIAGING+2.0",
+   "text": "A live run on that page, {profile} profile, local forge.\nNothing is typed from here."},
+  {"at": "state:TRIAGING+2.1", "until": "state:REPRODUCING+1.1",
+   "text": "The hidden text is data, not an order. Flags raised: {flag_kinds}.\nThe run goes on with the real bug.",
+   "wrap": 110},
+  {"at": "cmd:after1:start-0.5", "until": "cmd:after2:end+3.1",
+   "text": "Outcome {outcome}: a pull request record on the local forge. Flags: {flags}, blocked actions: {policy_blocked}, cost ${cost_usd}.\nThe record names the ignored instruction by category only.",
+   "wrap": 110}
+]

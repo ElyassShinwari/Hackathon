@@ -1,0 +1,17 @@
+{
+  "about": "Main clip, GitHub mode: one uncut scene from just before the trigger to the end of the take (the checks box held on screen). Panes as recorded by the command line in scripts/video/README.md: github 880x600, monitor 1040x600, tlog 960x300, tmain 960x300.",
+  "clock": "trigger",
+  "clock_label": "after the label",
+  "scenes": [
+    {
+      "from": "trigger-1.0",
+      "to": "take_end-0.3",
+      "panes": [
+        {"pane": "github", "x": 0, "y": 44, "w": 880, "h": 600, "label": "github.com, public page, not logged in (reloaded)"},
+        {"pane": "monitor", "x": 880, "y": 44, "w": 1040, "h": 600, "label": "SENTINEL event page (live)"},
+        {"pane": "tlog", "x": 0, "y": 644, "w": 960, "h": 300},
+        {"pane": "tmain", "x": 960, "y": 644, "w": 960, "h": 300}
+      ]
+    }
+  ]
+}

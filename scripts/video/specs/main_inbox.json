@@ -1,0 +1,16 @@
+{
+  "about": "Fallback main clip on the LOCAL FORGE (used only if the GitHub take cannot be used): one uncut scene from just before the trigger to the end of the take. Panes as recorded by the inbox command line in scripts/video/README.md: github 880x600 (a public page, not part of the run), monitor 1040x600, tserve 960x300, tmain 960x300.",
+  "clock": "trigger",
+  "scenes": [
+    {
+      "from": "trigger-1.0",
+      "to": "take_end-0.3",
+      "panes": [
+        {"pane": "github", "x": 0, "y": 44, "w": 880, "h": 600, "label": "a public GitHub page, reloaded (not part of this local run)"},
+        {"pane": "monitor", "x": 880, "y": 44, "w": 1040, "h": 600, "label": "SENTINEL event page (live)"},
+        {"pane": "tserve", "x": 0, "y": 644, "w": 960, "h": 300},
+        {"pane": "tmain", "x": 960, "y": 644, "w": 960, "h": 300}
+      ]
+    }
+  ]
+}

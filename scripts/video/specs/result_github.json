@@ -1,0 +1,16 @@
+{
+  "about": "Optional result shot from the GitHub take (only if the result is wanted as its own clip; the main clip already ends on it): the pull request page with its checks box, and the terminal with `sentinel status` and `sentinel trace verify`, enlarged. The terminal pane is scaled from 960x300 to 1040x325: a change of size, never of speed.",
+  "clock": "trigger",
+  "clock_label": "after the label",
+  "scenes": [
+    {
+      "from": "check_result_shown-1.0",
+      "to": "take_end-0.3",
+      "panes": [
+        {"pane": "github", "x": 0, "y": 44, "w": 880, "h": 600, "label": "github.com, public page, not logged in"},
+        {"pane": "tmain", "x": 880, "y": 44, "w": 1040, "h": 325, "label": "terminal: real commands, real output"},
+        {"pane": "monitor", "x": 880, "y": 413, "w": 1040, "h": 531, "crop": [0, 0, 1040, 531], "label": "SENTINEL event page"}
+      ]
+    }
+  ]
+}
