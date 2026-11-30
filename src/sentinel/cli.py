@@ -969,7 +969,7 @@ def ingest(
 
 #: A model API key as `setup` accepts it: printable ASCII without a space, a quote, `#`, a
 #: backslash or a backquote, so that the line it writes into `.env` reads back as it was typed.
-_SETUP_KEY_RE: Final = re.compile(r"^[!$-&(-\[\]-_a-~]{8,512}$")
+_SETUP_KEY_RE: Final = re.compile(r"[!$-&(-\[\]-_a-~]{8,512}")
 
 
 def store_model_key(settings: Settings, value: str) -> None:
@@ -977,7 +977,7 @@ def store_model_key(settings: Settings, value: str) -> None:
     replaces a key that already has a value under either name, never prints the value. The
     caller has checked that the file is untracked and ignored. Raises ValueError with a text
     that holds no part of the value."""
-    if not _SETUP_KEY_RE.match(value):
+    if not _SETUP_KEY_RE.fullmatch(value):
         raise ValueError(
             "that does not look like an API key (8 to 512 characters, no space, quote, #, "
             "backslash or backquote); nothing was changed"
@@ -1094,7 +1094,7 @@ def copy_repository(settings: Settings, origin: Path | str, repo_id: str) -> str
         raise ValueError(f"the ID {repo_id} is already registered in sentinel.toml")
     relative = default_source(repo_id).rstrip("/")
     dest = settings.project_root / relative
-    if dest.exists():
+    if os.path.lexists(dest):
         raise ValueError(f"{relative} exists already; remove it or choose another ID")
     try:
         git = _host_git(settings)
@@ -1122,7 +1122,8 @@ def copy_repository(settings: Settings, origin: Path | str, repo_id: str) -> str
         raise ValueError(
             f"copying that repository with git failed{hint} ({type(exc).__name__})"
         ) from None
-    except ValueError:
+    except BaseException:
+        # A refusal of ours, Ctrl-C or anything else: the half-made copy does not stay.
         _remove_new_tree(dest)
         raise
     return branch
@@ -1167,10 +1168,16 @@ def write_repository_table(
         if entry is None:
             raise ValueError("the entry was not read back from sentinel.toml")
     except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp)
-        config.write_bytes(original)
-        _remove_new_tree(dest)
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            # Put back by rename, as it was written: that works for a read-only file too.
+            back = config.with_name(f"{config.name}.tmp.{secrets.token_hex(8)}")
+            back.write_bytes(original)
+            os.chmod(back, mode)
+            os.replace(back, config)
+        finally:
+            _remove_new_tree(dest)
         raise
 
 
@@ -1247,7 +1254,10 @@ def _setup_key_step(settings: Settings) -> None:
     try:
         store_model_key(settings, value)
     except ValueError as exc:
-        _say(f"   not stored: {safe_line(exc, max_line=200)}")
+        _say(f"   not stored: {safe_line(exc, max_line=200)}")  # our own texts: no value in them
+        return
+    except Exception as exc:  # noqa: BLE001 - its text could hold what was typed: name only
+        _say(f"   not stored ({type(exc).__name__}); nothing was changed")
         return
     _say("   stored.")
 
@@ -1360,8 +1370,9 @@ def setup(
 
 
 def _setup_steps(given: Mapping[str, Any]) -> None:
-    _say("SENTINEL set-up. Each step can be skipped; nothing is sent anywhere by this command")
-    _say("until a live run is started in step 4.")
+    _say("SENTINEL set-up. Each step can be skipped. Nothing is sent to a model until a live run")
+    _say("is started in step 4. Step 2 may download the sandbox's base image, and step 3 fetches")
+    _say("a repository only when you name one on GitHub.")
     _say()
     _setup_key_step(_settings())
     _say()
@@ -1399,7 +1410,7 @@ def _setup_steps(given: Mapping[str, Any]) -> None:
         _say(f"   not started. Later: sentinel ingest {report} --repo {target} --profile judge")
         raise typer.Exit(0)
     _say(f"   starting the run on {target} (profile judge, at most {_money(caps.run_usd)}).")
-    result = _ingest_with(settings, Path(report), target, None, "judge")
+    result = _ingest_with(settings, Path(report).expanduser(), target, None, "judge")
     if result.status == "ended" and result.run_id is not None:
         with contextlib.suppress(Exception):  # the result lines never change the exit code
             _say_results(settings, result)

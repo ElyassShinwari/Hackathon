@@ -458,3 +458,113 @@ def test_an_id_that_belongs_to_another_repository_is_never_reused(
         result = runner.invoke(cli.app, ["setup", *args, "--report", "r.txt", "--run"], input="")
         assert result.exit_code == 2 and "already registered" in result.output, result.output
     assert git.resolve_commit(copy, "refs/heads/trunk") == head and calls == []
+
+
+# --- From the independent review of the first version ---------------------------------------------
+
+
+def test_a_read_only_settings_file_is_put_back_after_a_refused_entry(
+    project: Path, ready, tmp_path: Path
+) -> None:
+    config = project / "sentinel.toml"
+    config.chmod(0o444)
+    before = config.read_bytes()
+    settings = cli.load_settings()
+    with pytest.raises(ValueError, match="refused the entry"):
+        cli.register_repository(settings, _library(tmp_path), "fine-id", description="",
+                                packages=("not a name!",), test_command="pytest")  # fmt: skip
+    assert config.read_bytes() == before and stat.S_IMODE(config.stat().st_mode) == 0o444
+    assert not (project / ".sentinel" / "sources" / "fine-id").exists()
+    assert [p.name for p in project.iterdir() if ".tmp." in p.name] == []
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
+def test_an_interrupt_during_the_copy_leaves_no_copy(
+    project: Path, ready, tmp_path: Path, monkeypatch, failure
+) -> None:
+    from sentinel.hostgit import HostGit
+
+    def clone_bare(self, source: Path, dest: Path) -> None:
+        dest.mkdir(parents=True)
+        (dest / "objects").mkdir()
+        raise failure()
+
+    monkeypatch.setattr(HostGit, "clone_bare", clone_bare)
+    before = (project / "sentinel.toml").read_bytes()
+    with pytest.raises(failure):
+        cli.copy_repository(cli.load_settings(), _library(tmp_path), "fine-id")
+    assert not (project / ".sentinel" / "sources" / "fine-id").exists()
+    assert (project / "sentinel.toml").read_bytes() == before
+
+
+def test_a_dangling_link_at_the_copy_place_is_refused(project: Path, ready, tmp_path: Path) -> None:
+    sources = project / ".sentinel" / "sources"
+    sources.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    (sources / "fine-id").symlink_to(outside)
+    with pytest.raises(ValueError, match="exists already"):
+        cli.copy_repository(cli.load_settings(), _library(tmp_path), "fine-id")
+    assert not outside.exists()
+
+
+@pytest.mark.parametrize("odd", ["empty", "detached"])
+def test_a_repository_without_a_usable_branch_leaves_nothing(
+    project: Path, ready, tmp_path: Path, odd: str
+) -> None:
+    library = tmp_path / "odd"
+    library.mkdir()
+
+    def git(*args: str) -> None:
+        assert subprocess.run(["git", "-C", str(library), *args], capture_output=True,
+                              check=False).returncode == 0  # fmt: skip
+
+    git("init", "-q", "-b", "trunk")
+    if odd == "detached":
+        (library / "a.txt").write_text("a\n")
+        git("add", "-A")
+        ident = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        git(*ident, "commit", "-q", "-m", "one")
+        (library / "a.txt").write_text("b\n")
+        git(*ident, "commit", "-q", "-am", "two")
+        git("checkout", "-q", "--detach", "HEAD~1")
+    before = (project / "sentinel.toml").read_bytes()
+    with pytest.raises(ValueError):
+        cli.copy_repository(cli.load_settings(), library, "odd")
+    assert not (project / ".sentinel" / "sources" / "odd").exists()
+    assert (project / "sentinel.toml").read_bytes() == before
+
+
+def test_an_unexpected_failure_while_storing_never_prints_what_it_says(
+    project: Path, ready, monkeypatch
+) -> None:
+    key = placeholder()
+
+    def explode(settings, value):
+        raise RuntimeError(f"could not write {value}")
+
+    monkeypatch.setattr(cli, "store_model_key", explode)
+    result = runner.invoke(cli.app, ["setup"], input=_answers(key, "", ""))
+    assert "not stored (RuntimeError)" in result.output and key not in result.output
+
+
+@pytest.mark.parametrize("shape", ["$HOME{}", "=lead", "-lead", "a;b&c|d", "x" * 505])
+def test_keys_with_shell_looking_characters_read_back_as_typed(
+    project: Path, ready, tmp_path: Path, shape: str
+) -> None:
+    key = shape + "-" + placeholder()[:6]
+    cli.store_model_key(cli.load_settings(), key)
+    assert load(project, tmp_path).anthropic_api_key.get_secret_value() == key
+    with pytest.raises(ValueError):
+        cli.store_model_key(cli.load_settings(), "newline-at-the-end-of-key\n")
+
+
+def test_no_option_starts_a_run_when_the_checks_do_not_pass(
+    project: Path, ready, tmp_path: Path, monkeypatch
+) -> None:
+    calls = _fake_run(monkeypatch)  # no key in this project: doctor ends blocked
+    report = tmp_path / "report.txt"
+    report.write_text("x\n")
+    result = runner.invoke(cli.app, ["setup", "--report", str(report), "--repo", "roombook-s01",
+                                     "--run"], input=_answers("", ""))  # fmt: skip
+    # Two questions are still asked (the key, a repository); both are left empty here.
+    assert result.exit_code == 3 and calls == [] and "not offered" in result.output
