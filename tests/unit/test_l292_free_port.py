@@ -88,3 +88,48 @@ def test_the_probe_sees_a_real_listener() -> None:
         port = listener.getsockname()[1]
         assert cli._port_free("127.0.0.1", port) is False  # noqa: SLF001
     assert cli._port_free("127.0.0.1", port) is True  # noqa: SLF001
+
+
+# --- Decision L293: `serve` creates the page's login itself on a fresh checkout ------------------
+
+
+def _env_values(path: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
+
+
+def test_serve_on_a_fresh_checkout_creates_the_login_and_starts(project: Path, monkeypatch) -> None:
+    assert not (project / ".env").exists()
+    seen: list[bool] = []
+    monkeypatch.setattr(cli, "_port_free", lambda host, port: True)
+    fake(monkeypatch, "serve", lambda settings: seen.append(settings.dashboard_token is not None))
+    result = runner.invoke(cli.app, ["serve"])
+    assert result.exit_code == 0, result.output
+    assert seen == [True]  # the page is started with the token that was just made
+    values = _env_values(project / ".env")
+    assert len(values["SENTINEL_DASHBOARD_TOKEN"]) >= 43 and len(values["SENTINEL_AUDIT_KEY"]) >= 43
+    assert (project / ".env").stat().st_mode & 0o777 == 0o600
+    assert "created the page's login in .env" in result.output
+    assert values["SENTINEL_DASHBOARD_TOKEN"] not in result.output  # never printed
+    # A second start changes nothing and says nothing about creating.
+    again = runner.invoke(cli.app, ["serve"])
+    assert again.exit_code == 0 and "created the page's login" not in again.output
+    assert _env_values(project / ".env") == values
+
+
+def test_serve_never_replaces_a_login_that_is_there(project: Path, monkeypatch) -> None:
+    token = placeholder() + placeholder()
+    write_env(project, f"SENTINEL_DASHBOARD_TOKEN={token}\n")
+    _serve(monkeypatch, busy=set())
+    result = runner.invoke(cli.app, ["serve"])
+    assert result.exit_code == 0 and "created the page's login" not in result.output
+    assert _env_values(project / ".env")["SENTINEL_DASHBOARD_TOKEN"] == token
+
+
+def test_serve_creates_nothing_when_the_env_file_could_be_committed(project: Path, monkeypatch) -> None:
+    (project / ".gitignore").write_text("")  # `.env` is no longer ignored
+    seen: list[bool] = []
+    monkeypatch.setattr(cli, "_port_free", lambda host, port: True)
+    fake(monkeypatch, "serve", lambda settings: seen.append(settings.dashboard_token is not None))
+    result = runner.invoke(cli.app, ["serve"])
+    assert not (project / ".env").exists() and "created the page's login" not in result.output
+    assert seen == [False]  # the page itself then refuses to start, as before (its own test)
