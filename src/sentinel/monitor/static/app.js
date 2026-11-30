@@ -630,6 +630,58 @@ async function saveToken() {
   byId("gh-token-save").disabled = false;
 }
 
+// L290: the model API key field, under the same rules as the GitHub token field: the page can
+// ask whether a key is stored and store one once; the value is never kept, shown or read back.
+async function loadKey() {
+  try {
+    const response = await fetch("/api/model-key", { credentials: "same-origin" });
+    if (!response.ok) return;
+    const info = await response.json();
+    const stored = info.stored === true;
+    byId("model-key-value").disabled = stored;
+    byId("model-key-save").disabled = stored;
+    show("model-key-note", stored ? "a key is stored (to change it, edit .env)" : "no key stored");
+  } catch (err) {
+    // the next refresh tries again
+  }
+}
+
+async function saveKey() {
+  const field = byId("model-key-value");
+  const value = field.value.trim();
+  if (!value) {
+    show("model-key-note", "paste the key first");
+    return;
+  }
+  byId("model-key-save").disabled = true;
+  try {
+    const response = await fetch("/api/model-key", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Sentinel-Client": "dashboard" },
+      body: JSON.stringify({ key: value }),
+    });
+    field.value = "";
+    if (response.status === 201) {
+      show("model-key-note", "stored in .env; start `sentinel serve` again to use it");
+      field.disabled = true;
+      return;
+    }
+    if (response.status === 409) {
+      show("model-key-note", "not stored: " + (await response.text()));
+    } else if (response.status === 400 || response.status === 413) {
+      show("model-key-note", "not stored: that does not look like an API key");
+    } else {
+      show("model-key-note", "not stored (HTTP " + response.status + ")");
+    }
+  } catch (err) {
+    field.value = "";
+    show("model-key-note", "not stored: the page could not reach the server");
+  }
+  byId("model-key-save").disabled = false;
+}
+
+byId("model-key-save").addEventListener("click", saveKey);
 byId("gh-token-save").addEventListener("click", saveToken);
 byId("run-report").addEventListener("click", submitReport);
 byId("clear-report").addEventListener("click", () => {
@@ -642,6 +694,7 @@ byId("refresh").addEventListener("click", () => {
   pollSystem();
   loadSubmit();
   loadToken();
+  loadKey();
   if (currentRun) loadDetail();
 });
 
@@ -658,5 +711,6 @@ pollRuns();
 pollSystem();
 loadSubmit();
 loadToken();
+loadKey();
 setInterval(pollRuns, 3000);
 setInterval(pollSystem, 3000);

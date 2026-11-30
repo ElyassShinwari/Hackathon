@@ -35,11 +35,23 @@ was started with; SENTINEL then works on it as on any report (a live run with mo
 </div>
 <p id="run-how" class="note">Run is off until this page says it watches an inbox.</p>
 </div>
+<div id="model-key" class="new-run">
+<h2>Model API key</h2>
+<label for="model-key-value">The key of the model provider (for the default set-up: an Anthropic
+API key). It is stored in the file .env on this computer, once, and is never shown again. This
+page cannot change or remove it.</label>
+<input type="password" id="model-key-value" autocomplete="new-password" spellcheck="false" maxlength="512">
+<div class="bar">
+<button type="button" id="model-key-save" class="run-report">Save</button>
+<span id="model-key-note" class="conn">checking...</span>
+</div>
+<p class="note">A stored key is used only after `sentinel serve` is started again.</p>
+</div>
 <div id="gh-token" class="new-run">
 <h2>GitHub token</h2>
 <label for="gh-token-value">For GitHub mode only. The token is stored in the file .env on this
 computer, once, and is never shown again. This page cannot change or remove it.</label>
-<input type="password" id="gh-token-value" autocomplete="off" spellcheck="false" maxlength="255">
+<input type="password" id="gh-token-value" autocomplete="new-password" spellcheck="false" maxlength="255">
 <div class="bar">
 <button type="button" id="gh-token-save" class="run-report">Save</button>
 <span id="gh-token-note" class="conn">checking...</span>

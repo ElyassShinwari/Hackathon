@@ -57,7 +57,10 @@ from sentinel.monitor.token_store import (
     TOKEN_BODY_MAX,
     EnvFileUnsafe,
     TokenPresent,
+    key_stored,
+    parse_key_body,
     parse_token_body,
+    store_key,
     store_token,
     token_stored,
 )
@@ -75,6 +78,9 @@ REPORT_FAILED = "the report could not be handed to the inbox"
 TOKEN_PRESENT = "a GitHub token is already stored: to change it, edit .env by hand"
 ENV_UNSAFE = "the .env file is missing or not a private file of yours: run `sentinel doctor`"
 TOKEN_FAILED = "the token could not be stored"
+#: L290: the answers of the model key route (`POST /api/model-key`).
+KEY_PRESENT = "a model API key is already stored: to change it, edit .env by hand"
+KEY_FAILED = "the key could not be stored"
 MAX_STREAMS_PER_SESSION = 4
 MAX_STREAMS_TOTAL = 16
 
@@ -317,6 +323,34 @@ def create_app(
         except Exception as exc:  # the class name only; the value is never logged
             logger.error("token store failed: %s", type(exc).__name__)
             return Response(TOKEN_FAILED, status_code=500, media_type="text/plain")
+        return JSONResponse({"status": "stored"}, status_code=201)
+
+    @app.get("/api/model-key")
+    async def model_key_info() -> JSONResponse:
+        # Whether one is stored (under either name), never the value (L290).
+        stored = await asyncio.to_thread(key_stored, settings.env_file)
+        return JSONResponse({"stored": stored})
+
+    @app.post("/api/model-key")
+    async def model_key_store(request: Request) -> Response:
+        # L290: the model API key, under the rules of the GitHub token route above.
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > TOKEN_BODY_MAX:
+                return Response("too large", status_code=413, media_type="text/plain")
+        key = parse_key_body(body)
+        if key is None:
+            return Response("bad request", status_code=400, media_type="text/plain")
+        try:
+            await asyncio.to_thread(store_key, settings.env_file, key)
+        except TokenPresent:
+            return Response(KEY_PRESENT, status_code=409, media_type="text/plain")
+        except EnvFileUnsafe:
+            return Response(ENV_UNSAFE, status_code=409, media_type="text/plain")
+        except Exception as exc:  # the class name only; the value is never logged
+            logger.error("key store failed: %s", type(exc).__name__)
+            return Response(KEY_FAILED, status_code=500, media_type="text/plain")
         return JSONResponse({"status": "stored"}, status_code=201)
 
     @app.post("/api/kill")

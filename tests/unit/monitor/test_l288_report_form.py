@@ -209,7 +209,7 @@ def test_the_page_can_still_change_nothing_else(env: Env, inbox: Path) -> None:
     from sentinel.monitor.security import _EXACT_ROUTES
 
     posts = sorted(path for (method, path) in _EXACT_ROUTES if method == "POST")
-    assert posts == ["/api/github-token", "/api/kill", "/api/reports", "/login"]
+    assert posts == ["/api/github-token", "/api/kill", "/api/model-key", "/api/reports", "/login"]
     with _client(env, inbox) as client:
         _login(client, env)
         for path in ("/api/settings", "/api/env", "/api/token", "/api/rearm", "/api/repos", "/api/key",

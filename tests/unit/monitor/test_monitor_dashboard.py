@@ -578,10 +578,10 @@ def test_the_page_script_posts_only_to_the_kill_route_with_the_custom_header() -
     js = (MONITOR_DIR / "static" / "app.js").read_text()
     # Since decision L288 there are two: the kill route, and the hand-over of a typed report
     # to the watched inbox. Both send the custom header; no other route is posted to.
-    # L289 added a third: storing a GitHub token once.
-    assert js.count('method: "POST"') == 3
+    # L289 and L290 added two more: storing a GitHub token and the model API key, once each.
+    assert js.count('method: "POST"') == 4
     assert js.count('fetch("/api/kill"') == 1 and js.count('fetch("/api/reports"') == 1
-    assert js.count('"X-Sentinel-Client": "dashboard"') == 3
+    assert js.count('"X-Sentinel-Client": "dashboard"') == 4
     assert "/rearm" not in js and "replay" not in js.lower()
     assert "SENTINEL_DASHBOARD_TOKEN" not in js and "sentinel_session" not in js
 
