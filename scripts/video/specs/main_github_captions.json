@@ -1,6 +1,6 @@
 [
   {"at": "trigger-0.9", "until": "first_event-0.1",
-   "text": "Trigger: the label sentinel is put on a GitHub issue. Nothing is typed from here.\nserve --github polls the repository; the run starts at its next poll."},
+   "text": "Trigger: a script puts the label sentinel on a GitHub issue. Nothing is typed from here.\nserve --github polls the repository; the run starts at its next poll."},
   {"at": "first_event", "until": "state:REPRODUCING-0.1",
    "text": "The run started {trigger_to_first_event_s} s after the label. TRIAGING: is this a bug report it may work on?"},
   {"at": "state:REPRODUCING", "until": "state:FIXING-0.1",
@@ -8,7 +8,7 @@
   {"at": "state:FIXING", "until": "state:VERIFYING-0.1",
    "text": "FIXING: a small change that makes the new test pass."},
   {"at": "state:VERIFYING", "until": "state:PROPOSING-0.1",
-   "text": "VERIFYING, checks V1 to V6: the new test, the full suite, lint, a policy check of the diff, a security review."},
+   "text": "VERIFYING, checks V1 to V6: the new test, the full suite, lint, a policy check of the diff, a fresh-context review."},
   {"at": "state:PROPOSING", "until": "pr_page_shown-0.1",
    "text": "PROPOSING: a branch is pushed and a pull request is opened. SENTINEL never merges."},
   {"at": "pr_page_shown", "until": "check_result_shown-0.1",
