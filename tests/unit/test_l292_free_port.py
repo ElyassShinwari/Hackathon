@@ -88,6 +88,24 @@ def test_the_probe_sees_a_real_listener() -> None:
         port = listener.getsockname()[1]
         assert cli._port_free("127.0.0.1", port) is False  # noqa: SLF001
     assert cli._port_free("127.0.0.1", port) is True  # noqa: SLF001
+    assert cli._port_free("0.0.0.0", port) is False  # noqa: SLF001, S104  (loopback only)
+
+
+def test_the_probe_only_binds_and_closes_and_the_cli_imports_no_network_library() -> None:
+    """POL-13's one named exception: the probe module. It never listens, connects or sends."""
+    import ast
+    from pathlib import Path as _Path
+
+    from sentinel.monitor import portprobe
+
+    tree = ast.parse(_Path(portprobe.__file__).read_text())
+    called = {node.func.attr for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}  # fmt: skip
+    assert called == {"socket", "setsockopt", "bind"}
+    cli_tree = ast.parse(_Path(cli.__file__).read_text())
+    top_level = {alias.name for node in cli_tree.body if isinstance(node, ast.Import)
+                 for alias in node.names}  # fmt: skip
+    assert "socket" not in top_level
 
 
 # --- Decision L293: `serve` creates the page's login itself on a fresh checkout ------------------

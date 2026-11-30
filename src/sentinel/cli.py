@@ -42,7 +42,6 @@ import math
 import os
 import re
 import secrets
-import socket
 import stat
 import sys
 import tempfile
@@ -1667,14 +1666,12 @@ _PORT_TRIES: Final = 20
 
 
 def _port_free(host: str, port: int) -> bool:
-    """Whether nothing listens on `host:port` (the page binds the same way: SO_REUSEADDR)."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            probe.bind((host, port))
-        except OSError:
-            return False
-    return True
+    """Whether nothing listens on the page's port. The probe itself lives in
+    `sentinel.monitor.portprobe` (POL-13: this module imports no network library); it binds
+    127.0.0.1 only, which is the only host the page can have."""
+    from sentinel.monitor.portprobe import LOOPBACK, port_free  # noqa: PLC0415
+
+    return host == LOOPBACK and port_free(port)
 
 
 def _with_free_port(settings: Settings) -> Settings:

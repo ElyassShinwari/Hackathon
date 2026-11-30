@@ -604,6 +604,9 @@ _ALLOWED = {
     # request socket at a kill (RT-OPS-03; reviewed in P4-10ar, production at wiring.py:395).
     ("forge/github_api.py", "socket"),
     ("forge/github_api.py", "ssl"),
+    # L292: `monitor/portprobe.py` binds 127.0.0.1 on the event page's port to see whether it
+    # is free, and closes it: no listen, no connect, no data (its own test shows that).
+    ("monitor/portprobe.py", "socket"),
     ("llm/adapter.py", "anthropic"),
     ("llm/errors.py", "anthropic"),
     ("llm/scripted.py", "anthropic"),
