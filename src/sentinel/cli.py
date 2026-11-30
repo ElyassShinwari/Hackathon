@@ -61,6 +61,7 @@ import typer
 from sentinel.audit.render import parse_trace_lines, render_timeline, safe_line, safe_text
 from sentinel.config import (
     DEFAULT_DATA_DIR,
+    DEFAULT_LLM_BASE_URL,
     ConfigError,
     Settings,
     load_settings,
@@ -535,11 +536,18 @@ def doctor() -> None:
         blockers.append("git is missing")
 
     # API key and GitHub token: presence only, no call (L49).
+    # L285: the key's name in `.env` is `AI_API_KEY`; `ANTHROPIC_API_KEY` is still read.
     if settings.anthropic_api_key is None:
-        _say("ANTHROPIC_API_KEY: key missing")
+        _say("AI_API_KEY: key missing (the older name ANTHROPIC_API_KEY is read too)")
         blockers.append("API key missing")
     else:
-        _say("ANTHROPIC_API_KEY: present")
+        _say("AI_API_KEY: present")
+    if settings.llm.base_url != DEFAULT_LLM_BASE_URL or settings.llm.models:
+        # An endpoint or models other than the built-in ones: say so, where the key will go.
+        _say(
+            f"model endpoint: {settings.llm.base_url} (set in sentinel.toml; "
+            f"{len(settings.llm.models)} declared model(s)); not the measured configuration"
+        )
     _say(f"GITHUB_TOKEN: {'present' if settings.github_token is not None else 'missing'}")
     # F2: the GitHub forge's push needs `os.memfd_create`; the local forge never uses it.
     if settings.forge.kind == "github":

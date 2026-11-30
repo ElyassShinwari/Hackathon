@@ -74,8 +74,8 @@ from sentinel.domain.run import CancellationToken
 from sentinel.llm.budget import SpendLedger
 from sentinel.llm.errors import ClassifiedError, backoff_delay, classify_error
 from sentinel.llm.pricing import (
-    MODEL_PRICES,
     cost_usd,
+    known_model,
     refusal_billed,
     usage_counts,
     worst_case_usd,
@@ -724,7 +724,7 @@ class ModelClient:
             self._provenance is Provenance.LIVE
             and isinstance(answered, str)
             and answered != model
-            and answered in MODEL_PRICES
+            and known_model(answered)
         ):
             # Another model answered than the one asked: cost at the higher of the two.
             usd = max(usd, cost_usd(answered, counts))

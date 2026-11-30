@@ -78,9 +78,46 @@ class UnknownModelPrice(KeyError):
     """No price is known for a model: the client refuses to call it (fail closed)."""
 
 
+#: L285: the prices of the models an operator declared under `[llm.models]` in `sentinel.toml`,
+#: set by `load_settings` each time it runs. Empty unless the operator declared a model. A
+#: built-in model's prices can never be replaced.
+_CUSTOM_PRICES: dict[str, ModelPrices] = {}
+
+
+def custom_prices(
+    input_usd: Decimal,
+    output_usd: Decimal,
+    cache_read_usd: Decimal | None = None,
+    cache_write_usd: Decimal | None = None,
+) -> ModelPrices:
+    """The price row of a declared model (USD per MTok). A cache price that is not given is
+    taken on the dear side: a cache read at the full input price, a cache write at twice the
+    input price (the highest ratio in 12 §1), so the cost limits never count too little."""
+    read = input_usd if cache_read_usd is None else cache_read_usd
+    write = input_usd * 2 if cache_write_usd is None else cache_write_usd
+    return ModelPrices(base=PriceTier(input_usd, output_usd, read, write, write))
+
+
+def register_custom_prices(prices: Mapping[str, ModelPrices]) -> None:
+    """Replace the declared models' prices (called by `load_settings` only)."""
+    clash = sorted(set(prices) & set(MODEL_PRICES))
+    if clash:
+        raise ValueError("a built-in model's prices cannot be replaced: " + ", ".join(clash))
+    _CUSTOM_PRICES.clear()
+    _CUSTOM_PRICES.update(prices)
+
+
+def known_model(model: str) -> bool:
+    return model in MODEL_PRICES or model in _CUSTOM_PRICES
+
+
 def prices_for(model: str) -> ModelPrices:
     try:
         return MODEL_PRICES[model]
+    except KeyError:
+        pass
+    try:
+        return _CUSTOM_PRICES[model]
     except KeyError:
         raise UnknownModelPrice(f"no price is known for model {model!r}") from None
 
