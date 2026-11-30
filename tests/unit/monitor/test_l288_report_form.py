@@ -84,8 +84,15 @@ def test_without_an_inbox_the_route_does_nothing_and_the_page_hides_the_box(
         assert client.get("/api/submit").json()["enabled"] is False
         answer = _send(client)
     assert answer.status_code == 501 and "serve --inbox" in answer.text
-    html = (Path(submit.__file__).parent / "static" / "index.html").read_text()
-    assert '<div id="new-run" class="new-run" hidden>' in html  # hidden until the page says so
+    static = Path(submit.__file__).parent / "static"
+    html = (static / "index.html").read_text()
+    # The box is always shown, and off until the page says it watches an inbox; without one
+    # the script prints the command that starts the page with a repository.
+    assert 'id="report-text" rows="9" maxlength="48000" spellcheck="false" disabled>' in html
+    assert '<button type="button" id="run-report" class="run-report" disabled>Run</button>' in html
+    script = (static / "app.js").read_text()
+    assert "uv run sentinel serve --inbox inbox --repo <ID> --profile judge" in script
+    assert 'byId("run-report").disabled = !on;' in script
 
 
 @pytest.mark.parametrize(("headers", "status"), [

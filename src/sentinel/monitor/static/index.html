@@ -23,16 +23,17 @@
 <div id="kill-note" class="kill-note" hidden></div>
 <main>
 <section id="runs-panel">
-<div id="new-run" class="new-run" hidden>
+<div id="new-run" class="new-run">
 <h2>New run</h2>
 <label for="report-text">Paste a bug report as plain text. Run hands it to the inbox this page
 was started with; SENTINEL then works on it as on any report (a live run with model calls).</label>
-<textarea id="report-text" rows="9" maxlength="48000" spellcheck="false"></textarea>
+<textarea id="report-text" rows="9" maxlength="48000" spellcheck="false" disabled></textarea>
 <div class="bar">
-<button type="button" id="run-report" class="run-report">Run</button>
+<button type="button" id="run-report" class="run-report" disabled>Run</button>
 <button type="button" id="clear-report" class="refresh">Clear</button>
 <span id="run-note" class="conn"></span>
 </div>
+<p id="run-how" class="note">Run is off until this page says it watches an inbox.</p>
 </div>
 <h2>Runs</h2>
 <ul id="runs"></ul>

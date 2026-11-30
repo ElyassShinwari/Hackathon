@@ -519,17 +519,26 @@ async function pollSystem() {
   }
 }
 
-// L288: the "New run" box. It is shown only when this page was started with an inbox
-// (`sentinel serve --inbox DIR --repo ID`). Run hands the text to that inbox as one file; the
-// run itself is started by the inbox watcher and appears in the list like any other.
+// L288: the "New run" box. It is always shown, and it works only when this page was started
+// with an inbox (`sentinel serve --inbox DIR --repo ID`); otherwise it says how to start the
+// page so that it does. Run hands the text to that inbox as one file; the run itself is
+// started by the inbox watcher and appears in the list like any other.
+const RUN_OFF =
+  "Run is off: this page was started without a repository. Stop it (Ctrl-C) and start it " +
+  "with: uv run sentinel serve --inbox inbox --repo <ID> --profile judge   (<ID> is the " +
+  "name `sentinel setup` printed for your repository; create the folder `inbox` first).";
+
 async function loadSubmit() {
   try {
     const response = await fetch("/api/submit", { credentials: "same-origin" });
     if (!response.ok) return;
     const info = await response.json();
-    byId("new-run").hidden = info.enabled !== true;
+    const on = info.enabled === true;
+    byId("report-text").disabled = !on;
+    byId("run-report").disabled = !on;
+    show("run-how", on ? "" : RUN_OFF);
   } catch (err) {
-    // the box stays hidden
+    // the box stays off
   }
 }
 
